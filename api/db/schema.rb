@@ -5171,18 +5171,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_133700) do
     t.date "received_on", null: false
     t.bigint "recorded_by_id"
     t.string "reference_number"
+    t.string "request_key"
     t.text "reversal_reason"
     t.datetime "reversed_at"
     t.bigint "reversed_by_id"
     t.boolean "system_generated", default: false, null: false
     t.datetime "updated_at", null: false
     t.index ["invoice_id", "received_on"], name: "idx_invoice_payments_on_invoice_received"
+    t.index ["invoice_id", "request_key"], name: "idx_invoice_payments_request_key", unique: true, where: "(request_key IS NOT NULL)"
     t.index ["invoice_id"], name: "index_invoice_payments_on_invoice_id"
     t.index ["organization_id"], name: "index_invoice_payments_on_organization_id"
     t.index ["recorded_by_id"], name: "index_invoice_payments_on_recorded_by_id"
     t.index ["reversed_by_id"], name: "index_invoice_payments_on_reversed_by_id"
     t.check_constraint "amount > 0::numeric", name: "check_invoice_payments_positive_amount"
     t.check_constraint "payment_method::text = ANY (ARRAY['cash'::character varying::text, 'check'::character varying::text, 'ach'::character varying::text, 'card'::character varying::text, 'wire'::character varying::text, 'adjustment'::character varying::text, 'legacy'::character varying::text, 'other'::character varying::text])", name: "check_invoice_payments_method"
+    t.check_constraint "request_key IS NULL OR request_key::text ~ '^[0-9a-f]{32}$'::text", name: "check_invoice_payments_request_key"
     t.check_constraint "reversed_at IS NULL AND reversed_by_id IS NULL AND reversal_reason IS NULL OR reversed_at IS NOT NULL AND reversal_reason IS NOT NULL", name: "check_invoice_payments_reversal_fields"
   end
 

@@ -15,9 +15,11 @@ module TaxReturns
   # Every change needs the caller's open transaction. It locks the return, so
   # two people recording at once are both counted. The caller audits.
   class PaymentLedger
-    Refusal = Data.define(:code, :error, :fields)
+    # payment: the one already saved, when a resend doesn't match it.
+    Refusal = Data.define(:code, :error, :fields, :payment)
     Recorded = Data.define(:payment, :repeated)
 
+    DETAILS = %i[amount_cents received_on payment_method reference note].freeze
     ON_INVOICE = "This return has an invoice. Record payments on the invoice, not here."
 
     attr_reader :tax_return
@@ -42,19 +44,22 @@ module TaxReturns
     end
 
     # A Recorded payment, or a Refusal. The same request_key sent again (a
-    # retry after a lost response) returns the payment it already made.
+    # retry after a lost response) returns the payment it already made. If the
+    # details changed in between, or that payment was since removed, the
+    # Refusal says what was saved instead.
     def record(attributes, actor:)
       lock!
-      earlier = payments.find { |payment| payment.request_key == attributes[:request_key].to_s }
-      return Recorded.new(payment: earlier, repeated: true) if earlier
+      payment = TaxReturnPayment.new(attributes.merge(organization_id: tax_return.organization_id, tax_return: tax_return,
+        tax_client_id: tax_return.tax_client_id, recorded_by: actor))
+      valid = payment.valid?
+      earlier = payments.find { |row| row.request_key == payment.request_key }
+      return resent(earlier, payment) if earlier
       return on_invoice if tax_return.linked_invoice_id
       if tax_return.payment_status == "waived"
         return refuse("payment_fee_waived", "The fee on this return is waived. Turn the waiver off before you record a payment.")
       end
 
-      payment = TaxReturnPayment.new(attributes.merge(organization_id: tax_return.organization_id, tax_return: tax_return,
-        tax_client_id: tax_return.tax_client_id, recorded_by: actor))
-      return invalid(payment) unless payment.valid?
+      return invalid(payment) unless valid
 
       before = paid_before_cents
       if before + recorded_cents + payment.amount_cents > TaxReturn::MAX_CENTS
@@ -117,6 +122,16 @@ module TaxReturns
       tax_return.save!
     end
 
+    def resent(saved, sent)
+      amount = ActiveSupport::NumberHelper.number_to_currency(BigDecimal(saved.amount_cents) / 100)
+      if saved.removed?
+        return refuse("payment_already_removed", "#{amount} was recorded and then removed. Close this and record it again.", payment: saved)
+      end
+      return Recorded.new(payment: saved, repeated: true) if DETAILS.all? { |field| saved[field] == sent[field] }
+
+      refuse("payment_already_recorded", "#{amount} was already recorded. Remove it to change it.", payment: saved)
+    end
+
     def on_invoice
       refuse("payment_on_invoice", ON_INVOICE)
     end
@@ -130,8 +145,8 @@ module TaxReturns
         fields.map(&:to_s).uniq.sort)
     end
 
-    def refuse(code, error, fields = nil)
-      Refusal.new(code: code, error: error, fields: fields)
+    def refuse(code, error, fields = nil, payment: nil)
+      Refusal.new(code: code, error: error, fields: fields, payment: payment)
     end
   end
 end

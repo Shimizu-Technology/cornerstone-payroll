@@ -18,6 +18,9 @@ require_relative "support/tax_bill_sharing_guards"
 #   tax_practice_settings.payment_instructions: the portal's "Your bill".
 # - tax_return_consents.paper_on_file: a paper consent kept in the firm's own
 #   file instead of a scan in the vault. One of the two is always required.
+# - invoice_payments.request_key: one per opened payment form, so a resend after
+#   a lost answer never records the money twice. Optional: rows and callers
+#   without one work as before.
 #
 # Both tables are isolated Tax tables (RLS_TAX_PROTECTED_TABLES) with ENABLE +
 # FORCE ROW LEVEL SECURITY installed here. A portal session never reads
@@ -32,6 +35,9 @@ class AddTaxBillPaymentsAndShareRequests < ActiveRecord::Migration[8.1]
   RELATIONSHIPS = %w[spouse child parent relative friend advisor business_owner other].freeze
   EVIDENCE_CHECK = "tax_return_consents_offline_evidence_check"
   PAPER_CHECK = "tax_return_consents_paper_on_file_check"
+  INVOICE_PAYMENTS = "invoice_payments"
+  INVOICE_KEY_CHECK = "check_invoice_payments_request_key"
+  INVOICE_KEY_INDEX = "idx_invoice_payments_request_key"
   MAX_CENTS = 99_999_999_999
 
   def up
@@ -54,14 +60,21 @@ class AddTaxBillPaymentsAndShareRequests < ActiveRecord::Migration[8.1]
       "NOT paper_on_file OR (signature_method = 'staff_offline' AND signature_evidence_document_id IS NULL)", name: PAPER_CHECK
     execute TaxReturnConsentGuards.schema_sql(current_schema, include_rendered_text: true, include_paper_on_file: true)
 
+    add_column INVOICE_PAYMENTS, :request_key, :string
+    add_check_constraint INVOICE_PAYMENTS, "request_key IS NULL OR request_key ~ '^[0-9a-f]{32}$'", name: INVOICE_KEY_CHECK
+    add_index INVOICE_PAYMENTS, %i[invoice_id request_key], unique: true, where: "request_key IS NOT NULL", name: INVOICE_KEY_INDEX
+
     execute TaxBillSharingGuards.schema_sql(current_schema)
     [ PAYMENTS, SHARE_REQUESTS ].each { |table| RlsDatabase.install_tax_policy!(connection, table) }
   end
 
   # Refuses to lose recorded money or a consent whose only evidence is the
-  # firm's paper file.
+  # firm's paper file. The tables are locked before they are checked, so nothing
+  # can be recorded between the check and the drop. A request_key only guards a
+  # resend, so losing it loses no money.
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute "LOCK TABLE #{[ PAYMENTS, SHARE_REQUESTS, CONSENTS, INVOICE_PAYMENTS ].join(', ')} IN ACCESS EXCLUSIVE MODE"
     TenantScope.as_tax_system(reason: "Check what p2.57's rollback would lose", actor: "migration") do
       lost = [ PAYMENTS, SHARE_REQUESTS ].select { |table| select_value("SELECT EXISTS (SELECT 1 FROM #{table})") }
       lost << "#{CONSENTS}.paper_on_file" if select_value("SELECT EXISTS (SELECT 1 FROM #{CONSENTS} WHERE paper_on_file)")
@@ -75,6 +88,10 @@ class AddTaxBillPaymentsAndShareRequests < ActiveRecord::Migration[8.1]
     remove_column CONSENTS, TaxReturnConsentGuards::PAPER_COLUMN
     add_check_constraint CONSENTS, "signature_method <> 'staff_offline' OR signature_evidence_document_id IS NOT NULL",
       name: EVIDENCE_CHECK
+
+    remove_index INVOICE_PAYMENTS, name: INVOICE_KEY_INDEX
+    remove_check_constraint INVOICE_PAYMENTS, name: INVOICE_KEY_CHECK
+    remove_column INVOICE_PAYMENTS, :request_key
 
     remove_check_constraint :tax_practice_settings, name: "tax_practice_settings_payment_instructions_length"
     remove_column :tax_practice_settings, :payment_instructions

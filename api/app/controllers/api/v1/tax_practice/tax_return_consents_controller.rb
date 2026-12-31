@@ -11,9 +11,10 @@ module Api
       #   Documents Vault (signature_evidence_document_id), or stays in the
       #   firm's own file (paper_on_file: true), said plainly on the record.
       #   Portal e-signed consents come only from the taxpayer portal.
-      # - When the paper is the firm's own form (firm_form_version), its version
+      # - When the paper is the firm's own form (firm_form_id), its version
       #   and the SHA-256 of its wording come from the firm's template
-      #   (TaxReturnConsentForms), never from the request. Only another form
+      #   (TaxReturnConsentForms), never from the request. A form that came
+      #   into use after the day they signed is refused. Only another form
       #   sends disclosure_version and disclosure_text_sha256.
       # - One record is one kind: a Use or a Disclosure consent. A request that
       #   combines both is refused, as is one without signature evidence, and
@@ -80,7 +81,7 @@ module Api
 
         # POST /api/v1/tax_practice/clients/:client_id/consents
         # { consent: { consent_kind, purpose_key, tax_year | tax_return_id,
-        #   recipient_name (Disclosure only), firm_form_version, or
+        #   recipient_name (Disclosure only), firm_form_id, or
         #   disclosure_version and disclosure_text_sha256 for another form,
         #   signer_name, signature_evidence_document_id or paper_on_file,
         #   granted_at, expires_at (optional), copy_delivered_at,
@@ -112,11 +113,15 @@ module Api
             return refuse(code: "tax_consent_invalid", error: "Choose the scan or the paper in your file, not both",
               fields: %w[paper_on_file])
           end
-          terms = form_terms(body)
-          unless terms
-            return refuse(code: "tax_consent_form_unknown", error: "That version of your firm's form wasn't found. Choose it again",
-              fields: %w[firm_form_version])
+          form = nil
+          if body[:firm_form_id].present?
+            form = TaxReturnConsentForms.find(tax_organization, body[:purpose_key], body[:firm_form_id])
+            unless form
+              return refuse(code: "tax_consent_form_unknown", error: "That version of your firm's form wasn't found. Choose it again",
+                fields: %w[firm_form_id])
+            end
           end
+          terms = form ? { disclosure_version: form.version, disclosure_text_sha256: form.body_sha256 } : {}
 
           consent = nil
           TaxReturnConsent.transaction do
@@ -139,13 +144,19 @@ module Api
             consent = TaxReturnConsent.new(body.permit(*PERMITTED).to_h.merge(terms).merge(organization: tax_organization,
               tax_client: @client, tax_return: tax_return, consent_kind: kind, signature_method: "staff_offline",
               signature_evidence_document: evidence, paper_on_file: paper_on_file, created_by: current_user))
+            if form && TaxReturnConsentForms.too_new?(form, consent.granted_at)
+              refuse(code: "tax_consent_form_too_new",
+                error: "Your firm started using that form after the day they signed. Choose the form they signed",
+                fields: %w[firm_form_id granted_at])
+              next
+            end
             unless consent.save
               kind_conflict = consent.errors.of_kind?(:signature_evidence_document, :kind_conflict)
               refuse(code: kind_conflict ? EVIDENCE_KIND_CONFLICT : "tax_consent_invalid", record: consent)
               next
             end
             record_tax_audit!("mutation", resource: consent, metadata: audit_terms(consent).merge(created: true,
-              firm_form: body[:firm_form_version].present?))
+              firm_form: form.present?))
           end
           return if performed?
 
@@ -216,15 +227,6 @@ module Api
           document = id && TaxReturnDocument.for_organization(tax_organization).where(tax_client_id: @client.id).live
             .lock("FOR NO KEY UPDATE").find_by(id: id)
           document if document&.downloadable?
-        end
-
-        # The firm form's own version and wording hash, {} for another form
-        # (whose terms the request carries), or nil when there's no such form.
-        def form_terms(body)
-          return {} if body[:firm_form_version].blank?
-
-          form = TaxReturnConsentForms.find(tax_organization, body[:purpose_key], body[:firm_form_version])
-          form && { disclosure_version: form.version, disclosure_text_sha256: form.body_sha256 }
         end
 
         def client_return(value)

@@ -34,7 +34,8 @@ require "pg"
 #   on INSERT its SHA-256 must equal disclosure_text_sha256.
 # - With include_paper_on_file (p2.57): paper_on_file, a staff consent whose
 #   signed paper is in the firm's own file instead of the vault, is one of
-#   the immutable terms.
+#   the immutable terms, and outside the Tax system scope only staff record
+#   it: a portal session never vouches for the firm's own file.
 module TaxReturnConsentGuards
   TABLE = "tax_return_consents"
   TABLES = [ TABLE ].freeze
@@ -79,6 +80,12 @@ module TaxReturnConsentGuards
           AND encode(sha256(convert_to(NEW.#{RENDERED_TEXT_COLUMN}, 'UTF8')), 'hex') <> NEW.disclosure_text_sha256 THEN
         RAISE EXCEPTION '#{GUARD_ERROR}: the signed text must match its SHA-256'
           USING ERRCODE = 'check_violation';
+      END IF;
+    SQL
+    paper_check = <<~SQL.strip.gsub("\n", "\n        ") if include_paper_on_file
+      IF NEW.#{PAPER_COLUMN} AND #{target}.app_try_tax_scope() IS DISTINCT FROM 'staff' THEN
+        RAISE EXCEPTION '#{GUARD_ERROR}: only staff say a signed paper is in the firm''s file'
+          USING ERRCODE = 'insufficient_privilege';
       END IF;
     SQL
     revocation = ->(row) { "(#{REVOCATION_COLUMNS.map { |column| "#{row}.#{column}" }.join(', ')})" }
@@ -129,6 +136,7 @@ module TaxReturnConsentGuards
               RAISE EXCEPTION '#{GUARD_ERROR}: only the taxpayer portal records an e-signed consent'
                 USING ERRCODE = 'insufficient_privilege';
             END IF;
+            #{paper_check}
             IF NEW.granted_at > clock_timestamp() + interval '5 minutes' THEN
               RAISE EXCEPTION '#{GUARD_ERROR}: a consent cannot be signed in the future'
                 USING ERRCODE = 'check_violation';

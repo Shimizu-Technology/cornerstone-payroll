@@ -307,12 +307,17 @@ module Api
         end
 
         # A staff consent's signed copy when it's clean and visible in the
-        # portal (row level security adds the same rule).
+        # portal (row level security adds the same rule). A person whose own
+        # access rests on a consent gets only files of the returns it covers.
         def signed_document
           return nil unless @consent.signature_evidence_document_id
 
-          TaxReturnDocument.where(organization_id: @consent.organization_id, tax_client_id: @consent.tax_client_id,
-            id: @consent.signature_evidence_document_id).portal_visible.first
+          documents = TaxReturnDocument.where(organization_id: @consent.organization_id, tax_client_id: @consent.tax_client_id,
+            id: @consent.signature_evidence_document_id).portal_visible
+          if ::TaxPortal::VisibleReturns.consent_limited?(current_portal_link)
+            documents = documents.where(tax_return_id: ::TaxPortal::VisibleReturns.for(current_portal_link).select(:id))
+          end
+          documents.first
         end
 
         # { person_name, email, relationship } for the request, or a logged

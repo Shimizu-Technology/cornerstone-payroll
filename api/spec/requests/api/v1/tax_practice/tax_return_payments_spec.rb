@@ -99,6 +99,32 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnPayments", type: :request do
     expect(total).to eq(25_000)
   end
 
+  it "answers a changed resend with what was saved, and records nothing more" do
+    key = SecureRandom.hex(16)
+    record!(amount_cents: 10_000, key: key)
+    expect(response.parsed_body.fetch("payment")).to include("amount_cents" => 10_000)
+
+    [ { amount_cents: 15_000 }, { amount_cents: 10_000, payment_method: "check" }, { amount_cents: 10_000, reference: "1042" },
+      { amount_cents: 10_000, received_on: (today - 1).iso8601 } ].each do |changed|
+      record!(key: key, **changed)
+      expect(response).to have_http_status(:conflict), changed.inspect
+      expect(response.parsed_body).to include("code" => "payment_already_recorded",
+        "error" => "$100.00 was already recorded. Remove it to change it.", "payment" => include("amount_cents" => 10_000))
+    end
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 409)
+    expect([ tax_audit_entries.last.reason, tax_audit_entries.last.metadata.to_json ].join).not_to match(/\$|100\.00/)
+
+    record!(amount_cents: 10_000, key: key)
+    expect(response).to have_http_status(:ok)
+    expect(total).to eq(10_000)
+
+    post "#{path}/#{response.parsed_body.dig("payment", "id")}/remove", headers: headers, as: :json, params: { reason: "Typed twice" }
+    record!(amount_cents: 10_000, key: key)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to eq("$100.00 was recorded and then removed. Close this and record it again.")
+    expect(total).to eq(0)
+  end
+
   it "removes a payment with a reason, keeps the line, and takes it off the total once" do
     as_tax_staff(organization) { tax_return.update!(amount_paid_cents: 10_000) }
     record!

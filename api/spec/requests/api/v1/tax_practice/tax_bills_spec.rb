@@ -72,9 +72,19 @@ RSpec.describe "Tax bills from return to payment", type: :request do
         "total" => "150.0", "balance_due" => "150.0", "finance_book_id" => book.id,
         "tax_return" => include("id" => tax_return.id, "client_name" => "Demo, Rosa", "bill_shared" => false))
 
-      post "#{invoice_path}/payments", headers: headers, as: :json,
-        params: { amount: "100.00", received_on: PayrollBusinessClock.today.iso8601, payment_method: "check" }
+      payment = { amount: "100.00", received_on: PayrollBusinessClock.today.iso8601, payment_method: "check",
+        request_key: SecureRandom.hex(16) }
+      post "#{invoice_path}/payments", headers: headers, as: :json, params: payment
       expect(response).to have_http_status(:created), response.body
+      payment_id = response.parsed_body.fetch("payment_id")
+
+      # The answer got lost and the form was sent again, even with a changed amount: still one payment.
+      [ payment, payment.merge(amount: "150.00") ].each do |again|
+        post "#{invoice_path}/payments", headers: headers, as: :json, params: again
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).to include("payment_id" => payment_id, "repeated" => true)
+        expect(response.parsed_body.fetch("invoice")).to include("payments" => [ include("id" => payment_id, "amount" => 100.0) ])
+      end
 
       post "#{return_path}/invoice_link/sync_payment", headers: headers, as: :json
       expect(response).to have_http_status(:ok), response.body

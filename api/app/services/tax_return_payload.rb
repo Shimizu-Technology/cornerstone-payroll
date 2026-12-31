@@ -2,7 +2,8 @@
 
 # Staff API payloads for Tax workflow stages, Tax returns and Notice
 # Responses (#972). Amounts are whole cents; the fee totals and balance due
-# are computed here from the stored fee fields.
+# are computed here from the stored fee fields. A detail's bill
+# (TaxReturns::Bill) is what the client owes, linked invoice included.
 module TaxReturnPayload
   STAGE_FIELDS = %i[
     id name slug description color position notify_client is_active requires_signature_before_entry
@@ -44,7 +45,7 @@ module TaxReturnPayload
       gross_fee_cents: tax_return.gross_fee_cents, discount_amount_cents: tax_return.discount_amount_cents,
       discount_reason: tax_return.discount_reason, amount_paid_cents: tax_return.amount_paid_cents,
       credit_cents: tax_return.credit_cents, paid_at: tax_return.paid_at&.iso8601, payment_notes: tax_return.payment_notes,
-      linked_invoice_id: tax_return.linked_invoice_id, bill_shared: tax_return.bill_shared,
+      linked_invoice_id: tax_return.linked_invoice_id, bill: TaxReturns::Bill.for(tax_return).payload, bill_shared: tax_return.bill_shared,
       bill_due_on: tax_return.bill_due_on&.iso8601,
       notes: tax_return.notes, notice_number: tax_return.notice_number,
       notice_received_on: tax_return.notice_received_on&.iso8601,

@@ -104,6 +104,22 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
     response.parsed_body.fetch("return").fetch("bill")
   end
 
+  def linked_invoice!
+    book = org.finance_books.find_by!(is_default: true)
+    profile = create(:invoice_billing_profile, organization: org, finance_book: book, is_default: true)
+    recipient = create(:invoice_recipient, company: nil, organization: org, finance_book: book, tax_practice_origin: true)
+    create(:invoice, company: nil, organization: org, finance_book: book, tax_practice_origin: true,
+      invoice_billing_profile: profile, invoice_recipient: recipient, invoice_date: Date.new(2027, 1, 5), due_date: Date.new(2027, 2, 4),
+      line_items: [ InvoiceLineItem.new(line_kind: "service_fee", item_name: "Tax preparation", description: "Tax preparation",
+        quantity: 1, rate: 400, position: 0) ]).tap { |invoice| update!(amount_paid_cents: 0, linked_invoice_id: invoice.id) }
+  end
+
+  def invite!(request, email: request.fetch("email"))
+    post "/api/v1/tax_practice/clients/#{rosa.id}/portal_access/invitations", headers: tax_sign_in(admin), as: :json,
+      params: { invitation: { relationship: "authorized_representative", authorization_basis: "sec_7216_disclosure_consent",
+        invited_email: email, tax_return_consent_id: request.fetch("tax_return_consent_id") } }
+  end
+
   def update!(**attributes)
     as_tax_staff(org) { TaxReturn.find(tax_return.id).update!(**attributes) }
   end
@@ -125,8 +141,8 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
   describe "the bill" do
     it "shows the fee, paid, balance, due date and how to pay, and nothing internal" do
       enforce_as_runtime_role!
-      expect(shown_bill).to eq("fee_cents" => 40_000, "paid_cents" => 25_000, "credit_cents" => 0, "balance_cents" => 15_000,
-        "status" => "partially_paid", "due_on" => "2027-04-15", "how_to_pay" => "Pay by check to Palm Tax Services, 1 Demo Street.")
+      expect(shown_bill).to eq("fee_cents" => 40_000, "paid_cents" => 25_000, "credit_cents" => 0, "overpaid_cents" => 0,
+        "balance_cents" => 15_000, "status" => "partially_paid", "due_on" => "2027-04-15", "how_to_pay" => "Pay by check to Palm Tax Services, 1 Demo Street.")
       expect(response.body).not_to include("Internal")
 
       get "/api/v1/tax_portal/returns", headers: portal(taxpayer)
@@ -145,15 +161,14 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
       expect(shown_bill).to be_nil
     end
 
+    it "tells a real overpayment on the return apart from a credit" do
+      update!(amount_paid_cents: 45_000)
+      expect(shown_bill).to include("paid_cents" => 45_000, "credit_cents" => 0, "overpaid_cents" => 5_000, "balance_cents" => 0,
+        "status" => "paid")
+    end
+
     it "uses the sent invoice's live amounts, never the invoice and the return together" do
-      book = org.finance_books.find_by!(is_default: true)
-      profile = create(:invoice_billing_profile, organization: org, finance_book: book, is_default: true)
-      recipient = create(:invoice_recipient, company: nil, organization: org, finance_book: book, tax_practice_origin: true)
-      invoice = create(:invoice, company: nil, organization: org, finance_book: book, tax_practice_origin: true,
-        invoice_billing_profile: profile, invoice_recipient: recipient, invoice_date: Date.new(2027, 1, 5), due_date: Date.new(2027, 2, 4),
-        line_items: [ InvoiceLineItem.new(line_kind: "service_fee", item_name: "Tax preparation", description: "Tax preparation",
-          quantity: 1, rate: 400, position: 0) ])
-      update!(amount_paid_cents: 0, linked_invoice_id: invoice.id)
+      invoice = linked_invoice!
 
       # A draft isn't a bill yet: the return's own amounts show.
       expect(shown_bill).to include("fee_cents" => 40_000, "paid_cents" => 0, "due_on" => "2027-04-15")
@@ -161,10 +176,22 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
       invoice.issue!(actor: admin)
       InvoicePayment.create!(invoice: invoice, organization: org, amount: 100, received_on: Date.new(2027, 1, 6),
         payment_method: "check", recorded_by: admin)
-      # Not copied to the return yet, and still right for the client.
+      InvoiceCreditNote.create!(invoice: invoice, organization: org, credit_number: "CN-1", total_amount: 50,
+        issue_date: Date.new(2027, 1, 7), reason: "Sample credit", status: "issued")
+      # Changing the return's fee doesn't change a bill that went out. Not
+      # copied to the return yet, and still right for the client.
+      update!(base_fee_cents: 90_000)
       enforce_as_runtime_role!
-      expect(shown_bill).to include("fee_cents" => 40_000, "paid_cents" => 10_000, "balance_cents" => 30_000, "due_on" => "2027-02-04",
-        "status" => "partially_paid")
+      expect(shown_bill).to include("fee_cents" => 40_000, "paid_cents" => 10_000, "credit_cents" => 5_000, "overpaid_cents" => 0,
+        "balance_cents" => 25_000, "due_on" => "2027-02-04", "status" => "partially_paid")
+    end
+
+    it "shows no bill once the linked invoice is voided" do
+      invoice = linked_invoice!
+      invoice.issue!(actor: admin)
+      invoice.void!(actor: admin, reason: "Sample void")
+      enforce_as_runtime_role!
+      expect(shown_bill).to be_nil
     end
 
     it "never shows to a link without the taxpayer's own authority" do
@@ -250,6 +277,30 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
       expect(response.parsed_body.fetch("links").pluck("status")).to contain_exactly("active", "invited")
     end
 
+    it "invites only the address the client named, until the request is dismissed" do
+      sign!
+      request = staff_requests.fetch("share_requests").sole
+      invite!(request, email: "someone.else@example.test")
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to eq("code" => "share_request_email_mismatch", "error" => "Rosa asked you to invite " \
+        "tomas@example.test. To invite a different address, dismiss this request first.")
+      expect(staff_requests.fetch("share_requests").pluck("id")).to eq([ request.fetch("id") ])
+      expect(as_tax_staff(org) { TaxClientAccountLink.invited.count }).to eq(0)
+      refusal = tax_audit_entries.select { |entry| entry.metadata["code"] == "share_request_email_mismatch" }.sole
+      expect([ refusal.reason, refusal.metadata.to_json ].join).not_to match(/tomas|someone|rosa/i)
+
+      invite!(request, email: " TOMAS@Example.test ")
+      expect(response).to have_http_status(:created), response.body
+      expect(as_tax_staff(org) { TaxPortalShareRequest.find(request.fetch("id")).status }).to eq("invited")
+
+      sign!(recipient_name: "Ana Demo", recipient_email: "ana@example.test")
+      second = staff_requests.fetch("share_requests").sole
+      post "/api/v1/tax_practice/portal_share_requests/#{second.fetch("id")}/dismiss", headers: tax_sign_in(admin), as: :json
+      invite!(second, email: "ana.new@example.test")
+      expect(response).to have_http_status(:created), response.body
+      expect(as_tax_staff(org) { TaxPortalShareRequest.find(second.fetch("id")).status }).to eq("dismissed")
+    end
+
     it "lets a Tax admin say no once; the client sees it, and a revoked consent stops waiting" do
       sign!
       id = staff_requests.fetch("share_requests").sole.fetch("id")
@@ -294,6 +345,79 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
 
       as_tax_staff(org) { TaxClient.find(rosa.id).archive!(admin) }
       expect(staff_requests.fetch("share_requests")).to eq([])
+    end
+  end
+
+  describe "what a shared person sees" do
+    let!(:last_year) { return!(rosa, tax_year: 2025) }
+
+    def shared!(**scope)
+      consent = tax_consent!(rosa, clean_tax_document!(tax_return), purpose: "portal_third_party_access", recipient_name: "Helper Demo", **scope)
+      link!(rosa, helper, relationship: "authorized_representative", basis: "sec_7216_disclosure_consent", consent: consent)
+      consent
+    end
+
+    def file!(on)
+      clean_tax_document!(on).tap do |document|
+        TenantScope.as_tax_system(reason: "Show a spec file", actor: "spec") { TaxReturnDocument.where(id: document.id).update_all(client_visible: true) }
+      end
+    end
+
+    def statuses(on, file)
+      [ "returns/#{on.id}", "returns/#{on.id}/documents", "returns/#{on.id}/documents/#{file.id}/download" ].map do |path|
+        get "/api/v1/tax_portal/#{path}", headers: portal(helper)
+        response.status
+      end
+    end
+
+    before do
+      allow_any_instance_of(TaxDocumentStorage).to receive(:signed_url).and_return("https://files.example.test/sample")
+    end
+
+    { "one year" => -> { { tax_year: 2026 } }, "one return" => -> { { tax_return: tax_return } } }.each do |label, scope|
+      it "is only what a consent for #{label} covers: list, return, files and downloads" do
+        shared!(**instance_exec(&scope))
+        files = [ tax_return, last_year ].map { |row| file!(row) }
+        enforce_as_runtime_role!
+
+        get "/api/v1/tax_portal/returns", headers: portal(helper)
+        expect(response.parsed_body.fetch("returns").pluck("id")).to eq([ tax_return.id ])
+        expect(statuses(tax_return, files.first)).to eq([ 200, 200, 200 ])
+        expect(statuses(last_year, files.last)).to eq([ 404, 404, 404 ])
+
+        # The taxpayer still sees everything.
+        get "/api/v1/tax_portal/returns", headers: portal(taxpayer)
+        expect(response.parsed_body.fetch("returns").pluck("id")).to contain_exactly(tax_return.id, last_year.id)
+      end
+    end
+
+    it "is every published return when the consent names no year" do
+      shared!
+      enforce_as_runtime_role!
+      get "/api/v1/tax_portal/returns", headers: portal(helper)
+      expect(response.parsed_body.fetch("returns").pluck("id")).to contain_exactly(tax_return.id, last_year.id)
+    end
+
+    it "never opens another year's file through a consent's signed copy" do
+      shared!(tax_year: 2026)
+      other = tax_consent!(rosa, file!(last_year), purpose: "advisory_cross_service")
+      enforce_as_runtime_role!
+      get "/api/v1/tax_portal/consents/#{other.id}/download", headers: portal(helper)
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/tax_portal/consents/#{other.id}", headers: portal(helper)
+      expect(response.parsed_body.fetch("consent")).to include("signed_document_id" => nil)
+      get "/api/v1/tax_portal/consents/#{other.id}/download", headers: portal(taxpayer)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "is nothing when the consent behind the link can't be read" do
+      shared!(tax_year: 2026)
+      link = TaxClientAccountLink.active_links_for_user(helper.id).sole
+      as_tax_staff(org) do
+        expect(TaxPortal::VisibleReturns.for(link).pluck(:id)).to eq([ tax_return.id ])
+        allow(TaxPortal::VisibleReturns).to receive(:consent_for).and_return(nil)
+        expect(TaxPortal::VisibleReturns.for(link)).to be_empty
+      end
     end
   end
 end

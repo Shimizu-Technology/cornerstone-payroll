@@ -9,7 +9,8 @@ module Api
       # - index lists what was recorded (removed lines too) and "Paid before",
       #   and says where payments for this return go: on the return, or on its
       #   linked invoice.
-      # - create records one; the same request_key again returns the first.
+      # - create records one and returns it as saved. The same request_key again
+      #   returns the first, or 409 with it when the details no longer match.
       # - remove takes one back with a reason; the line stays in the list.
       # - paid_before corrects the amount paid before payments were listed.
       #
@@ -46,7 +47,7 @@ module Api
           return if performed?
 
           tax_audit("read", resource: recorded.payment, metadata: { repeated: true }) if recorded.repeated
-          render json: payload, status: recorded.repeated ? :ok : :created
+          render json: payload.merge(payment: payment_row(recorded.payment)), status: recorded.repeated ? :ok : :created
         rescue ActiveRecord::RecordNotUnique
           render_tax_refused(code: "payment_invalid", error: "This payment was already sent for another return. Reload the page.",
             resource_type: "TaxReturnPayment")
@@ -98,8 +99,8 @@ module Api
           @ledger ||= TaxReturns::PaymentLedger.new(@tax_return)
         end
 
-        # The block's result, with a refusal logged and rendered as 422 after
-        # its transaction has rolled back.
+        # The block's result, with a refusal logged and rendered as 422 (409 for
+        # a payment already saved) after its transaction has rolled back.
         def change!
           refusal = nil
           result = TaxReturn.transaction do
@@ -110,7 +111,12 @@ module Api
             end
             value
           end
-          if refusal
+          if refusal&.payment
+            # The words name the amount, so the log gets the code alone.
+            record_tax_audit!("mutation", outcome: "denied", http_status: 409, resource: refusal.payment,
+              reason: "A payment with this key is already saved", metadata: { code: refusal.code, tax_return_id: @tax_return.id })
+            render json: { error: refusal.error, code: refusal.code, payment: payment_row(refusal.payment) }, status: :conflict
+          elsif refusal
             render_tax_refused(code: refusal.code, error: refusal.error, resource_type: "TaxReturnPayment",
               metadata: { tax_return_id: @tax_return.id, invalid_fields: refusal.fields }.compact)
           end
@@ -129,7 +135,7 @@ module Api
             paid_before_cents: on_invoice ? 0 : ledger.paid_before_cents,
             recorded_cents: ledger.recorded_cents, amount_paid_cents: @tax_return.amount_paid_cents,
             final_fee_cents: @tax_return.final_fee_cents, balance_due_cents: @tax_return.balance_due_cents,
-            credit_cents: @tax_return.credit_cents, payment_status: @tax_return.payment_status,
+            credit_cents: @tax_return.credit_cents, bill: TaxReturns::Bill.for(@tax_return).payload, payment_status: @tax_return.payment_status,
             payment_notes: @tax_return.payment_notes, recorded_on: on_invoice ? "invoice" : "return",
             payment_instructions_set: TaxPracticeSetting.current_for(tax_organization).payment_instructions.present?
           }

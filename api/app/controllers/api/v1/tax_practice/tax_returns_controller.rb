@@ -195,6 +195,7 @@ module Api
             @tax_return.assign_attributes(return_params)
             refuse_future_signing!
             refuse_typed_total!
+            refuse_waiver_beside_invoice!
             lock_stage_for_share!(@tax_return)
             @tax_return.save!
           end
@@ -355,6 +356,16 @@ module Api
 
           @tax_return.errors.add(:base,
             "Payments on this return are now listed one by one. Reload the page to record or correct one.")
+          raise ActiveRecord::RecordInvalid, @tax_return
+        end
+
+        # An issued invoice is still owed whatever the return says, so the fee
+        # isn't waived beside it.
+        def refuse_waiver_beside_invoice!
+          return unless @tax_return.will_save_change_to_payment_status?(to: "waived")
+          return unless TaxReturns::Bill.for(@tax_return).invoice?
+
+          @tax_return.errors.add(:base, "Void the invoice first, then waive the fee.")
           raise ActiveRecord::RecordInvalid, @tax_return
         end
 

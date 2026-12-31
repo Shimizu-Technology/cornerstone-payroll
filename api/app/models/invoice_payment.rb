@@ -2,6 +2,7 @@
 
 class InvoicePayment < ApplicationRecord
   METHODS = %w[cash check ach card wire adjustment legacy other].freeze
+  REQUEST_KEY = /\A[0-9a-f]{32}\z/
 
   belongs_to :organization
   belongs_to :invoice
@@ -18,6 +19,10 @@ class InvoicePayment < ApplicationRecord
 
   scope :active, -> { where(reversed_at: nil) }
   scope :chronological, -> { order(:received_on, :id) }
+
+  def self.request_key?(value)
+    value.is_a?(String) && value.match?(REQUEST_KEY)
+  end
 
   def reversed?
     reversed_at.present?

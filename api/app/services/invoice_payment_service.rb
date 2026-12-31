@@ -1,9 +1,20 @@
 # frozen_string_literal: true
 
 class InvoicePaymentService
-  def self.record!(invoice:, actor:, amount:, received_on:, payment_method:, currency:, reference_number: nil, notes: nil)
+  # request_key (optional) is one per opened form. The same key again, after a
+  # lost answer, returns the payment it already saved, whatever was sent this
+  # time; its previously_new_record? is then false.
+  def self.record!(invoice:, actor:, amount:, received_on:, payment_method:, currency:, reference_number: nil, notes: nil,
+    request_key: nil)
+    request_key = request_key.presence
+    raise ArgumentError, "Reload the page and record this payment again" unless request_key.nil? || InvoicePayment.request_key?(request_key)
+
     Invoice.transaction do
       invoice = Invoice.lock.find(invoice.id)
+      saved = request_key && invoice.payments.find_by(request_key: request_key)
+      raise ArgumentError, "This payment was recorded and then reversed. Close this and record it again" if saved&.reversed?
+      next saved if saved
+
       ensure_payable!(invoice)
       amount = BigDecimal(amount.to_s)
       raise ArgumentError, "Payment amount must be greater than zero" unless amount.positive?
@@ -17,6 +28,7 @@ class InvoicePaymentService
         currency: currency.presence || invoice.currency,
         reference_number: reference_number,
         notes: notes,
+        request_key: request_key,
         recorded_by: actor
       )
       invoice.update!(paid_at: Time.current, updated_by: actor) if invoice.reload.balance_due.zero?

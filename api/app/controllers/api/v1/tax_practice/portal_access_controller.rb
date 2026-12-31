@@ -28,7 +28,8 @@ module Api
       #   configuration.
       #
       # - An invitation citing the consent a client signed when they asked to
-      #   share (TaxPortalShareRequest) closes that request.
+      #   share (TaxPortalShareRequest) goes to the address they gave and
+      #   closes that request; another address is refused.
       #
       # Every response is Cache-Control: private, no-store.
       class PortalAccessController < BaseController
@@ -144,7 +145,9 @@ module Api
 
           request = TaxPortalShareRequest.for_organization(tax_organization)
             .where(tax_client_id: @client.id, tax_return_consent_id: link.tax_return_consent_id, status: "open").lock.first
-          request&.close!("invited", actor: current_user, link: link)
+          return unless request && request.email == link.invited_email
+
+          request.close!("invited", actor: current_user, link: link)
           request
         end
 
@@ -204,7 +207,7 @@ module Api
 
         def refuse_invite(refusal)
           http_status = Rack::Utils.status_code(refusal.status)
-          record_tax_audit!("mutation", outcome: "denied", http_status: http_status, reason: refusal.error,
+          record_tax_audit!("mutation", outcome: "denied", http_status: http_status, reason: refusal.log_reason || refusal.error,
             resource_type: "TaxClientAccountLink", metadata: { code: refusal.code, invalid_fields: refusal.fields }.compact)
           render json: { error: refusal.error, code: refusal.code }, status: refusal.status
         end

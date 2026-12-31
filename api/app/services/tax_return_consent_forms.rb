@@ -4,35 +4,50 @@
 # on paper (p2.57). Staff pick what the client agreed to; the version and
 # wording come from the firm's template, so nobody retypes a legal form.
 #
-# An option is one version of one form: every published or superseded template
-# of the organization, and the wording the app came with, which is what the
-# firm's portal shows until it publishes its own. A draft is never offered.
+# An option is one template, named by its id: a firm's own form may carry the
+# same version as the built-in one and still say something else. Options are
+# every published or superseded template of the organization, and the wording
+# the app came with, which is what the firm's portal shows until it publishes
+# its own. A draft is never offered.
 module TaxReturnConsentForms
+  # The id of the wording the app came with, which has no row of its own.
+  BUILTIN_ID = "builtin"
+
   module_function
 
-  # [{ purpose_key, version, title, expiry_days, in_use_from, in_use_until,
-  #    builtin }], the form in use first, for each purpose.
+  # [{ id, purpose_key, version, title, expiry_days, in_use_from, in_use_until,
+  #    builtin }], the form in use first, for each purpose. The built-in
+  # wording was in use until the firm's first own form.
   def options(organization)
     TaxComplianceTemplate::CONSENT_KEYS.flat_map do |key|
-      versions(organization, key).map do |template|
-        { purpose_key: key, version: template.version, title: template.title, expiry_days: template.default_expiry_days,
-          in_use_from: template.effective_at&.iso8601, in_use_until: template.superseded_at&.iso8601,
-          builtin: !template.persisted? }
+      forms = templates(organization, key)
+      first_own = forms.filter_map(&:effective_at).min
+      forms.map do |template|
+        builtin = !template.persisted?
+        { id: builtin ? BUILTIN_ID : template.id.to_s, purpose_key: key, version: template.version, title: template.title,
+          expiry_days: template.default_expiry_days, in_use_from: template.effective_at&.iso8601,
+          in_use_until: (builtin ? first_own : template.superseded_at)&.iso8601, builtin: builtin }
       end
     end
   end
 
-  def find(organization, purpose_key, version)
+  def find(organization, purpose_key, id)
     return unless TaxComplianceTemplate::CONSENT_KEYS.include?(purpose_key.to_s)
 
-    versions(organization, purpose_key.to_s).find { |template| template.version == version.to_s }
+    templates(organization, purpose_key.to_s).find { |template| (template.id || BUILTIN_ID).to_s == id.to_s }
   end
 
-  def versions(organization, purpose_key)
+  # Whether the form came into use only after the (Guam) day it was signed.
+  def too_new?(template, signed_at)
+    return false unless template.effective_at && signed_at
+
+    PayrollBusinessClock.date_for(template.effective_at) > PayrollBusinessClock.date_for(signed_at)
+  end
+
+  def templates(organization, purpose_key)
     published = TaxComplianceTemplate.for_organization(organization).where(template_key: purpose_key).where.not(status: "draft")
       .order(effective_at: :desc, id: :desc).to_a
-    builtin = TaxComplianceTemplate.builtin_default_for(organization: organization, template_key: purpose_key)
     in_use, earlier = published.partition(&:active?)
-    (in_use + earlier + [ builtin ]).uniq(&:version)
+    in_use + earlier + [ TaxComplianceTemplate.builtin_default_for(organization: organization, template_key: purpose_key) ]
   end
 end

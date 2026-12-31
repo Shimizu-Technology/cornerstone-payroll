@@ -16,7 +16,8 @@ module Api
       # - download returns a short-lived signed link to a clean file only; any
       #   other scan status is refused (409, as for staff) with no link.
       #
-      # An unpublished return or a document the client can't see is the same
+      # An unpublished return, one a shared person's consent doesn't cover
+      # (TaxPortal::VisibleReturns), or a document the client can't see is the same
       # uniform 404 as a missing one, in SQL too. Every request, refusal and
       # download attempt writes tax_audit_logs with IDs only.
       class DocumentsController < BaseController
@@ -113,8 +114,7 @@ module Api
 
         def set_published_return
           id = portal_record_id(params[:return_id])
-          @tax_return = id && TaxReturn.for_organization(current_portal_link.organization_id)
-            .find_by(id: id, tax_client_id: current_portal_link.tax_client_id, portal_visible: true)
+          @tax_return = id && ::TaxPortal::VisibleReturns.for(current_portal_link).find_by(id: id)
           return if @tax_return
 
           render_tax_denied(:not_found, event_category: denial_category, resource_type: "TaxReturn",

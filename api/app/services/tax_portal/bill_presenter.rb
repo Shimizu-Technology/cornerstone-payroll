@@ -11,16 +11,11 @@ module TaxPortal
   # (ActingLinkAuthority#taxpayer_decision). Everyone else, and every return
   # whose bill isn't shared, gets nil, with nothing to tell the two apart.
   #
-  # An issued invoice is the bill, so its live total, payments and credits are
-  # shown. A draft or voided invoice isn't a bill yet: the return's own
-  # amounts are. The two are never added together.
+  # TaxReturns::Bill decides the amounts, as it does for staff: an issued
+  # invoice is the bill, and a voided one means there is none.
   #
-  # Call it inside the portal scope. Invoices carry no row level security, so
-  # they are read by the return's own linked_invoice_id, organization and tag.
+  # Call it inside the portal scope.
   class BillPresenter
-    # A bill the invoice has issued; a voided one is no longer owed.
-    ISSUED_STATUSES = %w[open uncollectible].freeze
-
     def initialize(link:, tax_client:, returns:)
       @link = link
       @tax_client = tax_client
@@ -30,13 +25,13 @@ module TaxPortal
     # The bill payload, or nil.
     def bill(tax_return)
       return unless tax_return.bill_shared && tax_return.portal_visible && allowed?
-      return { status: "waived" } if tax_return.payment_status == "waived"
+      bill = TaxReturns::Bill.for(tax_return, invoices: invoices)
+      return if bill.voided?
+      return { status: "waived" } if tax_return.payment_status == "waived" && !bill.invoice?
+      return unless bill.fee_cents.positive?
 
-      amounts = invoice_amounts(tax_return) || return_amounts(tax_return)
-      return unless amounts[:fee_cents].positive?
-
-      owed = amounts[:balance_cents].positive?
-      amounts.merge(status: status_for(amounts), due_on: (amounts[:due_on]&.iso8601 if owed),
+      owed = bill.balance_cents.positive?
+      bill.payload.except(:source).merge(status: status_for(bill), due_on: (bill.due_on&.iso8601 if owed),
         how_to_pay: (how_to_pay if owed))
     end
 
@@ -49,39 +44,20 @@ module TaxPortal
         ActingLinkAuthority.new(link: @link, tax_client: @tax_client).taxpayer_decision.allowed?
     end
 
-    def status_for(amounts)
-      return "paid" unless amounts[:balance_cents].positive?
+    def status_for(bill)
+      return "paid" unless bill.balance_cents.positive?
 
-      amounts[:paid_cents].positive? ? "partially_paid" : "due"
-    end
-
-    def return_amounts(tax_return)
-      { fee_cents: tax_return.final_fee_cents, paid_cents: tax_return.amount_paid_cents.to_i, credit_cents: 0,
-        balance_cents: tax_return.balance_due_cents, due_on: tax_return.bill_due_on }
-    end
-
-    def invoice_amounts(tax_return)
-      invoice = invoices[tax_return.linked_invoice_id]
-      return unless invoice
-
-      { fee_cents: cents(invoice.total_amount), paid_cents: cents(invoice.amount_paid),
-        credit_cents: cents(invoice.credit_total), balance_cents: cents(invoice.balance_due), due_on: invoice.due_date }
+      bill.paid_cents.positive? ? "partially_paid" : "due"
     end
 
     def invoices
-      @invoices ||= Invoice.where(organization_id: @link.organization_id, tax_practice_origin: true,
-        status: ISSUED_STATUSES, id: @returns.filter_map { |row| row.linked_invoice_id if row.bill_shared })
-        .preload(:payments, :credit_notes).index_by(&:id)
+      @invoices ||= TaxReturns::Bill.invoices_for(@returns.select(&:bill_shared))
     end
 
     def how_to_pay
       return @how_to_pay if defined?(@how_to_pay)
 
       @how_to_pay = TaxPracticeSetting.portal_payment_instructions
-    end
-
-    def cents(value)
-      (BigDecimal(value.to_s) * 100).round.to_i
     end
   end
 end

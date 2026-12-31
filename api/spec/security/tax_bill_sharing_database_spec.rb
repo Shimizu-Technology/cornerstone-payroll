@@ -100,8 +100,38 @@ RSpec.describe "Tax bill payments and share requests database guards", :rls do
     refused(/recorded on its invoice/) { payment! }
   end
 
+  it "lists its grants in db/rls_runtime_role.sql, like every other Tax function and undeletable table" do
+    sql = File.read(Rails.root.join("db/rls_runtime_role.sql"))
+    RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.each_key do |signature|
+      expect(sql).to match(/GRANT EXECUTE ON FUNCTION #{Regexp.escape(signature[/\A\w+/])}\(/), signature
+    end
+    expect(sql).to include("GRANT EXECUTE ON FUNCTION tax_portal_payment_instructions() TO payroll_app;")
+    TaxBillSharingGuards::TABLES.each { |table| expect(sql).to include("REVOKE DELETE ON TABLE public.#{table} FROM payroll_app;") }
+  end
+
+  it "takes one invoice payment per key, and still takes payments without one" do
+    book = org.finance_books.find_by!(is_default: true)
+    invoice, other = Array.new(2) { create(:invoice, :with_line_item, company: company, organization: org, finance_book: book) }
+    row = { organization_id: org.id, amount: 10, received_on: PayrollBusinessClock.today, payment_method: "cash" }
+    key = SecureRandom.hex(16)
+    [ [ invoice, key ], [ other, key ], [ invoice, nil ], [ invoice, nil ] ].each do |target, request_key|
+      InvoicePayment.create!(row.merge(invoice: target, request_key: request_key))
+    end
+    refused(/idx_invoice_payments_request_key/) { InvoicePayment.new(row.merge(invoice: invoice, request_key: key)).save!(validate: false) }
+    refused(/check_invoice_payments_request_key/) { InvoicePayment.new(row.merge(invoice: invoice, request_key: "short")).save!(validate: false) }
+  end
+
   context "under the runtime role" do
     before { enforce_as_runtime_role! }
+
+    it "lets staff alone say a consent's paper is in the firm's file, never the portal" do
+      terms = { organization: org, tax_client: client, consent_kind: "disclosure", purpose_key: "portal_third_party_access",
+        recipient_name: "Someone Demo", disclosure_version: "2026.1", disclosure_text_sha256: "d" * 64, signature_method: "staff_offline",
+        paper_on_file: true, signer_name: "Rosa Demo", granted_at: 1.hour.ago, copy_delivered_at: 1.hour.ago,
+        copy_delivery_channel: "in_person" }
+      portal(self_link) { refused(/only staff say a signed paper is in the firm's file/) { TaxReturnConsent.create!(terms) } }
+      expect(staff { TaxReturnConsent.create!(terms) }).to be_persisted
+    end
 
     it "shows payments to this firm's Tax staff only: no portal, no other firm, no Payroll scope" do
       payment!

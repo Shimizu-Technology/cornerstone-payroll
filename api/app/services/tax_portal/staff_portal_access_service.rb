@@ -17,7 +17,8 @@ module TaxPortal
   #   business client, with the officer's authority document.
   # - form_2848_poa, form_8821: the signed form as the authority document.
   # - sec_7216_disclosure_consent: the client's active portal_third_party_access
-  #   Disclosure consent.
+  #   Disclosure consent. When the client named whom to share with as they
+  #   signed it (an open TaxPortalShareRequest), only that address is invited.
   #
   # An authority document is a clean, undeleted file in the client's Tax
   # Documents Vault.
@@ -31,7 +32,12 @@ module TaxPortal
   # invited self link of the client is revoked as replaced. Each issued
   # invitation stamps last_invited_at.
   class StaffPortalAccessService
-    Refusal = Data.define(:status, :code, :error, :fields)
+    # log_reason: what the audit log says when error names someone.
+    Refusal = Data.define(:status, :code, :error, :fields, :log_reason) do
+      def initialize(status:, code:, error:, fields: nil, log_reason: nil)
+        super
+      end
+    end
     Invitation = Data.define(:link, :raw_token)
 
     MAX_INVITE_DAYS = 30
@@ -94,6 +100,9 @@ module TaxPortal
       basis = attributes[:authorization_basis].to_s.strip.downcase.presence
       basis_refusal, document, consent = relationship == "self" ? self_basis(basis, attributes) : non_self_basis(basis, relationship, attributes)
       return basis_refusal if basis_refusal
+
+      mismatch = consent && share_request_refusal(consent, email)
+      return mismatch if mismatch
 
       lock_invited_self_links! if relationship == "self"
       conflict = duplicate_refusal(relationship, email)
@@ -266,6 +275,22 @@ module TaxPortal
           purpose_key: "portal_third_party_access").active_at(Time.current).find_by(id: id)
       end
       consent
+    end
+
+    # The client signed for one person at one address. The request stays
+    # locked until the invitation commits and closes it.
+    def share_request_refusal(consent, email)
+      request = TaxPortalShareRequest.uncached do
+        TaxPortalShareRequest.for_organization(@organization)
+          .where(tax_client_id: @tax_client.id, tax_return_consent_id: consent.id, status: "open").lock.first
+      end
+      return if request.nil? || request.email == email
+
+      asker = (@tax_client.first_name unless @tax_client.business?).presence || @tax_client.display_name.presence || "Your client"
+      Refusal.new(status: :unprocessable_content, code: "share_request_email_mismatch", fields: %w[invited_email],
+        error: "#{asker} asked you to invite #{request.email}. " \
+          "To invite a different address, dismiss this request first.",
+        log_reason: "The invited address isn't the one in the client's open share request")
     end
 
     def record_id(value)

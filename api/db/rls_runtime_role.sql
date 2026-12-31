@@ -20,6 +20,10 @@ REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM 
 REVOKE DELETE ON TABLE public.tax_return_consents FROM payroll_app;
 -- tax_client_account_links are revoked, never hard-deleted; payroll_app holds no DELETE (#983).
 REVOKE DELETE ON TABLE public.tax_client_account_links FROM payroll_app;
+-- tax_return_payments are removed with a reason, never deleted; payroll_app holds no DELETE (p2.57).
+REVOKE DELETE ON TABLE public.tax_return_payments FROM payroll_app;
+-- tax_portal_share_requests are closed, never deleted; payroll_app holds no DELETE (p2.57).
+REVOKE DELETE ON TABLE public.tax_portal_share_requests FROM payroll_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 -- The only cross-company read the runtime role gets: a decision, never rows.
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
@@ -62,6 +66,9 @@ GRANT EXECUTE ON FUNCTION tenant_domain_resolve(text) TO payroll_app;
 -- The public legacy Tax URL redirector reads only an organization's routing fields and
 -- one legacy-to-native ID, through the site's verified or published host (p4.06).
 GRANT EXECUTE ON FUNCTION legacy_tax_redirect_lookup(text, text, bigint) TO payroll_app;
+-- How to pay on the portal's "Your bill" (p2.57): the acting link's own firm's payment
+-- instructions and nothing else, since the portal reads no tax_practice_settings row.
+GRANT EXECUTE ON FUNCTION tax_portal_payment_instructions() TO payroll_app;
 -- Certified payroll retention hold on stored files (CP-1.8a): answers only whether a key is a
 -- retained record still inside its retention period, across companies, so a delete can be refused.
 GRANT EXECUTE ON FUNCTION certified_payroll_storage_key_held(text) TO payroll_app;
