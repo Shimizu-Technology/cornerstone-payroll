@@ -2004,7 +2004,7 @@ export interface PayPeriod {
   rollback_review_id?: string | null;
   can_retry_payroll_job?: boolean;
   admin_rollback?: boolean;
-  check_number_summary?: { next_check_number: number; last_used_check_number: number | null; can_change: boolean } | null;
+  check_number_summary?: { next_check_number: number; last_used_check_number: number | null; can_change: boolean; reused_check_numbers?: string[] } | null;
   ineligible_workers?: { resolution?: string; employee_id: number; reason: string; status: string; effective_date: string | null }[];
   expected_entries?: ExpectedEntries;
   new_hire_document_gaps?: NewHireDocumentGap[];
@@ -2875,7 +2875,16 @@ export interface CheckNumberRelease {
   reused_path: string | null;
 }
 
+export type CheckNumberReleaseReview =
+  | { unavailable_reason: string }
+  | {
+    token: string;
+    saved_files: Array<{ id: number; at: string; status: string }>;
+    print_history: Array<{ id: number; at: string; description: string }>;
+  };
+
 export interface CheckItem {
+  number_release_review?: CheckNumberReleaseReview;
   number_release?: CheckNumberRelease;
   check_exposure_recorded?: boolean;
   payroll_included?: boolean;

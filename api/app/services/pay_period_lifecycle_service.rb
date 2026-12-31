@@ -729,7 +729,15 @@ class PayPeriodLifecycleService
     end
     return if unassigned.empty?
 
-    pay_period.company.assign_check_numbers!(unassigned)
+    reused = {}
+    if pay_period.correction_run?
+      CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+      reused = CheckNumberReleaseReuse.plan(pay_period, unassigned)
+      unassigned.each do |item|
+        item.update!(check_number: reused.fetch(item.id)) if reused.key?(item.id)
+      end
+    end
+    pay_period.company.assign_check_numbers!(unassigned.reject { |item| reused.key?(item.id) })
     assigned_items = PayrollItem.where(id: unassigned.map(&:id)).where.not(check_number: nil).pluck(:id, :check_number)
     return if assigned_items.empty?
 

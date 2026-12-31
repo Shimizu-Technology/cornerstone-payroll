@@ -198,7 +198,10 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
         </dl>
         {hasPaperChecks && numbering && <section aria-label="Check numbering" className="space-y-2 text-sm leading-6 text-neutral-700">
           {conflict?.kind === 'counter' && <div role="alert" ref={conflictAlert} tabIndex={-1} className={warningStyle}>The next check number changed to {conflict.current} (it was {conflict.previous}). Check your stock, then confirm again.</div>}
-          <p>Paper checks will be numbered from {numbering.next_check_number} (last used: {numbering.last_used_check_number ?? 'none'})</p>
+          {!!numbering.reused_check_numbers?.length && (
+            <p>These check numbers can be reused if still free: {numbering.reused_check_numbers.map(number => `#${number}`).join(', ')}.</p>
+          )}
+          <p>{numbering.reused_check_numbers?.length ? 'Other paper checks will be numbered from' : 'Paper checks will be numbered from'} {numbering.next_check_number} (last used: {numbering.last_used_check_number ?? 'none'})</p>
           {numbering.last_used_check_number !== null && numbering.next_check_number <= numbering.last_used_check_number && <p role="alert" className="font-semibold text-warning-900">The next check number ({numbering.next_check_number}) is at or below the last one used ({numbering.last_used_check_number}). Check the stock before committing.</p>}
           {numbering.can_change && <a className="font-medium text-primary-700 underline" href="/check-settings">Review check settings</a>}
         </section>}

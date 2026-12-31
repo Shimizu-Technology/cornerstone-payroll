@@ -105,6 +105,16 @@ describe('Payroll commit confirmation', () => {
     view.rerender(<PayrollCommitDialog {...state} />); await loaded();
     expect(screen.getByText(/numbered from 1300/)).toBeTruthy();
   });
+  it('shows released numbers before the ordinary counter', async () => {
+    api.get.mockResolvedValue({ pay_period: {
+      ...period, check_number_summary: { ...period.check_number_summary, reused_check_numbers: ['01001', '01002'] },
+    } });
+    render(<PayrollCommitDialog {...props()} />);
+    await loaded();
+    const numbering = screen.getByRole('region', { name: 'Check numbering' }).textContent ?? '';
+    expect(numbering).toMatch(/#01001, #01002.*Other paper checks will be numbered from 1200/);
+  });
+
   it('displays the staff history summary while retaining other warnings and allowing commit', async () => {
     const entries = [
       { employee_name: 'Demo Employee', note: 'Voided pay period needs review.' },

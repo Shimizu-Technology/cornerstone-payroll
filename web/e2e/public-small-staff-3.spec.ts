@@ -77,6 +77,54 @@ for (const viewport of VIEWPORTS) {
   test.describe(`small staff fixes 3 at ${width}px`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize(viewport); });
 
+    test('reopening records a separate choice for the check number', async ({ page }) => {
+      const token = 'synthetic-number-review';
+      const review = { token, saved_files: [{ id: 1, at: '2026-12-15T08:00:00Z', status: 'prepared' }], print_history: [] };
+      const reviewedPreflight = { ...preflight, employee_checks: preflight.employee_checks.map((payment, index) =>
+        index === 0 ? { ...payment, number_release_review: review } : payment) };
+      let submitted: unknown;
+      await baseRoutes(page, async (path, route) => {
+        if (path === '/admin/pay_periods/2/correction_preflight') {
+          await json(route, { correction_preflight: reviewedPreflight, void_preflight: reviewedPreflight, confirmation: 'First client / 2026-11-30 to 2026-12-13' });
+          return true;
+        }
+        if (path === '/admin/pay_periods/2/reopen_unpaid') {
+          submitted = route.request().postDataJSON();
+          await json(route, { source_pay_period: { ...committedRun, correction_status: 'voided' }, correction_run: { ...committedRun, id: 3, status: 'draft' } }, 201);
+          return true;
+        }
+        return false;
+      });
+      await page.goto('/companies/1/pay-runs/2/activity');
+      await page.getByRole('button', { name: 'Reopen unpaid payroll' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Reopen unpaid payroll' });
+      await expect(dialog.getByText('Associated payments')).toBeVisible();
+      if (PREFIX === 'before-') {
+        await shot(page, 'check-number-review', width);
+        return;
+      }
+
+      const printed = dialog.getByRole('radio', { name: 'Printed, or not sure' });
+      const unprinted = dialog.getByRole('radio', { name: 'Never printed or handed out' });
+      await expect(printed).toBeChecked();
+      await expect(dialog.getByText(/This doesn’t prove it wasn’t printed/)).toBeVisible();
+      await printed.focus();
+      await page.keyboard.press('ArrowDown');
+      await expect(unprinted).toBeChecked();
+      await expect(dialog.getByRole('checkbox')).not.toBeChecked();
+      await unprinted.scrollIntoViewIfNeeded();
+      await shot(page, 'check-number-review', width);
+
+      await dialog.getByRole('checkbox').check();
+      await dialog.getByRole('textbox', { name: 'Reason for reopening' }).fill('Correct the example unpaid payroll');
+      await dialog.getByRole('textbox', { name: 'Type the client and period exactly as shown' }).fill('First client / 2026-11-30 to 2026-12-13');
+      await dialog.getByRole('button', { name: 'Reopen and create draft' }).click();
+      await expect.poll(() => submitted).toMatchObject({
+        check_number_releases: [{ payroll_item_id: 30, token, confirmation: 'This check was never printed or handed out' }],
+        unpaid_acknowledgement: true,
+      });
+    });
+
     test('Paychecks names the Payroll tab search that hides its checks', async ({ page }) => {
       await baseRoutes(page);
       await page.goto('/companies/1/pay-runs/2/work');

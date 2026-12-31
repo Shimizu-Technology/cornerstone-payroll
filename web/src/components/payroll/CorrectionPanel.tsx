@@ -1,3 +1,4 @@
+import { CheckNumberReleaseOptions, CHECK_NUMBER_RELEASE_CONFIRMATION } from './CheckNumberReleaseOptions';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { REOPEN_UNPAID_LABEL, voidRunLabel } from './correctionLabels';
 import type { CorrectionRunResponse, VoidPayPeriodResponse } from '@/services/api';
@@ -153,6 +154,16 @@ export function CorrectionPanel({
     sendPayrollApprovalRequest(token, payPeriod.company_id, `/admin/pay_periods/${payPeriod.id}/${action}`, 'POST', body));
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [unpaidAcknowledgement, setUnpaidAcknowledgement] = useState(false);
+  const [confirmedReleases, setConfirmedReleases] = useState<Record<number, boolean>>({});
+  const setConfirmedRelease = (id: number, confirmed: boolean) =>
+    setConfirmedReleases(current => ({ ...current, [id]: confirmed }));
+  const checkNumberReleases = preflight?.employee_checks.flatMap(payment => {
+    const review = payment.number_release_review;
+    return confirmedReleases[payment.id] && review && 'token' in review
+      ? [{ payroll_item_id: payment.id, token: review.token, confirmation: CHECK_NUMBER_RELEASE_CONFIRMATION }]
+      : [];
+  }) ?? [];
+  const numberReleasePayload = checkNumberReleases.length > 0 ? { check_number_releases: checkNumberReleases } : {};
   const [showReopenModal, setShowReopenModal] = useState(false);
   const [reopenReason, setReopenReason] = useState('');
   const [reopenLoading, setReopenLoading] = useState(false);
@@ -164,6 +175,7 @@ export function CorrectionPanel({
     setAcknowledgeLaterRuns(false);
     setPreflightLoading(true);
     setUnpaidAcknowledgement(false);
+    setConfirmedReleases({});
     try { const response = await payPeriodsApi.correctionPreflight(payPeriod.id); setConfirmation(response.confirmation); setPreflight(action === 'void' ? response.void_preflight : response.correction_preflight); }
     catch (err) { setPreflight({ eligible: false, blockers: [err instanceof Error ? err.message : 'Unable to check payment eligibility. Close and try again.'], employee_checks: [], other_payments: [], requires_unpaid_acknowledgement: true }); }
     finally { setPreflightLoading(false); }
@@ -225,6 +237,7 @@ export function CorrectionPanel({
         confirmation: typedConfirmation,
         unpaid_acknowledgement: unpaidAcknowledgement,
         acknowledge_later_runs: acknowledgeLaterRuns,
+        ...numberReleasePayload,
       });
       const response = await result.json().catch(() => null);
       if (!result.ok) throw new Error(stepUpErrorMessage(response, 'Unable to void payroll.'));
@@ -253,6 +266,7 @@ export function CorrectionPanel({
     try {
       const result = await sendRollback('reopen_unpaid', {
         reason: reopenReason.trim(), confirmation: typedConfirmation, unpaid_acknowledgement: true,
+        ...numberReleasePayload,
       });
       const response = await result.json().catch(() => null);
       if (!result.ok) throw new Error(stepUpErrorMessage(response, 'Unable to reopen payroll.'));
@@ -596,7 +610,7 @@ export function CorrectionPanel({
           dangerLevel="high"
           description={
             <>
-            <PaymentPreflight preflight={preflight} loading={preflightLoading} acknowledged={unpaidAcknowledgement} onAcknowledged={setUnpaidAcknowledgement} disabled={voidLoading} />
+            <PaymentPreflight preflight={preflight} loading={preflightLoading} acknowledged={unpaidAcknowledgement} onAcknowledged={setUnpaidAcknowledgement} disabled={voidLoading} confirmedReleases={confirmedReleases} onConfirmedRelease={setConfirmedRelease} />
             <VoidModalBody
               isCorrection={isCorrection}
               voidReasonId={voidReasonId}
@@ -640,6 +654,8 @@ export function CorrectionPanel({
                 acknowledged={unpaidAcknowledgement}
                 onAcknowledged={setUnpaidAcknowledgement}
                 disabled={reopenLoading}
+                confirmedReleases={confirmedReleases}
+                onConfirmedRelease={setConfirmedRelease}
               />
               <label className="block text-sm font-medium" htmlFor="reopen-payroll-reason">Reason for reopening</label>
               <textarea
@@ -1239,10 +1255,21 @@ function RollbackConfirmation({ id, expected, value, onChange, disabled }: {
   </div>;
 }
 
-function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, disabled }: { preflight: PayrollCorrectionPreflight | null; loading: boolean; acknowledged: boolean; onAcknowledged: (value: boolean) => void; disabled: boolean }) {
+function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, disabled, confirmedReleases, onConfirmedRelease }: {
+  preflight: PayrollCorrectionPreflight | null;
+  loading: boolean;
+  acknowledged: boolean;
+  onAcknowledged: (value: boolean) => void;
+  disabled: boolean;
+  confirmedReleases: Record<number, boolean>;
+  onConfirmedRelease: (id: number, confirmed: boolean) => void;
+}) {
   if (loading) return <p role="status" className="mb-3 text-sm">Checking associated payments…</p>;
   if (!preflight) return null;
-  const payments = [...preflight.employee_checks, ...preflight.other_payments];
+  const payments = [
+    ...preflight.employee_checks.map(payment => ({ payment, employee: true })),
+    ...preflight.other_payments.map(payment => ({ payment, employee: false })),
+  ];
   return <div className="mb-4 space-y-3">
     <p className="text-sm font-semibold">Associated payments</p>
     <details open className="text-sm">
@@ -1256,7 +1283,20 @@ function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, di
       <p className="mt-2">For individual checks, consider a corrective paycheck or a single-paycheck reversal after verifying payment and filing requirements.</p>
     </details>
     <p className="text-sm">Downloaded PDFs, printed copies, and emails already sent cannot be recalled. Destroy any unpaid printed checks, including Guam income tax deposit checks, before confirming.</p>
-    <ul className="max-h-48 space-y-2 overflow-y-auto text-sm">{payments.map((payment, index) => <li key={`${payment.id}-${index}`} className="rounded-md border border-slate-200 p-2">{payment.check_number ? `Check #${payment.check_number}` : 'Payment'} · {payment.payee} · {formatCurrency(payment.amount)}<span className="block text-xs text-slate-600">{payment.already_voided ? 'Already voided — retained in history' : payment.status}</span></li>)}</ul>
+    <ul className="max-h-80 space-y-2 overflow-y-auto text-sm">
+      {payments.map(({ payment, employee }) => (
+        <li key={`${employee ? 'employee' : 'other'}-${payment.id}`} className="rounded-md border border-slate-200 p-2">
+          {payment.check_number ? `Check #${payment.check_number}` : 'Payment'} · {payment.payee} · {formatCurrency(payment.amount)}
+          <span className="block text-xs text-slate-600">{payment.already_voided ? 'Already voided — retained in history' : payment.status}</span>
+          {preflight.eligible && payment.check_number && employee && payment.number_release_review && (
+            <CheckNumberReleaseOptions number={payment.check_number} review={payment.number_release_review}
+              confirmed={Boolean(confirmedReleases[payment.id])} disabled={disabled}
+              onChange={confirmed => onConfirmedRelease(payment.id, confirmed)} />
+          )}
+          {!employee && payment.check_number && <p className="mt-1 text-sm text-slate-600">Tax and other payment checks keep their numbers. Only employee paycheck numbers can be released here.</p>}
+        </li>
+      ))}
+    </ul>
     {preflight.blockers.length > 0 && <div role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800"><p className="font-semibold">Payroll cannot be reopened or voided</p><ul className="list-inside list-disc">{preflight.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul></div>}
     {preflight.eligible && <label className="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={acknowledged} onChange={event => onAcknowledged(event.target.checked)} disabled={disabled} /><span>I confirm that none of the payments listed above has been issued, paid, cleared, or sent to the bank, including deposits scheduled for later, and that any printed copies will be destroyed.</span></label>}
   </div>;

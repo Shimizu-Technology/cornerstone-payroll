@@ -839,6 +839,7 @@ import type {
   NextCheckNumberAdvanceConfirmation,
   CheckRegister,
   CheckNumberRelease,
+  CheckNumberReleaseReview,
   CheckRegisterSourceType,
   CheckStockType,
   W2GuReportResponse,
@@ -8748,6 +8749,7 @@ export interface PayrollCorrectionPreflight {
   requires_unpaid_acknowledgement: boolean;
 }
 export interface PayrollCorrectionPayment {
+  number_release_review?: CheckNumberReleaseReview;
   id: number; check_number: string | null; payee: string; amount: number; status: string; already_voided: boolean;
 }
 

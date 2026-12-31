@@ -486,6 +486,7 @@ class StaffRolePolicy
     "api/v1/admin/year_end#unlink_one_off_payee" => :manage_filing_review,
     # The 1099 sign-off: the same access as the W-2 sign-off.
     "api/v1/admin/year_end#form_1099_mark_ready" => :manage_client_administration,
+    "api/v1/admin/checks#release_check_number" => :break_glass,
     "api/v1/admin/checks#reverse_paycheck" => :payroll_operations,
     # p5.04: retiring a detached AIRE check needs whole-payroll void authority.
     "api/v1/admin/detached_check_corrections#reissue" => :break_glass,

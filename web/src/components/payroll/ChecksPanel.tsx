@@ -1,3 +1,4 @@
+import { CheckNumberReleaseDialog } from './CheckNumberReleaseDialog';
 import { ReleasedCheckNumber } from '@/components/checks/ReleasedCheckNumber';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
@@ -206,6 +207,13 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const previewRequest = useRef(0);
   const invalidatePreview = useCallback(() => { previewRequest.current++; }, []);
   const [previewItem, setPreviewItem] = useState<CheckItem | null>(null);
+  const [releaseTarget, setReleaseTarget] = useState<CheckItem | null>(null);
+  const releaseAction = (item: CheckItem) => {
+    const review = item.number_release_review;
+    if (readOnly || !review) return null;
+    if ('unavailable_reason' in review) return <span className="text-sm text-slate-600">{review.unavailable_reason}.</span>;
+    return <Button size="sm" variant="outline" onClick={() => setReleaseTarget(item)}>Release check number</Button>;
+  };
 
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
@@ -239,6 +247,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     previewRequest.current++;
     setCheckPreview(null);
     setPreviewItem(null);
+    setReleaseTarget(null);
     setActionLoading(null);
     // A save still in flight for the previous run no longer holds this one.
     setSavingCheckNumbers(false);
@@ -850,6 +859,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                   </div>
 
                   {item.number_release && <ReleasedCheckNumber history={item.number_release} />}
+                  {item.number_release_review && <div className="mt-2">{releaseAction(item)}</div>}
                   {item.reprint_of_check_number && (
                     <p className="mt-2 text-xs text-orange-700">Replaces #{item.reprint_of_check_number}</p>
                   )}
@@ -1083,6 +1093,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                       )}
 
                       {!readOnly && item.voided && item.payroll_included !== false && <Button size="sm" variant="outline" onClick={() => setReverseTarget(item)}>Reverse paycheck</Button>}
+                      {releaseAction(item)}
                       {/* Void history indicator */}
                       {item.voided && (
                         <span className="text-xs text-red-600 italic" title={item.void_reason ?? undefined}>
@@ -1102,6 +1113,14 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       {readOnly && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{companyReadOnlyMessage(activeCompany)}</p>}
 
       {/* Modals */}
+      {!readOnly && releaseTarget && payPeriod.company_id && <CheckNumberReleaseDialog item={releaseTarget} companyId={payPeriod.company_id}
+        onClose={() => setReleaseTarget(null)}
+        onComplete={async () => {
+          if (currentRunScope.current !== runScope) return;
+          setReleaseTarget(null);
+          await load();
+          if (currentRunScope.current === runScope) onChecksChanged?.();
+        }} />}
       {reverseTarget && <VoidCheckModal operation="reverse" readOnly={readOnly} item={reverseTarget} onClose={() => setReverseTarget(null)} onComplete={handleVoidComplete} />}
       {voidTarget && (
         <VoidCheckModal
