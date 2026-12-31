@@ -738,8 +738,8 @@ module Api
           proposals = changes.proposals(source_rows: source_rows)
           { submission_id: submission.id, revision: submission.revision, rows: proposals,
             earlier_extra_hours: changes.earlier_extra_hours(source_rows: source_rows, changes: proposals),
-            earlier_paid_leave: changes.earlier_paid_leave(source_rows: source_rows),
-            changed_paid_leave: changes.changed_paid_leave(source_rows: source_rows),
+            earlier_paid_leave: changes.earlier_paid_leave,
+            changed_paid_leave: changes.changed_paid_leave,
             manual_review_warnings: changes.manual_review_warnings }
         end
 

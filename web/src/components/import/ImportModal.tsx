@@ -1453,7 +1453,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               {changedPaidLeave.length > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
                 <p className="font-medium">Paychecks to check yourself</p>
                 <ul className="mt-1 list-disc space-y-1 pl-5">
-                  {changedPaidLeave.map(entry => <li key={entry.employee_id}>{entry.employee_name}: the client had sent {entry.had_sent} hours and now {entry.sends_now === '0' ? 'sends none' : `sends ${entry.sends_now}`}. Somebody changed the paycheck since, and it has {entry.on_paycheck} hours of paid time off now. This import leaves that as it is. If it’s wrong, choose Edit for them in the payroll worksheet after this import.</li>)}
+                  {changedPaidLeave.map(entry => <li key={entry.employee_id}>{entry.employee_name}: the client had sent {entry.had_sent === '0' ? 'none' : `${entry.had_sent} hours`} and now {entry.sends_now === '0' ? 'sends none' : `sends ${entry.sends_now}`}. The paycheck has {entry.on_paycheck} hours of paid time off that staff set. This import leaves that as it is. If it’s wrong, choose Edit for them in the payroll worksheet after this import.</li>)}
                 </ul>
               </div>}
               {clientChanges.map(change => {
@@ -1619,7 +1619,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {change.kind !== 'paid_leave' && <p className="text-xs text-neutral-600">{change.kind === 'owner_pay' ? 'This person only · from the client’s changes' : `${change.wage_rate_label || 'Missing job'} · $${change.wage_rate || '?'} /hr · ${extraState?.mode === 'workweek' ? 'recomputed with 40-hour workweek overtime' : extraState?.mode === 'straight_time' ? 'added as straight-time hours' : 'added to matching regular and overtime buckets'}`}</p>}
                 </div>;
               })}
-              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}{removals > 0 ? ' Remove these hours from this payroll.' : ''}{changedPaidLeave.length > 0 ? ' I’ll check the paychecks that were changed since.' : ''}</span></label>
+              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}{removals > 0 ? ' Remove these hours from this payroll.' : ''}{changedPaidLeave.length > 0 ? ' I’ll check the listed paychecks myself.' : ''}</span></label>
             </section>}
             {missingPeriodPay.length > 0 && (
               <section role="alert" aria-label="Pay needed" data-attention="missing-pay" tabIndex={-1} className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">

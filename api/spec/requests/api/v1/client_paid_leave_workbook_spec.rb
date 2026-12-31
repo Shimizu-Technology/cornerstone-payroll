@@ -136,10 +136,52 @@ RSpec.describe "A client's paid time off with the Cornerstone hours workbook", t
     # Still staff's after that import, and never the client's to take off.
     data = client_sends(leave(alex, 16), pto: 6)
     expect(data.dig("client_change_prefill", "earlier_paid_leave")).to eq([])
-    apply_review(data, overrides: { 0 => { decision: "decline", reason: "Typed by hand" } })
+    expect(data.dig("preview", "matched").sole).to include("employee_id" => alex.id, "overwrite_required" => true)
+    decline = { overrides: { 0 => { decision: "decline", reason: "Typed by hand" } } }
+    apply_review(data, **decline)
     expect(response).to have_http_status(:unprocessable_entity), response.body
-    expect(response.body).to include("Staff typed 4 hours of paid time off", "the file has 6")
+    expect(response.body).to include("Staff entered 4 hours of paid time off", "the file has 6")
     expect(pay(alex)).to eq([ 78, 0, 4, 1640 ])
+    # Once staff agree the file owns its hours, and the next file replaces them.
+    import!(data, **decline, force_overwrite: true, overwrite_employee_ids: [ alex.id ])
+    expect(pay(alex)).to eq([ 80, 0, 6, 1720 ])
+    import!(client_sends(week1: 38))
+    expect(pay(alex)).to eq([ 78, 0, 0, 1560 ])
+  end
+
+  it "keeps staff's hours through every later import once they confirmed the client's answer" do
+    import!(client_sends(leave(alex, 8)))
+    type_pto!(alex, 10)
+    import!(client_sends, confirmed_changed_paid_leave_employee_ids: [ alex.id ])
+    expect(pay(alex)).to eq([ 80, 0, 10, 1800 ])
+    data = client_sends(week1: 38)
+    expect(data.dig("client_change_prefill", "changed_paid_leave")).to eq([])
+    import!(data)
+    expect(pay(alex)).to eq([ 78, 0, 10, 1760 ])
+  end
+
+  it "keeps staff's hours staff's after a workbook with the same total" do
+    import!(client_sends)
+    type_pto!(alex, 8)
+    import!(client_sends(pto: 8))
+    data = client_sends(leave(alex, 16))
+    expect(data.dig("client_change_prefill", "rows").sole["error"]).to include("already has 8 hours of paid time off")
+    apply_review(data)
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    import!(data, overrides: { 0 => { decision: "decline", reason: "Typed by hand" } })
+    expect(pay(alex)).to eq([ 80, 0, 8, 1760 ])
+  end
+
+  # Paychecks saved before this app recorded who owns paid time off.
+  it "replaces a workbook's own unrecorded hours without asking, and keeps any other unrecorded hours as staff's" do
+    import!(client_sends(pto: 8))
+    forget = -> { run.payroll_items.find_by!(employee: alex).tap { |item| item.update_columns(custom_columns_data: item.custom_columns_data.except("paid_time_off")) } }
+    forget.call
+    import!(client_sends(pto: 4))
+    expect(pay(alex)).to eq([ 80, 0, 4, 1680 ])
+    forget.call.update_columns(import_source: nil, hours_source_key: "cornerstone_workbook")
+    import!(client_sends, force_overwrite: true, overwrite_employee_ids: [ alex.id ])
+    expect(pay(alex)).to eq([ 80, 0, 4, 1680 ])
   end
 
   it "keeps approved hours when staff upload a workbook of their own, and refuses one with its own PTO" do

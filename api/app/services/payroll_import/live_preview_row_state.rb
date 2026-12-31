@@ -31,8 +31,10 @@ module PayrollImport
     private
 
     # A source package's rows are applied by ApplyService, which asks only
-    # before replacing a row another source or a person saved.
+    # before replacing a row another source or a person saved, or paid time
+    # off staff entered.
     def overwrite_required?(item, row)
+      return true if PayrollIntake::ClientPaidLeave.replaces_staff?(item, row["pto_hours"])
       return PayrollIntake::ApplyService.replaces_other_source?(item, @source_type) if @source_type.present?
 
       ImportService.overwrite_required?(item, source_period_pay: row["period_pay"])
