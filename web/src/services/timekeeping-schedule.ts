@@ -108,12 +108,13 @@ export interface WorkingRow {
   status: 'working' | 'on_break';
   clocked_in_at: string;
   elapsed_seconds?: number;
-  worked_seconds_so_far: number;
+  /** The worked and break times are left out for a view-only row. */
+  worked_seconds_so_far?: number;
   /** During an open unpaid lunch: worked time as of the lunch's start (display only). Null otherwise. */
   worked_seconds_before_break?: number | null;
-  on_break_since: string | null;
+  on_break_since?: string | null;
   break_elapsed_seconds?: number | null;
-  break_type: string | null;
+  break_type?: string | null;
   /** The company's name for the break, when it has one (W-B1). */
   break_type_label?: string | null;
   /** The current category, after any mid-shift switch (p3.02). */
@@ -121,12 +122,15 @@ export interface WorkingRow {
   work_category_name: string | null;
   /** What the worker's assignment lets them switch to. */
   allowed_work_categories?: { id: string; name: string }[];
-  site_name: string | null;
+  site_name?: string | null;
   stale?: boolean;
   stale_reason?: string | null;
-  attendance: AttendanceSummary | null;
+  attendance?: AttendanceSummary | null;
+  /** Outside this person's review groups: they see who is in and whether they're on a break, nothing more. */
+  view_only?: boolean;
 }
 
+/** Scheduled and not clocked in. Only ever people in this person's own review groups. */
 export interface NotClockedInRow {
   employee_id: number;
   full_name: string;
@@ -145,6 +149,9 @@ export interface WhosWorking {
   timezone: string;
   as_of: string;
   work_date: string;
+  review_groups_assigned?: boolean;
+  /** A firm owner or admin: everyone clocked in is listed, whatever the review group. */
+  whole_team?: boolean;
   working: WorkingRow[];
   scheduled_not_clocked_in: NotClockedInRow[];
   summary: {

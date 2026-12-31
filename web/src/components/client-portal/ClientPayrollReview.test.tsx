@@ -15,12 +15,18 @@ vi.mock('@/services/api', () => ({ clientPayPeriodsApi: { approveReview: vi.fn()
 vi.mock('@/components/documents/PdfPreview', () => ({ PdfPreview: () => null }));
 const auth = vi.hoisted(() => ({ isClientViewer: false, user: { id: 7 } as { id: number } | null }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
+const plan = vi.hoisted(() => ({ blocked: null as null | 'no_messages' }));
+vi.mock('@/hooks/useMessageFirmBlock', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/hooks/useMessageFirmBlock')>();
+  return { useMessageFirmBlock: () => { const real = actual.useMessageFirmBlock(); return plan.blocked ?? real; } };
+});
+vi.mock('@/hooks/useFirmContact', () => ({ useFirmContact: () => ({ ready: true, contact: { firm_name: 'Tasa Bookkeeping', support_phone: '(671) 555-0100', support_email: null } }) }));
 const period = { id: 5, status: 'approved', can_decide_payroll_review: true, total_gross: 1200, total_net: 1100,
   payroll_review: { id: 11, revision: 2, status: 'pending', published_at: '2026-11-17T00:00:00Z', checksum_short: 'abc123', acknowledgement: 'I approve this exact payroll review revision for processing.' },
 } as PayPeriod;
 const onDone = vi.fn();
 beforeEach(() => { vi.resetAllMocks(); });
-afterEach(() => { cleanup(); auth.isClientViewer = false; auth.user = { id: 7 }; setClerkImpersonating(false); });
+afterEach(() => { cleanup(); plan.blocked = null; auth.isClientViewer = false; auth.user = { id: 7 }; setClerkImpersonating(false); });
 it('never offers the client’s decision during Sign in as, says why, and still shows the draft', () => {
   setClerkImpersonating(true);
   render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
@@ -298,6 +304,17 @@ it('says the firm is working on a requested change and never asks for files agai
   expect(status).toContain('You don’t need to send your files again.');
   expect(screen.queryByText(/send (updated|payroll) files/i)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Approve this payroll' })).toBeNull();
+});
+
+it.each([false, true])('shows who to call instead of a message on a plan without messages (view-only: %s)', viewer => {
+  plan.blocked = 'no_messages';
+  auth.isClientViewer = viewer;
+  render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} questionHref="/messages?thread_id=55" />);
+  expect(screen.queryByRole('link', { name: /message/i })).toBeNull();
+  const call = screen.getByTestId('who-to-call').textContent;
+  expect(call).toContain(viewer ? 'Questions about this draft? Call Tasa Bookkeeping.' : 'Just have a question? You can still approve. Call Tasa Bookkeeping.');
+  expect(call).toContain('(671) 555-0100');
+  expect(Boolean(screen.queryByRole('button', { name: 'Approve this payroll' }))).toBe(!viewer);
 });
 
 it('offers a question next to Request changes and keeps approval open', () => {

@@ -6,8 +6,8 @@ import type { PayrollItem } from '@/types';
 import { MissingCheckPanel } from './MissingCheckPanel';
 import { clearAllDrafts, readDraft, writeDraft, EMPTY_DRAFT } from './messageDrafts';
 
-const auth = vi.hoisted(() => ({ isClientViewer: false }));
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 7 }, isClientViewer: auth.isClientViewer }) }));
+const auth = vi.hoisted(() => ({ isClientViewer: false, entitlements: undefined as unknown }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 7 }, ...auth }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 3, activeOrganizationName: 'Tasa Bookkeeping' }) }));
 
 const contact = vi.hoisted(() => ({ value: null as null | Record<string, string | null> }));
@@ -16,6 +16,7 @@ vi.mock('@/hooks/useFirmContact', () => ({ useFirmContact: () => ({ ready: true,
 // Jan 2, 2027 in Guam, after the Dec 31 payday.
 beforeEach(() => {
   auth.isClientViewer = false;
+  auth.entitlements = undefined;
   contact.value = null;
   clearAllDrafts();
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -112,13 +113,29 @@ it("writes into the payday's own conversation when it has one, keeping text alre
   expect(readDraft('7:3:thread:44').body).toBe("Also a question about tips.\n\nLeo Example's bank deposit from the Dec 31, 2026 payday (pay period Dec 14 – 27, 2026) hasn't arrived. Can you look into it?");
 });
 
-it('tells a view-only person who can write, and offers no message', () => {
+it('lets a view-only person write to the firm about a missing check', () => {
   auth.isClientViewer = true;
   renderPanel();
   choose('Mia Sample');
   expect(screen.getByText('Paper check')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: /^Tell / })).toBeNull();
-  expect(screen.getByText(/A manager at your company \(someone who can send files and approve payroll\) can tell Tasa Bookkeeping from Messages\./)).toBeTruthy();
+  expect(screen.queryByText(/view-only/i)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Tell Tasa Bookkeeping' }));
+  expect(screen.getByTestId('where').textContent).toContain('/messages');
+});
+
+it.each([false, true])('shows who to call instead of a message on a plan without messages (view-only: %s)', viewOnly => {
+  auth.isClientViewer = viewOnly;
+  auth.entitlements = { enforcement_mode: 'enforced', company_modules: [] };
+  contact.value = { firm_name: 'Tasa Bookkeeping', company_name: 'Sample Diner', support_phone: '(671) 555-0100', support_email: null };
+  for (const threadId of [null, 44]) {
+    const view = renderPanel(threadId);
+    choose('Mia Sample');
+    expect(screen.queryByRole('button', { name: /^Tell / })).toBeNull();
+    expect(screen.queryByText(/Messages/)).toBeNull();
+    expect(screen.getByTestId('who-to-call').textContent).toContain('Questions about this pay? Call Tasa Bookkeeping.');
+    expect(screen.getByTestId('who-to-call').textContent).toContain('(671) 555-0100');
+    view.unmount();
+  }
 });
 
 it("says a check or deposit isn't due yet before its date, and still lets them write", () => {

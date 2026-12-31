@@ -11,6 +11,8 @@ import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
 import { MajorReleaseBanner } from '@/components/release-notes/MajorReleaseBanner';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
+import { useOptionalEntitlements } from '@/hooks/useEntitlements';
+import { PORTALS_MODULE } from '@/lib/coworker-access';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
@@ -63,6 +65,13 @@ function MobileNavTrigger({
       )}
     </button>
   );
+}
+
+/** What a view-only client login can do: messages too, where the plan has them. */
+function ViewerBanner({ companyId, companyName }: { companyId: number | null; companyName: string }) {
+  const { permitsCompanyModule } = useOptionalEntitlements();
+  const can = permitsCompanyModule(PORTALS_MODULE, companyId) ? 'look and send messages' : 'look';
+  return <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message={`Your login can ${can}, but not change anything. A manager at ${companyName} can.`} />;
 }
 
 export function Layout() {
@@ -333,8 +342,8 @@ export function Layout() {
           {financePage && <FinanceWriteNotice />}
           {isClientViewer && (
             <div className="border-b border-neutral-200 bg-white px-4 py-2.5 sm:px-6">
-              {/* The one place a viewer is told their login can't write; other screens say who to ask. */}
-              <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message={`Your login can look but not change anything. A manager at ${activeCompany?.name || 'your company'} can.`} />
+              {/* The one place a viewer is told what their login can do; other screens say who to ask. */}
+              <ViewerBanner companyId={activeCompanyId} companyName={activeCompany?.name || 'your company'} />
             </div>
           )}
           <MajorReleaseBanner />

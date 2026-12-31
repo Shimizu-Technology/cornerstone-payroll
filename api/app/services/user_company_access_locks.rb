@@ -9,6 +9,24 @@
 #   -> User(s) (sorted by id: target with user_lock, actor/extra with FOR KEY SHARE)
 #   -> CompanyAssignment / AuditLog
 module UserCompanyAccessLocks
+  class ClientAccessChanged < StandardError; end
+
+  # For a client login's write, called with its company already locked: the
+  # login must still be active, still reach this company, and not have become
+  # view-only while the request waited for the lock. Deactivating a login or
+  # taking a company away waits on the rows locked here, so it lands either
+  # before this (refused) or after the write.
+  def self.recheck_client!(user:, company:)
+    ApplicationRecord.uncached do
+      fresh = User.lock("FOR NO KEY UPDATE").find_by(id: user.id)
+      CompanyAssignment.where(user_id: user.id, company_id: company.id).lock.load
+      return if fresh&.client? && (user.client_viewer? || !fresh.client_viewer?) &&
+        fresh.payroll_access_allowed?(deactivate_closed_practice: false) && fresh.can_access_company?(company.id)
+    end
+
+    raise ClientAccessChanged, "This workspace is read-only or your access has changed."
+  end
+
   def self.with_locks(
     user:,
     actor:,

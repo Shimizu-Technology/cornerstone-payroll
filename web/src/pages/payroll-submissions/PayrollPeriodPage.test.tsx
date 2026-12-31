@@ -10,7 +10,13 @@ import type { ClientDocument } from '@/services/api';
 const mocks = vi.hoisted(() => ({
   get: vi.fn(), submit: vi.fn(), decide: vi.fn(), acknowledge: vi.fn(), createDraft: vi.fn(), seen: vi.fn(), employees: vi.fn(),
   threadGet: vi.fn(), message: vi.fn(), checkHoursReport: vi.fn(), mosa: true, viewOnly: false,
+  messageBlocked: null as null | 'no_messages',
 }));
+vi.mock('@/hooks/useMessageFirmBlock', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/hooks/useMessageFirmBlock')>();
+  return { useMessageFirmBlock: () => { const real = actual.useMessageFirmBlock(); return mocks.messageBlocked ?? real; } };
+});
+vi.mock('@/hooks/useFirmContact', () => ({ useFirmContact: () => ({ ready: true, contact: { firm_name: 'Tasa Bookkeeping', support_phone: '(671) 555-0100', support_email: null } }) }));
 vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => mocks.viewOnly }));
 vi.mock('@/services/payrollSubmissions', async original => {
   const actual = await original<typeof import('@/services/payrollSubmissions')>();
@@ -49,6 +55,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.mosa = true;
   mocks.viewOnly = false;
+  mocks.messageBlocked = null;
   mocks.employees.mockResolvedValue([{ id: 5, name: 'Sam Worker' }]);
   mocks.seen.mockResolvedValue(undefined);
   mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } });
@@ -85,6 +92,21 @@ it('carries the period reference to Messages when no period conversation exists 
   renderAt('client', '/payroll-files/2026-11-02_2026-11-15');
   const link = await screen.findByRole('link', { name: /Start this period’s conversation in Messages/ });
   expect(link.getAttribute('href')).toBe('/messages?period_ref=2026-11-02_2026-11-15');
+});
+
+it.each([false, true])('shows who to call instead of starting a conversation on a plan without messages, and still opens an old one (view-only: %s)', async viewOnly => {
+  mocks.messageBlocked = 'no_messages';
+  mocks.viewOnly = viewOnly;
+  const first = renderAt('client');
+  const messages = within(await screen.findByRole('region', { name: 'Messages' }));
+  expect(messages.getByTestId('who-to-call').textContent).toContain('Questions about this pay period? Call Tasa Bookkeeping.');
+  expect(screen.queryByRole('link', { name: /in Messages/ })).toBeNull();
+  first.unmount();
+
+  mocks.get.mockResolvedValue({ data: period({ thread_id: 55 }) });
+  renderAt('client');
+  expect((await screen.findByRole('link', { name: /Open this period’s conversation in Messages/ })).getAttribute('href')).toBe('/messages?thread_id=55');
+  expect(within(screen.getByRole('region', { name: 'Messages' })).getByTestId('who-to-call')).toBeTruthy();
 });
 
 it('sends an update as a new revision carrying the Revel PDF forward with a stable retry key', async () => {

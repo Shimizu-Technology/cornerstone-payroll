@@ -16,5 +16,5 @@ export function savedMessage({ support_phone: phone, support_email: email }: Con
   if (phone && email) return 'Saved. Your clients see this phone number and email the next time they open a page.';
   if (phone) return 'Saved. Your clients see this phone number, and no email, the next time they open a page.';
   if (email) return 'Saved. Your clients see this email, and no phone number, the next time they open a page.';
-  return 'Saved. Your clients see no phone number or email; logins that can only look are told to ask a manager at their company.';
+  return 'Saved. Your clients see no phone number or email to use when something is urgent.';
 }

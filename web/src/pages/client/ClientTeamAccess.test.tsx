@@ -157,7 +157,7 @@ describe('ClientTeamAccess', () => {
     await waitFor(() => expect(apiMocks.get).toHaveBeenCalledTimes(1));
 
     expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
-    expect(screen.getByTestId('team-access-roles').textContent).toBe('Managers can send files and messages, approve payroll and ask for employee changes. View-only people can see payroll, pay stubs and files, but can’t send, approve or change anything, and don’t see birth dates.');
+    expect(screen.getByTestId('team-access-roles').textContent).toBe('Managers can send files and messages, approve payroll and ask for employee changes. View-only people can see payroll, pay stubs and files, and send messages. They can’t send files, approve or change anything, and don’t see birth dates.');
     expect(screen.queryByText(/Cornerstone/)).toBeNull();
 
     // Desktop table rows

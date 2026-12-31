@@ -318,9 +318,50 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     );
     vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
     render(<TimekeepingTeam />);
-    expect(await screen.findByText('Team activity shows the timekeeping review groups you belong to. A firm administrator can add you under Assignments → Review groups. Administrators can’t add themselves, so ask another one.')).toBeTruthy();
+    expect(await screen.findByText(/To see who.s working and approve hours here, ask a firm owner or admin to add you as a reviewer\./)).toBeTruthy();
+    // Nothing went wrong, so it isn't an error.
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Ana Cruz')).toBeNull();
   });
+  it('shows a firm owner in no review group everyone, with no buttons and no week', async () => {
+    // Just what the server sends about someone outside their groups.
+    const viewOnly = whosWorking.working.map((row, index) => ({
+      employee_id: row.employee_id, full_name: row.full_name, shift_id: row.shift_id, status: index === 0 ? 'on_break' as const : 'working' as const,
+      clocked_in_at: row.clocked_in_at, elapsed_seconds: 7200, work_category_name: row.work_category_name, view_only: true,
+    }));
+    const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, working: viewOnly, scheduled_not_clocked_in: [], whole_team: true, review_groups_assigned: false });
+    const getActivity = vi.spyOn(timekeepingScheduleApi, 'getActivity').mockRejectedValue(new ApiError('No group', 403, undefined, { code: 'reviewer_scope_required' }));
+    render(<MemoryRouter><TimekeepingTeam /></MemoryRouter>);
+    expect(await screen.findByText("You can see who's working. To approve hours, you need to be added as a reviewer.")).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'See where reviewers are added' }).getAttribute('href')).toBe('/companies/7/timekeeping-assignments#review-groups');
+    expect(screen.getAllByText('Ana Cruz').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /clock out|break|switch|record/i })).toBeNull();
+    const first = screen.getAllByText(viewOnly[0].full_name, { selector: '.font-medium' })[0].closest('li')!;
+    expect(first.textContent).toContain('in for 2h');
+    expect(first.textContent).toContain('On break');
+    expect(first.textContent).not.toMatch(/worked|lunch|\(since/i);
+    expect(screen.queryByText(/\d+ late|still to start|Scheduled today, not clocked in/)).toBeNull();
+    // The week they may not see isn't asked for again.
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(2));
+    expect(getActivity).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers buttons only for people in the owner’s own review groups', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({
+      ...whosWorking, whole_team: true, review_groups_assigned: true,
+      working: [whosWorking.working[0], { ...whosWorking.working[1], view_only: true }],
+    });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    render(<MemoryRouter><TimekeepingTeam /></MemoryRouter>);
+    const rowOf = (name: string) => screen.getAllByText(name, { selector: '.font-medium' })[0].closest('li')!;
+    await screen.findAllByText('Ana Cruz');
+    expect(within(rowOf('Ana Cruz')).getAllByRole('button').length).toBeGreaterThan(0);
+    expect(within(rowOf('Cora Lim')).queryByRole('button')).toBeNull();
+    expect(screen.queryByText(/you need to be added as a reviewer/)).toBeNull();
+  });
+
   it('refreshes every 30 seconds, catches up when the tab is shown again, and stops on unmount', async () => {
     vi.useFakeTimers();
     const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);

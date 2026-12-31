@@ -9,11 +9,12 @@ import { PortalMessagesPanel } from './PortalMessagesPanel';
 import { clearAllDrafts, clearDraft, EMPTY_DRAFT, offerDraft, writeDraft } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { setClerkImpersonating } from '@/lib/support-session';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 type Callbacks = { onConnected: () => void; onUnavailable: () => void; onError: () => void; onThread: (value: { thread: ClientPortalThread }) => void };
 const mocks = vi.hoisted(() => ({ company: 2, firm: undefined as string | undefined, refresh: vi.fn(), subscribe: vi.fn(), callbacks: [] as Callbacks[] }));
-const auth = vi.hoisted(() => ({ user: { id: 5 }, isClientViewer: false }));
+const auth = vi.hoisted(() => ({ user: { id: 5 }, isClientViewer: false, entitlements: undefined as unknown }));
 const support = vi.hoisted(() => ({ token: null as string | null }));
 vi.mock('@/support/grant', async original => ({ ...await original<typeof import('@/support/grant')>(), get supportToken() { return support.token; } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth, useOptionalAuth: () => auth }));
@@ -35,19 +36,45 @@ beforeEach(() => {
   mocks.subscribe.mockImplementation((_company: number, callbacks: Callbacks) => { mocks.callbacks.push(callbacks); return Promise.resolve(vi.fn()); });
   api = { unreadCount: vi.fn().mockResolvedValue({ data: { unread_count: 0 } }), activity: vi.fn().mockResolvedValue({ data: [], meta: {} }), markRead: vi.fn(), list: vi.fn<ThreadsApi['list']>().mockResolvedValue({ data: [] }), get: vi.fn<ThreadsApi['get']>(), create: vi.fn<ThreadsApi['create']>(), update: vi.fn<ThreadsApi['update']>(), createMessage: vi.fn<ThreadsApi['createMessage']>() };
 });
-afterEach(() => { cleanup(); auth.isClientViewer = false; support.token = null; mocks.firm = undefined; });
+afterEach(() => { cleanup(); auth.isClientViewer = false; auth.entitlements = undefined; support.token = null; setClerkImpersonating(false); mocks.firm = undefined; });
 
-it('shows a client viewer conversations without starting or replying', async () => {
+it('lets a client viewer start and answer conversations in words, with no way to send a file', async () => {
   auth.isClientViewer = true;
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll question')] });
+  api.get.mockResolvedValue({ data: { ...thread(2, 'Payroll question'), messages: [] } });
+  const { container } = render(view());
+  fireEvent.click((await screen.findAllByText('Payroll question'))[0]);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(screen.queryByText(/view-only/i)).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Send' }).length).toBeGreaterThan(0);
+  expect(screen.queryByRole('button', { name: /Upload and attach|Choose existing file/ })).toBeNull();
+  expect(container.querySelector('input[type="file"]')).toBeNull();
+});
+
+it.each([['view-only person', true], ['manager', false]])('lets a %s read but not write when the plan has no messages', async (_who, viewer) => {
+  auth.isClientViewer = viewer;
+  auth.entitlements = { enforcement_mode: 'enforced', company_modules: ['core.payroll'] };
   api.list.mockResolvedValue({ data: [thread(2, 'Payroll question')] });
   api.get.mockResolvedValue({ data: { ...thread(2, 'Payroll question'), messages: [] } });
   render(view());
   fireEvent.click((await screen.findAllByText('Payroll question'))[0]);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
-  expect(screen.queryByText(/Your access is view-only/)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   expect(screen.queryByRole('button', { name: /New conversation/ })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(screen.queryByPlaceholderText(/^Reply /)).toBeNull();
+});
+
+it.each([['View As', true], ['Sign in as', false]])('keeps staff in %s as a client viewer reading only', async (_kind, viewAs) => {
+  auth.isClientViewer = true;
+  if (viewAs) support.token = 'grant';
+  else setClerkImpersonating(true);
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll question')] });
+  api.get.mockResolvedValue({ data: { ...thread(2, 'Payroll question'), messages: [] } });
+  render(view());
+  fireEvent.click((await screen.findAllByText('Payroll question'))[0]);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /New conversation/ })).toBeNull();
 });
 
 it('opens a new message with the question another page sent here, once', async () => {
@@ -834,6 +861,7 @@ it('starts a period-linked conversation via the period message endpoint when ope
   );
 
   expect(await screen.findByText(/Payroll Nov 2–15, 2026/)).toBeTruthy();
+  expect(screen.getByText('This conversation stays linked to this pay period.')).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('Message Cornerstone'), { target: { value: 'Hours question' } });
   fireEvent.click(newSend());
 
@@ -845,6 +873,17 @@ it('starts a period-linked conversation via the period message endpoint when ope
   fireEvent.change(screen.getByPlaceholderText('Reply Cornerstone'), { target: { value: 'Follow-up' } });
   fireEvent.click(replySend());
   await waitFor(() => expect(api.createMessage).toHaveBeenCalledWith(88, expect.objectContaining({ body: 'Follow-up' })));
+});
+
+it('tells a view-only person their question is named after the pay period, not linked to it', async () => {
+  auth.isClientViewer = true;
+  const periodApi = {
+    get: vi.fn().mockResolvedValue({ data: { id: null, ref: '2026-11-02_2026-11-15', label: 'Nov 2–15, 2026', thread_id: null } }),
+    message: vi.fn(),
+  };
+  render(<MemoryRouter initialEntries={['/messages?period_ref=2026-11-02_2026-11-15']}><PortalMessagesPanel api={api} periodApi={periodApi} documents={[]} audienceLabel="Cornerstone" description="Client messages" /></MemoryRouter>);
+  expect(await screen.findByText('The conversation is named after this pay period, so the firm knows which one you mean.')).toBeTruthy();
+  expect(screen.queryByText(/stays linked/)).toBeNull();
 });
 
 it('opens the existing period thread directly when period_ref already has a thread', async () => {

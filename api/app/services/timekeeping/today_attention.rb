@@ -17,6 +17,9 @@ module Timekeeping
   #
   # Privacy & authorization guarantees:
   # - Every row links ONLY to a review path the viewer is authorized to open.
+  # - A firm owner or admin also sees people outside their review groups on the
+  #   live board, view only (TeamActivity.whole_team_viewer?). Those people never
+  #   count in an attention category.
   # - Employer self-review policy is enforced across every actionable category
   #   (a viewer's own pending shifts, leave requests, PINs, and statement requests
   #   are never presented as self-actionable).
@@ -139,6 +142,7 @@ module Timekeeping
         whos_working = Timekeeping::TeamActivity.new.whos_working_for_groups(
           company: company,
           assigned_group_ids: assigned_group_ids,
+          whole_team: whole_team?(actor, scope),
           now: now
         )
 
@@ -180,11 +184,16 @@ module Timekeeping
       Timekeeping::TeamActivity.new.whos_working_for_groups(
         company: company,
         assigned_group_ids: assigned_group_ids,
+        whole_team: whole_team?(actor, scope),
         now: now
       )
     end
 
     private
+
+    def whole_team?(actor, scope)
+      staff?(scope) && Timekeeping::TeamActivity.whole_team_viewer?(actor)
+    end
 
     def assert_scope!(scope)
       raise ArgumentError, "Unknown scope: #{scope.inspect}" unless SCOPES.include?(scope)
@@ -289,7 +298,7 @@ module Timekeeping
     # preserving read-only visibility on the Who's Working board.
     def open_clocks_category(company:, scope:, whos_working:, self_employee_ids: Set.new)
       working = Array(whos_working["working"]).reject do |row|
-        row["employee_id"].present? && self_employee_ids.include?(row["employee_id"].to_i)
+        row["view_only"] || (row["employee_id"].present? && self_employee_ids.include?(row["employee_id"].to_i))
       end
       open_count = working.size
       overdue_count = working.count { |row| row["stale_reason"] == "overdue_auto_close" }
