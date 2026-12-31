@@ -48,7 +48,7 @@ const liabilities = {
   totals: { calculated_amount: 0, prepared_amount: 0, paid_amount: 0, outstanding_amount: 0, unreserved_amount: 0, overdue_count: 0 },
 };
 
-async function mockApi(page: Page, state: { failList: boolean; failExport: boolean; voided?: boolean }) {
+async function mockApi(page: Page, state: { failList: boolean; failExport: boolean; voided?: boolean; released?: boolean }) {
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -71,7 +71,12 @@ async function mockApi(page: Page, state: { failList: boolean; failExport: boole
       if (state.failExport) return route.fulfill({ status: 503, json: { error: 'The export service is unavailable right now.' } });
       return route.fulfill({ status: 200, contentType: 'text/csv', body: 'a,b\n' });
     }
-    if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: state.voided ? voidedRegister : register } });
+    if (path.endsWith('/check_register')) {
+      if (!state.released) return route.fulfill({ json: { check_register: state.voided ? voidedRegister : register } });
+      const release = { ...voidedRegister.rows[0], source_type: 'payroll_item', pay_period_id: 12, check_number: null,
+        payee: 'Example Employee (demo)', number_release: { number: '01037', reused_path: '/companies/1/pay-runs/13/checks?check=74' } };
+      return route.fulfill({ json: { check_register: { ...voidedRegister, rows: [release, ...register.rows] } } });
+    }
     if (path.includes('/remittance_recording')) return route.fulfill({ status: 404, json: { error: 'Not enabled' } });
     if (path.endsWith('/payroll_liability_center')) return route.fulfill({ json: { payroll_liability_center: liabilities } });
     return route.fulfill({ json: {} });
@@ -88,6 +93,22 @@ async function shot(page: Page, name: string) {
 for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
   test.describe(`at ${viewport.width}px`, () => {
     test.use({ viewport });
+
+    test('shows a released number beside ordinary register rows', async ({ page }) => {
+      await mockApi(page, { failList: false, failExport: false, released: true });
+      await page.goto('/checks-payments?tab=register');
+      const link = page.getByRole('link', { name: 'Reused by another check' });
+      await expect(link).toHaveAttribute('href', '/companies/1/pay-runs/13/checks?check=74');
+      await expect(page.getByText('Check #01037')).toBeVisible();
+      await expect(page.getByText('#1039', { exact: true })).toBeVisible();
+      await link.scrollIntoViewIfNeeded();
+      if (process.env.P250_RELEASE_EVIDENCE) {
+        await page.screenshot({
+          path: `${process.env.P250_RELEASE_EVIDENCE}/register-${viewport.width}.png`,
+          animations: 'disabled',
+        });
+      }
+    });
 
     test('a Payments list that fails to load offers Try again and hides the old count and total', async ({ page }) => {
       const state = { failList: false, failExport: false };

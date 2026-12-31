@@ -87,7 +87,7 @@ class CheckNumberConflict
   end
 
   def self.retired(company, number)
-    voided = CheckNumberIdentity.matching(CheckEvent.where(company_id: company.id, event_type: "voided"), :check_number, [ number ])
+    voided = CheckNumberIdentity.matching(CheckNumberReleaseHistory.unreleased_voids(company.id), :check_number, [ number ])
       .includes(payroll_item: [ :employee, :pay_period ]).order(created_at: :desc).first
     if voided
       item = voided.payroll_item

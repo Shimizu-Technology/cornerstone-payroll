@@ -32,6 +32,8 @@ class PayrollFinalRecordService
       ytd_reconciliation: ytd_payload,
       evidence: evidence_payload
     }
+    history = released_check_history
+    payload[:released_check_history] = history if history.any?
     payload[:completion] = completion_payload(payload)
     payload[:record_fingerprint] = fingerprint(payload.except(:generated_at, :record_fingerprint))
     payload
@@ -126,6 +128,14 @@ class PayrollFinalRecordService
     normalized_debit = signed_amount.positive? ? signed_amount : 0.to_d
     normalized_credit = signed_amount.negative? ? -signed_amount : 0.to_d
     { account_key: key, account_label: label, debit: money(normalized_debit), credit: money(normalized_credit), source: }
+  end
+
+  def released_check_history
+    release_items = pay_period.payroll_items.reportable
+      .where(id: CheckNumberReleaseHistory.releases.where(company_id: pay_period.company_id).select(:payroll_item_id))
+      .includes(:employee, :check_events).order(:id).to_a
+    histories = CheckNumberReleaseHistory.for_items(release_items, company_id: pay_period.company_id)
+    release_items.map { |item| histories.fetch(item.id).merge(payroll_item_id: item.id, employee_name: item.employee.full_name) }
   end
 
   def employee_payment_payload

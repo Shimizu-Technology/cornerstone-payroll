@@ -2848,7 +2848,7 @@ export interface ApiError {
 
 export interface CheckEvent {
   id: number;
-  event_type: 'assigned' | 'prepared' | 'printed' | 'delivered' | 'voided' | 'reprinted' | 'batch_downloaded' | 'replaced' | 'renumbered';
+  event_type: 'assigned' | 'prepared' | 'printed' | 'delivered' | 'voided' | 'reprinted' | 'batch_downloaded' | 'replaced' | 'renumbered' | 'number_released';
   check_number: string | null;
   reason: string | null;
   user_id: number | null;
@@ -2872,7 +2872,13 @@ export interface PaymentCancellationSync {
 
 export type BankStopPaymentAnswer = 'requested' | 'destroyed_or_never_left';
 
+export interface CheckNumberRelease {
+  number: string;
+  reused_path: string | null;
+}
+
 export interface CheckItem {
+  number_release?: CheckNumberRelease;
   check_exposure_recorded?: boolean;
   payroll_included?: boolean;
   payroll_reversed_at?: string | null;
@@ -3119,13 +3125,14 @@ export interface CheckReconciliationEvent {
 }
 
 export interface CheckRegisterRow {
+  number_release?: CheckNumberRelease;
   source_type: CheckRegisterSourceType;
   source_id: number;
   /** The payment's type for an other payment (GRT, vendor, ...); null for a paycheck. */
   check_type?: NonEmployeeCheckType | null;
   pay_period_id: number | null;
   committed_payroll?: boolean;
-  check_number: string;
+  check_number: string | null;
   previous_check_numbers: string[];
   payee: string;
   amount: string;

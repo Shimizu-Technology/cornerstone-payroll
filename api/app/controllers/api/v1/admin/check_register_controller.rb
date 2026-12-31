@@ -129,6 +129,13 @@ module Api
           )
         end
 
+        def released_number_status(row)
+          history = row[:number_release]
+          return unless history
+
+          history[:reused_path] ? "voided (number reused)" : "voided (number released)"
+        end
+
         def generate_csv(payload)
           CSV.generate do |csv|
             csv << [
@@ -139,8 +146,8 @@ module Api
             payload[:rows].each do |row|
               event = row[:latest_reconciliation_event]
               csv << sanitize_csv_row([
-                row[:register_date], row[:check_number], row[:payee], format("%.2f", row[:amount]),
-                type_label(row), row[:status], row[:reconciliation_status], issue_state_label(row), row[:issued_on], row[:issued_by],
+                row[:register_date], row.dig(:number_release, :number) || row[:check_number], row[:payee], format("%.2f", row[:amount]),
+                type_label(row), released_number_status(row) || row[:status], row[:reconciliation_status], issue_state_label(row), row[:issued_on], row[:issued_by],
                 row[:issuance_method], row[:issuance_reference], event&.dig(:effective_on), event&.dig(:evidence_type),
                 event&.dig(:evidence_reference), event&.dig(:reason), row[:previous_check_numbers].join("; ")
               ])
