@@ -127,7 +127,7 @@ export function computeExtraHoursPreview(params: {
     if (hours === null || hours <= 0 || hours > MAX_EXTRA_HOURS_HUNDREDTHS) {
       return {
         valid: false,
-        error: 'Enter extra hours greater than zero.',
+        error: 'Enter hours greater than zero.',
         totalHours: 0,
         deltaRegularHours: 0,
         deltaOvertimeHours: 0,
@@ -207,7 +207,7 @@ export function computeExtraHoursPreview(params: {
   if (hours === null || hours <= 0 || hours > MAX_EXTRA_HOURS_HUNDREDTHS) {
     return {
       valid: false,
-      error: 'Enter extra hours greater than zero.',
+      error: 'Enter hours greater than zero.',
       totalHours: 0,
       deltaRegularHours: 0,
       deltaOvertimeHours: 0,

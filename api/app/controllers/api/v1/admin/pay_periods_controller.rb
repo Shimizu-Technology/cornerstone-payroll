@@ -2216,7 +2216,8 @@ module Api
             # date the check and its stub print.
             check_date: item.check_date,
             effective_check_date: (item.check_date || item.pay_period.pay_date)&.iso8601,
-            wage_rate_hours: item.wage_rate_hours
+            wage_rate_hours: item.wage_rate_hours,
+            client_paid_time_off: PayrollIntake::TimeOffJobs.for_worksheet(item)
           }
         end
 
@@ -2370,9 +2371,11 @@ module Api
         # reload: it may have cut what was typed down (400 became 200).
         def refuse_unconfirmed_high_hours!(payroll_item, hours_data, wage_rate_hours, confirmation)
           entered, already = worksheet_hours_for_limit(payroll_item, hours_data, wage_rate_hours)
-          question = PayrollHoursLimit.question(entered, already, @pay_period.start_date, @pay_period.end_date)
+          beside = PayrollIntake::TimeOffJobs.question(payroll_item, entries: wage_rate_hours,
+            worked: PayrollHoursLimit.total(entered, PayrollHoursLimit::WORKED_FIELDS), pto: entered["pto_hours"])
+          question = [ PayrollHoursLimit.question(entered, already, @pay_period.start_date, @pay_period.end_date), beside ].compact.join(" ").presence
           paid = wage_rate_hours.present? ? hours_data : { "regular" => entered["hours_worked"], "overtime" => entered["overtime_hours"], "holiday" => entered["holiday_hours"] }
-          return if question.nil? || PayrollHoursLimit.confirmed?(confirmation, paid)
+          return if question.nil? || PayrollHoursLimit.confirmed?(confirmation, paid, time_off: (PayrollHoursLimit.number(entered["pto_hours"]) if beside))
 
           raise ArgumentError, "#{question} Reload this page, then check the hours. Nothing was calculated for this person."
         end

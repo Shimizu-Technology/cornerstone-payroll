@@ -447,7 +447,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await dialog.locator('input[type="file"]').first().setInputFiles({ name: 'demo-hours.pdf', mimeType: 'application/pdf', buffer: Buffer.from('fixture') });
     await dialog.getByRole('button', { name: 'Preview Import' }).click();
 
-    const confirmed = dialog.getByRole('checkbox', { name: /I checked the owner pay and extra hours/ });
+    const confirmed = dialog.getByRole('checkbox', { name: /I checked the pay, hours and vacation/ });
     const decline = dialog.getByRole('checkbox', { name: `Don’t apply this change for ${person}` }).last();
     const removal = dialog.getByText(`${person}: remove the 68 extra hours previously sent for this payroll.`);
     const apply = dialog.getByRole('button', { name: /Apply Import/ });

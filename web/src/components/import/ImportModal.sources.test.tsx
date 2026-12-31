@@ -257,7 +257,7 @@ it('clears the client change confirmation when staff save a different tip treatm
   ] };
   mocks.saveImportTipTreatment.mockResolvedValue({ ...legacy, preview: { ...legacy.preview, tips_paid_out_from_tips: true, tip_treatment_confirmed: true } });
   openReview(legacy);
-  const checked = screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  const checked = screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement;
   fireEvent.click(checked);
   expect(checked.checked).toBe(true);
   fireEvent.click(screen.getByLabelText(/Yes, already paid daily/));

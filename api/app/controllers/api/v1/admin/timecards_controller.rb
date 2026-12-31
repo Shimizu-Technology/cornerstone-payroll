@@ -207,10 +207,16 @@ module Api
               end
 
               saved_hours = PayrollHoursLimit.hours_of(item)
+              # The timecard replaces the worked hours. Paid time off comes off
+              # first and goes back on last, whoever owns it.
+              held_leave = PayrollIntake::ClientPaidLeave.hold!(item)
               kept_saved_hours = !hours_source_write.accept?(item, source: "timecard_ocr")
               # Keeping the saved hours changes nothing, so the run stays
               # approved; the keep choice's audit record still commits.
-              next if kept_saved_hours
+              if kept_saved_hours
+                PayrollIntake::ClientPaidLeave.keep_for_staff!(item)
+                next
+              end
 
               # B-06: only hours change; check before writing so a refusal changes nothing.
               worksheet_touched = { employee.id => PayPeriodWorksheetDrafts::HOURS_FIELDS }
@@ -220,13 +226,25 @@ module Api
               multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
               raise ActiveRecord::Rollback if multi_rate_error
 
+              if held_leave
+                begin
+                  # Hours staff put on a time-off job are asked about below.
+                  PayrollIntake::ClientPaidLeave.put_back!(item, held_leave.merge("beside" => PayrollIntake::TimeOffJobs.on_paycheck(item)))
+                rescue ArgumentError => e
+                  hours_error = e.message
+                  raise ActiveRecord::Rollback
+                end
+              end
               entered = PayrollHoursLimit.hours_of(item)
               if (message = PayrollHoursLimit.message(entered, saved_hours, pay_period.start_date, pay_period.end_date))
                 hours_error = "#{employee.full_name}: #{message}"
                 raise ActiveRecord::Rollback
               end
+              saved_item = pay_period.payroll_items.find_by(id: item.id) if item.persisted?
               PayrollHoursLimit.require_confirmation!(entered, saved_hours, period: pay_period, employee: employee,
-                confirmation: high_hours_confirmation(employee.id), wage_rates: item.wage_rate_hours)
+                confirmation: high_hours_confirmation(employee.id), wage_rates: item.wage_rate_hours,
+                also: PayrollIntake::TimeOffJobs.question(saved_item, entries: item.wage_rate_hours,
+                  worked: PayrollHoursLimit.total(entered, PayrollHoursLimit::WORKED_FIELDS), pto: item.pto_hours))
 
               # The paycheck is about to be recalculated, which rewrites
               # scheduled loan lines that an approved run freezes. Each

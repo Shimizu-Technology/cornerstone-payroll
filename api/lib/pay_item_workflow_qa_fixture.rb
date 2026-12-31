@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "base64"
 require "json"
 require "fileutils"
 
@@ -91,11 +92,46 @@ class PayItemWorkflowQaFixture
         personal: private_field.id, paused: paused.id, ended: ended.id, standalone: standalone.id },
       assignments: assignments.transform_values(&:id), loan_id: loan.id,
       periods: { history: history.id, chief_history: chief_history.id, regular: regular.id,
-        before_start: before_start.id, special: special.id, hospitality: hospitality.id, admin_regular: admin_regular.id, stale_regular: stale_regular.id }
+        before_start: before_start.id, special: special.id, hospitality: hospitality.id, admin_regular: admin_regular.id, stale_regular: stale_regular.id },
+      client_hours: client_hours(organization, admin: admin, accountant: accountant)
     }
   end
 
   private
+
+  # A restaurant that sends a Revel hours report and a tips and loans Excel.
+  # Jamie is in the report; Rowan never is, and has an every-payday entry.
+  # client-hours-release.spec.ts sends both and follows them to the checks.
+  def client_hours(organization, admin:, accountant:)
+    company = FactoryBot.create(:company, organization: organization, name: "Synthetic Cafe QA", pay_frequency: "semimonthly", auto_create_fit_check: false,
+      payroll_intake_source_types: [ "mosa_revel" ])
+    CompanyAssignment.create!(user: accountant, company: company)
+    CompanyWorkweek.create!(company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", effective_on: Date.new(2026, 1, 1),
+      source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: admin, confirmed_at: Time.current, notes: "Synthetic QA confirmed workweek")
+    client = User.create!(organization: organization, company: company, name: "QA Cafe Manager", email: "client-hours-manager@example.test", role: "client", active: true)
+    CompanyAssignment.create!(user: client, company: company)
+    department = Department.create!(company: company, name: "Cafe")
+    in_report, not_in_report = [ [ "Jamie", "Counter", 15 ], [ "Rowan", "Upkeep", 20 ] ].map do |first, last, rate|
+      FactoryBot.create(:employee, company: company, department: department, first_name: first, last_name: last, pay_rate: rate,
+        pay_frequency: "semimonthly", hire_date: Date.new(2026, 1, 1), payment_delivery_method: "paper_check")
+    end
+    job = not_in_report.employee_wage_rates.create!(label: "Upkeep", rate: 20, is_primary: true)
+    PayrollStandingChange.create!(company: company, employee: not_in_report, employee_wage_rate: job, kind: "extra_hours")
+    run = PayPeriod.create!(company: company, start_date: Date.new(2026, 10, 1), end_date: Date.new(2026, 10, 15), pay_date: Date.new(2026, 10, 22), status: "draft")
+    # A saved period stays open to the client; an offered one drops off the list after 120 days.
+    PayrollSubmissionPeriod.create!(company: company, pay_period: run, source: "pay_period", start_date: run.start_date, end_date: run.end_date, pay_date: run.pay_date)
+    { company_id: company.id, client_email: client.email, period_ref: "#{run.start_date.iso8601}_#{run.end_date.iso8601}", pay_period_id: run.id,
+      in_report: { id: in_report.id, name: in_report.full_name }, not_in_report: { id: not_in_report.id, name: not_in_report.full_name },
+      revel_pdf: Base64.strict_encode64(revel_report(run, "Counter, Jamie", hours: 64, pay: 960)) }
+  end
+
+  def revel_report(run, name, hours:, pay:)
+    require Rails.root.join("spec/support/revel_pdf_fixture_helper")
+    builder = Object.new.extend(RevelPdfFixtureHelper)
+    File.binread(builder.build_revel_pdf([ { name: name, regular_hours: hours, regular_pay: pay } ], period_start: run.start_date, period_end: run.end_date))
+  ensure
+    builder&.cleanup_revel_pdf_fixtures
+  end
 
   def employee(company, name, contractor: false)
     department = company.departments.first || Department.create!(company: company, name: "Synthetic Operations")

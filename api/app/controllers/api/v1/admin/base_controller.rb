@@ -51,7 +51,7 @@ module Api
           row = confirmations[employee_id.to_s] if confirmations.is_a?(ActionController::Parameters)
           return unless row.is_a?(ActionController::Parameters)
 
-          row.permit(:regular, :overtime, :holiday,
+          row.permit(:regular, :overtime, :holiday, :time_off,
             wage_rates: [ :employee_wage_rate_id, :label, :regular_hours, :overtime_hours, :holiday_hours ])
         end
 

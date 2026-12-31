@@ -148,8 +148,7 @@ RSpec.describe "Pay-period submissions", type: :request do
         file.write(response.body)
         file.flush
         xlsx = Roo::Excelx.new(file.path)
-        expect(xlsx.sheet("START HERE").row(5)).to eq([ "Company ID", company.id ])
-        expect(xlsx.sheet("START HERE").row(9)).to eq([ "Pay date", pay_period.pay_date ])
+        expect(xlsx.sheet("START HERE").to_a).to include([ "Company ID", company.id ], [ "Pay date", pay_period.pay_date ])
         expect(xlsx.sheet("EMPLOYEE CHANGES").column(1)).to eq([ "Employee ID", employee.id ])
       end
 

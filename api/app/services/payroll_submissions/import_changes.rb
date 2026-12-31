@@ -11,19 +11,25 @@ module PayrollSubmissions
       @period = pay_period
       @session = session
       @review_decisions = []
+      @paid_leave = PaidLeaveReview.new(submission: submission, pay_period: pay_period)
     end
 
     def proposals(source_rows: [], extra_hours_source_rows: source_rows, lock_paychecks: false)
       period_config = extra_hours_period_config
       paychecks = lock_paychecks ? @period.payroll_items.lock : @period.payroll_items
       submitted = @submission.change_rows.each_with_index.filter_map do |row, index|
-        next unless %w[owner_pay extra_hours].include?(row["kind"]) && !row["skipped"]
+        next unless %w[owner_pay extra_hours paid_leave].include?(row["kind"]) && !row["skipped"]
         next if legacy_manual_row?(row)
 
         employee = Employee.find_by(company_id: @period.company_id, id: row["employee_id"])
         existing = paychecks.find_by(employee_id: employee.id) if employee
+        next paid_leave_proposal(row, index, employee, existing, source_rows + extra_hours_source_rows) if row["kind"] == PaidLeaveReview::KIND
+
+        # Everything else is worked out as if the client's paid time off,
+        # which goes on last, were not there.
+        saved = PayrollIntake::ClientPaidLeave.without(existing)
         rate = active_rate(employee, row) if row["kind"] == "extra_hours"
-        previous = existing&.custom_columns_data.to_h.fetch("client_change_evidence", {}).to_h
+        previous = saved&.custom_columns_data.to_h.fetch("client_change_evidence", {}).to_h
         # With two file rows for one person, extra hours go on the included row.
         files = row["kind"] == "extra_hours" ? source_rows + extra_hours_source_rows : source_rows
         source = files.find { |item| item[:employee_id].to_s == row["employee_id"].to_s }
@@ -32,13 +38,13 @@ module PayrollSubmissions
         error = availability_error(row, employee, rate)
         extra_context = if row["kind"] == "extra_hours"
           error ||= ExtraHoursPaycheck.refusal(item: existing, employee: employee, pay_period: @period, source_row: source, submission: @submission)
-          reviewed_source = extra_hours_source(source, row, existing, employee)
+          reviewed_source = extra_hours_source(source, row, saved, employee)
           PayrollIntake::ExtraHoursPolicy.proposal_context(
             employee: employee,
             pay_period: @period,
             period_config: period_config,
             source_row: reviewed_source,
-            existing_item: existing,
+            existing_item: saved,
             change_row: row,
             rate: rate
           ).tap do |context|
@@ -52,7 +58,7 @@ module PayrollSubmissions
         else
           {}
         end
-        { change_index: index, kind: row["kind"], employee_id: row["employee_id"], employee_name: employee&.full_name,
+        { change_index: index, kind: row["kind"], label: label_for(row), employee_id: row["employee_id"], employee_name: employee&.full_name,
           standing_change_id: row["standing_change_id"], revision: @submission.revision,
           previous_value: previous["reviewed_value"], amount: row["amount"], hours: row["hours"], employee_wage_rate_id: row["employee_wage_rate_id"],
           wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"), rate_source: row["rate_source"], error: error,
@@ -83,11 +89,31 @@ module PayrollSubmissions
       end
     end
 
-    def apply_to(rows, reviewed:, confirmed:, confirmed_removal_ids: nil, source_rows: rows, source_employee_ids: source_rows.map { |row| row[:employee_id] }, dispositions: [], previewed_baselines: {})
+    def earlier_paid_leave(lock_paychecks: false)
+      @paid_leave.earlier(lock_paychecks: lock_paychecks)
+    end
+
+    # People whose paid time off is staff's, when the client's answer changed.
+    def changed_paid_leave
+      @paid_leave.changed_by_staff
+    end
+
+    def record_sent_paid_leave!
+      @paid_leave.record_sent!
+    end
+
+    # What this review decided for each person's vacation or other paid time
+    # off: the approved hours by job and rate, or none when they come off.
+    def decided_paid_leave
+      @paid_leave.decided
+    end
+
+    def apply_to(rows, reviewed:, confirmed:, confirmed_removal_ids: nil, confirmed_paid_leave_removal_ids: nil, confirmed_changed_paid_leave_ids: nil, source_rows: rows, source_employee_ids: source_rows.map { |row| row[:employee_id] }, dispositions: [], previewed_baselines: {})
       # The controller holds the pay-period write locks until both import
       # writers finish. Lock the items too before checking their saved inputs.
       changes = proposals(source_rows: rows, extra_hours_source_rows: source_rows, lock_paychecks: true)
       earlier_hours = earlier_extra_hours(source_rows: source_rows, changes: changes, lock_paychecks: true)
+      earlier_leave = earlier_paid_leave(lock_paychecks: true)
       @review_decisions = []
       reviewed = Array(reviewed).map { |row| row.to_h.with_indifferent_access }
       previewed_baselines = previewed_baselines.to_h.stringify_keys
@@ -110,7 +136,7 @@ module PayrollSubmissions
         raise ArgumentError, "Confirm the amounts and hours from the client's changes before applying."
       end
       unless reviewed.map { |row| row[:change_index].to_s }.sort == changes.map { |row| row[:change_index].to_s }.sort
-        raise ArgumentError, "Review every owner-pay and extra-hours change before applying."
+        raise ArgumentError, "Review every owner-pay, extra-hours and vacation change before applying."
       end
       changes.each do |change|
         input = reviewed.find { |value| value[:change_index].to_s == change[:change_index].to_s }
@@ -129,6 +155,11 @@ module PayrollSubmissions
         end
         employee_key = change[:employee_id].to_s
         raise ArgumentError, change[:error] if change[:error]
+
+        if change[:kind] == PaidLeaveReview::KIND
+          @review_decisions << change.merge(decision: decision, **@paid_leave.approve!(change, input, previewed: previewed_baselines))
+          next
+        end
 
         if rows.none? { |row| row[:employee_id].to_s == employee_key } && !source_employee_ids.include?(employee_key)
           employee = Employee.find_by!(id: change[:employee_id], company_id: @period.company_id)
@@ -202,6 +233,9 @@ module PayrollSubmissions
         end
       end
       apply_earlier_extra_hours_review!(rows, earlier_hours, confirmed_removal_ids, dispositions)
+      @paid_leave.apply_to!(rows, earlier: earlier_leave, decisions: @review_decisions,
+        confirmed_removal_ids: confirmed_paid_leave_removal_ids, confirmed_changed_ids: confirmed_changed_paid_leave_ids,
+        source_employee_ids: source_employee_ids)
       rows
     end
 
@@ -257,6 +291,16 @@ module PayrollSubmissions
 
     private
 
+    def label_for(row)
+      ChangeRows.label_for(row["kind"], source_type: @period.company.portal_submittable_intake_descriptor&.key)
+    end
+
+    def paid_leave_proposal(row, index, employee, item, files)
+      source = files.find { |file_row| file_row[:employee_id].to_s == row["employee_id"].to_s }
+      { change_index: index, kind: row["kind"], label: label_for(row), employee_id: row["employee_id"], employee_name: employee&.full_name, revision: @submission.revision,
+        **@paid_leave.proposal(row, employee: employee, item: item, source: source, availability_error: availability_error(row, employee)) }.compact
+    end
+
     def apply_earlier_extra_hours_review!(rows, earlier_hours, confirmed_removal_ids, dispositions)
       decisions_by_employee = @review_decisions.group_by { |decision| decision[:employee_id].to_i }
       removals = earlier_hours.reject do |entry|
@@ -282,7 +326,8 @@ module PayrollSubmissions
       rows.reject! do |row|
         next false if ExtraHoursPaycheck.file_row?(row)
 
-        decisions = decisions_by_employee.fetch(row[:employee_id].to_i, [])
+        # Approved paid time off for the same person is added after this.
+        decisions = decisions_by_employee.fetch(row[:employee_id].to_i, []).reject { |decision| decision[:kind] == PaidLeaveReview::KIND }
         next false unless decisions.any? { |decision| decision[:kind] == "extra_hours" }
         next false unless decisions.all? { |decision| decision[:decision] == "decline" }
 
@@ -352,7 +397,7 @@ module PayrollSubmissions
         # A corrected workbook with this owner's pay supplies the new amount.
         next if pay_state(nil, source_rows.find { |row| row[:employee_id].to_s == item.employee_id.to_s })[:workbook_period_pay]
 
-        { change_index: -item.employee_id, kind: "owner_pay", employee_id: item.employee_id,
+        { change_index: -item.employee_id, kind: "owner_pay", label: ChangeRows::LABELS["owner_pay"], employee_id: item.employee_id,
           employee_name: item.employee.full_name, requires_pay_decision: true,
           overwrite_required: overwrite_required?(item),
           error: availability_error({ "kind" => "owner_pay" }, item.employee) }.compact

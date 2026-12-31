@@ -835,8 +835,12 @@ export function usePayRunController({
         setSalaryOverrideMap(calculationSalaries);
       } else {
         const previous = hoursMap[String(field.employee_id)];
-        const rows = (previous?.wage_rates || field.saved_wage_rate_hours || []).filter(row => row.employee_wage_rate_id !== field.employee_wage_rate_id);
-        rows.push({ employee_wage_rate_id: field.employee_wage_rate_id!, rate: Number(field.wage_rate), label: field.wage_rate_label || '', regular_hours: value, overtime_hours: 0, holiday_hours: 0, pto_hours: 0 });
+        const savedRows = previous?.wage_rates || field.saved_wage_rate_hours || [];
+        const sameJob = savedRows.find(row => row.employee_wage_rate_id === field.employee_wage_rate_id);
+        const rows = savedRows.filter(row => row.employee_wage_rate_id !== field.employee_wage_rate_id);
+        rows.push({ employee_wage_rate_id: field.employee_wage_rate_id!, rate: Number(field.wage_rate), label: field.wage_rate_label || '', regular_hours: value, overtime_hours: 0,
+          // Only the worked hours are typed here; time off on the same job, such as the client's vacation, stays.
+          holiday_hours: Number(sameJob?.holiday_hours) || 0, pto_hours: Number(sameJob?.pto_hours) || 0 });
         calculationHours = { ...hoursMap, [field.employee_id]: { regular: rows.reduce((sum, row) => sum + Number(row.regular_hours || 0), 0), overtime: rows.reduce((sum, row) => sum + Number(row.overtime_hours || 0), 0), wage_rates: rows } };
         setHoursMap(calculationHours);
       }
@@ -848,9 +852,10 @@ export function usePayRunController({
       const employee = employees.find(candidate => candidate.id === Number(employeeId));
       const name = employee ? `${employee.first_name} ${employee.last_name}` : item?.employee_name || 'This employee';
       const sent = sentWorksheetHours(hoursEntry, employee, item, Number(employeeId) === entryFieldEmployeeId);
+      const check = worksheetHoursCheck(sent, item, payPeriod.start_date, payPeriod.end_date);
       return { employeeId: Number(employeeId), name,
         // The saved holiday hours are paid too, so new ones ask again.
-        key: worksheetHoursKey({ ...sent, holiday: Number(item?.holiday_hours) || 0 }), ...worksheetHoursCheck(sent, item, payPeriod.start_date, payPeriod.end_date) };
+        key: worksheetHoursKey({ ...sent, holiday: Number(item?.holiday_hours) || 0 }, check.timeOff), ...check };
     });
     const refusedHours = hoursChecks.filter(check => check.problem);
     if (refusedHours.length) {
@@ -864,7 +869,7 @@ export function usePayRunController({
       return;
     }
     // The server pays high hours only with a confirmation of exactly the hours it is sent.
-    const confirmedHighHours = new Set(hoursChecks.filter(check => check.warning).map(check => String(check.employeeId)));
+    const confirmedHighHours = new Map(hoursChecks.filter(check => check.warning).map(check => [String(check.employeeId), check.timeOff]));
     if (needsSourceCoverageAcknowledgement(payPeriod) && !coverage) {
       requestSourceCoverage('calculate');
       return;
@@ -946,7 +951,7 @@ export function usePayRunController({
       });
       // Without job hours, the paycheck's saved holiday hours are paid beside the typed ones, so the confirmation names them.
       const high_hours_confirmations = Object.fromEntries(Object.entries(hours).filter(([empId]) => confirmedHighHours.has(empId)).map(([empId, sent]) => (
-        [empId, sent.wage_rates ? sent : { ...sent, holiday: Number(payrollItemByEmployeeId.get(Number(empId))?.holiday_hours) || 0 }]
+        [empId, { ...sent, ...(sent.wage_rates ? {} : { holiday: Number(payrollItemByEmployeeId.get(Number(empId))?.holiday_hours) || 0 }), time_off: confirmedHighHours.get(empId) }]
       )));
 
       // Build salary overrides payload for variable salary employees.

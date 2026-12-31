@@ -538,11 +538,14 @@ module Api
 
           keep_regular = evidence.key?("delta_regular_hours") ? evidence["delta_regular_hours"].to_d.positive? : true if keep_regular.nil?
           keep_overtime = evidence["delta_overtime_hours"].to_d.positive? if keep_overtime.nil?
-          other = %w[holiday_hours pto_hours]
+          other = %w[holiday_hours]
           other.unshift("overtime_hours") unless keep_overtime
           other.unshift("regular_hours") unless keep_regular
 
-          current = item.wage_rate_hours.map(&:to_h)
+          # Paid time off is no part of these hours, whoever owns it, and neither
+          # is a job that is only there for the client's paid time off.
+          own = PayrollIntake::ClientPaidLeave.without(item)
+          current = PayrollIntake::ClientChangeApplier.evidence_allocations(own.wage_rate_hours)
           # Rows without a saved job or bucket are told apart by their rate.
           bucket = lambda do |entry|
             legacy = entry["employee_wage_rate_id"].blank? && entry["source_bucket_key"].blank?
@@ -573,8 +576,8 @@ module Api
             end
           end
 
-          applied_hours_fields = other & %w[overtime_hours holiday_hours pto_hours]
-          applied_hours = evidence["applied_hours"].merge(applied_hours_fields.to_h { |field| [ field, item.public_send(field).to_d.to_s("F") ] })
+          applied_hours_fields = other & PayrollIntake::ClientChangeApplier::EVIDENCE_HOURS
+          applied_hours = evidence["applied_hours"].except("pto_hours").merge(applied_hours_fields.to_h { |field| [ field, own.public_send(field).to_d.to_s("F") ] })
           applied_hours["hours_worked"] = item.hours_worked.to_d.to_s("F") unless keep_regular
           updated_evidence = evidence.merge("applied_hours" => applied_hours, "applied_allocations" => current, "baseline_allocations" => baseline)
           unless keep_overtime
@@ -642,7 +645,9 @@ module Api
         def require_high_hours_confirmation!(employee, attrs, wage_rate_hours, saved_hours:, saved_allocations:)
           entered, already = paycheck_hours_for_limit(attrs, wage_rate_hours, saved_hours, saved_allocations)
           PayrollHoursLimit.require_confirmation!(entered, already, period: @pay_period, employee: employee,
-            confirmation: high_hours_confirmation(employee.id), wage_rates: wage_rate_hours)
+            confirmation: high_hours_confirmation(employee.id), wage_rates: wage_rate_hours,
+            also: PayrollIntake::TimeOffJobs.question(@payroll_item, entries: wage_rate_hours,
+              worked: PayrollHoursLimit.total(entered, PayrollHoursLimit::WORKED_FIELDS), pto: entered["pto_hours"]))
         end
 
         def paycheck_hours_for_limit(attrs, wage_rate_hours, saved_hours, saved_allocations)
@@ -874,7 +879,8 @@ module Api
             # The YTD the paycheck's statement prints, not the calculation snapshot.
             ytd_gross: statement_ytd.call(item).gross,
             ytd_net: statement_ytd.call(item).net,
-            wage_rate_hours: item.wage_rate_hours
+            wage_rate_hours: item.wage_rate_hours,
+            client_paid_time_off: PayrollIntake::TimeOffJobs.for_worksheet(item)
           }
 
           if detailed

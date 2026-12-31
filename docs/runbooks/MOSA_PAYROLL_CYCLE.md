@@ -70,6 +70,34 @@ If someone's saved hours were changed by hand after an earlier import, and the n
 
 Owner pay you entered (Owner 1's and Owner 2's period pay) doesn't trigger this prompt.
 
+### Hours and vacation the client typed
+
+People who aren't in Revel, and vacation, are typed by the client on the page where they send their files, not in the Excel. They show in the review under **From the client's changes**:
+
+- **Hours not in the Revel report** adds worked hours at the job shown.
+- **Vacation or other paid time off** shows the hours, the rate and the pay. The hours go on the check as paid time off and never count toward overtime. If someone's jobs pay different rates, choose the job. All of one person's paid time off goes on the same job.
+- To leave one out, tick **Don't apply this change for Name** and type why.
+- Salaried people and contractors get nothing added. Handle their time off yourself.
+
+Vacation is paid once. If you pay vacation as hours on a **Vacation** job, or typed it as PTO, the review won't add the client's hours on top. It names the hours already there. Then either:
+
+- choose **Don't apply this change** to keep what is on the check, or
+- choose **Edit** for that person in the payroll worksheet, set those hours to 0, save, and open the review again.
+
+If someone's only job is **Vacation**, the review won't add paid time off, because it could be the same time as their other hours. Choose **Don't apply this change**. If it's still owed, enter it in the worksheet after the import.
+
+If you type hours on a Vacation or Holiday job after the client's vacation is on the check, payroll asks first. Continue only if both are owed.
+
+Vacation on a check belongs to whoever put it there last:
+
+- **The client**, when staff approved it in the review. It follows the client's next answer.
+- **Staff**, once somebody types it, changes it, moves the worked hours beside it to another job, or chooses **Keep saved hours**. From then on imports and timecards leave it alone, until staff set PTO to 0.
+- **A payroll file** that has a PTO column. The next file replaces it. If a file has different PTO than staff entered, the import asks before replacing it.
+
+**Paychecks to check yourself** lists people whose vacation is staff's, when what the client sends now isn't what they last sent. The import leaves that vacation alone, unless the payroll file has different PTO for them and you confirm replacing the saved entries. Correct them with **Edit** after the import. It asks once for each new answer from the client.
+
+Then tick **I checked the pay, hours and vacation from the client's changes, including any edits above.** **Apply Import** stays off until you do.
+
 ### Loans: one-time vs installment
 
 The workbook has two loan tabs, and the import treats them differently:
@@ -91,7 +119,7 @@ When **Needs your action** is empty, choose **Apply Import (N employees)**. Appl
 
 ## 3. Expected entries and missing regulars
 
-The **Expected entries** panel on the pay run lists the entries MoSa needs every period. These are set per client in **Standing Changes** (labels, help text, the employee, owner pay or extra hours, **Required each period**, **Allow None this period**, and order). For MoSa they are Owner 1's pay, Owner 2's pay, and a maintenance worker's hours (not in Revel).
+The **Expected entries** panel on the pay run lists the entries MoSa needs every period. These are set per client in **Standing Changes** (labels, help text, the employee, owner pay or extra hours, **Required each period**, **Allow None this period**, and order). For MoSa they are Owner 1's pay, Owner 2's pay, and a maintenance worker's hours (not in Revel). Paid time off doesn't fill an hours entry; only worked hours do.
 
 For each entry:
 

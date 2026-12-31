@@ -56,7 +56,11 @@ module PayrollSubmissions
       return if file_row?(source_row) || !item
 
       if item.attribute_names.sort == (COMPARED_COLUMNS + IGNORED_COLUMNS).sort
-        return if blank?(item, employee, pay_period) || earlier_hours_only?(item, employee, pay_period, submission)
+        # The client's approved paid time off sits on top and is put back after.
+        paid_leave = PayrollIntake::ClientPaidLeave.on(item).present?
+        own = PayrollIntake::ClientPaidLeave.without(item)
+        return if blank?(own, employee, pay_period) || earlier_hours_only?(own, employee, pay_period, submission, paid_leave: paid_leave)
+        return if PayrollIntake::ClientPaidLeave.only_reason?(item)
       end
 
       saved_paycheck_message(employee.full_name)
@@ -96,7 +100,8 @@ module PayrollSubmissions
         data = attributes.fetch("custom_columns_data")
         next unless data.is_a?(Hash)
 
-        data = data.dup
+        # Who owns the paid time off is no input; the hours are compared above.
+        data = data.except(PayrollIntake::ClientPaidLeave::KEY)
         data.delete("requested_loan_deduction") if data["requested_loan_deduction"] == "0.0"
         if data[PayrollItem::CUSTOM_EARNINGS_SOURCE_KEY] == PayrollItem::EMPLOYEE_DEFAULT_ADJUSTMENTS_SOURCE && attributes["custom_earnings"].blank?
           data.delete(PayrollItem::CUSTOM_EARNINGS_SOURCE_KEY)
@@ -111,7 +116,7 @@ module PayrollSubmissions
       end && OTHER_PAYCHECK_CHILDREN.none? { |model, foreign_key| model.constantize.exists?(foreign_key => item.id) }
     end
 
-    def earlier_hours_only?(item, employee, pay_period, submission)
+    def earlier_hours_only?(item, employee, pay_period, submission, paid_leave: false)
       evidence = item.custom_columns_data.to_h["client_change_evidence"]
       return false unless evidence.is_a?(Hash) && evidence["kind"] == "extra_hours"
       return false unless item.import_source.in?(%w[mosa_revel cornerstone_workbook])
@@ -123,10 +128,9 @@ module PayrollSubmissions
       end
       return false unless blank_allocations?(evidence)
       return false unless evidence["applied_allocations"].is_a?(Array) && evidence["applied_allocations"].any?
-      applied_hours = %w[hours_worked overtime_hours holiday_hours pto_hours].index_with do |field|
-        item.public_send(field).to_d.to_s("F")
-      end
-      return false unless evidence["applied_hours"] == applied_hours
+      # Paid time off that isn't the client's fails the comparison below.
+      applier = PayrollIntake::ClientChangeApplier
+      return false unless evidence["applied_hours"].to_h.slice(*applier::EVIDENCE_HOURS) == applier.evidence_hours(item)
 
       expected = blank_item(employee, pay_period)
       expected.hours_worked = evidence["applied_regular_hours"]
@@ -143,7 +147,7 @@ module PayrollSubmissions
 
       expected.custom_columns_data = expected.custom_columns_data.merge(
         "client_change_evidence" => evidence,
-        "wage_rate_hours" => evidence["applied_allocations"],
+        "wage_rate_hours" => applier.evidence_allocations(evidence["applied_allocations"]),
         "imported_hours" => ZERO_IMPORT_HOURS,
         "mosa_imported_hours" => ZERO_IMPORT_HOURS
       )
@@ -159,7 +163,7 @@ module PayrollSubmissions
       end
       inputs(expected) == inputs(item) &&
         children_empty?(item, except: :payroll_item_earnings) &&
-        same_hourly_earnings?(item, expected)
+        same_hourly_earnings?(item, expected, paid_leave: paid_leave)
     end
 
     def blank_allocations?(evidence)
@@ -171,10 +175,11 @@ module PayrollSubmissions
       # An existing zero-hour job row without that proof is still saved input.
       choice = evidence["applied_job_choice"]
       allocations.one? && choice.is_a?(Hash) && allocations.first["employee_wage_rate_id"] == choice["employee_wage_rate_id"] &&
-        allocations.first.values_at(*PayrollWageRateInput::HOUR_ATTRIBUTES).all? { |hours| BigDecimal(hours.to_s, exception: false)&.zero? }
+        PayrollIntake::ClientChangeApplier.evidence_allocations(allocations).first.values_at(*PayrollWageRateInput::HOUR_ATTRIBUTES).all? { |hours| BigDecimal(hours.to_s, exception: false)&.zero? }
     end
 
-    def same_hourly_earnings?(item, expected)
+    # paid_leave: the saved lines still show the paid time off taken off item.
+    def same_hourly_earnings?(item, expected, paid_leave: false)
       return false unless PayrollItemEarning.column_names.sort == (EARNING_IDS + %w[company_id category label hours rate amount]).sort
 
       earnings = expected.wage_rate_hours.flat_map do |line|
@@ -190,7 +195,8 @@ module PayrollSubmissions
         PayrollItemEarning.new(company_id: item.company_id, category: category, label: label, hours: hours, rate: rate,
           amount: PayrollEarningsRounding.line_amount(hours * rate)).attributes.except(*EARNING_IDS)
       end
-      item.payroll_item_earnings.map { |row| row.attributes.except(*EARNING_IDS) }.tally == earnings.tally
+      saved = item.payroll_item_earnings.reject { |row| paid_leave && row.category == "pto" }
+      saved.map { |row| row.attributes.except(*EARNING_IDS) }.tally == earnings.tally
     end
   end
 end

@@ -246,7 +246,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(item.reload.hours_worked).to eq(11.0)
     end
 
-    it "clears stale non-regular hours from the selected wage rate when re-applying OCR hours" do
+    it "clears stale overtime and holiday hours from the selected wage rate, and keeps its paid time off, when re-applying OCR hours" do
       item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company, employment_type: "hourly", import_source: "timecard_ocr")
       item.wage_rate_hours = [
         { employee_wage_rate_id: flight_rate.id, label: "Flight Hours", rate: 30, regular_hours: 40, overtime_hours: 5, holiday_hours: 2, pto_hours: 1, active: true, is_primary: true },
@@ -265,12 +265,12 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(flight_entry["regular_hours"]).to eq(5.0)
       expect(flight_entry["overtime_hours"]).to eq(0.0)
       expect(flight_entry["holiday_hours"]).to eq(0.0)
-      expect(flight_entry["pto_hours"]).to eq(0.0)
+      expect(flight_entry["pto_hours"]).to eq(1.0)
       expect(admin_entry["overtime_hours"]).to eq(4.0)
       expect(item.hours_worked).to eq(8.0)
       expect(item.overtime_hours).to eq(4.0)
       expect(item.holiday_hours).to eq(0.0)
-      expect(item.pto_hours).to eq(0.0)
+      expect(item.pto_hours).to eq(1.0)
     end
 
     it "does not double-count wage-rate hours when entries contain string and symbol keys" do
@@ -343,7 +343,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(timecard.applied_to_payroll_at).to be_nil
     end
 
-    it "resets non-regular hour fields when applying OCR hours to a single-rate employee" do
+    it "resets overtime and holiday hours, and keeps paid time off, when applying OCR hours to a single-rate employee" do
       single_rate_employee = create(:employee, company: company, first_name: "Single", last_name: "Rate", employment_type: "hourly", pay_rate: 22)
       single_rate_timecard = Timecard.create!(
         company: company,
@@ -385,7 +385,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(item.reload.hours_worked).to eq(5.0)
       expect(item.overtime_hours).to eq(0)
       expect(item.holiday_hours).to eq(0)
-      expect(item.pto_hours).to eq(0)
+      expect(item.pto_hours).to eq(4)
     end
   end
 

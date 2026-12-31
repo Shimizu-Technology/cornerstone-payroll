@@ -80,9 +80,10 @@ function savedPaidHours(entry: WorksheetHours, item: PayrollItem | undefined): P
 /**
  * What is wrong with a worksheet row's hours, checked by the rule the server
  * uses (PayrollHoursLimit): `problem` stops Recalculate, `warning` asks the
- * person to confirm. Correction paychecks keep their own signed hours.
+ * person to confirm. `timeOff` is the paid time off the question names, which
+ * the confirmation must name too. Correction paychecks keep their own signed hours.
  */
-export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | undefined, startDate?: string | null, endDate?: string | null): { problem: string | null; warning: string | null } {
+export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | undefined, startDate?: string | null, endDate?: string | null): { problem: string | null; warning: string | null; timeOff?: number } {
   // Text that isn't a number ("400 hours") is refused, never read as 0 or as 400.
   const values: unknown[] = [entry.regular, entry.overtime, ...(entry.wage_rates || []).flatMap(rate => [rate.regular_hours, rate.overtime_hours, rate.holiday_hours, rate.pto_hours])];
   const text = values.find(value => !isHoursNumber(value));
@@ -92,7 +93,27 @@ export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | u
   if (worksheetHoursInvalid(entry, item)) return { problem: 'Hours can\'t be below zero. Enter 0 or more.', warning: null };
   const hours = worksheetPaidHours(entry, item);
   const already = savedPaidHours(entry, item);
-  return { problem: tooManyHoursMessage(hours, already, startDate, endDate), warning: highHoursMessage(hours, already, startDate, endDate) };
+  const beside = clientTimeOffMessage(entry, item, hours);
+  const warning = [highHoursMessage(hours, already, startDate, endDate), beside].filter(Boolean).join(' ') || null;
+  return { problem: tooManyHoursMessage(hours, already, startDate, endDate), warning, ...(beside ? { timeOff: Number(hours.pto_hours) } : {}) };
+}
+
+/**
+ * Asked before hours are added on a time-off job of a paycheck that has the
+ * client's approved paid time off: both would be paid. The same question as
+ * PayrollIntake::TimeOffJobs on the server, which refuses hours nobody confirmed.
+ */
+function clientTimeOffMessage(entry: WorksheetHours, item: PayrollItem | undefined, hours: PaidHours): string | null {
+  const client = item?.client_paid_time_off;
+  if (!client || !(Number(hours.pto_hours) > 0)) return null;
+  const jobHours = (rates: PayrollItemWageRateHours[] = []) => client.jobs.map(job => rates
+    // Hours saved under a job's name only have no id to compare.
+    .filter(rate => (job.employee_wage_rate_id ? String(rate.employee_wage_rate_id) === String(job.employee_wage_rate_id) : !rate.employee_wage_rate_id && rate.label === job.label))
+    .reduce((sum, rate) => sum + (Number(rate.regular_hours) || 0) + (Number(rate.overtime_hours) || 0) + (Number(rate.holiday_hours) || 0), 0));
+  const before = jobHours(item.wage_rate_hours);
+  const more = jobHours(entry.wage_rates).flatMap((total, index) => roundHours(total) > roundHours(before[index]) ? [`${roundHours(total)} hours on the ${client.jobs[index].label} job`] : []);
+  if (more.length === 0) return null;
+  return `This paycheck already has ${client.hours} hours of paid time off from the client. ${more.join(' and ')} would be paid too. Only continue if both are owed.`;
 }
 
 export function capturedSourceContext(rate: PayrollItemWageRateHours): string | null {
@@ -112,12 +133,13 @@ export function priorPeriodHours(item: PayrollItem): number {
  * The exact hours a confirmation covers, to the hundredth as they are paid:
  * regular, overtime, holiday and each job's regular, overtime and holiday
  * hours, so 200 + 6 confirmed never covers 199 + 7. Jobs are compared by job,
- * in any order. The same key as PayrollHoursLimit.confirmation_key on the server.
+ * in any order. The same key as PayrollHoursLimit.confirmation_key on the server,
+ * with the paid time off those hours sit beside when that was asked about.
  */
-export function worksheetHoursKey(entry: WorksheetHours): string {
+export function worksheetHoursKey(entry: WorksheetHours, timeOff?: number): string {
   const hours = (value: unknown) => roundHours(Number(value) || 0);
   const jobs = (entry.wage_rates || []).map(rate => JSON.stringify([
     String(rate.employee_wage_rate_id || rate.label || ''), hours(rate.regular_hours), hours(rate.overtime_hours), hours(rate.holiday_hours),
   ])).sort();
-  return JSON.stringify([hours(entry.regular), hours(entry.overtime), hours(entry.holiday), jobs]);
+  return JSON.stringify([hours(entry.regular), hours(entry.overtime), hours(entry.holiday), jobs, ...(timeOff === undefined ? [] : [hours(timeOff)])]);
 }

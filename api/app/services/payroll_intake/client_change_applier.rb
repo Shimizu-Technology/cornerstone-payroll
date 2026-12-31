@@ -8,7 +8,22 @@ module PayrollIntake
   # provenance (`period_pay_evidence`, `client_change_evidence`) across both
   # `PayrollImport::ImportService` (MoSa / reviewed-hours) and
   # `PayrollIntake::ApplyService` (universal workbook).
+  #
+  # Extra-hours evidence says nothing about paid time off: it can change hands
+  # and amounts between imports, and these hours come off the same way either
+  # way. Evidence saved earlier can still hold some, so every reader skips it.
   class ClientChangeApplier
+    EVIDENCE_HOURS = %w[hours_worked overtime_hours holiday_hours].freeze
+
+    # Saved job rows as the evidence keeps them.
+    def self.evidence_allocations(entries)
+      Array(entries).map { |entry| entry.to_h.stringify_keys.merge("pto_hours" => 0.0) }
+    end
+
+    def self.evidence_hours(item)
+      EVIDENCE_HOURS.index_with { |field| item.public_send(field).to_d.to_s("F") }
+    end
+
     def initialize(pay_period:)
       @pay_period = pay_period
     end
@@ -179,11 +194,11 @@ module PayrollIntake
           gross_pay_delta: format("%.2f", total_gross_delta),
           baseline_regular_hours: baseline_regular_hours,
           baseline_overtime_hours: baseline_overtime_hours,
-          baseline_allocations: baseline_allocations,
+          baseline_allocations: self.class.evidence_allocations(baseline_allocations),
           applied_regular_hours: payroll_item.hours_worked.to_d.to_s("F"),
           applied_overtime_hours: payroll_item.overtime_hours.to_d.to_s("F"),
-          applied_allocations: payroll_item.wage_rate_hours,
-          applied_hours: client_hours_inputs(payroll_item)
+          applied_allocations: self.class.evidence_allocations(payroll_item.wage_rate_hours),
+          applied_hours: self.class.evidence_hours(payroll_item)
         }
         unless PayrollSubmissions::ExtraHoursPaycheck.file_row?(row)
           evidence_patch[:from_workbook_only] = !!row[:workbook_only]
@@ -209,6 +224,8 @@ module PayrollIntake
       payroll_item.custom_columns_data = data
     end
 
+    # Puts back the worked hours from before the client's. Paid time off stays,
+    # whoever owns it.
     def restore_client_hours_baseline!(item)
       previous = item.custom_columns_data.to_h["client_change_evidence"].to_h
       return unless previous["kind"] == "extra_hours"
@@ -219,7 +236,7 @@ module PayrollIntake
           item.hours_worked.to_d == previous["applied_regular_hours"].to_d &&
           overtime_matches &&
           same_job_hours?(item.wage_rate_hours, previous["applied_allocations"]) &&
-          client_hours_inputs(item) == previous["applied_hours"]
+          self.class.evidence_hours(item) == previous["applied_hours"].to_h.slice(*EVIDENCE_HOURS)
         overtime_detail = if !overtime_matches
           " Applied overtime hours: #{previous["applied_overtime_hours"]}; baseline: #{previous["baseline_overtime_hours"]}; current: #{item.overtime_hours}."
         else
@@ -227,9 +244,11 @@ module PayrollIntake
         end
         raise ArgumentError, "Saved hours changed after the client's hours were imported for #{item.employee.full_name}. Applied regular hours: #{previous["applied_regular_hours"]}; baseline: #{previous["baseline_regular_hours"]}; current: #{item.hours_worked}.#{overtime_detail} Save the intended hours against each job on the worksheet, then reopen this import. Reconcile the worksheet hours before importing again."
       end
+      held_leave = ClientPaidLeave.hold!(item)
       item.hours_worked = previous.fetch("baseline_regular_hours")
       item.overtime_hours = previous["baseline_overtime_hours"] if previous.key?("baseline_overtime_hours")
-      item.wage_rate_hours = previous.fetch("baseline_allocations")
+      item.wage_rate_hours = baseline_allocations(previous, item.wage_rate_hours)
+      ClientPaidLeave.put_back!(item, held_leave) if held_leave
       true
     end
 
@@ -290,8 +309,15 @@ module PayrollIntake
       raise ArgumentError, "Choose regular/overtime hours or a workweek for #{employee.full_name}'s extra hours before applying."
     end
 
-    def client_hours_inputs(item)
-      %w[hours_worked overtime_hours holiday_hours pto_hours].to_h { |field| [ field, item.public_send(field).to_d.to_s("F") ] }
+    # A job without worked hours is no part of the comparison above, so its pay
+    # rate may have changed since. Any paid time off on it keeps today's rate.
+    def baseline_allocations(previous, current)
+      self.class.evidence_allocations(previous.fetch("baseline_allocations")).map do |entry|
+        next entry if job_hours([ entry ]).any?
+
+        same = current.select { |job| job["employee_wage_rate_id"].present? && job["employee_wage_rate_id"].to_s == entry["employee_wage_rate_id"].to_s }
+        same.one? ? entry.merge("rate" => same.first["rate"]) : entry
+      end
     end
 
     def same_job_hours?(current, applied)
@@ -301,7 +327,7 @@ module PayrollIntake
 
     def job_hours(entries)
       Array(entries).map(&:to_h).group_by { |entry| [ entry["employee_wage_rate_id"].to_s, entry["rate"].to_d ] }
-        .transform_values { |list| %w[regular_hours overtime_hours holiday_hours pto_hours].map { |field| list.sum { |entry| entry[field].to_d } } }
+        .transform_values { |list| %w[regular_hours overtime_hours holiday_hours].map { |field| list.sum { |entry| entry[field].to_d } } }
         .reject { |_job, hours| hours.all?(&:zero?) }
     end
 

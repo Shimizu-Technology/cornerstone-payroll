@@ -8,13 +8,13 @@ type Props = {
   onCancel: () => void;
 };
 
-/** High but possible hours: the person confirms them before payroll uses them. */
+/** Hours that are possible but unusual: far more than normal, or beside the client’s paid time off. The person confirms them before payroll uses them. */
 export function HighHoursDialog({ prompt, processing, onConfirm, onCancel }: Props) {
   return <Dialog open={Boolean(prompt)} onOpenChange={open => { if (!open) onCancel(); }}>
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Check these hours</DialogTitle>
-        <DialogDescription>These hours are possible but much higher than usual. Continue only if they are right.</DialogDescription>
+        <DialogDescription>These hours need a second look. Continue only if they are right.</DialogDescription>
       </DialogHeader>
       <ul className="space-y-2 text-sm text-neutral-800">
         {prompt?.map(row => <li key={row.employeeId} className="rounded-lg border border-warning-200 bg-warning-50 p-3">

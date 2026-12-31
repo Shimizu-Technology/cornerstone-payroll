@@ -139,8 +139,8 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
         id: 1, revision: 1, current: true, superseded: false, submitted_at: '2026-12-14T02:00:00Z', submitted_by_name: 'Client Manager',
         acknowledged_at: null, acknowledged_by_name: null, no_changes: false, notes: null, changes_link_url: null, workbook_choice: 'none',
         changes: [
-          { kind: 'extra_hours', label: 'Extra or manual hours', employee_id: 12, employee_name: 'Mara Example', employee_wage_rate_id: 30, wage_rate_label: 'Cook', wage_rate: '17.0', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' },
-          { kind: 'paid_leave', label: 'Paid leave', employee_id: 11, employee_name: 'Ken Sample', hours: '8' },
+          { kind: 'extra_hours', label: 'Hours not in your files', employee_id: 12, employee_name: 'Mara Example', employee_wage_rate_id: 30, wage_rate_label: 'Cook', wage_rate: '17.0', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' },
+          { kind: 'paid_leave', label: 'Vacation or other paid time off', employee_id: 11, employee_name: 'Ken Sample', hours: '8' },
         ],
         documents: [{ role: 'revel_payroll', file_name: 'revel-dec.pdf', file_size: 10, document: {
           id: 501, title: 'revel-dec.pdf', file_name: 'revel-dec.pdf', content_type: 'application/pdf', file_size: 10, category: 'payroll_source',
@@ -168,7 +168,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await page.getByLabel('No, nothing else changed').check();
       const takenBack = page.getByRole('list', { name: 'Changes taken back' });
       await expect(page.getByText('You answered No, so these 2 changes you sent last time are taken back:')).toBeVisible();
-      await expect(takenBack.getByRole('listitem')).toHaveText([/^Extra or manual hours: Mara Example/, /^Paid leave: Ken Sample/]);
+      await expect(takenBack.getByRole('listitem')).toHaveText([/^Hours not in your files: Mara Example/, /^Vacation or other paid time off: Ken Sample/]);
       // The opening line promises only files, so it can't contradict the list of changes taken back.
       await expect(page.getByText(/anything you don’t change is sent again/i)).toHaveCount(0);
       await picture(page, takenBack, 'no-takes-back', { view: true });

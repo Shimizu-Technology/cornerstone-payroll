@@ -163,7 +163,7 @@ module PayrollIntake
             validate_contractor_fields!(employee, values)
 
             payroll_item = pay_period.payroll_items.lock.find_or_initialize_by(employee_id: employee.id)
-            overwrite_error = overwrite_error_for(payroll_item)
+            overwrite_error = overwrite_error_for(payroll_item, pto_hours: values[:pto_hours])
             if overwrite_error
               results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: overwrite_error }
               next
@@ -179,8 +179,10 @@ module PayrollIntake
               next
             end
 
+            held_leave = PayrollIntake::ClientPaidLeave.hold!(payroll_item)
             unless @hours_write.accept?(payroll_item, source: session.source_type,
                 reviewed_replace: reviewed_replace?(payroll_item))
+              PayrollIntake::ClientPaidLeave.keep_for_staff!(payroll_item)
               disposition_plan.apply!(decision, status: "skipped")
               results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
                 reason: HoursSources::Write::KEPT_SAVED_HOURS }
@@ -191,7 +193,7 @@ module PayrollIntake
             # rewrites scheduled loan lines, which an approved run freezes.
             # A rolled-back or all-skipped apply keeps the approval.
             PayrollFrozenLines.release!(pay_period, reason: "Payroll intake was applied after approval.")
-            apply_values!(payroll_item, employee, values)
+            apply_values!(payroll_item, employee, values, held_leave: held_leave)
             row.update!(
               employee: employee,
               applied_payroll_item: payroll_item,
@@ -298,6 +300,7 @@ module PayrollIntake
             tips_paid_out_from_tips: tips_paid_out_from_tips,
             results: results
           )
+          refuse_missing_paid_leave!(client_changes, results)
           refuse_impossible_hours!(results, hours_before)
           raise ActiveRecord::Rollback if results[:errors].any?
           confirm_reviewed_extra_hours!(client_changes, results, hours_before, confirm_hours_for)
@@ -343,6 +346,7 @@ module PayrollIntake
               overwrite_employee_ids: overwrite_employee_ids&.to_a
             )
           end
+          refuse_missing_paid_leave!(client_changes, results)
           refuse_impossible_hours!(results, hours_before)
           raise ActiveRecord::Rollback if results[:errors].any?
           confirm_reviewed_extra_hours!(client_changes, results, hours_before, confirm_hours_for)
@@ -448,6 +452,7 @@ module PayrollIntake
 
     def record_portal_selection_applied!(selection:, client_changes:, import_record:)
       period = selection.period
+      client_changes.record_sent_paid_leave!
       # Keep Imported tied to the actual selected revision; choosing
       # an old source does not label the newer files as imported.
       review_notes = client_changes.review_decisions.select { |row| %w[decline no_pay stale_none].include?(row[:decision]) }
@@ -731,6 +736,33 @@ module PayrollIntake
       end
     end
 
+    # What staff approved is never recorded as applied unless the saved
+    # paychecks have exactly that: each hour at its job and rate, and none left
+    # where they were taken off. Anything else, such as somebody this import
+    # skipped, stops it, so staff fix that or decline the change.
+    def refuse_missing_paid_leave!(client_changes, results)
+      decided = client_changes&.decided_paid_leave
+      return if results[:errors].any? || decided.blank?
+
+      items = pay_period.payroll_items.where(employee_id: decided.keys).index_by(&:employee_id)
+      Employee.where(id: decided.keys, company_id: company.id).find_each do |employee|
+        item = items[employee.id]
+        entries = decided[employee.id]
+        next if entries.any? ? PayrollIntake::ClientPaidLeave.paid?(item, entries.sole) : PayrollIntake::ClientPaidLeave.on(item).nil?
+
+        if entries.empty?
+          results[:errors] << { employee_id: employee.id, name: employee.full_name, code: "paid_leave_not_removed",
+            error: "#{employee.full_name}’s earlier paid time off can’t be taken off in this import. #{PayrollIntake::ClientPaidLeave::CLEAR}" }
+          next
+        end
+
+        skipped = results[:skipped].find { |row| row[:employee_id].to_i == employee.id }
+        results[:errors] << { employee_id: employee.id, name: employee.full_name, code: "paid_leave_not_applied",
+          error: [ "#{employee.full_name}’s paid time off can’t be added in this import.", skipped&.dig(:reason),
+            "Fix that and import again, or choose “Don’t apply this change” and say why." ].compact.join(" ") }
+      end
+    end
+
     def confirm_reviewed_extra_hours!(client_changes, results, hours_before, confirm_hours_for)
       extra_hours_ids = Array(client_changes&.review_decisions)
         .filter_map { |row| row[:employee_id].to_i if row[:kind] == "extra_hours" && row[:decision] == "apply" }
@@ -770,9 +802,16 @@ module PayrollIntake
       (BigDecimal(left.to_s) - BigDecimal(right.to_s)).abs <= BigDecimal("0.01")
     end
 
-    def overwrite_error_for(payroll_item)
-      return nil unless self.class.replaces_other_source?(payroll_item, session.source_type)
+    # pto_hours: the file's own, which staff confirm before it replaces theirs.
+    def overwrite_error_for(payroll_item, pto_hours: 0)
       return nil if overwrite_confirmed?(payroll_item)
+
+      if PayrollIntake::ClientPaidLeave.replaces_staff?(payroll_item, pto_hours)
+        saved, file = [ PayrollIntake::ClientPaidLeave.total(payroll_item), pto_hours ].map { |hours| ExtraHoursPolicy.format_hours(hours) }
+        return "Staff entered #{saved} hours of paid time off for #{payroll_item.employee.full_name} and the file has #{file}. " \
+          "To use the file’s, confirm replacing the saved entries. To keep #{saved}, take the paid time off out of the file."
+      end
+      return nil unless self.class.replaces_other_source?(payroll_item, session.source_type)
 
       "Payroll item already exists from another source or manual entry. Use force overwrite only after review."
     end
@@ -800,12 +839,14 @@ module PayrollIntake
       PayrollReview::RevisionService.new(pay_period: pay_period, actor: actor).issue!
     end
 
-    def apply_values!(payroll_item, employee, values, matched_row: nil)
+    def apply_values!(payroll_item, employee, values, matched_row: nil, held_leave: nil)
+      # Staff's hours stay, unless they agreed to different ones from the file.
+      staff_leave = held_leave if held_leave&.dig("owner") == "staff" && values[:pto_hours].in?([ 0, held_leave["hours"] ])
       prepare_payroll_item_for_intake!(payroll_item, employee)
 
       payroll_item.hours_worked = values[:regular_hours]
       payroll_item.overtime_hours = values[:overtime_hours]
-      payroll_item.pto_hours = values[:pto_hours]
+      payroll_item.pto_hours = staff_leave ? 0 : values[:pto_hours]
       payroll_item.holiday_hours = values[:holiday_hours]
       payroll_item.reported_tips = values[:reported_tips]
       payroll_item.tips_paid_out = values[:tips_paid_out]
@@ -821,7 +862,20 @@ module PayrollIntake
         PayrollIntake::ComponentApplier.new(pay_period: pay_period).apply!(payroll_item, values[:payroll_components])
       end
       apply_reviewed_client_changes!(payroll_item, employee, matched_row) if matched_row.present?
+      staff_leave ? PayrollIntake::ClientPaidLeave.put_back!(payroll_item, staff_leave) : PayrollIntake::ClientPaidLeave.record_file!(payroll_item)
+      apply_client_paid_leave!(payroll_item, matched_row, held_leave)
       payroll_item.calculate!
+    end
+
+    # The client's approved paid time off goes on last. A file applied without
+    # a client review keeps what an earlier review approved.
+    def apply_client_paid_leave!(payroll_item, matched_row, held_leave)
+      if matched_row&.key?(:client_paid_leave)
+        PayrollIntake::ClientPaidLeave.put_on!(payroll_item, entries: matched_row[:client_paid_leave],
+          **matched_row.fetch(:client_paid_leave_submission, { submission_id: nil, revision: nil }))
+      elsif held_leave&.dig("owner") == "client"
+        PayrollIntake::ClientPaidLeave.put_back!(payroll_item, held_leave)
+      end
     end
 
     def record_reviewed_hours_baseline!(payroll_item, values)
@@ -932,6 +986,7 @@ module PayrollIntake
       matched_rows = Array(matched_data).map { |entry| entry.to_h.deep_symbolize_keys }
       matched_by_employee_id = matched_rows.index_by { |entry| entry[:employee_id].to_i }
       handled_employee_ids = Set.new
+      kept_hours_leave = []
 
       decisions.each do |decision|
         row = decision.row
@@ -1004,7 +1059,7 @@ module PayrollIntake
         validate_contractor_fields!(employee, values)
 
         payroll_item = pay_period.payroll_items.lock.find_or_initialize_by(employee_id: employee.id)
-        overwrite_error = overwrite_error_for(payroll_item)
+        overwrite_error = overwrite_error_for(payroll_item, pto_hours: values[:pto_hours])
         if overwrite_error
           results[:errors] << { employee_id: employee.id, name: row.source_employee_name, error: overwrite_error }
           next
@@ -1015,17 +1070,25 @@ module PayrollIntake
           next
         end
 
+        held_leave = PayrollIntake::ClientPaidLeave.hold!(payroll_item)
         unless @hours_write.accept?(payroll_item, source: session.source_type,
             reviewed_replace: reviewed_replace?(payroll_item))
           disposition_plan.apply!(decision, status: "skipped")
           results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
             reason: HoursSources::Write::KEPT_SAVED_HOURS }
+          # Keeping the worked hours says nothing about the paid time off
+          # staff approved or took off in the same review.
+          if matched_row&.key?(:client_paid_leave)
+            kept_hours_leave << matched_row.slice(:employee_id, :client_paid_leave, :client_paid_leave_submission).merge(client_paid_leave_only: true)
+          else
+            PayrollIntake::ClientPaidLeave.keep_for_staff!(payroll_item)
+          end
           next
         end
 
         # As in #call: release an approved run only for a row about to be built.
         PayrollFrozenLines.release!(pay_period, reason: "A reviewed payroll import was applied after approval.")
-        apply_values!(payroll_item, employee, values, matched_row: matched_row)
+        apply_values!(payroll_item, employee, values, matched_row: matched_row, held_leave: held_leave)
         row.update!(
           employee: employee,
           applied_payroll_item: payroll_item,
@@ -1069,14 +1132,14 @@ module PayrollIntake
 
       return if results[:errors].any?
 
-      client_only_rows = matched_rows.reject { |entry| handled_employee_ids.include?(entry[:employee_id].to_i) }
+      client_only_rows = matched_rows.reject { |entry| handled_employee_ids.include?(entry[:employee_id].to_i) } + kept_hours_leave
       return if client_only_rows.empty?
 
       # ImportService exempts reviewed-hours rows from its replace check, so a
       # client change must not replace one another source saved unless staff
       # confirmed that person, the same rule source rows follow above.
       client_only_rows.each do |entry|
-        next if entry[:restore_client_hours_only]
+        next if entry[:restore_client_hours_only] || entry[:client_paid_leave_only]
 
         item = pay_period.payroll_items.find_by(employee_id: entry[:employee_id])
         next unless item&.tracks_reviewed_hours? && (overwrite_error = overwrite_error_for(item))

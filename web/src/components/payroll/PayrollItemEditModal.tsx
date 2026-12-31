@@ -227,7 +227,9 @@ export function PayrollItemEditModal({
   const isContractor = item.employment_type === 'contractor';
   const isContractorHourly = isContractor && contractorPayType === 'hourly';
   const isContractorFlat = isContractor && contractorPayType !== 'hourly';
-  const hasMultiRate = (item.employment_type === 'hourly' || isContractorHourly) && fields.wage_rate_hours.length > 1;
+  // Hours saved under a job are paid from that job's row, so even a single one
+  // is edited there: totals typed beside it would be ignored.
+  const hasMultiRate = (item.employment_type === 'hourly' || isContractorHourly) && (fields.wage_rate_hours.length > 1 || Boolean(item.wage_rate_hours?.length));
   const hoursError = tooManyHoursMessage(
     hasMultiRate ? hoursAcrossEntries(fields.wage_rate_hours) : fields,
     hasMultiRate && item.wage_rate_hours?.length ? hoursAcrossEntries(item.wage_rate_hours) : item, startDate, endDate,

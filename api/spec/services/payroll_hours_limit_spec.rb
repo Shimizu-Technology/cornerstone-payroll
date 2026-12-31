@@ -59,6 +59,12 @@ RSpec.describe PayrollHoursLimit do
       expect(described_class.confirmed?(confirmed, moved)).to be(false)
       expect(described_class.confirmed?(nil, confirmed)).to be(false)
     end
+
+    it "answers for the client's paid time off only when it names it" do
+      expect(described_class.confirmed?(confirmed, confirmed, time_off: 8.to_d)).to be(false)
+      expect(described_class.confirmed?(confirmed.merge("time_off" => "4"), confirmed, time_off: 8.to_d)).to be(false)
+      expect(described_class.confirmed?(confirmed.merge("time_off" => 8), confirmed, time_off: 8.to_d)).to be(true)
+    end
   end
 
   it "takes the period's own dates and adds up rate entries" do

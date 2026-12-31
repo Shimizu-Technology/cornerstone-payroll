@@ -61,8 +61,12 @@ workbook:
     schema_versions: [cornerstone-mosa-supplemental/v1, cornerstone-mosa-supplemental/v2]
     detection_sheet: START HERE
     metadata_columns: {label: A, value: B}
-    metadata_labels: [Schema version, Company ID, Company, Pay period start, Pay period end, Pay date, Template revision, Prior revision replaced, Submitter, Submitted at, Revel filename, 'No supplemental changes? (YES/NO)', Attestation]
-    merged_ranges: ['A1:D1', 'A2:D2']
+    metadata_labels: ['Nothing to report? (YES/NO)', Schema version, Company ID, Company, Pay period start, Pay period end, Pay date, Template revision, Prior revision replaced, Submitter, Submitted at, Revel filename, Attestation]
+    merged_ranges: ['A1:B1', 'A2:B2']
+    # Workbooks downloaded before the instructions moved to the top. Still accepted.
+    earlier_start_here:
+      metadata_labels: [Schema version, Company ID, Company, Pay period start, Pay period end, Pay date, Template revision, Prior revision replaced, Submitter, Submitted at, Revel filename, 'No supplemental changes? (YES/NO)', Attestation]
+      merged_ranges: ['A1:D1', 'A2:D2']
     employee_match: stable_employee_id_against_active_roster
     header_row: 1
     first_data_row: 2

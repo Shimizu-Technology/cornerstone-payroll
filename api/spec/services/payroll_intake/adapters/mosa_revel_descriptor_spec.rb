@@ -44,17 +44,17 @@ RSpec.describe PayrollIntake::Adapters::MosaRevel, "layout descriptor" do
     download = PayrollImport::MosaSupplementalTemplate.new(run).generate
     fixture = Rails.root.join("spec/fixtures/files/payroll_intake_golden/normal.xlsx").binread
 
-    [ download, fixture ].each do |bytes|
+    [ [ download, layout ], [ fixture, layout.fetch("earlier_start_here") ] ].each do |bytes, start_here|
       workbook = Roo::Excelx.new(StringIO.new(bytes))
       expect(workbook.sheets).to eq([ layout.fetch("detection_sheet"), *layout.fetch("sheets").keys ])
-      expect(workbook.sheet(layout.fetch("detection_sheet")).column(1)[3, 13]).to eq(layout.fetch("metadata_labels"))
+      expect(workbook.sheet(layout.fetch("detection_sheet")).column(1) & start_here.fetch("metadata_labels")).to eq(start_here.fetch("metadata_labels"))
       layout.fetch("sheets").each do |name, sheet|
         expect(workbook.sheet(name).row(layout.fetch("header_row"))).to eq(sheet.fetch("columns"))
       end
 
       Zip::File.open_buffer(bytes) do |zip|
         xml = Nokogiri::XML(zip.read("xl/worksheets/sheet1.xml"))
-        expect(xml.xpath("//*[local-name()='mergeCell']/@ref").map(&:value)).to eq(layout.fetch("merged_ranges"))
+        expect(xml.xpath("//*[local-name()='mergeCell']/@ref").map(&:value)).to eq(start_here.fetch("merged_ranges"))
       end
     end
   end

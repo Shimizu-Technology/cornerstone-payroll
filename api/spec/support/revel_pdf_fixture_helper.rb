@@ -91,7 +91,10 @@ module RevelPdfFixtureHelper
   end
 end
 
-RSpec.configure do |config|
-  config.include RevelPdfFixtureHelper
-  config.after { cleanup_revel_pdf_fixtures }
+# The browser lanes' fixtures build reports with this module outside RSpec.
+if defined?(RSpec) && RSpec.respond_to?(:configure)
+  RSpec.configure do |config|
+    config.include RevelPdfFixtureHelper
+    config.after { cleanup_revel_pdf_fixtures }
+  end
 end

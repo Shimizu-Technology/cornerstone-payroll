@@ -302,6 +302,63 @@ RSpec.describe "Releasing an approved run's frozen loan lines", type: :request d
 
       expect_still_approved
     end
+
+    # change_client_hours_only!: a client's vacation goes on or comes off a
+    # paycheck without its worked hours being imported (CALCULATION_DESIGN.md §2.1).
+    describe "a change to a client's paid time off alone" do
+      let(:leave_row) do
+        { employee_id: employee.id, client_paid_leave_submission: { submission_id: 1, revision: 1 },
+          client_paid_leave: [ { change_index: 0, hours: "8.0", employee_wage_rate_id: nil, label: "Regular pay rate", rate: "25.0" } ] }
+      end
+
+      # The company lock, the release and the paycheck write, in the order they ran.
+      def order_of_writes
+        steps = []
+        watch = lambda do |*, payload|
+          sql = payload[:sql].to_s
+          steps << :company_locked if sql.match?(/FROM "companies".*FOR UPDATE/m)
+          steps << :paycheck_written if sql.match?(/\AUPDATE "payroll_items"/)
+        end
+        allow(PayrollFrozenLines).to receive(:release!).and_wrap_original { |original, *args, **options| original.call(*args, **options).tap { |released| steps << :released if released } }
+        ActiveSupport::Notifications.subscribed(watch, "sql.active_record") { yield }
+        steps.uniq
+      end
+
+      def apply!(row, **options)
+        result = described_class.new(run.reload, actor: actor, **options).apply!(matched: [ row ], force_overwrite: true)
+        expect(result[:errors]).to eq([])
+      end
+
+      it "locks the company, releases the approval, then rebuilds the paycheck and its loan line" do
+        run
+        steps = order_of_writes { apply!(leave_row.merge(client_paid_leave_only: true)) }
+
+        expect(steps).to eq(%i[company_locked released paycheck_written])
+        expect(run.reload).to have_attributes(status: "calculated", approved_at: nil)
+        expect(run.unapproved_at).to be_present
+        # 80 hours and 8 of vacation at $25; the $100 loan payment once.
+        expect(item_for(employee)).to have_attributes(pto_hours: 8, gross_pay: 2200)
+        expect(schedule_line(run, loan)).to have_attributes(slot_status: "scheduled", target: 100, taken: 100)
+        expect(approve_run!(run, actor)).to have_attributes(status: "approved")
+      end
+
+      it "does the same when staff keep the saved worked hours" do
+        item_for(employee).update_columns(hours_source_key: "timecard_ocr")
+        write = HoursSources::Write.new(actor: actor)
+        allow(write).to receive(:accept?).and_return(false)
+        steps = order_of_writes { apply!(leave_row.merge(regular_hours: 40, overtime_hours: 0), source: "mosa_revel", hours_write: write) }
+
+        expect(steps).to eq(%i[company_locked released paycheck_written])
+        expect(item_for(employee)).to have_attributes(hours_worked: 80, pto_hours: 8, gross_pay: 2200)
+        expect(schedule_line(run, loan)).to have_attributes(taken: 100)
+      end
+
+      it "keeps the approval when the hours are refused" do
+        item_for(employee).update_columns(pto_hours: 4)
+        expect { apply!(leave_row.merge(client_paid_leave_only: true)) }.to raise_error(ArgumentError, /already has 4 hours of paid time off/)
+        expect_still_approved
+      end
+    end
   end
 
   # Gemini's positive checks (R7, R8): these held before the fix and must keep holding.
