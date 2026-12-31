@@ -247,7 +247,7 @@ module PayrollIntake
       held_leave = ClientPaidLeave.hold!(item)
       item.hours_worked = previous.fetch("baseline_regular_hours")
       item.overtime_hours = previous["baseline_overtime_hours"] if previous.key?("baseline_overtime_hours")
-      item.wage_rate_hours = self.class.evidence_allocations(previous.fetch("baseline_allocations"))
+      item.wage_rate_hours = baseline_allocations(previous, item.wage_rate_hours)
       ClientPaidLeave.put_back!(item, held_leave) if held_leave
       true
     end
@@ -307,6 +307,17 @@ module PayrollIntake
       end
 
       raise ArgumentError, "Choose regular/overtime hours or a workweek for #{employee.full_name}'s extra hours before applying."
+    end
+
+    # A job without worked hours is no part of the comparison above, so its pay
+    # rate may have changed since. Any paid time off on it keeps today's rate.
+    def baseline_allocations(previous, current)
+      self.class.evidence_allocations(previous.fetch("baseline_allocations")).map do |entry|
+        next entry if job_hours([ entry ]).any?
+
+        same = current.select { |job| job["employee_wage_rate_id"].present? && job["employee_wage_rate_id"].to_s == entry["employee_wage_rate_id"].to_s }
+        same.one? ? entry.merge("rate" => same.first["rate"]) : entry
+      end
     end
 
     def same_job_hours?(current, applied)
