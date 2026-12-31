@@ -28,6 +28,7 @@ module EmployeeLinks
         @log = AuditLog.record!(**@audit)
       rescue StandardError => error
         Rails.logger.warn("[EmployeeLinks::Invite] Couldn't audit a refused invite: #{error.class}")
+        AuditLogFailure.report(error, doing: "Writing an activity log entry", action: @audit[:action])
       end
     end
 

@@ -439,7 +439,7 @@ class AuditTrackedModels
     "W2cCorrectionBatch" => %w[
       tax_year status ssa_original_complete_verified ssa_submission_channel manual_ssa_review_required reviewed_at
     ].freeze,
-    "W2cCorrectionItem" => %w[touches_federal_fica touches_guam_withholding furnishing_method].freeze,
+    "W2cCorrectionItem" => %w[before_values after_values touches_federal_fica touches_guam_withholding furnishing_method].freeze,
     "WageDeliveryAttestation" => %w[delivered_on basis].freeze,
     "WorkHourClientLink" => %w[active disposition].freeze,
     "WorkHourStaffLink" => %w[active disposition].freeze,
@@ -609,7 +609,7 @@ class AuditTrackedModels
       return [ record.first_name, record.last_name ].compact_blank.join(" ").presence if kept.include?("first_name")
 
       name = NAME_FIELDS.find { |field| kept.include?(field) && record.public_send(field).present? }
-      record.public_send(name).to_s.truncate(AuditChanges::TEXT_LIMIT) if name
+      record.public_send(name).to_s if name
     end
   end
 end

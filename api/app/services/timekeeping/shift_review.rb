@@ -1811,6 +1811,13 @@ module Timekeeping
             "review_group_id" => review_group.id,
             "revision_number" => correction.revision_number,
             "corrected_worked_seconds" => correction.corrected_worked_seconds,
+            # The shift as reviewers saw it just before, and as corrected.
+            "before_values" => correction_audit_times(prior_effective),
+            "after_values" => correction_audit_times(
+              clocked_in_at: correction.corrected_clocked_in_at, clocked_out_at: correction.corrected_clocked_out_at,
+              worked_seconds: correction.corrected_worked_seconds, paid_break_seconds: correction.corrected_paid_break_seconds,
+              unpaid_break_seconds: correction.corrected_unpaid_break_seconds
+            ),
             "corrected_clock_in_work_date" => correction.corrected_clock_in_work_date.iso8601,
             "export_acknowledged" => export_acknowledged == true && covered_exports.any?,
             "covered_export_references" => covered_exports.map(&:reference),
@@ -2881,6 +2888,11 @@ module Timekeeping
 
     def correction_dates(correction)
       correction && { clock_in_work_date: correction.corrected_clock_in_work_date, clock_out_work_date: correction.corrected_clock_out_work_date }
+    end
+
+    def correction_audit_times(times)
+      times.slice(:clocked_in_at, :clocked_out_at, :worked_seconds, :paid_break_seconds, :unpaid_break_seconds)
+        .to_h { |field, value| [ field.to_s, value.respond_to?(:utc) ? value.utc.iso8601 : value ] }
     end
 
     def override_metadata(lock, actor)

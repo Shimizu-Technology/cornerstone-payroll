@@ -82,6 +82,7 @@ module EmployeeContactLoginRejectionGuard
     )
   rescue StandardError => e
     Rails.logger.error("[EmployeeContactLoginRejectionGuard] Failed to record rejection audit: #{e.class}: #{e.message}")
+    AuditLogFailure.report(e, doing: "Writing an activity log entry", action: "employees#login_email_rejected")
   end
 
   # Counts rejections with the same shared-or-local counter Rack::Attack uses,

@@ -92,7 +92,7 @@ RSpec.describe "Api::V1::Admin::AuditLogs", type: :request do
     exported = CSV.parse(response.body, headers: true)
     expect(exported.headers).to eq([
       "Time", "Person", "Activity", "Actor email", "Role", "Category", "Affected record", "Technical action",
-      "Record type", "Record ID", "Organization", "Client", "IP address", "Request ID", "Advanced details"
+      "Record type", "Record ID", "Organization", "Client", "Before", "After", "IP address", "Written from", "Request ID", "Advanced details"
     ])
     expect(exported.map { |row| [ row["Person"], row["Role"], row["Actor email"] ] })
       .to match_array(actors.map { |actor| [ actor.name, actor.role, nil ] })

@@ -22,8 +22,10 @@ class AuditChanges
   # request they are counted, not listed.
   NEW_PAYCHECK_LIMIT = 10
   PAYCHECK = "PayrollItem"
-  # A Social Security number or EIN someone typed into an ordinary field.
-  TYPED_TAX_ID = /\b(?:\d{3}-\d{2}-\d{4}|\d{2}-\d{7})\b/
+  NAMING_FIELDS = %w[name email legal_name recipient_name preparer_name payable_to payee_name subject title label item_name file_name].freeze
+  # A Social Security number or EIN someone typed into an ordinary field, with
+  # dashes, spaces or nothing between the digits.
+  TYPED_TAX_ID = /(?<!\d)(?:\d{3}[-_ .]?\d{2}[-_ .]?\d{4}|\d{2}-\d{7})(?!\d)/
 
   Entry = Struct.new(:model, :id, :event, :company_id, :organization_id, :employee_id, :name, :before, :after, :hidden,
     :detail, :dropped, :taken) do
@@ -84,7 +86,7 @@ class AuditChanges
     entries = in_scope(entries, company_id, organization_id, tax)
     entries.each { |entry| entry.taken = true }
     @detailed.clear
-    [ metadata(entries), entries ]
+    [ metadata(entries, tax), entries ]
   end
 
   # Clients (nil: none in particular) with a change no entry has carried yet.
@@ -116,7 +118,7 @@ class AuditChanges
 
     @detailed << key
     entry = counted(record, event, detail: true)
-    entry.name = AuditTrackedModels.record_name(record)
+    entry.name = AuditTrackedModels.record_name(record)&.then { |name| text(name) }
     entry.employee_id = record.employee_id if record.has_attribute?(:employee_id)
     entry.before = before
     entry.after = after
@@ -162,7 +164,7 @@ class AuditChanges
     case raw
     when nil, true, false, Integer, Float then raw
     when BigDecimal then raw.to_s("F")
-    when String then raw.gsub(TYPED_TAX_ID, "[number hidden]").truncate(TEXT_LIMIT)
+    when String then text(raw)
     when ActiveSupport::TimeWithZone, Time, DateTime, Date then raw.iso8601
     when Array, Hash
       json = raw.to_json
@@ -170,6 +172,8 @@ class AuditChanges
     else raw.to_s.truncate(TEXT_LIMIT)
     end
   end
+
+  def text(raw) = raw.gsub(TYPED_TAX_ID, "[number hidden]").truncate(TEXT_LIMIT)
 
   # An entry for one client takes that client's changes, and those that belong
   # to no client but not to another firm. A firm-wide entry takes its firm's.
@@ -194,7 +198,7 @@ class AuditChanges
     entry.organization_id.nil? || organization_id.nil? || entry.organization_id == organization_id
   end
 
-  def metadata(entries)
+  def metadata(entries, tax)
     return {} if entries.empty?
 
     records, results = entries.partition(&:detail)
@@ -205,7 +209,7 @@ class AuditChanges
       records -= new_paychecks
       counts[PAYCHECK] = counts.fetch(PAYCHECK, 0) + new_paychecks.size
     end
-    listed = fit(records.select(&:before).first(RECORD_LIMIT).map { |entry| payload(entry) })
+    listed = fit(records.select(&:before).first(RECORD_LIMIT).map { |entry| payload(tax ? unnamed(entry) : entry) })
     { "record_changes" => listed.presence, "record_changes_left_out" => (records.size - listed.size).nonzero?,
       "recalculated" => counts.presence }.compact
   end
@@ -232,6 +236,18 @@ class AuditChanges
         next if merged.after.empty? && merged.hidden.empty?
       end
       merged
+    end
+  end
+
+  # The Tax log holds ids, never names or emails: an invoice there is a
+  # taxpayer's. The field is still named.
+  def unnamed(entry)
+    changed = (entry.before.keys | entry.after.keys) & NAMING_FIELDS
+    entry.dup.tap do |copy|
+      copy.name = copy.employee_id = nil
+      copy.before = entry.before.except(*NAMING_FIELDS)
+      copy.after = entry.after.except(*NAMING_FIELDS)
+      copy.hidden = entry.hidden | changed
     end
   end
 

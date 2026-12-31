@@ -672,6 +672,7 @@ module Api
             extra_metadata: extra_metadata
           )
         rescue StandardError => e
+          AuditLogFailure.report(e, doing: "Writing an activity log entry", action: "organizations##{verb}")
           Rails.logger.error(
             "[OrganizationsController] External invitation effect succeeded but audit logging failed " \
             "for user #{target.id}: #{e.class}: #{e.message}"

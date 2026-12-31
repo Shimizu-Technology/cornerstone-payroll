@@ -5,6 +5,10 @@ class AuditLog < ApplicationRecord
   belongs_to :company, optional: true
   belongs_to :organization, optional: true
 
+  # Entries hold what changed. That belongs in the log people can open, not in
+  # the server's own log or an error report.
+  self.filter_attributes += [ :metadata ]
+
   # What a person or a shared tablet does. These entries always say from where.
   PERSON_ACTOR_TYPES = %w[staff_user client_user employee operator kiosk].freeze
   # metadata keys filled in here: who started background work, and how an entry
@@ -135,8 +139,8 @@ class AuditLog < ApplicationRecord
     elsif (origin = Current.audit_origin)
       self.ip_address = origin["ip_address"]
       self.user_agent ||= origin["user_agent"]
-      self.request_id ||= origin["request_id"]
-      add_metadata(STARTED_BY_KEY => origin["started_by"])
+      # The job isn't that request, so its id stays with who started it.
+      add_metadata(STARTED_BY_KEY => { **origin["started_by"].to_h, "request_id" => origin["request_id"] }.compact)
     elsif PERSON_ACTOR_TYPES.include?(actor_type)
       add_metadata(WRITTEN_FROM_KEY => Current.background_job ? "background_job" : "operator")
     end

@@ -156,11 +156,11 @@ module Api
             authorize_change!(lock: true)
             drafts = PriorProviderHistoryDraft.where(company_id: current_company_id)
             if tax_year
-              drafts.where(tax_year: tax_year).delete_all
+              drafts.where(tax_year: tax_year).destroy_all
             elsif drafts.count > 1
               raise ArgumentError, "Choose which tax year's draft to discard"
             else
-              drafts.delete_all
+              drafts.destroy_all
             end
           end
           head :no_content

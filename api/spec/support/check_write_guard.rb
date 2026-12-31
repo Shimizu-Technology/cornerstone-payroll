@@ -37,7 +37,8 @@ module CheckWriteGuard
   ].freeze
   APP_PATHS = [ Rails.root.join("app").to_s, Rails.root.join("lib").to_s ].freeze
   # Wrappers every query passes through, which don't make a write app code.
-  IGNORED_PATHS = [ Rails.root.join("lib/rls_connection.rb").to_s, Rails.root.join("app/services/tenant_scope.rb").to_s ].freeze
+  IGNORED_PATHS = %w[lib/rls_connection.rb app/services/tenant_scope.rb app/models/concerns/audit_change_tracking.rb]
+    .map { |path| Rails.root.join(path).to_s }.freeze
 
   def self.watch(upgrades: nil)
     writes = []
