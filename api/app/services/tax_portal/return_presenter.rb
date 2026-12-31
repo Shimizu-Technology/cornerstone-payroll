@@ -154,9 +154,10 @@ module TaxPortal
       items
     end
 
+    # Says who is owed, so the firm's fee isn't read as tax owed to the government.
     def bill_item(bill)
       owed = ActiveSupport::NumberHelper.number_to_currency(bill.fetch(:balance_cents) / 100r, precision: 2)
-      { kind: "bill_due", message: "You still owe #{owed} for this return." }
+      { kind: "bill_due", message: "You still owe your tax preparer #{owed} for this return." }
     end
 
     def waiting_item(count, upload_allowed)

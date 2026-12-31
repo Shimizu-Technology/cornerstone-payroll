@@ -460,7 +460,7 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         item = portal_return
         expect(item.fetch("bill")).to include("balance_cents" => 15_000)
         expect(item.fetch("action_items")).to eq([
-          { "kind" => "bill_due", "message" => "You still owe $150.00 for this return." },
+          { "kind" => "bill_due", "message" => "You still owe your tax preparer $150.00 for this return." },
           { "kind" => "all_documents_received", "message" => "You’ve sent everything we asked for." }
         ])
         get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)

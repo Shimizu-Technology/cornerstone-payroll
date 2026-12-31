@@ -132,7 +132,7 @@ export class SampleFirm {
     const owed = this.billShown ? this.fee - this.paid : 0;
     const other: Json[] = [
       ...(this.signature === 'requested' ? [{ kind: 'signature_needed', message: 'We still need your signature. Contact your tax preparer to sign.' }] : []),
-      ...(owed > 0 ? [{ kind: 'bill_due', message: `You still owe $${(owed / 100).toFixed(2)} for this return.` }] : []),
+      ...(owed > 0 ? [{ kind: 'bill_due', message: `You still owe your tax preparer $${(owed / 100).toFixed(2)} for this return.` }] : []),
     ];
     if (other.length > 0 && action.kind === 'all_documents_received') action.message = 'You’ve sent everything we asked for.';
     const actions = waiting > 0 || action.kind === 'documents_needed' ? [action, ...other]

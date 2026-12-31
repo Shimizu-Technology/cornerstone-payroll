@@ -317,18 +317,18 @@ describe('returns and documents', () => {
   it('lists what is owed with what is left to do, and points to the bill', async () => {
     const bill = { status: 'due' as const, fee_cents: 15000, paid_cents: 0, credit_cents: 0, overpaid_cents: 0, balance_cents: 15000, due_on: null, how_to_pay: null };
     const owing = taxReturn({ bill, action_items: [
-      { kind: 'bill_due', message: 'You still owe $150.00 for this return.' }, { kind: 'nothing_needed', message: 'Something already done.' },
+      { kind: 'bill_due', message: 'You still owe your tax preparer $150.00 for this return.' }, { kind: 'nothing_needed', message: 'Something already done.' },
     ] });
     mocks.portal.getReturn.mockResolvedValue(owing);
     renderPortal('/returns/71');
     const todo = (await screen.findByRole('heading', { name: 'What you need to do' })).closest('section') as HTMLElement;
-    expect(within(todo).getByText(/You still owe \$150\.00 for this return\./).textContent).toContain('See Your bill below.');
+    expect(within(todo).getByText(/You still owe your tax preparer \$150\.00 for this return\./).textContent).toContain('See Your bill below.');
     cleanup();
 
     // The list has one line about money, not two.
     mocks.portal.returns.mockResolvedValue([owing]);
     renderPortal('/returns');
-    expect(await screen.findByText('You owe $150.00')).toBeTruthy();
+    expect(await screen.findByText('You owe Sample Tax Firm $150.00')).toBeTruthy();
     expect(screen.queryByText(/You still owe/)).toBeNull();
     expect(screen.getByText('Something already done.')).toBeTruthy();
   });
@@ -368,7 +368,7 @@ describe('returns and documents', () => {
 
     mocks.portal.returns.mockResolvedValue([taxReturn({ bill })]);
     renderPortal('/returns?profile=11');
-    expect(await screen.findByText('You owe $150.00')).toBeTruthy();
+    expect(await screen.findByText('You owe Sample Tax Firm $150.00')).toBeTruthy();
   });
 
   it('is read-only when the return takes no documents', async () => {
