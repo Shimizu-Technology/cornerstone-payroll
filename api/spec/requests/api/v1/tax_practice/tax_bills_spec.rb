@@ -78,12 +78,30 @@ RSpec.describe "Tax bills from return to payment", type: :request do
       expect(response).to have_http_status(:created), response.body
       payment_id = response.parsed_body.fetch("payment_id")
 
-      # The answer got lost and the form was sent again, even with a changed amount: still one payment.
-      [ payment, payment.merge(amount: "150.00") ].each do |again|
+      # The answer got lost and the form was sent again, written a little differently: still one payment.
+      [ payment, payment.merge(amount: "100", reference_number: " ") ].each do |again|
         post "#{invoice_path}/payments", headers: headers, as: :json, params: again
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body).to include("payment_id" => payment_id, "repeated" => true)
         expect(response.parsed_body.fetch("invoice")).to include("payments" => [ include("id" => payment_id, "amount" => 100.0) ])
+      end
+
+      # Anything really changed is refused, so nobody thinks the change was saved.
+      { amount: "50.00", received_on: 1.day.ago.to_date.iso8601, payment_method: "cash", reference_number: "1042" }.each do |field, value|
+        post "#{invoice_path}/payments", headers: headers, as: :json, params: payment.merge(field => value)
+        expect(response).to have_http_status(:conflict), "#{field}: #{response.body}"
+        expect(response.parsed_body).to include("code" => "payment_already_recorded", "payment_id" => payment_id,
+          "error" => "$100.00 was already recorded from this form. If that’s wrong, reverse it under Payments and credits, then record it again.")
+        expect(response.parsed_body.fetch("invoice")).to include("payments" => [ include("id" => payment_id, "amount" => 100.0, "payment_method" => "check") ])
+      end
+      expect(InvoicePayment.where(invoice_id: invoice_id).count).to eq(1)
+
+      # Without a key, each one is its own payment, as before.
+      unkeyed = payment.except(:request_key).merge(amount: "1.00")
+      2.times { post "#{invoice_path}/payments", headers: headers, as: :json, params: unkeyed }
+      expect(response).to have_http_status(:created), response.body
+      InvoicePayment.where(invoice_id: invoice_id, request_key: nil).find_each do |extra|
+        InvoicePaymentService.reverse!(payment: extra, actor: billing_admin, reason: "Sample")
       end
 
       post "#{return_path}/invoice_link/sync_payment", headers: headers, as: :json

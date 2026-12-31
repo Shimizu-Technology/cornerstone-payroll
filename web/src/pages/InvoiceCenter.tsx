@@ -53,6 +53,7 @@ import { invoiceSubtotal as sumInvoiceLines, invoicePercentDiscount, roundInvoic
 import { invoiceSendState, type SendState } from '@/lib/invoice-send-state';
 import { nextRecurrenceStart, termsDueDays } from '@/lib/invoice-recurrence';
 import {
+  ApiError,
   invoiceBillingProfilesApi,
   invoiceReceivablesApi,
   invoiceRecurrencesApi,
@@ -743,6 +744,16 @@ export function InvoiceCenter() {
         reference_number: String(form.get('reference_number') || '') || undefined,
         notes: String(form.get('notes') || '') || undefined,
         request_key: paymentKey.current,
+      }).catch(async (requestError: unknown) => {
+        const answer = requestError instanceof ApiError ? requestError.data as { code?: string; invoice?: Invoice } | undefined : undefined;
+        if (answer?.code === 'payment_already_recorded' && answer.invoice) {
+          // An earlier send was saved, and the form was changed since: show what was saved, with the reason beside it.
+          applyInvoice(answer.invoice);
+          setDetailAction(null);
+          await copyPaymentsToReturn('');
+          await Promise.all([load({ silent: true }), taxBills.reload()]);
+        }
+        throw requestError;
       });
       applyInvoice(response.invoice);
       setDetailAction(null);

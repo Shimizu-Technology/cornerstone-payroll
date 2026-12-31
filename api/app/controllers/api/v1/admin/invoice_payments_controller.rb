@@ -32,6 +32,10 @@ module Api
             repeated: repeated,
             invoice: InvoicePayloadBuilder.call(@invoice.reload, detailed: true)
           }, status: repeated ? :ok : :created
+        rescue InvoicePaymentService::AlreadyRecorded => e
+          # With the invoice as it stands, so the page shows what was saved.
+          render json: { error: e.message, code: "payment_already_recorded", payment_id: e.payment.id,
+            invoice: InvoicePayloadBuilder.call(@invoice.reload, detailed: true) }, status: :conflict
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         rescue ArgumentError, Date::Error => e
