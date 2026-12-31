@@ -1,5 +1,5 @@
 import api, { adminClientDocumentsApi, adminPortalThreadsApi, clientDocumentsApi, clientEmployeesApi, clientPortalThreadsApi, employeesApi } from './api';
-import type { ClientDocument, ClientPortalMessage, FirmScheduleDates, PayrollIntakeDescriptor, PayrollIntakeProfile, PortalFileRequest } from './api';
+import type { ClientDocument, ClientPortalMessage, EmployeeRaisePlan, FirmScheduleDates, PayrollIntakeDescriptor, PayrollIntakeProfile, PortalFileRequest } from './api';
 import type { PaginationMeta } from '@/types';
 
 export type ExtraHoursWorkweek = { index: number; start_date: string; end_date: string; label: string };
@@ -48,6 +48,8 @@ export type ChangeRow = {
   deduction_action?: 'start' | 'continue' | 'stop';
   description?: string;
   note?: string;
+  /** A raise on the latest files, once the firm has decided it. */
+  answer?: { status: 'approved' | 'declined'; starts_on?: string | null; reason?: string | null };
 };
 export type SubmissionDocumentRole = 'revel_payroll' | 'changes_workbook' | 'attachment' | (string & {});
 export type SubmissionDocument = { role: SubmissionDocumentRole; file_name: string; file_size: number; sha256?: string; document?: ClientDocument | null };
@@ -87,6 +89,24 @@ export type PeriodSummary = {
 };
 /** A deduction or direct deposit change staff set up on the person's page. */
 export type HandChange = Pick<ChangeRow, 'employee_id' | 'employee_name' | 'deduction_action' | 'description' | 'amount' | 'note'> & { kind: 'deduction' | 'direct_deposit_addition'; key: string; label: string; done: boolean; done_by?: string | null; done_at?: string | null };
+/** One raise the client asked for: where it stands and, while it waits, what approving it would do. */
+export type ClientRaise = {
+  key: string; employee_id: number; employee_name?: string; state: 'waiting' | 'approved' | 'declined' | 'already_paid' | 'gone';
+  new_pay: string; per?: RaisePer; requested_on: string; note?: string;
+  starts_on?: string; raise_plan?: EmployeeRaisePlan; warnings?: { code: string; key: string; message: string }[]; lower?: boolean;
+  /** Why it can't be approved as it stands. other_change: another request for this person comes first. */
+  refusal?: string; other_change?: boolean;
+  /** What staff approved from an earlier send that the client has since changed. */
+  approved_before?: { new_pay: string; starts_on?: string };
+  decided_by?: string; decided_at?: string; reason?: string; jobs?: { id: number; label: string; from_cents: number; to_cents: number; starts_on: string }[];
+};
+export type ClientRaises = {
+  rows: ClientRaise[]; waiting: number; can_decide: boolean;
+  /** Approved, then taken off the list by the client. Their pay stays as approved. */
+  removed: { employee_id: number; employee_name: string; new_pay: string; per?: RaisePer; starts_on?: string }[];
+  results?: { employee_id: number; key: string; ok: boolean; message: string }[];
+};
+export type RaiseChoice = { employee_id: number; key: string; starts_on?: string; seen_warnings: string[]; raise_plan_revision?: string; raise_job_ids: number[] };
 export type PeriodAction = 'submit' | 'approve' | 'request_changes' | 'message' | 'acknowledge' | 'start_review' | 'post_draft' | 'save_draft' | 'mark_paid';
 export type PeriodDetail = PeriodSummary & {
   schedule_note: string; thread_id: number | null; allowed_actions: PeriodAction[]; file_requests?: PortalFileRequest[];
@@ -95,6 +115,8 @@ export type PeriodDetail = PeriodSummary & {
   standing_changes?: ChangeRow[];
   /** Staff answers only. */
   hand_changes?: HandChange[];
+  /** Staff answers only: raises still to approve or decline. Missing when the client asked for none. */
+  raises_waiting?: number;
   submissions: SubmissionRevision[]; drafts: SubmissionDraft[]; history: SubmissionHistoryEvent[];
 };
 export type RaisePer = 'hour' | 'year' | 'payday' | 'flat_fee';
@@ -189,6 +211,14 @@ export const adminPayrollSubmissionsApi = {
   createDraft: (ref: string, form: FormData) => api.postForm<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/drafts`, form),
   postDraft: (ref: string, draftId: number) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/drafts/${draftId}/post`),
   markChange: (ref: string, key: string, done: boolean) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/mark_change`, { key, done }),
+  // startsOn: other start dates staff are trying, by employee id.
+  raises: (ref: string, startsOn: Record<number, string> = {}) => {
+    const query = new URLSearchParams(Object.entries(startsOn).map(([id, date]) => [`starts_on[${id}]`, date])).toString();
+    return api.get<{ data: ClientRaises }>(`/admin/payroll_submission_periods/${encode(ref)}/raises${query ? `?${query}` : ''}`);
+  },
+  approveRaises: (ref: string, raises: RaiseChoice[]) => api.post<{ data: ClientRaises }>(`/admin/payroll_submission_periods/${encode(ref)}/approve_raises`, { raises }),
+  declineRaise: (ref: string, raise: { employee_id: number; key: string; reason: string }) =>
+    api.post<{ data: ClientRaises }>(`/admin/payroll_submission_periods/${encode(ref)}/decline_raise`, raise),
   // C-01 per-period Files due / Approve by overrides; an empty string returns to the computed date.
   firmDeadlines: (ref: string, dates: { files_due_on: string; approval_due_on: string }) =>
     api.patch<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/firm_deadlines`, dates),

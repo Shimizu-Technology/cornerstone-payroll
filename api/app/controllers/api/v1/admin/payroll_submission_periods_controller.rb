@@ -7,6 +7,9 @@ module Api
       # a draft or mark paid. Each action records who did it.
       class PayrollSubmissionPeriodsController < BaseController
         include PayrollSubmissionPeriodActions
+
+        MAX_RAISES = 500
+
         rescue_from ActiveRecord::RecordNotFound do |error|
           render json: { error: error.message }, status: :not_found
         end
@@ -29,6 +32,35 @@ module Api
           skip_default_audit_log!
           payroll_actions.mark_change!(saved_period!, key: params.require(:key).to_s, done: ActiveModel::Type::Boolean.new.cast(params.require(:done).to_s))
           render_period
+        end
+
+        # The raises the client asked for on these files, with what approving
+        # each one would do. starts_on: other start dates staff are trying.
+        def raises
+          dates = params.permit(starts_on: {}).to_h.fetch("starts_on", {}).transform_keys(&:to_i)
+          render_raises(starts_on: dates)
+        end
+
+        # Each person is saved on their own, so one refusal never holds back or
+        # half-saves another. The answer says what happened to each.
+        def approve_raises
+          skip_default_audit_log!
+          choices = params.permit(raises: [ :employee_id, :key, :starts_on, :raise_plan_revision, { seen_warnings: [], raise_job_ids: [] } ])[:raises]
+          if choices.blank? || choices.size > MAX_RAISES
+            return render json: { error: "Choose which raises to approve." }, status: :unprocessable_entity
+          end
+
+          raises = payroll_raises
+          render_raises(results: choices.map { |choice| raises.approve!(choice.to_h.symbolize_keys) })
+        end
+
+        # The client sees the reason beside the raise they sent.
+        def decline_raise
+          skip_default_audit_log!
+          result = payroll_raises.decline!(params.permit(:employee_id, :key, :reason).to_h.symbolize_keys)
+          return render json: { error: result[:message] }, status: :unprocessable_entity unless result[:ok]
+
+          render_raises(results: [ result ])
         end
 
         def mark_paid
@@ -147,6 +179,19 @@ module Api
         end
 
         private
+
+        def payroll_raises
+          period = saved_period!
+          PayrollSubmissions::Raises.new(period: period, actor: current_user, pay_run: payroll_catalog.live_pay_period(@entry),
+            request_context: payroll_request_context, expected_organization_id: authorized_company_organization_id,
+            recheck_access: ->(company) { revalidate_current_company_write_access!(company: company, capability: :manage_client_configuration) })
+        end
+
+        def render_raises(starts_on: {}, results: nil)
+          list = PayrollSubmissions::Raises.new(period: PayrollSubmissionPeriod.find(saved_period!.id), actor: current_user).list(starts_on: starts_on)
+          can_decide = StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: payroll_catalog_company)
+          render json: { data: list.merge(can_decide: can_decide, results: results).compact }
+        end
 
         def confirmed_pay_date_param
           raw = params[:confirmed_pay_date].presence

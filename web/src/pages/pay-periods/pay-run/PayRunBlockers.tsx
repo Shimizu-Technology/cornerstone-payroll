@@ -50,7 +50,7 @@ function ClientApprovalRecordingNote({ companyId, guidance }: { companyId?: numb
 
 const CLIENT_FILE_STATUS: Record<string, string> = { waiting: 'Waiting for review', imported: 'Imported', 'set aside': 'Set aside' };
 
-export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onChooseAnotherFile, onReviewClosed }: { payPeriod: PayPeriod; canEdit?: boolean; onChooseAnotherFile?: () => void; onReviewClosed?: () => void; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
+export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onRaisesDecided, onChooseAnotherFile, onReviewClosed }: { payPeriod: PayPeriod; canEdit?: boolean; /** Approved raises changed pay, and maybe paychecks already on this payroll. */ onRaisesDecided?: () => void; onChooseAnotherFile?: () => void; onReviewClosed?: () => void; onApplied?: (updated?: PayPeriod & { payroll_items?: PayrollItem[] }) => void }) {
   const files = payPeriod.client_files;
   const [period, setPeriod] = useState<PeriodDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -79,7 +79,7 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onCho
       : period?.pay_period_id && period.pay_period_id !== payPeriod.id ? <p className="break-words">
       These files belong to payroll #{period.pay_period_id}. Use them there.{' '}
       <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${payPeriod.company_id}/pay-runs/${period.pay_period_id}`}>Open payroll #{period.pay_period_id}</Link>
-    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onReviewClosed={() => { setPeriod(null); onReviewClosed?.(); }} />}
+    </p> : period && payPeriod.company_id && <PortalImportAction key={period.id ?? period.ref} period={{ ...period, pay_period_id: payPeriod.id }} companyId={payPeriod.company_id} autoOpen onApplied={updated => onApplied?.(updated)} onRaisesDecided={onRaisesDecided} onReviewClosed={() => { setPeriod(null); onReviewClosed?.(); }} />}
   </section>;
 }
 

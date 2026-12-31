@@ -29,6 +29,9 @@ RSpec.describe "PayrollItem#calculate! callers" do
       [ 1, "inside apply!: Company with_lock then pay period; PayrollFrozenLines.release! first in the method" ],
     "app/services/payroll_intake/apply_service.rb#apply_values!" =>
       [ 1, "PayPeriodWorksheetDrafts.with_lock; PayrollFrozenLines.release!" ],
+    # After staff approve a raise from the client's files; Raises#approve! holds the locks.
+    "app/services/payroll_submissions/raise_paycheck.rb#recalculate!" =>
+      [ 1, "PayPeriodWorksheetDrafts.with_lock (Company FOR UPDATE); draft or calculated runs only; PayrollFrozenLines.release! first" ],
     "app/services/demo_company/seed.rb#calculate_period!" =>
       [ 1, "with_open_locks(PAYROLL_LIFECYCLE_LOCK_KEYS); draft or calculated runs only" ],
     "lib/pay_item_workflow_qa_fixture.rb#period" =>

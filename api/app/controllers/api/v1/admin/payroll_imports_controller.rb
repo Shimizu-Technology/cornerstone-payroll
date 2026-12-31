@@ -315,6 +315,7 @@ module Api
             if selection
               selection.period.lock! unless selection.new_record?
               selection.validate_current!
+              PayrollSubmissions::Raises.new(period: selection.period).refuse_import_while_waiting!
             elsif @pay_period.pending_portal_submission?
               raise ArgumentError, "Open the pending portal revision in import review or record a source disposition first"
             end
@@ -618,6 +619,7 @@ module Api
           @audit_import_record = import_record
           source_package = package_result.fetch(:session)
           preview = preview_from_source_package(source_package, serialize_numbers: true)
+          save_current_rates!(import_record, preview[:matched]) unless source_package.source_type == "cornerstone_workbook"
           selection ||= import_record.submission_imports.order(id: :desc).first
           source = selection&.payroll_submission || pending_portal_period&.current_submission
           preview[:source_warnings] += workbook_warnings(source_package, source)
@@ -741,6 +743,26 @@ module Api
             earlier_paid_leave: changes.earlier_paid_leave(source_rows: source_rows),
             changed_paid_leave: changes.changed_paid_leave(source_rows: source_rows),
             manual_review_warnings: changes.manual_review_warnings }
+        end
+
+        # Apply reads the rows saved when the files were first opened, and
+        # refuses them once a rate they list has changed. Opening the review
+        # again after a raise is approved saves the rates it now shows, so the
+        # import can go ahead. Hours and money are never touched.
+        def save_current_rates!(import_record, shown)
+          return unless import_record&.status == "previewed"
+
+          current = PayrollImport::LivePreviewRowState.with_shown_rates(import_record.matched_data, shown)
+          return if current == import_record.matched_data
+
+          PayPeriodWorksheetDrafts.with_lock(@pay_period) do
+            locked = PayrollImportRecord.lock.find_by(id: import_record.id)
+            next unless locked&.status == "previewed"
+
+            locked.update!(matched_data: PayrollImport::LivePreviewRowState.with_shown_rates(locked.matched_data, shown))
+            import_record.matched_data = locked.matched_data
+            import_record.clear_attribute_changes([ :matched_data ])
+          end
         end
 
         def persist_previewed_extra_hours_baselines!(import_record, prefill)

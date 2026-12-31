@@ -142,7 +142,10 @@ module PayrollSubmissions
       end
       employee_names = Employee.where(company_id: record.company_id, id: submissions.flat_map { |s| s.change_rows.flat_map { |row| [ row["employee_id"], *Array(row["employee_ids"]) ] } }.compact.uniq)
         .to_h { |employee| [ employee.id, employee.full_name ] }
+      raises = Raises.new(period: record)
+      @raise_answers = raises.answers
       payload[:hand_changes] = HandChanges.new(record).rows if @staff
+      payload[:raises_waiting] = raises.waiting.size if @staff && raises.any?
       payload[:submissions] = submissions.each_with_index.map { |submission, index| submission(submission, current: index.zero?, employee_names: employee_names) }
       drafts = record.drafts.includes(paycheck_document: %i[employee uploaded_by], direct_deposit_document: %i[employee uploaded_by]).to_a
       drafts = drafts.select(&:posted?) unless @staff
@@ -266,7 +269,8 @@ module PayrollSubmissions
             "availability_error" => (@standing_fields[row["standing_change_id"]]&.availability_error(rates_on: submission.period.end_date) if @staff),
             "label" => row["label"].presence || ChangeRows.label_for(row["kind"], source_type: portal_source_type),
             "employee_name" => row["employee_id"] && employee_names[row["employee_id"]],
-            "employee_names" => row["employee_ids"] && row["employee_ids"].map { |id| employee_names[id] }
+            "employee_names" => row["employee_ids"] && row["employee_ids"].map { |id| employee_names[id] },
+            "answer" => (raise_answer(row, submission) if current)
           ).compact
         end,
         documents: submission.submission_documents.filter_map do |link|
@@ -276,6 +280,11 @@ module PayrollSubmissions
             document: @documents.document(link.client_document) }.compact
         end
       }
+    end
+
+    # Approved or declined, once staff have decided a raise on these files.
+    def raise_answer(row, submission)
+      @raise_answers[Raises.key(row, period_start: submission.period.start_date)] if row["kind"] == "wage_change"
     end
 
     def draft(draft, current:)

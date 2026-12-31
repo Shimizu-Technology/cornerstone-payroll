@@ -265,9 +265,10 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   # What was there when the request was made, without how a raise's person
-  # was paid then (pay_basis), which is kept only to check it at approval.
+  # was paid then (pay_basis), which is kept only to check it at approval, and
+  # which payroll files it came from (PayrollSubmissions::Raises::LINK).
   def visible_original_values
-    original_values.is_a?(Hash) ? original_values.except("pay_basis") : original_values
+    original_values.is_a?(Hash) ? original_values.except("pay_basis", "payroll_files") : original_values
   end
 
   # A waiting request captures the main rate. The other jobs are resolved at review.

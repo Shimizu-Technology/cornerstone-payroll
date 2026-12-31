@@ -272,7 +272,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         {audience === 'staff' && <section aria-labelledby="next-step" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="next-step" className="text-base font-semibold">Next step</h2>
-          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} onStarted={accept} onUnsavedChange={reportUnsaved.import} />
+          {current && (companyId || activeCompanyId) ? <PortalImportAction key={current.id} period={period} companyId={Number(companyId || activeCompanyId)} onApplied={() => void load()} onStarted={accept} onRaisesDecided={() => void load()} onUnsavedChange={reportUnsaved.import} />
             : <p className="text-sm text-neutral-700">{canSendFiles ? 'Client files are needed before import review.' : 'Open the payroll preview review or exchange a message below.'}</p>}
           {(companyId || activeCompanyId) && <HandChanges period={period} companyId={Number(companyId || activeCompanyId)} onChanged={accept} />}
         </section>}

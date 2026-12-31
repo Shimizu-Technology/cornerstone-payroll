@@ -39,10 +39,11 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       confirmed_by: staff, confirmed_at: Time.current, notes: "Synthetic confirmed workweek")
   end
 
+  # The raise in each revision is what Avery is already paid, so it needs no decision.
   def revision(rev: 1, bytes: nil, workbook: false)
     submission = period.submissions.create!(company: company, revision: rev, submitted_by: staff, submitted_at: Time.current,
       content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32),
-      change_rows: [ { kind: "wage_change", employee_id: employee.id, new_wage: "99.00", wage_unit: "hourly" } ])
+      change_rows: [ { kind: "wage_change", employee_id: employee.id, new_wage: "10.00", wage_unit: "hourly" } ])
     bytes ||= File.binread(build_revel_pdf([ { name: "Example, Avery", regular_hours: 40, overtime_hours: 2, regular_pay: 9999 } ],
       period_start: run.start_date, period_end: run.end_date))
     add_source(submission, bytes, "revel_payroll", "revel.pdf", "application/pdf")
@@ -359,7 +360,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     data = pay_run_preview(source)
     expect(data["pending_portal_source"]).to include("period_id" => period.id, "workbook_choice" => "link",
       "changes_link_url" => "https://example.test/corrected", "notes" => "Check owner pay and the new hire", "no_changes" => false)
-    expect(data.dig("pending_portal_source", "changes").sole).to include("kind" => "wage_change", "label" => "Raise", "employee_name" => employee.full_name, "new_wage" => "99.00")
+    expect(data.dig("pending_portal_source", "changes").sole).to include("kind" => "wage_change", "label" => "Raise", "employee_name" => employee.full_name, "new_wage" => "10.00")
   end
 
   it "does not consume a regular client revision after the linked run changes to a special purpose" do
@@ -432,7 +433,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     source = revision(workbook: true)
     data = preview(source)
     expect(response).to have_http_status(:ok), response.body
-    expect(data.dig("portal_source", "changes").first).to include("new_wage" => "99.00", "employee_name" => "Avery Example")
+    expect(data.dig("portal_source", "changes").first).to include("new_wage" => "10.00", "employee_name" => "Avery Example")
     record = PayrollImportRecord.find(data.fetch("import_id"))
     expect(source.payroll_imports).to include(record)
     expect(record.payroll_submissions).to include(source)
@@ -2310,6 +2311,96 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       PayrollImportRecord.find(second.fetch("import_id")).payroll_intake_session.documents.update_all(scan_status: "clean")
       apply(second)
       expect(response).to have_http_status(:ok), response.body
+    end
+  end
+
+  describe "raises on the client's files" do
+    let!(:client) { create(:user, company: company, role: "client", name: "Casey Client") }
+
+    def revision_with(*rows, **options)
+      revision(**options).tap { |submission| submission.update_columns(submitted_by_id: client.id, change_rows: rows.map(&:deep_stringify_keys)) }
+    end
+
+    def raise_to(wage) = { kind: "wage_change", employee_id: employee.id, new_wage: wage, wage_unit: "hourly" }
+
+    def raises = PayrollSubmissions::Raises.new(period: PayrollSubmissionPeriod.find(period.id), actor: staff, pay_run: PayPeriod.find(run.id))
+
+    def approve_raise!
+      row = raises.list[:rows].sole
+      result = raises.approve!(employee_id: row[:employee_id], key: row[:key], starts_on: row[:starts_on], seen_warnings: row[:warnings].pluck(:key),
+        raise_plan_revision: row.dig(:raise_plan, :revision))
+      expect(result).to include(ok: true), result.inspect
+    end
+
+    it "waits for every raise, then pays the new rate, also when the review was opened before" do
+      revision_with(raise_to("12.00"))
+      data = preview(period.submissions.first)
+      apply(data)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Approve or decline every raise the client asked for before importing. Still to decide: Avery Example.")
+      expect(run.payroll_items).to be_empty
+
+      approve_raise!
+      apply(data)
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole).to have_attributes(pay_rate: 12, hours_worked: 40, overtime_hours: 2, gross_pay: 516)
+    end
+
+    it "goes ahead on the old pay once a raise is declined" do
+      revision_with(raise_to("12.00"))
+      row = raises.list[:rows].sole
+      expect(raises.decline!(employee_id: row[:employee_id], key: row[:key], reason: "Starts next payday")).to include(ok: true)
+      apply(preview(period.submissions.first))
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole.pay_rate).to eq(10)
+    end
+
+    it "shows the new job rates when a review opened before the raise is opened again" do
+      kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 10, is_primary: true)
+      create(:employee_wage_rate, employee: employee, label: "Counter", rate: 10, is_primary: false)
+      source = revision_with(raise_to("12.00"))
+      stale = preview(source)
+      approve_raise!
+      apply(stale)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.body).to include("Saved job rates changed")
+
+      fresh = preview(source)
+      expect(fresh["import_id"]).to eq(stale["import_id"])
+      expect(fresh.dig("preview", "matched", 0)).to include("pay_rate" => 12.0, "regular_hours" => 40.0)
+      expect(fresh.dig("preview", "matched", 0, "wage_rate_options").pluck("rate")).to eq([ 12.0, 12.0 ])
+      apply(fresh)
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole.wage_rate_hours.sole).to include("employee_wage_rate_id" => kitchen.id, "rate" => 12.0)
+    end
+
+    it "never raises anyone again when the client sends a new version and it is imported again" do
+      revision_with(raise_to("12.00"))
+      approve_raise!
+      first = preview(period.submissions.first)
+      apply(first)
+      expect(response).to have_http_status(:ok), response.body
+
+      second = revision_with(raise_to("12.00"), rev: 2, bytes: corrected_revel_bytes)
+      expect(raises.list).to include(waiting: 0)
+      data = preview(second, supersedes_package_id: first.dig("source_package", "package_id"), supersession_reason: "Corrected file")
+      expect { apply(data) }.not_to change { [ EmployeeChangeRequest.count, EmployeeCompensationChange.count ] }
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole).to have_attributes(pay_rate: 12, hours_worked: 41)
+    end
+
+    it "takes hours the client sent at the old rate once their raise in the same files is approved" do
+      hours = { kind: "extra_hours", employee_id: employee.id, hours: "3.00", rate_source: "regular", wage_rate: "10.0", wage_rate_label: "Regular pay rate" }
+      source = revision_with(raise_to("12.00"), hours)
+      expect(preview(source).dig("client_change_prefill", "rows").sole).not_to have_key("error")
+      approve_raise!
+      change = preview(source).dig("client_change_prefill", "rows").sole
+      expect(change).to include("wage_rate" => "12.0")
+      expect(change).not_to have_key("error")
+
+      # A rate changed for any other reason still stops for a look.
+      EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "manual", effective_on: run.end_date, pay_rate: 13).call!
+      expect(preview(source).dig("client_change_prefill", "rows").sole["error"]).to include("regular pay rate changed")
     end
   end
 end

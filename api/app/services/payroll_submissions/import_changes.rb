@@ -724,6 +724,15 @@ module PayrollSubmissions
         (row["kind"] == "extra_hours" && !row["employee_wage_rate_id"] && !RegularPayRate.regular?(row))
     end
 
+    # The rate the client saw when they sent the hours, or the new pay from a
+    # raise in the same files.
+    def expected_rate?(row, rate)
+      return true if rate.rate == row["wage_rate"].to_d
+
+      @raises ||= Raises.new(period: @submission.period, submission: @submission)
+      @raises.explains_rate?(row["employee_id"], rate.rate)
+    end
+
     def availability_error(row, employee, rate = nil)
       if row["standing_change_id"]
         field = PayrollStandingChange.find_by(id: row["standing_change_id"], company_id: @period.company_id)
@@ -743,9 +752,9 @@ module PayrollSubmissions
       if row["kind"] == "extra_hours"
         if RegularPayRate.regular?(row)
           return RegularPayRate.refusal(employee, @period.end_date) ||
-            ("#{employee.full_name}'s regular pay rate changed. Ask the client to check the new rate and send the hours again." if rate.rate != row["wage_rate"].to_d)
+            ("#{employee.full_name}'s regular pay rate changed. Ask the client to check the new rate and send the hours again." unless expected_rate?(row, rate))
         end
-        unless employee.payroll_compensation_on(@period.end_date).hourly_pay_basis? && rate && rate.rate && rate.rate == row["wage_rate"].to_d
+        unless employee.payroll_compensation_on(@period.end_date).hourly_pay_basis? && rate && rate.rate && expected_rate?(row, rate)
           return "Saved job and rate are missing, inactive or changed for #{employee.full_name}. Resolve this client change before applying."
         end
       end

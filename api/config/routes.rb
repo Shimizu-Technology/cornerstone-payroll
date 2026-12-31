@@ -1176,6 +1176,9 @@ Rails.application.routes.draw do
             post :seen
             post :start_payroll
             post :mark_change
+            get :raises
+            post :approve_raises
+            post :decline_raise
             patch :firm_deadlines
             get :activity
           end

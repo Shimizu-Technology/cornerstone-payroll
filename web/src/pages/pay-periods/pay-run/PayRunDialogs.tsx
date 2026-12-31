@@ -119,6 +119,7 @@ export function PayRunDialogs({
               void loadPayPeriod(payPeriod.id, true, true);
             }
           }}
+          onRaisesDecided={() => void loadPayPeriod(payPeriod.id, true, true)}
           onReviewClosed={() => { if (revelSourceApplied) closeRevelSourceChoice(); }}
           onChooseAnotherFile={() => {
             closeRevelSourceChoice();
