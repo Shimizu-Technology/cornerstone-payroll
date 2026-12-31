@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { ApiError, type YtdSummaryReport } from '@/services/api';
+import { currentFilePurpose, rememberFile } from '@/lib/file-purpose';
 import { PdfPreviewProvider } from '@/components/documents/PdfPreview';
 import { PayrollRegisterPanel, QuarterlyCompliancePacketPanel, Reports, YtdSummaryPanel, EmployeePayHistoryPanel } from './Reports';
 
@@ -23,6 +24,8 @@ const apiMocks = vi.hoisted(() => ({
   employeePayHistory: vi.fn(),
   taxSummary: vi.fn(),
   employeesList: vi.fn(),
+  payrollRegister: vi.fn(),
+  payrollRegisterXlsx: vi.fn(),
 }));
 
 vi.mock('@/services/api', () => ({
@@ -30,6 +33,8 @@ vi.mock('@/services/api', () => ({
     ytdSummary: apiMocks.ytdSummary,
     employeePayHistory: apiMocks.employeePayHistory,
     taxSummary: apiMocks.taxSummary,
+    payrollRegister: apiMocks.payrollRegister,
+    payrollRegisterXlsx: apiMocks.payrollRegisterXlsx,
     quarterlyCompliancePacket: apiMocks.quarterlyCompliancePacket,
     quarterlyCompliancePacketOfficialFormDefaults: apiMocks.quarterlyCompliancePacketOfficialFormDefaults,
     updateQuarterlyComplianceTask: apiMocks.updateQuarterlyComplianceTask,
@@ -475,6 +480,62 @@ describe('PayrollRegisterPanel', () => {
     expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2);
     expect(apiMocks.payrollHistoryList).toHaveBeenCalledWith(expect.objectContaining({ register_eligible: true, page: 2 }), 42);
     expect(select.querySelectorAll('option')).toHaveLength(2);
+  });
+
+  describe('the complete history archive', () => {
+    const record = vi.fn().mockResolvedValue(undefined);
+    const purposes: unknown[] = [];
+
+    beforeEach(() => {
+      purposes.length = 0;
+      apiMocks.payrollRegister.mockImplementation(async (key: string) => ({ report: {
+        meta: { company_name: 'Synthetic' }, source: { label: 'Test' }, summary: {},
+        pay_period: { key, start_date: '2026-08-01', end_date: '2026-08-14', pay_date: '2026-08-21', status: 'committed' },
+      } }));
+      apiMocks.payrollRegisterXlsx.mockImplementation(async () => {
+        purposes.push(currentFilePurpose());
+        const blob = new Blob(['workbook']);
+        // jsdom's Blob can't be read back.
+        Object.defineProperty(blob, 'arrayBuffer', { value: async () => new ArrayBuffer(8) });
+        rememberFile(blob, record);
+        return { blob, filename: 'register.xlsx' };
+      });
+      // jsdom has no popover or ResizeObserver: the menu only needs to be shown and hidden.
+      vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+      HTMLElement.prototype.showPopover = vi.fn();
+      HTMLElement.prototype.hidePopover = vi.fn();
+      URL.createObjectURL = vi.fn(() => 'blob:zip');
+      URL.revokeObjectURL = vi.fn();
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    async function downloadAll() {
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      renderReportPanel(<PayrollRegisterPanel />);
+      await screen.findByRole('option', { name: /TEST ONLY · Cornerstone/ });
+      fireEvent.click(screen.getByRole('button', { name: 'Download complete payroll history' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Excel history package/, hidden: true }));
+      return click;
+    }
+
+    it('records every run as saved once the archive downloads', async () => {
+      const click = await downloadAll();
+
+      await waitFor(() => expect(click).toHaveBeenCalledOnce());
+      expect(record.mock.calls).toEqual([['save'], ['save']]);
+      expect(purposes).toEqual(['view', 'view']);
+    });
+
+    it('records no save when a later run fails', async () => {
+      const fetchFile = apiMocks.payrollRegisterXlsx.getMockImplementation()!;
+      apiMocks.payrollRegisterXlsx.mockImplementationOnce(fetchFile).mockRejectedValueOnce(new Error('The second run failed'));
+      const click = await downloadAll();
+
+      expect(await screen.findByText('The second run failed')).toBeTruthy();
+      expect(click).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+      expect(purposes).toEqual(['view']);
+    });
   });
 });
 

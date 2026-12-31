@@ -1,3 +1,4 @@
+import { forPurpose } from '@/lib/file-purpose';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
@@ -471,7 +472,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setArtifactVerified(false);
     revokePreview();
     try {
-      const pdf = await checksApi.printRunPdf(printRun.id);
+      const pdf = await forPurpose('view', () => checksApi.printRunPdf(printRun.id));
       if (requestToken !== previewRequestRef.current) return;
       setPreviewUrl(URL.createObjectURL(pdf.blob));
       setPreviewBlob(pdf.blob);
@@ -1213,7 +1214,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setDownloading(true);
     setError(null);
     try {
-      const result = await checksApi.printRunPdf(run.id, 'attachment');
+      const result = await forPurpose('save', () => checksApi.printRunPdf(run.id, 'attachment'));
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -1263,7 +1264,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setBusyAction('print');
     setError(null);
     try {
-      const { blob } = await checksApi.printRunPdf(run.id);
+      const { blob } = await forPurpose('print', () => checksApi.printRunPdf(run.id));
       if (request !== previewRequestRef.current) { popup.close(); return; }
       if (popup.closed) return;
       const url = URL.createObjectURL(blob);

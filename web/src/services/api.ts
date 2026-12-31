@@ -148,6 +148,7 @@ import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, wr
 import type { AuthEntitlements } from './platform-entitlements';
 import type { W4EditionOption } from './w4-paper-entry';
 import type { SendPost } from '@/lib/useStepUpPost';
+import { currentFilePurpose, rememberFile, type FilePurpose } from '@/lib/file-purpose';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -281,6 +282,10 @@ export async function readApiError(response: Response, options?: { readOnly?: bo
   }
 
   return error;
+}
+
+function withPurpose(params: RequestOptions['params'], purpose: FilePurpose | undefined): RequestOptions['params'] {
+  return purpose ? { ...params, purpose } : params;
 }
 
 class ApiClient {
@@ -643,31 +648,33 @@ class ApiClient {
 
   // CPR-66: GET raw Blob (for authenticated PDF download)
   async getBlob(endpoint: string, params?: Record<string, string | number | boolean | undefined>): Promise<Blob> {
+    const purpose = currentFilePurpose();
     const initiatingCompanyId = this.activeCompanyId;
     const headers: Record<string, string> = this.financeHeaders(endpoint);
     const token = await this.resolveAuthToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
     if (initiatingCompanyId) headers['X-Company-Id'] = String(initiatingCompanyId);
 
-    const response = await fetchWithFeedback(this.buildUrl(endpoint, params), {
+    const response = await fetchWithFeedback(this.buildUrl(endpoint, withPurpose(params, purpose)), {
       method: 'GET',
       headers,
     });
 
     if (!response.ok) throw await readApiError(response, { readOnly: true });
 
-    return response.blob();
+    return this.keepFileRecord(await response.blob(), response, initiatingCompanyId);
   }
 
   // POST with JSON body returning a Blob (for reports with complex params like arrays)
   async postBlob(endpoint: string, body?: Record<string, unknown>, options: Pick<RequestOptions, 'companyId'> = {}): Promise<BlobDownload> {
+    const purpose = currentFilePurpose();
     const initiatingCompanyId = options.companyId === undefined ? this.activeCompanyId : options.companyId;
     const headers: Record<string, string> = { 'Content-Type': 'application/json', ...this.financeHeaders(endpoint) };
     const token = await this.resolveAuthToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
     if (initiatingCompanyId) headers['X-Company-Id'] = String(initiatingCompanyId);
 
-    const response = await fetchWithFeedback(this.buildUrl(endpoint), {
+    const response = await fetchWithFeedback(this.buildUrl(endpoint, withPurpose(undefined, purpose)), {
       method: 'POST',
       headers,
       body: body ? JSON.stringify(body) : undefined,
@@ -678,7 +685,7 @@ class ApiClient {
     const filename = parseContentDispositionFilename(response.headers.get('Content-Disposition'));
     const generatedHeader = response.headers.get('X-Pay-Stubs-Generated');
     const skippedHeader = response.headers.get('X-Pay-Stubs-Skipped');
-    const blob = await response.blob();
+    const blob = this.keepFileRecord(await response.blob(), response, initiatingCompanyId);
     return {
       blob,
       filename,
@@ -693,13 +700,14 @@ class ApiClient {
     params?: Record<string, string | number | boolean | undefined>,
     options: Pick<RequestOptions, "companyId" | "notifyMaintenance"> = {},
   ): Promise<BlobDownload> {
+    const purpose = currentFilePurpose();
     const initiatingCompanyId = options.companyId === undefined ? this.activeCompanyId : options.companyId;
     const headers: Record<string, string> = this.financeHeaders(endpoint);
     const token = await this.resolveAuthToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
     if (initiatingCompanyId) headers['X-Company-Id'] = String(initiatingCompanyId);
 
-    const response = await fetchWithFeedback(this.buildUrl(endpoint, params), {
+    const response = await fetchWithFeedback(this.buildUrl(endpoint, withPurpose(params, purpose)), {
       method: 'GET',
       headers,
       // Downloads (packets, exports, templates) can carry taxpayer or payroll data; never keep a copy in the HTTP cache.
@@ -709,7 +717,19 @@ class ApiClient {
     if (!response.ok) throw await readApiError(response, { readOnly: true, notifyMaintenance: options.notifyMaintenance });
 
     const filename = parseContentDispositionFilename(response.headers.get('content-disposition'));
-    return { blob: await response.blob(), filename };
+    return { blob: this.keepFileRecord(await response.blob(), response, initiatingCompanyId), filename };
+  }
+
+  // The server names its record of handing out a staff file, so printing or
+  // saving that file later from an open preview can be added to it.
+  private keepFileRecord(blob: Blob, response: Response, companyId: number | null | undefined): Blob {
+    const record = Number(response.headers.get('X-File-Record'));
+    if (record > 0) {
+      rememberFile(blob, (purpose) => this.request('/admin/print_history', {
+        method: 'POST', body: JSON.stringify({ file_record: record, purpose }), companyId, notifyMaintenance: false, notifyMfa: false,
+      }));
+    }
+    return blob;
   }
 
   // (postBlob is defined above - unified for all POST-to-Blob calls)
@@ -4991,6 +5011,40 @@ export interface CheckIssueReviewRow {
 }
 
 export type CheckDeliveryMethod = 'hand_delivery' | 'mail' | 'courier' | 'other';
+
+/** One thing someone did with a pay run's file. purpose null: an older record that didn't say. */
+export interface PrintHistoryEntry {
+  id: number;
+  at: string;
+  who: string;
+  by_client: boolean;
+  purpose: 'made' | FilePurpose | null;
+  group: 'checks' | 'stubs' | 'reports';
+  file: string;
+}
+
+/** The file last made, saved or printed in a group, and the latest of each for it. */
+export interface PrintHistoryLatest {
+  made: PrintHistoryEntry | null;
+  saved: PrintHistoryEntry | null;
+  print: PrintHistoryEntry | null;
+  opened: PrintHistoryEntry | null;
+  unsure: boolean;
+}
+
+export interface PrintHistoryData {
+  entries: PrintHistoryEntry[];
+  more: boolean;
+  checks: PrintHistoryLatest | null;
+  stubs: PrintHistoryLatest | null;
+  unmatched_older_files: boolean;
+  voided_run_file: boolean;
+}
+
+export const printHistoryApi = {
+  get: (payPeriodId: number, companyId?: number) =>
+    api.get<{ print_history: PrintHistoryData }>(`/admin/pay_periods/${payPeriodId}/print_history`, undefined, { companyId }),
+};
 
 export const checksApi = {
   // List all checks for a committed pay period

@@ -1,3 +1,4 @@
+import { forPurpose, recordFileUse } from '@/lib/file-purpose';
 import { formatGuamDateTime } from '@/lib/utils';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useCallback, useEffect, useRef, useId, type RefObject } from 'react';
@@ -1262,7 +1263,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
     setPreviewState({ open: true, key: reportKey, label, pdfUrl: null, blobData: null });
 
     try {
-      const blobData = await fetchReport(reportKey, payPeriodId, payDate, transmittalOpts);
+      const blobData = await forPurpose('view', () => fetchReport(reportKey, payPeriodId, payDate, transmittalOpts));
       if (request !== previewRequest.current) return;
       const url = URL.createObjectURL(blobData.blob);
       setPreviewState(prev => ({ ...prev, pdfUrl: url, blobData }));
@@ -1291,7 +1292,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
     setError(null);
 
     try {
-      const blobData = await fetchReport(reportKey, payPeriodId, payDate, transmittalOpts);
+      const blobData = await forPurpose('save', () => fetchReport(reportKey, payPeriodId, payDate, transmittalOpts));
       downloadBlob(blobData, `${reportKey}.pdf`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to download report');
@@ -1307,7 +1308,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
     setError(null);
 
     try {
-      const blobData = await fetchSpreadsheet(reportKey, payPeriodId, payDate);
+      const blobData = await forPurpose('save', () => fetchSpreadsheet(reportKey, payPeriodId, payDate));
       if (!blobData) return;
       downloadBlob(blobData, `${reportKey}.xlsx`);
     } catch (err) {
@@ -1381,6 +1382,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
   const handlePreviewDownload = () => {
     if (previewState.blobData) {
       downloadBlob(previewState.blobData, `${previewState.key || 'report'}.pdf`);
+      recordFileUse(previewState.blobData.blob, 'save');
     }
   };
 
@@ -1391,6 +1393,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
         printWindow.addEventListener('load', () => {
           printWindow.print();
         });
+        recordFileUse(previewState.blobData?.blob, 'print');
       }
     }
   };
@@ -1406,12 +1409,12 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
     try {
       if (mode === 'view') {
         setSignoffPdfPreview({ open: true, pdfUrl: null, blobData: null });
-        const blobData = await reportsApi.checkSignoffPdf(payPeriodId, notes.length > 0 ? notes : undefined, entries);
+        const blobData = await forPurpose('view', () => reportsApi.checkSignoffPdf(payPeriodId, notes.length > 0 ? notes : undefined, entries));
         if (request !== signoffRequest.current) return;
         const url = URL.createObjectURL(blobData.blob);
         setSignoffPdfPreview({ open: true, pdfUrl: url, blobData });
       } else {
-        const blobData = await reportsApi.checkSignoffSheet(payPeriodId, notes.length > 0 ? notes : undefined, entries);
+        const blobData = await forPurpose('save', () => reportsApi.checkSignoffSheet(payPeriodId, notes.length > 0 ? notes : undefined, entries));
         if (request !== signoffRequest.current) return;
         downloadBlob(blobData, 'check_signoff_sheet.xlsx');
       }
@@ -1436,7 +1439,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
     setError(null);
     setSignoffPdfPreview({ open: true, pdfUrl: null, blobData: null });
     try {
-      const blobData = await reportsApi.checkSignoffPdf(payPeriodId);
+      const blobData = await forPurpose('view', () => reportsApi.checkSignoffPdf(payPeriodId));
       if (request !== signoffRequest.current) return;
       const url = URL.createObjectURL(blobData.blob);
       setSignoffPdfPreview({ open: true, pdfUrl: url, blobData });
@@ -1457,7 +1460,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
     setSignoffLoading(true);
     setError(null);
     try {
-      const blobData = await reportsApi.checkSignoffSheet(payPeriodId);
+      const blobData = await forPurpose('save', () => reportsApi.checkSignoffSheet(payPeriodId));
       downloadBlob(blobData, 'check_signoff_sheet.xlsx');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to download sign-off sheet');
@@ -1725,6 +1728,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
         onDownload={() => {
           if (signoffPdfPreview.blobData) {
             downloadBlob(signoffPdfPreview.blobData, 'check_signoff_sheet.pdf');
+            recordFileUse(signoffPdfPreview.blobData.blob, 'save');
           }
         }}
         onPrint={() => {
@@ -1734,6 +1738,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
               printWindow.addEventListener('load', () => {
                 printWindow.print();
               });
+              recordFileUse(signoffPdfPreview.blobData?.blob, 'print');
             }
           }
         }}

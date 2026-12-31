@@ -38,7 +38,7 @@ module Api
           true
         end
 
-        def find_pay_period_for_report
+        def find_pay_period_for_report(drawn: true)
           id = params[:pay_period_id]
           if id.blank?
             render json: { error: "pay_period_id is required" }, status: :unprocessable_entity
@@ -46,6 +46,7 @@ module Api
           end
           period = report_pay_periods.find_by(id: id)
           render json: { error: "Pay period not found" }, status: :not_found unless period
+          @audit_report_record = period if drawn
           period
         end
 

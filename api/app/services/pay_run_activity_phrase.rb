@@ -25,6 +25,17 @@ class PayRunActivityPhrase
     "payroll_item#reversed" => "reversed the paycheck for",
     "payroll_item#fit_override" => "changed final Guam income tax withholding for"
   }.freeze
+  # What someone did with a file. A page can't know whether paper came out,
+  # so it never says "printed".
+  PURPOSE_VERBS = { "print" => "opened the print window for", "save" => "saved", "view" => "opened" }.freeze
+  FILE_ACTIONS = %w[
+    checks#show
+    pay_stubs#batch_pdf pay_stubs#direct_deposit_stubs_pdf pay_stubs#download
+    non_employee_checks#check_pdf non_employee_checks#voucher_pdf non_employee_checks#batch_pdf
+    form500s#preview form500s#download
+    payroll_final_records#pdf payroll_final_records#xlsx
+    payroll_run_receipt#pdf
+  ].freeze
   FIXED = {
     "reopen_unpaid" => "reopened unpaid payroll",
     "checks#mark_all_printed" => "marked all checks printed",
@@ -74,7 +85,7 @@ class PayRunActivityPhrase
   end
 
   def self.handles?(action)
-    FIXED.key?(action) || ITEM_CHECK_ACTIONS.key?(action) || PHRASED_ACTIONS.include?(action)
+    FIXED.key?(action) || ITEM_CHECK_ACTIONS.key?(action) || PHRASED_ACTIONS.include?(action) || FILE_ACTIONS.include?(action)
   end
 
   def self.call(log, run_label:, lookup_employee_name: nil)
@@ -98,6 +109,8 @@ class PayRunActivityPhrase
   def call
     return FIXED[log.action] if FIXED.key?(log.action)
     return "#{ITEM_CHECK_ACTIONS[log.action]} #{name}" if ITEM_CHECK_ACTIONS.key?(log.action) && name
+
+    return file_opened if FILE_ACTIONS.include?(log.action)
 
     case log.action
     when "pay_periods#run_payroll" then calculation_with_inputs
@@ -289,9 +302,33 @@ class PayRunActivityPhrase
 
   def saved_pdf_opened
     # The print dialog shows the saved file as soon as it opens.
-    verb = metadata["access_type"] == "download" ? "downloaded" : "viewed"
+    verb = metadata["access_type"] == "download" || metadata["purpose"] == "save" ? "downloaded" : "viewed"
+    verb = "opened the print window for" if metadata["purpose"] == "print"
     package = metadata["package_number"].present? ? " for package ##{metadata['package_number']}" : ""
     "#{verb} the saved check PDF#{package}"
+  end
+
+  # "opened the print window for pay stubs for 12 people"
+  def file_opened
+    "#{PURPOSE_VERBS.fetch(metadata['purpose'], 'opened')} #{file_words}"
+  end
+
+  def file_words
+    number = metadata["check_number"].present? ? " ##{metadata['check_number']}" : ""
+    case log.action
+    when "checks#show" then "check#{number}#{" for #{name}" if name}"
+    when "non_employee_checks#check_pdf" then "non-employee check#{number}"
+    when "non_employee_checks#voucher_pdf" then "a payment voucher#{" for check#{number}" if number.present?}"
+    when "non_employee_checks#batch_pdf" then "a file of #{counted('check_count', 'non-employee check')}#{' (not all from one pay run)' if metadata[PrintHistory::CHECKS_BY_RUN]}"
+    when "form500s#preview", "form500s#download" then "Form 500 for #{run_label}"
+    when "payroll_final_records#pdf", "payroll_final_records#xlsx" then "the final payroll record for #{run_label}"
+    when "payroll_run_receipt#pdf" then "the payroll receipt for #{run_label}"
+    else name ? "the pay stub for #{name}" : "pay stubs#{" for #{counted('people_count', 'person')}" if metadata['people_count'].present?}"
+    end
+  end
+
+  def counted(key, word)
+    metadata[key].present? ? pluralize(metadata[key], word) : word.pluralize
   end
 
   def check_number_changed

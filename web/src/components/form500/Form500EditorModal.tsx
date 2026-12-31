@@ -1,3 +1,4 @@
+import { forPurpose, recordFileUse } from '@/lib/file-purpose';
 import { formatGuamDateTime } from '@/lib/utils';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -98,7 +99,7 @@ export function Form500EditorModal({ open, onClose, payPeriodId }: Form500Editor
     try {
       setSaving(true);
       setError(null);
-      const file = await form500Api.preview({ ...form, pay_period_id: payPeriodId });
+      const file = await forPurpose('view', () => form500Api.preview({ ...form, pay_period_id: payPeriodId }));
       if (previewState.pdfUrl) URL.revokeObjectURL(previewState.pdfUrl);
       const url = URL.createObjectURL(file.blob);
       setPreviewState({
@@ -121,7 +122,7 @@ export function Form500EditorModal({ open, onClose, payPeriodId }: Form500Editor
     try {
       setSaving(true);
       setError(null);
-      const file = await form500Api.download({ ...form, pay_period_id: payPeriodId });
+      const file = await forPurpose('save', () => form500Api.download({ ...form, pay_period_id: payPeriodId }));
       downloadBlob(file.blob, file.filename || buildForm500Filename(form));
       await loadForm();
     } catch (err) {
@@ -134,6 +135,7 @@ export function Form500EditorModal({ open, onClose, payPeriodId }: Form500Editor
   const handlePreviewDownload = () => {
     if (!previewState.blobData) return;
     downloadBlob(previewState.blobData.blob, previewState.blobData.filename || (form ? buildForm500Filename(form) : 'form500.pdf'));
+    recordFileUse(previewState.blobData.blob, 'save');
   };
 
   const handlePreviewPrint = () => {
@@ -143,6 +145,7 @@ export function Form500EditorModal({ open, onClose, payPeriodId }: Form500Editor
       printWindow.addEventListener('load', () => {
         printWindow.print();
       });
+      recordFileUse(previewState.blobData?.blob, 'print');
     }
   };
 

@@ -317,6 +317,7 @@ allowed:
     - api/v1/admin/payroll_source_freshness
     - api/v1/admin/payroll_standing_changes
     - api/v1/admin/payroll_submission_periods
+    - api/v1/admin/print_history
     - api/v1/admin/prior_provider_histories
     - api/v1/admin/quickbooks_stub_uploads
     - api/v1/admin/remittance_recordings

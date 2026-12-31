@@ -1045,7 +1045,8 @@ module Api
         def audit_record_metadata(_record)
           return {} unless @payroll_item
 
-          { payroll_item_id: @payroll_item.id, employee_name: @payroll_item.employee&.full_name }.compact
+          { payroll_item_id: @payroll_item.id, employee_name: @payroll_item.employee&.full_name,
+            check_number: (@payroll_item.check_number if document_response?) }.compact
         end
 
         def set_payroll_item

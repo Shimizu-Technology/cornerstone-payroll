@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NonEmployeeCheck } from '@/types';
 import { NonEmployeeChecksPanel } from './NonEmployeeChecksPanel';
+import { currentFilePurpose } from '@/lib/file-purpose';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
@@ -976,7 +977,8 @@ describe('NonEmployeeChecksPanel printing the checks as reviewed', () => {
     api.list.mockResolvedValueOnce({ non_employee_checks: [check] }).mockResolvedValue({ non_employee_checks: [renumbered] });
     api.checkPdf.mockRejectedValue(Object.assign(new Error('changed'), { status: 409, data: {
       code: 'check_changed', error: 'This check changed.', changed: [{ id: 42, shown_number: '8101', current_number: '8105' }] } }));
-    vi.stubGlobal('open', vi.fn());
+    const printWindow = { closed: false, close: vi.fn(), location: { replace: vi.fn() } };
+    vi.stubGlobal('open', vi.fn(() => printWindow));
     render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Print' }));
@@ -986,7 +988,28 @@ describe('NonEmployeeChecksPanel printing the checks as reviewed', () => {
     expect(await screen.findByText(/Check #8101 \(now #8105\) changed after you reviewed it, so nothing was printed/)).toBeTruthy();
     await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
     await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }) as HTMLInputElement).value).toBe('8105'));
-    expect(window.open).not.toHaveBeenCalled();
+    expect(printWindow.close).toHaveBeenCalledOnce();
+    expect(printWindow.location.replace).not.toHaveBeenCalled();
+  });
+
+  it('says whether the check was fetched to print or only to look at, and fetches nothing when the window is blocked', async () => {
+    const purposes: unknown[] = [];
+    api.checkPdf.mockImplementation(async () => { purposes.push(currentFilePurpose()); return new Blob(['%PDF']); });
+    const open = vi.fn<() => unknown>(() => null);
+    vi.stubGlobal('open', open);
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+    const print = await screen.findByRole('button', { name: 'Print' });
+
+    fireEvent.click(print);
+    expect(await screen.findByText(/Pop-up blocked/)).toBeTruthy();
+    expect(api.checkPdf).not.toHaveBeenCalled();
+
+    open.mockReturnValue({ closed: true, close: vi.fn() });
+    fireEvent.click(print);
+    await waitFor(() => expect(purposes).toEqual(['print']));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(purposes).toEqual(['print', 'view']));
   });
 });
 
