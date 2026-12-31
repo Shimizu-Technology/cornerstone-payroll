@@ -4,9 +4,9 @@
 # is needed until a file or paper copy comes in (received) or staff say it's
 # no longer needed (cancelled); it is never deleted.
 #
-# ask_round goes up when staff ask again for something that was already in,
-# or was cancelled, so an upload that started before they did can't answer
-# the new ask. TaxDocumentRequestGuards holds the same rules in PostgreSQL:
+# ask_round goes up when staff ask again for something that was already in
+# or was cancelled, or ask differently (a new reason) for one still needed,
+# so an upload that started before they did can't answer the new ask. TaxDocumentRequestGuards holds the same rules in PostgreSQL:
 # a portal session only turns a needed request into a received one, with its
 # own upload.
 class TaxDocumentRequest < ApplicationRecord

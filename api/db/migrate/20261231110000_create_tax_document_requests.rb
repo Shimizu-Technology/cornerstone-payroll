@@ -9,8 +9,9 @@ require_relative "support/tax_document_request_guards"
 # - tax_document_requests: one row per thing asked for on a return, with who
 #   asked and when, an optional note and "needed by" date, and whether it is
 #   needed, received (which file, or on paper) or cancelled. ask_round goes
-#   up when staff ask again for something already in, so an upload that
-#   started before they did can't answer the new ask. One isolated Tax table with row level security
+#   up when staff ask again for something already in, or ask differently for
+#   one still needed, so an upload that started before they did can't answer
+#   the new ask. One isolated Tax table with row level security
 #   enabled and forced here (28 Tax tables become 29).
 # - The portal may read its own client's requests on a published return, and
 #   only turn a needed one into received with its own upload

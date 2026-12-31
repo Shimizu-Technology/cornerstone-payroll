@@ -188,6 +188,19 @@ describe('The list', () => {
     expect(await screen.findByText('Asked again: the picture was blurry')).toBeTruthy();
   });
 
+  it.each([
+    ['hidden, still waiting', { return_shown: false }, 'needed', 'It’s still on this return’s list. The client can’t see that list in their portal yet.', 'The client can’t see this in their portal yet.'],
+    ['hidden, already in', { return_shown: false }, 'received', 'It goes on this return’s list. The client can’t see that list in their portal yet.', 'The client can’t see this in their portal yet.'],
+    ['shown', {}, 'needed', 'It’s still on the client’s list. This reminds them.', 'The client sees this.'],
+  ] as const)('says who sees the reason when asking again (%s)', async (_name, portal, status, words, helper) => {
+    api.listDocumentRequests.mockResolvedValue(state([request({ status })], { portal: { ...state([]).portal, ...portal } }));
+    render(<Panel />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Ask again: 1099-INT' }));
+    const dialog = screen.getByRole('dialog', { name: 'Ask again for “1099-INT”' });
+    expect(within(dialog).getByText(words)).toBeTruthy();
+    expect(within(dialog).getByText(helper)).toBeTruthy();
+  });
+
   it('shows what is true now when the client got there first', async () => {
     api.listDocumentRequests.mockResolvedValue(state([request()]));
     render(<Panel />);

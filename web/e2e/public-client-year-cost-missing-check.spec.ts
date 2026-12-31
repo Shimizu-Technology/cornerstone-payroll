@@ -137,6 +137,8 @@ for (const viewport of VIEWPORTS) {
       // Home briefly runs taller while it loads (its loading lines can last longer than a moment on a
       // busy machine); take its place once nothing is loading and its height holds still.
       await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
+      // The app's font arriving re-wraps the text and makes Home shorter.
+      await page.evaluate(async () => { await document.fonts.ready; });
       const toBottom = () => page.evaluate(() => {
         const main = document.querySelector('main');
         const scroller = main && ['auto', 'scroll'].includes(getComputedStyle(main).overflowY) ? main : document.scrollingElement!;

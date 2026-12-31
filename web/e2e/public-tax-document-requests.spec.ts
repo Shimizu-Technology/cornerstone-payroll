@@ -130,6 +130,37 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByText('Everything you asked for is in.')).toBeVisible();
     });
 
+    test('staff delete a duplicate and put the other copy on the request', async ({ page }) => {
+      const firm = new SampleFirm();
+      const first = firm.addFile('w2.pdf', 'w2');
+      firm.addFile('w2-again.pdf', 'w2');
+      firm.add('W-2', 'w2', { status: 'received', via: 'portal', file: 'w2.pdf', file_id: first });
+      await firm.openStaff(page, '/tax/returns/71/documents');
+      await expect(page.getByText('Everything you asked for is in.')).toBeVisible();
+      await page.getByRole('button', { name: 'Delete w2.pdf', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: 'Delete w2.pdf?' });
+      await expect(confirm.getByText('This is the file for “W-2”. Deleting it asks the client for it again.')).toBeVisible();
+      await checkPage(page, '13-staff-deleting-a-copy', false);
+      await confirm.getByRole('button', { name: 'Delete file' }).click();
+      // The page behind can't be used until the confirmation has finished closing.
+      await expect(page.locator('#root')).not.toHaveAttribute('inert');
+      const another = page.getByRole('button', { name: 'We have it in another file' });
+      await expect(another).toBeVisible();
+      await expect(page.getByText('Waiting for 1 of 1 document.')).toBeVisible();
+      if (mobile) await expectTouchTarget(another);
+      await another.scrollIntoViewIfNeeded();
+      await checkPage(page, '14-staff-deleted-a-copy', false);
+      await another.press('Enter');
+      const mark = page.getByRole('dialog', { name: 'Mark “W-2” received' });
+      await expect(mark.getByLabel('Which file?').locator('option:checked')).toHaveText(/^w2-again\.pdf/);
+      await mark.getByRole('button', { name: 'Mark received' }).press('Enter');
+      const done = page.getByText('“W-2” is marked received.');
+      await expect(done).toBeInViewport();
+      await expect(page.locator('#tax-request-301')).toBeFocused();
+      await expect(page.getByText('Everything you asked for is in.')).toBeVisible();
+      await expect(page.getByText(/is back on the client’s list/)).toHaveCount(0);
+    });
+
     test('a file with a virus puts the request back, in plain words', async ({ page }) => {
       const firm = new SampleFirm();
       firm.verdict = 'infected';

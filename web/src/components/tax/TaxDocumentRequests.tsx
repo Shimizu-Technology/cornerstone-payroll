@@ -319,11 +319,18 @@ function ReceiveDialog({ returnId, request, onClose, onDone, onStale }: {
   );
 }
 
+/** What asking again does on the client's side, as things stand now. */
+function askAgainSentence(needed: boolean, portal: TaxDocumentRequestState['portal']): string {
+  if (!clientSeesList(portal)) return needed ? 'It’s still on this return’s list. The client can’t see that list in their portal yet.' : askSentence(portal);
+  return needed ? 'It’s still on the client’s list. This reminds them.' : 'It goes back on the client’s list as needed.';
+}
+
 /** Ask again: a reminder, or (once something came in) why it's needed again. */
-function AskAgainDialog({ returnId, request, email, onClose, onDone, onStale }: {
+function AskAgainDialog({ returnId, request, email, portal, onClose, onDone, onStale }: {
   returnId: number;
   request: TaxDocumentRequest;
   email: TaxClientEmailPreview;
+  portal: TaxDocumentRequestState['portal'];
   onClose: () => void;
   onDone: (state: TaxDocumentRequestState) => void;
   onStale: (error: unknown) => boolean;
@@ -356,7 +363,7 @@ function AskAgainDialog({ returnId, request, email, onClose, onDone, onStale }: 
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
       title={`Ask again for “${request.label}”`}
-      description={request.status === 'needed' ? 'It’s still on the client’s list. This reminds them.' : 'It goes back on the client’s list as needed.'}
+      description={askAgainSentence(request.status === 'needed', portal)}
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
         <Button type="submit" form={formId} loading={busy} loadingLabel="Asking…">Ask again</Button>
@@ -365,7 +372,7 @@ function AskAgainDialog({ returnId, request, email, onClose, onDone, onStale }: 
       <form id={formId} noValidate onSubmit={submit} className="space-y-4">
         <Input
           label={received ? 'Why do you need it again?' : 'Reason (optional)'}
-          helperText="The client sees this."
+          helperText={clientSeesList(portal) ? 'The client sees this.' : 'The client can’t see this in their portal yet.'}
           placeholder="For example, the picture was blurry"
           value={reason}
           maxLength={300}
@@ -465,13 +472,18 @@ function PortalNotice({ portal, busy, onTurnOn }: {
  * What staff asked this client for on a return: ask, see what came in, mark
  * one received, take one off the list, or ask again. onClientFile runs when
  * the client has sent something since the last look, so the vault below can
- * show the file.
+ * show the file. receiveId opens "mark received" for that request (staff
+ * deleted a duplicate below and kept another copy).
  */
-export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, refreshKey = 0 }: {
+export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, onRequests, receiveId, onReceiveOpened, refreshKey = 0 }: {
   returnId: number;
   asking: boolean;
   onAskingChange: (asking: boolean) => void;
   onClientFile?: () => void;
+  /** The list, each time it is loaded or changed. */
+  onRequests?: (requests: TaxDocumentRequest[]) => void;
+  receiveId?: number;
+  onReceiveOpened?: () => void;
   /** A new value loads the list again (a file below was deleted, which puts what it answered back). */
   refreshKey?: number;
 }): ReactElement {
@@ -484,6 +496,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   const [focusId, setFocusId] = useState<number>();
   const [busy, run] = useSingleFlight();
   const seenFiles = useRef<Set<number>>(undefined);
+  const section = useRef<HTMLElement>(null);
   // Counts changes made here, so a refresh that started before one never puts the old list back.
   const changes = useRef(0);
 
@@ -491,12 +504,13 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     const next = usable(raw);
     if (!next) return false;
     setState(next);
+    onRequests?.(next.document_requests);
     const files = next.document_requests.flatMap((item) => (item.received_via === 'portal' && item.document ? [item.document.id] : []));
     const before = seenFiles.current;
     seenFiles.current = new Set(files);
     if (before && files.some((id) => !before.has(id))) onClientFile?.();
     return true;
-  }, [onClientFile]);
+  }, [onClientFile, onRequests]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -510,6 +524,31 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [returnId, attempt, refreshKey, show]);
+
+  // Asked from the vault below, whose delete may have just changed this list, so it is read again first.
+  useEffect(() => {
+    if (receiveId === undefined) return undefined;
+    const controller = new AbortController();
+    // At once: a smooth scroll stops where it is when the dialog opens, and the result shows up here.
+    section.current?.scrollIntoView?.({ behavior: 'instant', block: 'start' });
+    taxPracticeApi.listDocumentRequests(returnId, controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        changes.current += 1;
+        const request = show(next) ? next.document_requests.find((item) => item.id === receiveId) : undefined;
+        if (request?.status === 'needed') {
+          setNotice(undefined);
+          setOpen({ action: 'receive', request });
+        } else setNotice({ tone: 'warning', text: request ? `“${request.label}” is no longer waiting, so there’s nothing to choose. The list below is up to date.` : 'That is no longer on this list.' });
+        onReceiveOpened?.();
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setNotice({ tone: 'error', text: 'We couldn’t open that just now. Choose Mark received on the list below to try again.' });
+        onReceiveOpened?.();
+      });
+    return () => controller.abort();
+  }, [returnId, receiveId, onReceiveOpened, show]);
 
   const waiting = state?.document_requests.filter((item) => item.status === 'needed').length ?? 0;
   // A file that fails its virus check puts its request back, so the list isn't finished until the checks are.
@@ -580,7 +619,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   const live = requests.filter((item) => item.status !== 'cancelled').length;
   const today = guamToday();
   return (
-    <section aria-labelledby="tax-requests-title" className="space-y-3">
+    <section ref={section} aria-labelledby="tax-requests-title" className="scroll-mt-24 space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h2 id="tax-requests-title" className="text-base font-bold text-neutral-950">Asked of the client</h2>
@@ -644,6 +683,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
           returnId={returnId}
           request={open.request}
           email={state.email}
+          portal={state.portal}
           onClose={() => setOpen(undefined)}
           onDone={(next) => changed(next, `You asked again for “${open.request.label}”. ${emailSentence(next.email)}`)}
           onStale={stale}

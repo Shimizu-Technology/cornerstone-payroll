@@ -873,7 +873,7 @@ export const taxPracticeApi = {
   rescanDocument: (returnId: number, id: number) =>
     api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),
   deleteDocument: (returnId: number, id: number) =>
-    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean; asked_for_again?: string[] }>(`${returnPath(returnId)}/documents/${id}`),
+    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean; asked_for_again?: { id: number; label: string }[] }>(`${returnPath(returnId)}/documents/${id}`),
 
   /** The return's Invoice Center invoice (#976): only with org.firm_ops and firm billing authorization. */
   getInvoiceLink: (returnId: number, financeBookId?: number, signal?: AbortSignal) =>

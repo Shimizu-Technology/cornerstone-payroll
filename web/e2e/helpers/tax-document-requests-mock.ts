@@ -21,7 +21,7 @@ const LOOKING_STAGE = { name: 'Documents received', description: 'We’re lookin
 
 export interface AskedDocument {
   id: number; label: string; category: string; note: string | null; needed_by: string | null; status: 'needed' | 'received' | 'cancelled';
-  ask_round: number; ask_again_reason: string | null; file: string | null; via: 'portal' | 'paper' | 'staff_file' | null; problem: 'infected' | null;
+  ask_round: number; ask_again_reason: string | null; file: string | null; file_id?: number; via: 'portal' | 'paper' | 'staff_file' | null; problem: 'infected' | null;
 }
 
 export class SampleFirm {
@@ -46,6 +46,16 @@ export class SampleFirm {
     return item;
   }
 
+  /** A file the client sent, already checked. Returns its id. */
+  addFile(filename: string, category: string): number {
+    const id = 801 + this.documents.length;
+    this.documents = [{
+      id, tax_return_id: 71, category, filename, content_type: 'application/pdf', byte_size: 24_576, description: null, scan_status: 'clean',
+      downloadable: true, upload_source: 'portal', uploaded_by_you: true, created_at: '2027-01-12T01:30:00Z',
+    }, ...this.documents];
+    return id;
+  }
+
   private open(): AskedDocument[] {
     return this.asked.filter((item) => item.status === 'needed');
   }
@@ -56,7 +66,7 @@ export class SampleFirm {
         id: item.id, label: item.label, category: item.category, note: item.note, needed_by: item.needed_by, status: item.status,
         ask_round: item.ask_round, asked_at: '2027-01-12T01:00:00Z', asked_by: STAFF, ask_again_reason: item.ask_again_reason,
         received_at: item.status === 'received' ? '2027-01-12T01:30:00Z' : null, received_via: item.via, received_by: item.via === 'paper' ? STAFF : null,
-        document: item.file ? { id: 801, filename: item.file, scan_status: 'clean' } : null, file_problem: item.problem,
+        document: item.file ? { id: item.file_id ?? 801, filename: item.file, scan_status: 'clean' } : null, file_problem: item.problem,
         cancelled_at: item.status === 'cancelled' ? '2027-01-12T01:30:00Z' : null, cancelled_by: item.status === 'cancelled' ? STAFF : null,
       })),
       email: { will_email: true, subject: 'Please send us something for your 2026 tax return', skip_reason: null, skip_label: null, hold_minutes: 5 },
@@ -162,7 +172,7 @@ export class SampleFirm {
     const item = this.asked.find((entry) => entry.id === Number(field('document_request_id')));
     if (!item) return { document };
     const current = item.status === 'needed' && item.ask_round === Number(field('ask_round'));
-    if (current) Object.assign(item, { status: 'received', via: 'portal', file: filename, problem: null });
+    if (current) Object.assign(item, { status: 'received', via: 'portal', file: filename, file_id: document.id, problem: null });
     const outcome = current ? 'received' : { needed: 'asked_again', received: 'already_received', cancelled: 'not_needed' }[item.status];
     return { document, document_request: { outcome, request: item.status === 'cancelled' ? null : this.portalRequest(item) } };
   }
@@ -213,6 +223,14 @@ export class SampleFirm {
         meta: { per_page: 50, next_after_id: null },
       });
     }
+    const deleted = /^\/tax_practice\/returns\/71\/documents\/(\d+)$/.exec(path);
+    if (deleted && request.method() === 'DELETE') {
+      const id = Number(deleted[1]);
+      const reopened = this.asked.filter((item) => item.status === 'received' && item.file_id === id);
+      this.documents = this.documents.filter((document) => document.id !== id);
+      for (const item of reopened) Object.assign(item, { status: 'needed', via: null, file: null, file_id: undefined, ask_again_reason: 'the file we had was removed' });
+      return json({ document: { id, deleted: true }, storage_purged: true, asked_for_again: reopened.map(({ id: requestId, label }) => ({ id: requestId, label })) });
+    }
     if (path === '/tax_practice/returns/71/document_requests') {
       if (request.method() === 'POST') {
         const asks = input().requests as { label: string; category: string; note?: string; needed_by?: string }[];
@@ -224,10 +242,13 @@ export class SampleFirm {
     const change = /^\/tax_practice\/returns\/71\/document_requests\/(\d+)\/(receive|cancel|ask_again)$/.exec(path);
     if (change) {
       const item = this.asked.find((entry) => entry.id === Number(change[1])) as AskedDocument;
-      if (change[2] === 'receive') Object.assign(item, { status: 'received', via: input().on_paper ? 'paper' : 'staff_file' });
+      if (change[2] === 'receive') {
+        const file = this.documents.find((document) => document.id === input().document_id);
+        Object.assign(item, { status: 'received', via: file ? 'staff_file' : 'paper', file: file?.filename ?? null, file_id: file?.id });
+      }
       if (change[2] === 'cancel') item.status = 'cancelled';
       if (change[2] === 'ask_again') {
-        Object.assign(item, { status: 'needed', via: null, file: null, ask_round: item.ask_round + (item.status === 'needed' ? 0 : 1), ask_again_reason: input().reason ?? null });
+        Object.assign(item, { status: 'needed', via: null, file: null, ask_round: item.ask_round + (item.status === 'needed' && (input().reason ?? item.ask_again_reason) === item.ask_again_reason ? 0 : 1), ask_again_reason: input().reason ?? null });
       }
       return json(this.staffState());
     }

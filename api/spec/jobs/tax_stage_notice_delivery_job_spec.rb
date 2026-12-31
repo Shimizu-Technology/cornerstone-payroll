@@ -342,6 +342,29 @@ it "is picked up by the sweep, after its grace, when its delivery job was lost" 
       travel_to(70.minutes.from_now) { expect(deliver(again)).to eq(:sent) }
     end
 
+    it "says so before the move too, as delivery will" do
+      stage = ->(key) { stages.fetch(key) }
+      preview = lambda do |key|
+        as_tax_staff(organization) do
+          TaxReturns::StageNotice.preview(TaxReturn.find(tax_return.id), to: stage.call(key), organization: organization)
+        end
+      end
+      expect(preview.call("documents_pending")).to have_attributes(will_email: true, skip_reason: nil)
+      asked = ask!("1099-INT")
+      expect(preview.call("documents_pending")).to have_attributes(will_email: false, skip_reason: "document_request_covers_it",
+        skip_label: "The email asking for documents already covers this")
+      expect(preview.call("ready_to_sign")).to have_attributes(will_email: true)
+
+      # Once that email has gone, a later move to the stage emails again; and one for something already in covers nothing.
+      travel_to(6.minutes.from_now) { deliver(asked) }
+      travel_to(7.minutes.from_now) do
+        expect(preview.call("documents_pending")).to have_attributes(will_email: true)
+        ask!("Photo ID")
+        requests.each { |request| finish!(request, "received") }
+        expect(preview.call("documents_pending")).to have_attributes(will_email: true)
+      end
+    end
+
     it "sends no stage email either once everything asked for is in, as the portal says" do
       asked = ask!("1099-INT")
       stage_notice = move!("documents_pending")

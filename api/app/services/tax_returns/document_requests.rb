@@ -12,6 +12,10 @@ module TaxReturns
   # at; if the request has moved on since (the client just sent it, say) the
   # change is refused as stale rather than undoing what happened.
   #
+  # The return is locked FOR NO KEY UPDATE: that still makes them take turns,
+  # but never blocks a row that only points at the return (a consent being
+  # recorded while it holds the file), which would be a deadlock.
+  #
   # Call it inside the Tax staff scope. Each method runs in one transaction
   # and yields what it changed there, so the caller's audit entry rolls back
   # with it.
@@ -86,6 +90,8 @@ module TaxReturns
 
     # Asking again for something already in needs a reason the client can act
     # on ("the picture was blurry"); a reminder for one still needed doesn't.
+    # A new reason for one still needed starts a new round, like reopening it,
+    # so a file chosen for the old instruction isn't taken as the answer.
     # needed_by: a new date, nil to clear it, or :unchanged.
     def ask_again!(id, reason:, expected:, needed_by: :unchanged)
       with_locked_return do
@@ -97,12 +103,13 @@ module TaxReturns
         end
 
         reopening = !request.needed?
+        new_round = reopening || (reason.present? && reason != request.ask_again_reason)
         raise too_many_open(request) if reopening && scope.needed.count >= MAX_OPEN
 
         now = Time.current
         request.assign_attributes(TaxDocumentRequest.needed_again_attributes) if reopening
         request.assign_attributes(ask_again_reason: reason, asked_at: now, asked_by: @actor,
-          ask_round: request.ask_round + (reopening ? 1 : 0))
+          ask_round: request.ask_round + (new_round ? 1 : 0))
         request.needed_by = needed_by unless needed_by == :unchanged
         save_or_refuse!(request)
         notice = DocumentRequestNotice.enqueue(@tax_return, requests: [ request ], actor: @actor, now: now)
@@ -115,7 +122,7 @@ module TaxReturns
 
     def with_locked_return
       TaxReturn.transaction do
-        @tax_return.lock!
+        @tax_return.lock!("FOR NO KEY UPDATE")
         yield
       end
     rescue ActiveRecord::RecordNotUnique

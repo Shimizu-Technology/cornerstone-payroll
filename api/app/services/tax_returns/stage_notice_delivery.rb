@@ -136,15 +136,14 @@ module TaxReturns
       latest = StageNotice.entry_event(tax_return, stage)
       return "stage_changed_again" unless latest&.id == notice.metadata&.dig("workflow_event_id").to_i
       return "stage_emails_off" unless stage.notify_client && stage.is_active
-      stage.portal_action_kind == "documents_needed" ? documents_skip_reason(notice, tax_return) : nil
+      return unless stage.portal_action_kind == "documents_needed"
+
+      StageNotice.asked_already_reason(tax_return, stage, since: notice.created_at) || documents_skip_reason(tax_return)
     end
 
-    # Asking for a document and moving to "documents needed" are one message
-    # to the client, and none at all once the portal says the documents are in
+    # No "documents needed" email once the portal says the documents are in
     # or no longer needed.
-    def documents_skip_reason(notice, tax_return)
-      return "document_request_covers_it" if DocumentRequestNotice.covers?(tax_return, since: notice.created_at)
-
+    def documents_skip_reason(tax_return)
       { all_received: "nothing_still_needed", none_left: "nothing_still_needed", upload_received: "documents_came_in" }[DocumentsIn.current_state(tax_return)]
     end
 

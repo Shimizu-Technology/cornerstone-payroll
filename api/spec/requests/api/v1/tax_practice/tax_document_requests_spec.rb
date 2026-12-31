@@ -280,7 +280,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
       expect(listed(first["id"])).to include("status" => "needed", "document" => nil, "received_at" => nil, "file_problem" => nil,
         "ask_again_reason" => "the file we had was removed")
       expect(listed(second["id"])).to include("status" => "received")
-      expect(deleted).to include("asked_for_again" => [ "1099-INT" ])
+      expect(deleted).to include("asked_for_again" => [ { "id" => first["id"], "label" => "1099-INT" } ])
       expect(notices.size).to eq(sent)
 
       entry = tax_audit_entries.find { |item| item.action == "api/v1/tax_practice/tax_document_requests#file_deleted" }
@@ -307,7 +307,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
         act(:receive, request, document_id: file.id)
         request["id"]
       end
-      expect(delete_file(file)).to include("asked_for_again" => [ "1099-INT" ])
+      expect(delete_file(file)).to include("asked_for_again" => [ { "id" => ids.first, "label" => "1099-INT" } ])
       expect(ids.map { |id| listed(id)["status"] }).to eq(%w[needed cancelled])
     end
 
@@ -353,6 +353,20 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
     act(:ask_again, cancelled)
     reminded = act(:ask_again, cancelled.merge("status" => "needed", "ask_round" => 2)).fetch("document_requests").last
     expect(reminded).to include("status" => "needed", "ask_round" => 2)
+  end
+
+  it "starts a new round when one still needed is asked for differently, so a file chosen for the old reason isn't taken" do
+    request = ask({ label: "1099-INT" }).fetch("document_requests").sole
+    again = ->(from, **params) { act(:ask_again, from, **params).fetch("document_requests").sole }
+    told = again.call(request, reason: "Send every page")
+    expect(told).to include("status" => "needed", "ask_round" => 2, "ask_again_reason" => "Send every page")
+    # The same reason, or none, only reminds them.
+    same = again.call(told, reason: " Send  every page ")
+    expect(same).to include("ask_round" => 2, "ask_again_reason" => "Send every page")
+    expect(again.call(same)).to include("ask_round" => 2)
+    # Someone else's page still shows the round before.
+    expect(act(:ask_again, request, reason: "Send a color copy", expect_status: :conflict)).to include("code" => "document_request_changed")
+    expect(again.call(same, reason: "Send a color copy")).to include("ask_round" => 3, "ask_again_reason" => "Send a color copy")
   end
 
   it "refuses a change made from an out-of-date page, and sends back the fresh list" do

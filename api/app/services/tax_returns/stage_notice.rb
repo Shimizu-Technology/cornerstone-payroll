@@ -214,9 +214,18 @@ module TaxReturns
 
       subject = StageNoticeEmail.subject_for(to, tax_return)
       reason = recipient_skip_reason(tax_return, tax_return.tax_client, client_must_act: client_must_act?(to)) ||
-        gate_reason(organization) || demo_reason(organization, tax_return.tax_client)
+        gate_reason(organization) || asked_already_reason(tax_return, to) || demo_reason(organization, tax_return.tax_client)
       Preview.new(will_email: reason.nil?, subject: subject, skip_reason: reason, skip_label: SKIP_REASONS[reason],
         hold_minutes: (HOLD / 60).to_i)
+    end
+
+    # Asking for a document and moving to "documents needed" are one message
+    # to the client. The preview and the delivery (since: when the stage's
+    # email was recorded) both ask this.
+    def asked_already_reason(tax_return, stage, since: Time.current)
+      return unless stage.portal_action_kind == "documents_needed"
+
+      "document_request_covers_it" if DocumentRequestNotice.covers?(tax_return, since: since)
     end
 
     # Staff stop a notice that is still waiting. Returns true if it was.

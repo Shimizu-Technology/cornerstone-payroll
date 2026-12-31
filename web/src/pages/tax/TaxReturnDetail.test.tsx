@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
     createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(), uploadDocument: vi.fn(), deleteDocument: vi.fn(), downloadPreparerPacket: vi.fn(),
     listConsents: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(),
     listClientEmails: vi.fn(), previewClientEmail: vi.fn(), skipClientEmail: vi.fn(), setClientEmailsOff: vi.fn(),
-    listDocumentRequests: vi.fn(),
+    listDocumentRequests: vi.fn(), receiveDocumentRequest: vi.fn(),
   },
   user: { id: 3, role: 'org_admin', organization_modules: [] as string[], capabilities: [] as string[] },
 }));
@@ -649,6 +649,59 @@ describe('When the client sends a file while staff are on the page', () => {
     await act(async () => { answer(record({ document_count: 0 })); await vi.advanceTimersByTimeAsync(10); });
     expect(packetButton().disabled).toBe(false);
     expect(mocks.api.getReturn).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('Deleting a copy of something the client was asked for', () => {
+  const file = (id: number, filename: string) => ({
+    id, tax_return_id: 71, tax_client_id: 5, category: 'w2', filename, content_type: 'application/pdf', byte_size: 2048,
+    checksum_sha256: 'a'.repeat(64), description: null, client_visible: true, scan_status: 'clean', scanned_at: '2026-12-02T00:00:00Z',
+    downloadable: true, upload_source: 'portal', uploaded_by: null, created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+  });
+  const list = (item: object) => ({
+    document_requests: [{
+      id: 301, label: 'W-2', category: 'w2', note: null, needed_by: null, status: 'needed', ask_round: 1, asked_at: '2026-12-01T00:00:00Z',
+      asked_by: null, ask_again_reason: null, received_at: null, received_via: null, received_by: null, document: null, file_problem: null,
+      cancelled_at: null, cancelled_by: null, ...item,
+    }],
+    email: { will_email: true, subject: null, skip_reason: null, skip_label: null, hold_minutes: 5 },
+    portal: { portal_on: true, return_shown: true, uploads_on: true, client_has_login: true },
+  });
+
+  async function deleteFirstCopy(): Promise<void> {
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 2 }));
+    mocks.api.listDocuments.mockResolvedValue({ documents: [file(91, 'w2.pdf'), file(92, 'w2-again.pdf')], nextAfterId: null });
+    mocks.api.listDocumentRequests.mockResolvedValue(list({ status: 'received', received_at: '2026-12-02T00:00:00Z', received_via: 'portal', document: { id: 91, filename: 'w2.pdf', scan_status: 'clean' } }));
+    mocks.api.deleteDocument.mockResolvedValue({ document: file(91, 'w2.pdf'), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }] });
+    renderDetail('/tax/returns/71/documents');
+    await screen.findByText('Everything you asked for is in.');
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete w2.pdf' }));
+    const confirm = screen.getByRole('dialog', { name: 'Delete w2.pdf?' });
+    expect(within(confirm).getByText('This is the file for “W-2”. Deleting it asks the client for it again.')).toBeTruthy();
+    mocks.api.listDocuments.mockResolvedValue({ documents: [file(92, 'w2-again.pdf')], nextAfterId: null });
+    mocks.api.listDocumentRequests.mockResolvedValue(list({ ask_again_reason: 'the file we had was removed' }));
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Delete file' }));
+  }
+
+  it('lets staff put the other copy on it right away', async () => {
+    await deleteFirstCopy();
+    await userEvent.click(await screen.findByRole('button', { name: 'We have it in another file' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Mark “W-2” received' });
+    expect((await within(dialog).findByLabelText<HTMLSelectElement>('Which file?')).value).toBe('92');
+    mocks.api.receiveDocumentRequest.mockResolvedValue(list({ status: 'received', received_at: '2026-12-03T00:00:00Z', received_via: 'staff_file', document: { id: 92, filename: 'w2-again.pdf', scan_status: 'clean' } }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark received' }));
+    await waitFor(() => expect(mocks.api.receiveDocumentRequest).toHaveBeenCalledWith(71, expect.objectContaining({ id: 301, status: 'needed' }), { document_id: 92 }));
+    expect(await screen.findByText('“W-2” is marked received.')).toBeTruthy();
+    expect(screen.queryByText(/is back on the client’s list/)).toBeNull();
+  });
+
+  it('says so instead when the client has sent it again meanwhile', async () => {
+    await deleteFirstCopy();
+    const button = await screen.findByRole('button', { name: 'We have it in another file' });
+    mocks.api.listDocumentRequests.mockResolvedValue(list({ status: 'received', received_at: '2026-12-03T00:00:00Z', received_via: 'portal', document: { id: 93, filename: 'w2-new.pdf', scan_status: 'pending' } }));
+    await userEvent.click(button);
+    expect(await screen.findByText('“W-2” is no longer waiting, so there’s nothing to choose. The list below is up to date.')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: /^Mark/ })).toBeNull();
   });
 });
 

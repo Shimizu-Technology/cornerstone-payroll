@@ -6,7 +6,7 @@ require "timeout"
 # Two people acting on one document request at the same moment, on two real
 # connections (p2.56): whoever holds the request's row first wins, and the
 # other is told what happened instead of overwriting it.
-RSpec.describe "Document request locking", :postgres_concurrency do
+RSpec.describe "Document request locking", :postgres_concurrency, type: :request do
   self.use_transactional_tests = false
 
   let(:pool) { ActiveRecord::Base.connection_pool }
@@ -86,8 +86,9 @@ RSpec.describe "Document request locking", :postgres_concurrency do
     verb
   end
 
-  # The first worker takes the row and holds it, the second blocks on it, then the first finishes.
-  def one_then_other(first_scope, first_step, second_scope, second_step)
+  # The first worker takes the row and holds it, the second blocks on it, then the first finishes (with
+  # first_finish, if there is more for it to do).
+  def one_then_other(first_scope, first_step, second_scope, second_step, first_finish: ->(value) { value })
     holding = Queue.new
     release = Queue.new
     second_pid = Queue.new
@@ -95,7 +96,7 @@ RSpec.describe "Document request locking", :postgres_concurrency do
       value = first_step.call
       holding << true
       Timeout.timeout(10) { release.pop }
-      value
+      first_finish.call(value)
     end
     Timeout.timeout(10) { holding.pop }
     second = worker(second_scope) do |connection|
@@ -108,6 +109,38 @@ RSpec.describe "Document request locking", :postgres_concurrency do
     end
     release << true
     [ first, second ].map { |thread| Timeout.timeout(15) { thread.value } }
+  end
+
+  # Records a §7216 consent for the return, the way its controller does: the signed file first, then the consent,
+  # whose foreign key needs the return's row.
+  def lock_signed_file!(document_id)
+    TaxReturnDocument.lock("FOR NO KEY UPDATE").find(document_id)
+  end
+
+  def record_consent!(document)
+    TaxReturnConsent.create!(organization: @organization, tax_client: @client, tax_return: TaxReturn.find(@tax_return.id),
+      consent_kind: "use", purpose_key: "advisory_cross_service", disclosure_version: "2026.1", disclosure_text_sha256: "d" * 64,
+      signature_method: "staff_offline", signer_name: "Avery Sample", signature_evidence_document: document, created_by: @staff,
+      granted_at: 1.minute.ago, copy_delivered_at: 1.minute.ago, copy_delivery_channel: "email")
+    :recorded
+  end
+
+  def clean_file!
+    key = ->(prefix) { TaxDocumentStorage.key_for(prefix, organization_id: @organization.id, tax_return_id: @tax_return.id, filename: "x.pdf") }
+    document = staff.call do
+      TaxReturnDocument.create!(organization_id: @organization.id, tax_return_id: @tax_return.id, tax_client_id: @client.id,
+        filename: "x.pdf", content_type: "application/pdf", byte_size: 10, checksum_sha256: "a" * 64, scan_status: "pending",
+        quarantine_key: key.call(TaxDocumentStorage::QUARANTINE_PREFIX))
+    end
+    TenantScope.as_tax_system(reason: "Settle a spec document", actor: "spec", organization_id: @organization.id) do
+      TaxReturnDocument.where(id: document.id).update_all(scan_status: "clean", scanned_at: Time.current,
+        storage_key: key.call(TaxDocumentStorage::VAULT_PREFIX), quarantine_key: nil)
+    end
+    document.id
+  end
+
+  def consent_count
+    staff.call { TaxReturnConsent.where(tax_client_id: @client.id).count }
   end
 
   def settled
@@ -172,5 +205,51 @@ RSpec.describe "Document request locking", :postgres_concurrency do
     expect(asked).to be_a(TaxReturns::DocumentRequests::Refused)
     expect(asked.code).to eq("document_request_already_open")
     expect(settled).to have_attributes(status: "needed", file_problem: "infected")
+  end
+
+  describe "while a consent signed in a file on the return is being recorded" do
+    around do |example|
+      original = ENV.fetch("REQUIRE_MFA", nil)
+      ENV["REQUIRE_MFA"] = "false"
+      example.run
+    ensure
+      original.nil? ? ENV.delete("REQUIRE_MFA") : ENV["REQUIRE_MFA"] = original
+    end
+
+    before do
+      @staff.update!(clerk_id: "user_tdr_lock_#{@staff.id}")
+      tax_workspace_on!(@organization)
+      tax_grant!(@staff, @organization)
+      RlsDatabase.reset_isolated_runtime_cache!
+    end
+
+    after do
+      TenantScope.as_system(reason: "Remove the spec workspace switch") { OrganizationModuleSwitch.where(organization_id: @organization.id).delete_all }
+      RlsDatabase.reset_isolated_runtime_cache!
+    end
+
+    it "makes a delete of that file wait, then refuses it, without a deadlock" do
+      document_id = clean_file!
+      headers = tax_sign_in(@staff)
+      delete_file = lambda do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.delete("/api/v1/tax_practice/returns/#{@tax_return.id}/documents/#{document_id}", headers: headers)
+        [ session.response.status, JSON.parse(session.response.body)["code"] ]
+      end
+      consented, deleted = one_then_other(staff, -> { lock_signed_file!(document_id) }, ->(&block) { block.call }, delete_file,
+        first_finish: ->(document) { record_consent!(document) })
+      expect(consented).to eq(:recorded)
+      expect(deleted).to eq([ 409, "tax_document_is_consent_evidence" ])
+      expect(consent_count).to eq(1)
+    end
+
+    it "marks a request received with that file once the consent is in, without a deadlock" do
+      document_id = clean_file!
+      consented, received = one_then_other(staff, -> { lock_signed_file!(document_id) }, staff, -> { change!(:receive!, document_id: document_id) },
+        first_finish: ->(document) { record_consent!(document) })
+      expect(consented).to eq(:recorded)
+      expect(received).to eq(:receive!)
+      expect(settled).to have_attributes(status: "received", tax_return_document_id: document_id)
+    end
   end
 end

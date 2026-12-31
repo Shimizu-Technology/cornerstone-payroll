@@ -28,7 +28,7 @@ import {
   returnListReturnPath, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
-import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxDocumentRequest, type TaxReturnDetail as TaxReturnRecord, type TaxWorkflowStage } from '@/services/tax-practice';
 
 const TABS = ['overview', 'income', 'fees', 'documents', 'consents', 'history'] as const;
 type Tab = typeof TABS[number];
@@ -96,6 +96,10 @@ export function TaxReturnDetail(): ReactElement {
   // deleted there shows on the request it answered.
   const [clientFiles, setClientFiles] = useState(0);
   const [vaultDeletes, setVaultDeletes] = useState(0);
+  // Deleting a file says what it asks the client for again; if staff have that in another file, they choose it above.
+  const [requests, setRequests] = useState<TaxDocumentRequest[]>();
+  const [receiveId, setReceiveId] = useState<number>();
+  const receiveOpened = useCallback(() => setReceiveId(undefined), []);
   const clientSentFile = useCallback(() => setClientFiles((value) => value + 1), []);
 
   // A file the client sent changes only the document count here. The rest of the page stays as it is, so nothing being
@@ -258,12 +262,17 @@ export function TaxReturnDetail(): ReactElement {
               asking={params.get('ask') === '1'}
               onAskingChange={(asking) => setParams(asking ? { ask: '1' } : {}, { replace: true })}
               onClientFile={clientSentFile}
+              onRequests={setRequests}
+              receiveId={receiveId}
+              onReceiveOpened={receiveOpened}
               refreshKey={vaultDeletes}
             />
           </TaxPanelErrorBoundary>
           <TaxDocumentVault
             returnId={taxReturn.id}
             refreshKey={clientFiles}
+            requests={requests}
+            onHaveAnotherFile={setReceiveId}
             onDocumentsChanged={(delta) => {
               countChanges.current += 1;
               if (delta < 0) setVaultDeletes((value) => value + 1);

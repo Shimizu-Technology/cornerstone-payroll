@@ -322,8 +322,9 @@ module Api
           keys = []
           asked_for_again = []
           TaxReturnDocument.transaction do
-            # The return first, like every change to what's asked for on it.
-            @tax_return.lock!
+            # The return first, like every change to what's asked for on it. A consent being recorded holds its signed
+            # file and then needs the return's key, so this lock must not block that (FOR UPDATE would deadlock).
+            @tax_return.lock!("FOR NO KEY UPDATE")
             next unless lock_live_document!
             if TaxReturnConsent.uncached { TaxReturnConsent.where(signature_evidence_document_id: @document.id).exists? }
               next refuse_consent_evidence_delete!
@@ -374,17 +375,17 @@ module Api
           false
         end
 
-        # Returns the names now needed again; one already asked for again
+        # Returns the requests now needed again; one already asked for again
         # under the same name isn't listed twice.
         def reopen_document_requests!
-          names = []
+          again = []
           TaxDocumentRequest.file_lost!(@document, by: current_user, reason: "the file we had was removed") do |request, open|
             record_tax_audit!("mutation", action: "api/v1/tax_practice/tax_document_requests#file_deleted", resource: request,
               metadata: { tax_return_id: @tax_return.id, tax_return_document_id: @document.id, status: request.status,
                 still_needed_as: open&.id, changed_fields: %w[status tax_return_document_id] }.compact)
-            names << request.label if request.needed?
+            again << { id: request.id, label: request.label } if request.needed?
           end
-          names
+          again
         end
 
         # A §7216 consent's signed document outlives the consent; deleting it

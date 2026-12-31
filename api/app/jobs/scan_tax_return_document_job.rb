@@ -207,7 +207,7 @@ class ScanTaxReturnDocumentJob < ApplicationJob
     tax_system(document.organization_id, document.id, "tax_document_scan_result", result: status) do
       TaxReturnDocument.transaction do
         # Staff lock the return first too, so nobody asks for the same name while its request reopens.
-        TaxReturn.for_organization(document.organization_id).lock.find_by(id: document.tax_return_id) if refused && document.tax_return_id
+        TaxReturn.for_organization(document.organization_id).lock("FOR NO KEY UPDATE").find_by(id: document.tax_return_id) if refused && document.tax_return_id
         recorded = TaxReturnDocument.live.where(id: document.id, organization_id: document.organization_id, scan_status: "pending")
           .update_all(attributes.merge(scan_status: status, scanned_at: now, updated_at: now)) == 1
         reopen_document_requests!(document, status) if recorded && refused
