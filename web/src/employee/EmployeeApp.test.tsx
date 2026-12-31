@@ -249,6 +249,33 @@ describe('employee app shell', () => {
     expect(screen.getByText(/They don.t change your take-home pay/)).toBeTruthy();
   });
 
+  it.each([
+    { name: 'one total of the year-to-date taxes', taxes: '3050.00', shown: '$3,050.00' },
+    { name: 'a dash when the server gives no total', taxes: null, shown: '—' },
+  ])('shows $name on the stub', async ({ taxes, shown }) => {
+    signedIn();
+    localStorage.setItem('employee-app:hide-amounts', 'false');
+    const statement = {
+      id: 909,
+      pay_period: { start_date: '2026-11-01', end_date: '2026-11-14', pay_date: '2026-11-20', run_purpose: 'regular' },
+      check_date: '2026-11-20', gross_pay: '600.00', net_pay: '500.00', total_hours: '40.00',
+      payment: { method: 'direct_deposit', status: 'issued', issued_on: '2026-11-20', check_number_last4: null },
+      pdf_available: true,
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => Response.json({ features: { stubs: true } }),
+      '/employee/statements': () => Response.json({ statements: [statement], years: [2026], next_page: null }),
+      '/employee/statements/909': () => Response.json({ ...statement, earnings: [], deductions: [], other_pay: [],
+        taxes: [{ label: 'Medicare', kind: 'medicare', display_label: 'Medicare', amount: '9.00', ytd: taxes === null ? null : '50.00' }],
+        ytd: { gross: '30000.00', net: '26000.00', taxes } }),
+    }));
+    window.history.pushState({}, '', '/pay/909');
+    render(<EmployeeApp />);
+
+    expect((await screen.findByTestId('ytd-taxes')).textContent).toBe(`Total taxes taken out this year${shown}`);
+  });
+
   it('points Help to the manager, never to Cornerstone', async () => {
     signedIn();
     window.history.pushState({}, '', '/help');
@@ -665,6 +692,74 @@ describe('employee app shell', () => {
     expect(screen.queryByRole('button', { name: /Show amounts|Hide amounts/ })).toBeNull();
     expect(screen.getByRole('heading', { name: '2025 W-2GU' })).toBeTruthy();
     expect(screen.getAllByText('Your paper copy is mailed to your home address.')).toHaveLength(2);
+  });
+
+  it('opens a posted form in the app with the worker\'s own request, and says so when it can\'t', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/taxes');
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:form');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    let served = false;
+    const fetchMock = respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => Response.json({ features: { tax_forms: true } }),
+      '/employee/tax_forms': () => Response.json({ tax_forms: [{ id: '9', tax_year: 2025, kind: 'w2gu', status: 'posted', corrected: false,
+        posted_at: '2026-01-20T00:00:00Z', pdf_available: true, available_through: '2026-10-15' }] }),
+      '/employee/tax_forms/9/pdf': () => (served ? new Response('not a real PDF', { headers: { 'Content-Type': 'application/pdf' } }) : new Response(null, { status: 500 })),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+
+    const view = await screen.findByRole('button', { name: /^View W-2GU/ });
+    await userEvent.click(view);
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't open the form here. Try again, or choose Download.");
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    served = true;
+    await userEvent.click(view);
+    const dialog = await screen.findByRole('dialog', { name: '2025 W-2GU' });
+    // The file can't be drawn: it says so, and Download is still there.
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('We couldn’t show this PDF here. Choose Download');
+    expect(within(dialog).getByRole('button', { name: 'Download' })).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain('/tax_forms/9/pdf');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(revoke).toHaveBeenCalledWith('blob:form');
+    expect(document.activeElement).toBe(view);
+  });
+
+  it('opens only the form last asked for when an earlier one is still on its way', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/taxes');
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:form');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const pdf = () => new Response('not a real PDF', { headers: { 'Content-Type': 'application/pdf' } });
+    let serveFirst!: (response: Response) => void;
+    let first: Promise<Response> | Response = new Promise<Response>((resolve) => { serveFirst = resolve; });
+    const posted = { kind: 'w2gu', status: 'posted', corrected: false, posted_at: '2026-01-20T00:00:00Z', pdf_available: true, available_through: '2026-10-15' };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => Response.json({ features: { tax_forms: true } }),
+      '/employee/tax_forms': () => Response.json({ tax_forms: [{ ...posted, id: '12', tax_year: 2026 }, { ...posted, id: '9', tax_year: 2025 }] }),
+      '/employee/tax_forms/12/pdf': () => first as unknown as Response,
+      '/employee/tax_forms/9/pdf': pdf,
+    }));
+    render(<EmployeeApp />);
+
+    const [newer, older] = await screen.findAllByRole('button', { name: /^View W-2GU/ });
+    await userEvent.click(newer);
+    await userEvent.click(older);
+    const dialog = await screen.findByRole('dialog', { name: '2025 W-2GU' });
+    serveFirst(pdf());
+    await waitFor(() => expect(newer.textContent).toMatch(/^View W-2GU/));
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // The first form opens as usual when it's asked for again.
+    first = pdf();
+    await userEvent.click(newer);
+    expect(await screen.findByRole('dialog', { name: '2026 W-2GU' })).toBeTruthy();
   });
 
   it('asks once for the Help contacts and paperless answers, however many forms are listed', async () => {

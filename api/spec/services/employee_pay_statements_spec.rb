@@ -84,4 +84,21 @@ RSpec.describe EmployeePayStatements do
       end
     end
   end
+
+  it "adds the year-to-date tax total for the employee app only, so AIRE's response stays as it is" do
+    item = paycheck(Date.new(2026, 1, 15), gross_pay: 100, withholding_tax: 5, social_security_tax: 6.2, medicare_tax: 1.45)
+    presenter = described_class::Presenter.new(item)
+
+    expect(presenter.detail.fetch(:ytd).keys).to eq(%i[gross net])
+    expect(presenter.detail(employee_app: true).dig(:ytd, :taxes)).to eq("12.65")
+  end
+
+  it "gives a contractor, who has no tax lines, no tax total" do
+    contractor = create(:employee, :contractor, company: company)
+    item = paycheck(Date.new(2026, 1, 15), worker: contractor, employment_type: "contractor", gross_pay: 100)
+    detail = described_class::Presenter.new(item).detail(employee_app: true)
+
+    expect(detail).to include(taxes: [])
+    expect(detail.dig(:ytd, :taxes)).to be_nil
+  end
 end

@@ -181,10 +181,11 @@ for (const width of [390, 1280]) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await expect(page.getByRole('button', { name: /Download PDF/ })).toBeVisible();
       await snap(page, 'stub-pdf-open');
-      // Zoom in doubles it, to scroll across.
+      // Zoom in goes up by steps, to scroll across.
       const zoomIn = page.getByRole('button', { name: 'Zoom in' });
       // The viewer's toolbar buttons are full tap targets on a phone.
       expect((await zoomIn.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await zoomIn.click();
       await zoomIn.click();
       expect((await pageCanvas.boundingBox())!.width).toBeGreaterThan(width * 1.8);
       // The zoomed page really scrolls sideways inside its own box, and the screen doesn't.
@@ -197,7 +198,10 @@ for (const width of [390, 1280]) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await scroller.evaluate((el) => { el.scrollLeft = 0; });
       await snap(page, 'stub-pdf-zoomed');
-      await page.getByRole('button', { name: 'Fit page' }).click();
+      const zoomOut = page.getByRole('button', { name: 'Zoom out' });
+      await zoomOut.click();
+      await zoomOut.click();
+      expect((await pageCanvas.boundingBox())!.width).toBeLessThanOrEqual(width);
       await page.getByRole('link', { name: 'Back to pay stub' }).click();
       await expect(page.getByRole('article').getByText('Contract Fee')).toBeVisible();
     });

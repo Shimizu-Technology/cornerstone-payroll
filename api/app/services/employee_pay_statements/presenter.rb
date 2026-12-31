@@ -40,6 +40,7 @@ class EmployeePayStatements
       )
       return json unless employee_app
 
+      json[:ytd] = json[:ytd].merge(taxes: taxes_ytd(json[:taxes]))
       extra = {
         # Paid on top of pay, as the PDF prints them (L7).
         employer_contributions: statement.fetch(:employer_contributions).map { |row| amount_row(row) },
@@ -90,6 +91,14 @@ class EmployeePayStatements
           category: row.category_snapshot.to_h["name"]
         }
       end
+    end
+
+    # The year-to-date tax lines on this stub, added up as they're shown, so the
+    # total always matches them. Nil (a dash) when any line has no year amount,
+    # and when there are no tax lines at all.
+    def taxes_ytd(rows)
+      amounts = rows.map { |row| row[:ytd] }
+      money(amounts.sum(0.to_d, &:to_d)) if amounts.any? && amounts.none?(&:nil?)
     end
 
     def amount_row(row)

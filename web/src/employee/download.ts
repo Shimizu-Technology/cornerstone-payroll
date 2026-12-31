@@ -28,16 +28,27 @@ export type DownloadState = 'idle' | 'working' | 'failed' | 'offline' | 'network
 
 /**
  * One download button's state: "Downloading…", then done, or a short message
- * with Try again. A session failure goes to the app shell.
+ * with Try again.
  */
 export function useDownload(fetchPdf: () => Promise<Blob>, filename: string, attachment = false): { state: DownloadState; start: () => void } {
+  const save = useCallback((blob: Blob) => {
+    if (attachment) saveAttachment(blob, filename);
+    else savePdf(blob, filename);
+  }, [filename, attachment]);
+  return usePrivateFile(fetchPdf, save);
+}
+
+/**
+ * Asks the API for a private file, hands it to `onReady` and keeps the button's
+ * state. A session failure goes to the app shell.
+ */
+export function usePrivateFile<T>(fetchFile: () => Promise<T>, onReady: (file: T) => void): { state: DownloadState; start: () => void } {
   const { reportError } = useReadySession();
   const [state, setState] = useState<DownloadState>('idle');
   const start = useCallback(() => {
     setState('working');
-    fetchPdf().then((blob) => {
-      if (attachment) saveAttachment(blob, filename);
-      else savePdf(blob, filename);
+    fetchFile().then((file) => {
+      onReady(file);
       setState('idle');
     }, (error: unknown) => {
       // Signed out or access ended: the session's own screen, as for any other load.
@@ -54,6 +65,6 @@ export function useDownload(fetchPdf: () => Promise<Blob>, filename: string, att
         );
       }
     });
-  }, [fetchPdf, filename, reportError, attachment]);
+  }, [fetchFile, onReady, reportError]);
   return { state, start };
 }

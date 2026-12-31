@@ -1,11 +1,12 @@
-import { useCallback, type ReactElement } from 'react';
+import { lazy, Suspense, useCallback, useRef, useState, type ReactElement, type RefObject } from 'react';
+import type { PdfArtifact, PdfReader } from '@/components/documents/PdfPreview';
 import { Download, FileText, TriangleAlert } from 'lucide-react';
 import type { TaxForm } from './contracts';
 import { useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
 import { PayStubDeliveryChoice } from './paperless';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
-import { useDownload } from './download';
+import { useDownload, usePrivateFile, type DownloadState } from './download';
 import { focusHeadingOnNextScreen } from './focus';
 import { pdfDownloadLabel } from './format';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
@@ -34,16 +35,47 @@ const FORM_TEXT = {
   },
 } as const;
 
+// The PDF viewer is pdf.js: loaded only when someone opens a form.
+const loadViewer = () => import('@/components/documents/PdfPreview');
+const PdfPreview = lazy(() => loadViewer().then((m) => ({ default: m.PdfPreview })));
+/** Where each form's amount boxes start across the page (the first copy is at the top). */
+const FORM_READER: Record<TaxForm['kind'], PdfReader> = { w2gu: { startLeft: 0.5 }, form_1099_nec: { startLeft: 0.485 } };
+
+function FormProblem({ state, verb }: { state: DownloadState; verb: 'open' | 'download' }): ReactElement | null {
+  if (state === 'idle' || state === 'working') return null;
+  return (
+    <p className="emp-field-error" role="alert">
+      {state === 'offline' ? `You're offline. Connect to ${verb} the form.`
+        : state === 'network' ? "We couldn't reach the server. Check your Wi-Fi or signal."
+          : state === 'employee_app_unavailable' ? EMPLOYEE_APP_UNAVAILABLE_MESSAGE
+            : verb === 'open' ? "Couldn't open the form here. Try again, or choose Download." : "Couldn't download the form. Try again."}
+    </p>
+  );
+}
+
 /** Loaded once for the page: the paperless answers, and who to name. */
 interface PaperProps { consents: DeliveryConsents; who: string }
 
-function TaxFormCard({ form, consents, who }: { form: TaxForm } & PaperProps): ReactElement {
+/** `lastViewed`: the form last asked for, shared by the cards, so only that one opens. */
+function TaxFormCard({ form, lastViewed, consents, who }: { form: TaxForm; lastViewed: RefObject<TaxForm['id'] | null> } & PaperProps): ReactElement {
   const { api, state: session } = useReadySession();
   const { hidden } = useHideAmounts();
   const linkId = session.link.id;
   const text = FORM_TEXT[form.kind];
   const fetchPdf = useCallback(() => api.taxFormPdf(linkId, form.id), [api, linkId, form.id]);
-  const { state, start } = useDownload(fetchPdf, `${text.file}-${form.taxYear}${form.corrected ? '-corrected' : ''}.pdf`);
+  const filename = `${text.file}-${form.taxYear}${form.corrected ? '-corrected' : ''}.pdf`;
+  const { state, start } = useDownload(fetchPdf, filename);
+  // The posted PDF is the only copy of the amounts, so View opens it, fetched as Download fetches it.
+  const viewButton = useRef<HTMLButtonElement>(null);
+  const [opened, setOpened] = useState(false);
+  const [artifact, setArtifact] = useState<PdfArtifact | null>(null);
+  const fetchToView = useCallback(async () => (await Promise.all([fetchPdf(), loadViewer()]))[0], [fetchPdf]);
+  const show = useCallback((blob: Blob) => {
+    if (lastViewed.current !== form.id) return;
+    setOpened(true);
+    setArtifact({ blob, filename, title: `${form.taxYear} ${text.name}`, note: 'Move around the form to see the rest of it.' });
+  }, [filename, form.id, form.taxYear, lastViewed, text.name]);
+  const view = usePrivateFile(fetchToView, show);
   const withdrawn = form.status === 'withdrawn';
   const buttonLabel = pdfDownloadLabel(`Download ${text.name} (PDF)`, hidden);
   return (
@@ -57,14 +89,21 @@ function TaxFormCard({ form, consents, who }: { form: TaxForm } & PaperProps): R
         ) : (
           <>
             <p className="text-neutral-700">{text.about(form.taxYear)}</p>
+            <EmpButton ref={viewButton} block className="emp-narrow-button" onClick={() => { lastViewed.current = form.id; view.start(); }} disabled={view.state === 'working'} aria-busy={view.state === 'working'}>
+              <FileText aria-hidden="true" className="size-6" />
+              {view.state === 'working' ? 'Opening…' : pdfDownloadLabel(`View ${text.name}`, hidden)}
+            </EmpButton>
+            <FormProblem state={view.state} verb="open" />
             <EmpButton block variant="secondary" className="emp-narrow-button" onClick={start} disabled={state === 'working'} aria-busy={state === 'working'}>
               <Download aria-hidden="true" className="size-6" />
               {state === 'working' ? 'Downloading…' : buttonLabel}
             </EmpButton>
-            {state === 'failed' && <p className="emp-field-error" role="alert">Couldn't download the form. Try again.</p>}
-            {state === 'offline' && <p className="emp-field-error" role="alert">You're offline. Connect to download the form.</p>}
-            {state === 'network' && <p className="emp-field-error" role="alert">We couldn't reach the server. Check your Wi-Fi or signal.</p>}
-            {state === 'employee_app_unavailable' && <p className="emp-field-error" role="alert">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>}
+            <FormProblem state={state} verb="download" />
+            {opened && (
+              <Suspense fallback={null}>
+                <PdfPreview artifact={artifact} onClose={() => setArtifact(null)} reader={FORM_READER[form.kind]} returnFocusRef={viewButton} />
+              </Suspense>
+            )}
           </>
         )}
         {form.kind === 'w2gu' ? <W2PaperLine consents={consents} who={who} /> : <ContractorPaperLine who={who} />}
@@ -143,6 +182,7 @@ function ContractorPaperOnly({ who }: { who: string }): ReactElement {
  */
 function TaxFormsList({ contractor, forms: { state, reload }, consents, who }: { contractor: boolean; forms: EmployeeData<TaxForm[]> } & PaperProps): ReactElement {
   const { state: session } = useReadySession();
+  const lastViewed = useRef<TaxForm['id'] | null>(null);
   if (state.status === 'loading') return <Card><SkeletonRows rows={2} label="Loading your tax forms" /></Card>;
   if (state.status === 'error') return <Card><LoadProblem kind={state.kind} onRetry={reload} what="your tax forms" /></Card>;
   // Newest year first; within a year, the W-2GU before the 1099-NEC, as the server lists them.
@@ -154,7 +194,7 @@ function TaxFormsList({ contractor, forms: { state, reload }, consents, who }: {
     <>
       {coming !== null && (contractor ? <ContractorPlaceholder year={coming} who={who} /> : <W2Placeholder year={coming} consents={consents} who={who} />)}
       {coming === null && forms.length === 0 && <NoTaxForms contractor={contractor} />}
-      {forms.map((form) => <TaxFormCard key={form.id} form={form} consents={consents} who={who} />)}
+      {forms.map((form) => <TaxFormCard key={form.id} form={form} lastViewed={lastViewed} consents={consents} who={who} />)}
     </>
   );
 }

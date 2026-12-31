@@ -74,7 +74,7 @@ export function detailFor(summary: Record<string, unknown>) {
     ],
     deductions: quickbooks ? [] : [{ label: 'Uniform', amount: '6.96', ytd: '120.00' }],
     other_pay: [],
-    ytd: { gross: '26400.00', net: '23230.00' },
+    ytd: { gross: '26400.00', net: '23230.00', taxes: quickbooks ? null : '3050.00' },
     ...(quickbooks ? { adjustment_note: null } : {}),
   };
 }

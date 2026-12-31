@@ -382,7 +382,7 @@ export function parseStatementPage(data: unknown): StatementPage {
 // Served: the summary above plus EmployeePayStatements::Presenter#detail's
 // earnings (label, hours, rate, amount, ytd, kind), taxes (plus kind and
 // display_label, e.g. "guam_income_tax" / "Guam income tax"), deductions,
-// other_pay, ytd { gross, net }, note, and earlier_versions: the revisions a
+// other_pay, ytd { gross, net, taxes }, note, and earlier_versions: the revisions a
 // current stub replaced, [{ id, status: "replaced", posted_at, payment_line, corrected }],
 // each downloadable as it was issued from /employee/statements/:id/pdf.
 // A replaced revision's id opens the current version. QuickBooks rows show
@@ -448,6 +448,8 @@ export interface StatementDetail extends StatementSummary {
   loanNotes: LoanNote[];
   ytdGross: Money | null;
   ytdNet: Money | null;
+  /** The stub's year-to-date tax lines added up; null (a dash) when any of them has no amount. */
+  ytdTaxes: Money | null;
   /** Set while an earlier paycheck's place in the year-to-date is being reviewed. */
   ytdNote: string | null;
   /**
@@ -539,6 +541,7 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
     loanNotes: loanNotes(body.loan_notes),
     ytdGross: money(ytd.gross),
     ytdNet: money(ytd.net),
+    ytdTaxes: money(ytd.taxes),
     ytdNote: text(body.ytd_note),
     laterPaydayOn: isoDate(body.later_payday_on),
     note: text(body.adjustment_note) ?? text(body.note),
