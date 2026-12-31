@@ -325,6 +325,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await bill.getByLabel('Method').selectOption('cash');
       await bill.getByRole('button', { name: 'Save payment' }).click();
       await expect(page.getByText('$150.00 recorded. The tax return is updated too.').first()).toBeVisible();
+      // A notification waits while the mouse is over it, and they open where Save payment was.
+      await page.mouse.move(0, 0);
       await expect(page.getByRole('button', { name: 'Dismiss notification' })).toHaveCount(0, { timeout: 15_000 });
       await shot(page, 'bill-sent-and-part-paid', width, bill.getByText('This bill is sent'));
 
