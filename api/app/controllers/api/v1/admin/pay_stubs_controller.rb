@@ -154,6 +154,8 @@ module Api
             return render json: { error: "Pay period not found" }, status: :not_found
           end
 
+          @pay_period = pay_period
+
           unless pay_period.committed?
             return render json: { error: "Pay stubs are only available for committed pay periods" }, status: :unprocessable_entity
           end
@@ -223,6 +225,7 @@ module Api
             return render json: { error: deposit_only ? "No direct-deposit stubs found for this pay period" : "No pay stubs found for this pay period" }, status: :unprocessable_entity
           end
 
+          @printed_items = items
           combined_pdf = combine_pdfs(items.lazy.map { |item| PayStubGenerator.new(item).generate })
           response.set_header("X-Pay-Stubs-Generated", items.count.to_s)
           response.set_header("X-Pay-Stubs-Skipped", skipped_count.to_s)
@@ -287,6 +290,19 @@ module Api
         end
 
         private
+
+        def audit_pay_period_id
+          @pay_period&.id || @payroll_item&.pay_period_id
+        end
+
+        # Whose stubs are in the file: record ids and a count, never amounts.
+        def audit_record_metadata(_record)
+          return {} unless document_response?
+
+          items = @printed_items || [ @payroll_item ].compact
+          { payroll_item_ids: items.map(&:id), people_count: items.size,
+            employee_name: (items.first.employee&.full_name if items.one?) }.compact
+        end
 
         def set_payroll_item
           @payroll_item = PayrollItem.reportable.includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company }).find(params[:payroll_item_id] || params[:id])

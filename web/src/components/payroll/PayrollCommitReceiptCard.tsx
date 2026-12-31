@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { AlertTriangle, Download, FileCheck2, RefreshCw } from 'lucide-react';
+import { forPurpose } from '@/lib/file-purpose';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -213,7 +214,7 @@ export function PayrollCommitReceiptCard({
     setDownloading(true);
     setDownloadError(null);
     try {
-      const result = await pdfFetcher(payPeriodId, companyId);
+      const result = await forPurpose('save', () => pdfFetcher(payPeriodId, companyId));
       triggerDownload(result.blob, result.filename || `${receipt.receipt_number}.pdf`);
     } catch (error: unknown) {
       setDownloadError(error instanceof Error ? error.message : 'Could not download receipt PDF. Try again.');

@@ -1100,7 +1100,7 @@ module Api
 
         # GET /api/v1/admin/reports/installment_loans_pdf
         def installment_loans_pdf
-          return if params[:pay_period_id].present? && !find_pay_period_for_report
+          return if params[:pay_period_id].present? && !find_pay_period_for_report(drawn: false)
 
           company = Company.find(current_company_id)
           as_of = parse_optional_iso_date(params[:as_of_date], param_name: "as_of_date")
@@ -1114,7 +1114,7 @@ module Api
         end
 
         def installment_loans_xlsx
-          return if params[:pay_period_id].present? && !find_pay_period_for_report
+          return if params[:pay_period_id].present? && !find_pay_period_for_report(drawn: false)
 
           company = Company.find(current_company_id)
           as_of = parse_optional_iso_date(params[:as_of_date], param_name: "as_of_date")
@@ -1449,12 +1449,11 @@ module Api
 
         # Report routes use several target contracts, including pay_period_id
         # and pay_run_key. Builders retain the resolved target so document
-        # access stays understandable without trusting a raw numeric :id.
+        # access stays understandable without trusting a raw numeric :id. Only
+        # the run a report was drawn from is its target: a date-range report
+        # ignores pay_period_id, so the request can't name one for it.
         def audit_record
-          return @audit_report_record if defined?(@audit_report_record)
-          return if params[:pay_period_id].blank?
-
-          PayPeriod.find_by(id: params[:pay_period_id], company_id: current_company_id)
+          @audit_report_record
         end
 
         def audit_record_metadata(record)
@@ -1487,7 +1486,8 @@ module Api
             access_type: access_type,
             report_target_key: target_key,
             report_period_subject: period_subject,
-            pay_period_id: pay_period_id
+            pay_period_id: pay_period_id,
+            PrintHistory::RUN_DRAWN => (true if pay_period_id)
           }.compact
         end
 
@@ -1675,7 +1675,8 @@ module Api
           Rails.logger.warn("[CheckSignoffSheet] Failed to save state for pay_period=#{pay_period.id}: #{e.message}")
         end
 
-        def find_pay_period_for_report
+        # drawn: false when the report only checks the run and shows every loan.
+        def find_pay_period_for_report(drawn: true)
           pay_period_id = params[:pay_period_id]
           if pay_period_id.blank?
             render json: { error: "pay_period_id is required" }, status: :unprocessable_entity
@@ -1694,6 +1695,7 @@ module Api
           end
 
           @download_pay_period = pp
+          @audit_report_record = pp if drawn
           pp
         end
 

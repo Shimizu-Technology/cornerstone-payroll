@@ -1,4 +1,6 @@
 import { ReleasedCheckNumber } from '@/components/checks/ReleasedCheckNumber';
+import { forPurpose } from '@/lib/file-purpose';
+import { openPrintWindow } from '@/lib/print-window';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
 import { RecordDirectDepositPaymentDialog } from './RecordDirectDepositPaymentDialog';
@@ -290,7 +292,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     const scope = currentRunScope.current;
     setActionLoading({ id: item.id, action: 'preview' });
     try {
-      const blob = await checksApi.checkPdf(item.id, isFirstHawaiian4Up ? { startingSlot } : undefined);
+      const blob = await forPurpose('view', () => checksApi.checkPdf(item.id, isFirstHawaiian4Up ? { startingSlot } : undefined));
       if (request !== previewRequest.current || scope !== currentRunScope.current) return;
       setCheckPreview({
         blob,
@@ -318,7 +320,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const handleDownloadStubForItem = async (item: Pick<CheckItem, 'id' | 'employee_name'>) => {
     setActionLoading({ id: item.id, action: 'stub' });
     try {
-      const result = await payStubsApi.batchPdf(payPeriod.id, [item.id]);
+      const result = await forPurpose('save', () => payStubsApi.batchPdf(payPeriod.id, [item.id]));
       const url = URL.createObjectURL(result.blob);
       const a = document.createElement('a');
       a.href = url;
@@ -332,22 +334,22 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     }
   };
 
+  // Opened on the click, before the file is asked for, so a blocked pop-up is never recorded as a print.
+  const openStubPrintWindow = () => {
+    const printWindow = openPrintWindow();
+    if (!printWindow) notify({ tone: 'error', message: 'Pop-up blocked. Please allow pop-ups for this site to print pay stubs.' });
+    return printWindow;
+  };
+
   const handlePrintStubForItem = async (item: Pick<CheckItem, 'id' | 'employee_name'>) => {
+    const printWindow = openStubPrintWindow();
+    if (!printWindow) return;
     setActionLoading({ id: item.id, action: 'stub' });
     try {
-      const result = await payStubsApi.batchPdf(payPeriod.id, [item.id]);
-      const url = URL.createObjectURL(result.blob);
-      const printWindow = window.open(url);
-      if (printWindow) {
-        printWindow.addEventListener('load', () => {
-          printWindow.print();
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-        });
-      } else {
-        URL.revokeObjectURL(url);
-        notify({ tone: 'error', message: 'Pop-up blocked. Please allow pop-ups for this site to print pay stubs.' });
-      }
+      const result = await forPurpose('print', () => payStubsApi.batchPdf(payPeriod.id, [item.id]));
+      printWindow.print(result.blob);
     } catch (err) {
+      printWindow.close();
       notify({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to print pay stub' });
     } finally {
       setActionLoading(null);
@@ -369,8 +371,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     setBatchAction(selectedStubIds.length > 0 ? 'Generating selected pay stubs...' : 'Generating pay stubs...');
     try {
       const result = all || selectedStubIds.length > 0
-        ? await payStubsApi.batchPdf(payPeriod.id, all ? undefined : selectedStubRequestIds())
-        : await payStubsApi.batchPdf(payPeriod.id, undefined, true);
+        ? await forPurpose('save', () => payStubsApi.batchPdf(payPeriod.id, all ? undefined : selectedStubRequestIds()))
+        : await forPurpose('save', () => payStubsApi.batchPdf(payPeriod.id, undefined, true));
       setBatchAction('Downloading pay stubs...');
       const url = URL.createObjectURL(result.blob);
       const a = document.createElement('a');
@@ -388,26 +390,19 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   };
 
   const handlePrintPayStubs = async (all = false) => {
+    const printWindow = openStubPrintWindow();
+    if (!printWindow) return;
     setBatchLoading(true);
     setBatchAction(selectedStubIds.length > 0 ? 'Generating selected pay stubs...' : 'Generating pay stubs...');
     try {
       const result = all || selectedStubIds.length > 0
-        ? await payStubsApi.batchPdf(payPeriod.id, all ? undefined : selectedStubRequestIds())
-        : await payStubsApi.batchPdf(payPeriod.id, undefined, true);
+        ? await forPurpose('print', () => payStubsApi.batchPdf(payPeriod.id, all ? undefined : selectedStubRequestIds()))
+        : await forPurpose('print', () => payStubsApi.batchPdf(payPeriod.id, undefined, true));
       setBatchAction('Opening pay stubs...');
-      const url = URL.createObjectURL(result.blob);
-      const printWindow = window.open(url);
-      if (printWindow) {
-        notifySkippedPayStubs(result.skippedCount);
-        printWindow.addEventListener('load', () => {
-          printWindow.print();
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-        });
-      } else {
-        URL.revokeObjectURL(url);
-        notify({ tone: 'error', message: 'Pop-up blocked. Please allow pop-ups for this site to print pay stubs.' });
-      }
+      printWindow.print(result.blob);
+      notifySkippedPayStubs(result.skippedCount);
     } catch (err) {
+      printWindow.close();
       notify({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to print pay stubs' });
     } finally {
       setBatchLoading(false);
@@ -602,7 +597,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     const request = loadRequest.current;
     setActionLoading({ id: item.id, action: 'stub' });
     try {
-      const result = await payStubsApi.batchPdf(payPeriod.id, [item.id]);
+      const result = await forPurpose('view', () => payStubsApi.batchPdf(payPeriod.id, [item.id]));
       if (request === loadRequest.current) setStatementPreview({
         blob: result.blob,
         filename: result.filename || `earnings_statement_${item.id}.pdf`,

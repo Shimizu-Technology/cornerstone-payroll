@@ -273,6 +273,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/portal_messages_controller.rb` | `company` via base scope. |
 | `api/v1/admin/portal_notification_recipients_controller.rb` | `company` via base scope. |
 | `api/v1/admin/portal_threads_controller.rb` | `company` via base scope. |
+| `api/v1/admin/print_history_controller.rb` | `company` via base scope. |
 | `api/v1/admin/printer_profile_selections_controller.rb` | `company` via base scope. |
 | `api/v1/admin/printer_profiles_controller.rb` | `company` via base scope. |
 | `api/v1/admin/prior_provider_histories_controller.rb` | `company` via base scope. |

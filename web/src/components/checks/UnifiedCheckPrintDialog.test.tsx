@@ -7,6 +7,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckPrintGeneration, CheckPrintQueueResponse, CheckPrintRun } from '@/types';
 import { UnifiedCheckPrintDialog } from './UnifiedCheckPrintDialog';
+import { currentFilePurpose } from '@/lib/file-purpose';
 
 const apiMocks = vi.hoisted(() => ({
   printQueue: vi.fn(),
@@ -670,6 +671,24 @@ describe('UnifiedCheckPrintDialog', () => {
     open.mockRestore();
   });
 
+  it('says why the saved checks are fetched: to look at, to print, to save', async () => {
+    const user = userEvent.setup();
+    const open = vi.spyOn(window, 'open').mockReturnValue({ location: { replace: vi.fn() }, close: vi.fn() } as unknown as Window);
+    const purposes: unknown[] = [];
+    const savedPdf = apiMocks.printRunPdf.getMockImplementation()!;
+    apiMocks.printRunPdf.mockImplementation((...args: unknown[]) => { purposes.push(currentFilePurpose()); return savedPdf(...args); });
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+
+    await user.click(screen.getByRole('button', { name: 'Open saved PDF to print' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Download' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+
+    await waitFor(() => expect(purposes).toEqual(['view', 'print', 'save']));
+    open.mockRestore();
+  });
+
   it('closes the expanded preview when the server refuses to release the saved package', async () => {
     const user = userEvent.setup();
     const popup = { opener: window, location: { replace: vi.fn() }, close: vi.fn() };
@@ -1325,6 +1344,25 @@ describe('UnifiedCheckPrintDialog', () => {
     ], expect.any(String));
   });
 
+  it('names the other check when a number is typed twice, but not for two saved spellings nobody touched', async () => {
+    const user = userEvent.setup();
+    const queue = threeChecks('unprinted');
+    queue.items[0].check_number = '03128';
+    queue.items[1].check_number = '3128';
+    apiMocks.printQueue.mockResolvedValue(queue);
+    renderDialog();
+
+    const ada = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+    expect(ada.getAttribute('aria-invalid')).toBe('false');
+    const tax = screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' });
+    await user.clear(tax);
+    await user.type(tax, '3128');
+
+    expect(ada.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getAllByText("Check #3128 is also on Ada Trainer's check and 1 more.").length).toBeGreaterThan(0);
+    expect((screen.getByRole('button', { name: 'Save check numbers' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('names the record that already uses a refused number, links to it, and closes the dialog to open it', async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
@@ -1341,7 +1379,7 @@ describe('UnifiedCheckPrintDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toBe('Not saved. Check number 3129 is already used by the GRT check for November 2026 (#03129). Use a different number. Change the number marked in red, then save again.');
+    expect(alert.textContent).toBe('Not saved. Check #3129 is already used by the GRT check for November 2026 (#03129). Put back the saved numbers, or type a different number.');
     const link = screen.getByRole('link', { name: 'Open that check' });
     expect(link.getAttribute('href')).toBe('/checks-payments?payment=78');
     await user.click(link);
@@ -2428,6 +2466,21 @@ describe('UnifiedCheckPrintDialog', () => {
       } finally {
         if (offsetParent) Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParent);
       }
+    });
+
+    it('returns to Save when a confirmed number is refused and the next free one is used', async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockRejectedValue(Object.assign(new Error('used'), { status: 422, data: {
+        code: 'check_number_conflict', error: "Check number 5004 can't be used.", suggested_check_numbers: ['5005'],
+        conflict: { number: '5004', kind: 'voided_paycheck', live: false, description: 'voided check #5004', message: "Check number 5004 can't be used." } } }));
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+
+      await user.click(await screen.findByRole('button', { name: 'Use 5005' }));
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save check numbers' }));
     });
 
     async function tabThroughQuestion() {

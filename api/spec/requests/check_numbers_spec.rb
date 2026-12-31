@@ -31,6 +31,28 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
     "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers"
   end
 
+  it "does not return check numbers for another company's pay run" do
+    other_period = create(:pay_period, :committed, company: create(:company, organization: company.organization))
+
+    patch "/api/v1/admin/pay_periods/#{other_period.id}/check_numbers",
+      params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3001" } ] }
+
+    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body).not_to have_key("suggested_check_numbers")
+  end
+
+  [ [ "client", { client_access_level: "viewer" } ], [ "employee", {} ] ].each do |role, attributes|
+    it "does not return check numbers to a #{role} user" do
+      actor = create(:user, company: company, role: role, **attributes)
+      allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_user).and_return(actor)
+
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3001" } ] }
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).not_to have_key("suggested_check_numbers")
+    end
+  end
+
   def reconcile_item!(item, status)
     item.mark_printed!(user: admin_user)
     item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
@@ -300,6 +322,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       body = response.parsed_body
       expect(body.fetch("code")).to eq("check_number_conflict")
+      expect(body.fetch("suggested_check_numbers")).to eq([ "3002" ])
       expect(body.fetch("error")).to eq("Check number 3600 is already used by the GRT check for November 2026 (#03600). Use a different number.")
       expect(body.fetch("conflict")).to include("source_id" => other.id,
         "link" => { "path" => "/checks-payments?tab=payments&payment=#{other.id}", "label" => "Open that check" })
@@ -314,6 +337,22 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3500" } ] }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.dig("conflict", "source_id")).to eq(non_employee_check.id)
+    end
+
+    it "offers only free numbers without reserving them or changing the counter" do
+      create(:non_employee_check, :standalone, company: company, check_number: "03002")
+      create(:check_event, payroll_item: item_b, user: admin_user, event_type: "voided", check_number: "3004")
+
+      expect {
+        patch worksheet_path, params: { changes: [
+          { source_type: "payroll_item", source_id: item_a.id, check_number: "03004" },
+          { source_type: "payroll_item", source_id: item_b.id, check_number: "2999" }
+        ] }
+      }.not_to change { [ CheckEvent.count, AuditLog.count ] }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("suggested_check_numbers")).to eq(%w[3003 3005])
+      expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
     end
   end
 

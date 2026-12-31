@@ -5,12 +5,15 @@ module Api
     class Form500sController < ApplicationController
       include CompanyRlsScoped
       include ExplicitCompanyAccess
+      include Auditable
 
       before_action :require_staff_access!
       before_action :enforce_company_access!
       before_action :set_pay_period!
       before_action :forbid_migration_rehearsal_official_action!, only: %i[save download]
       before_action :enforce_workspace_access!, only: %i[save preview download]
+      # Only the PDF is recorded: who opened, saved or printed it.
+      skip_after_action :write_audit_log, except: %i[preview download]
 
       def defaults
         render json: {

@@ -1,3 +1,5 @@
+import { useId } from 'react';
+
 interface InlineCheckNumberFieldProps {
   value: string;
   onChange: (value: string) => void;
@@ -23,6 +25,7 @@ export function InlineCheckNumberField({
   error = null,
   onReset,
 }: InlineCheckNumberFieldProps) {
+  const helpId = useId();
   return (
     <div className={`min-w-0 ${className}`}>
       <div className="relative w-28">
@@ -31,6 +34,7 @@ export function InlineCheckNumberField({
           inputMode="numeric"
           aria-label={ariaLabel}
           aria-invalid={Boolean(error)}
+          aria-describedby={helpId}
           value={value}
           placeholder={placeholder}
           disabled={disabled}
@@ -55,19 +59,11 @@ export function InlineCheckNumberField({
           <span className="pointer-events-none absolute right-2 top-1/2 h-2 w-2 -translate-y-1/2 rounded-full bg-amber-500" aria-hidden="true" />
         )}
       </div>
-      {error && <p className="mt-1 max-w-40 text-xs leading-tight text-red-600">{error}</p>}
-      {!error && dirty && <p className="mt-1 text-xs font-medium text-amber-700">Not saved</p>}
-      <span className="sr-only">
-        {error
-          ? error
-          : dirty
-            ? 'This check number has unsaved changes.'
-            : allowBlank
-              ? 'This check number may be left blank.'
-              : value.trim()
-                ? 'Check number assigned.'
-                : 'A check number is required.'}
-      </span>
+      {error && <p id={helpId} className="mt-1 max-w-40 text-xs leading-tight text-red-600">{error}</p>}
+      {!error && dirty && <p id={helpId} className="mt-1 text-xs font-medium text-amber-700">Not saved</p>}
+      {!error && !dirty && <span id={helpId} className="sr-only">
+        {allowBlank ? 'This check number may be left blank.' : value.trim() ? 'Check number assigned.' : 'A check number is required.'}
+      </span>}
     </div>
   );
 }

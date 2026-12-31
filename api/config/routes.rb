@@ -1686,6 +1686,7 @@ Rails.application.routes.draw do
           get  "checks/issue_review",       to: "checks#issue_review"
           get  "check_print_queue",          to: "check_print_runs#queue"
           get  "check_print_runs",           to: "check_print_runs#index"
+          get  "print_history",              to: "print_history#index"
           get  "check_print_generations/active", to: "check_print_generations#active"
           post "check_print_generations",     to: "check_print_generations#create"
           get  "check_print_generations/:id", to: "check_print_generations#show"
@@ -1693,6 +1694,7 @@ Rails.application.routes.draw do
           post "check_print_runs",           to: "check_print_runs#create"
         end
 
+        post "print_history", to: "print_history#create"
         resources :check_print_runs, only: [] do
           member do
             get :pdf
