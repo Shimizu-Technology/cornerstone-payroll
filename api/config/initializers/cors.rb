@@ -10,7 +10,7 @@ module PayrollCors
     .presence&.reject { |origin| origin.include?("*") }&.freeze || DEFAULT_ORIGINS
   METHODS = [ :get, :post, :put, :patch, :delete, :options, :head ].freeze
   EXPOSED_HEADERS = %w[
-    Content-Disposition Retry-After X-Idempotent-Replay X-Pay-Stubs-Generated X-Pay-Stubs-Skipped X-Content-SHA256 X-Export-Reference
+    Content-Disposition Retry-After X-Idempotent-Replay X-Pay-Stubs-Generated X-Pay-Stubs-Skipped X-Content-SHA256 X-Export-Reference X-File-Record
   ].freeze
 
   def self.static_origin?(origin)

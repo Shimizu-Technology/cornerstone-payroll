@@ -1,4 +1,6 @@
 import { PaymentReleaseReasonSelect } from './PaymentReleaseReasonSelect';
+import { forPurpose } from '@/lib/file-purpose';
+import { openPrintWindow } from '@/lib/print-window';
 import type { PaymentReleaseReason } from '@/types';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useLayoutEffect, useCallback, useId, useMemo, useRef } from 'react';
@@ -437,7 +439,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     const scope = currentPreviewScope.current;
     setPdfLoading(check.id);
     try {
-      const blob = await nonEmployeeChecksApi.checkPdf(check, isFirstHawaiian4Up ? { startingSlot } : undefined);
+      const blob = await forPurpose('view', () => nonEmployeeChecksApi.checkPdf(check, isFirstHawaiian4Up ? { startingSlot } : undefined));
       if (request !== previewRequest.current || scope !== currentPreviewScope.current) return;
       setPreview({ blob, filename: `ne_check_${check.check_number || check.id}.pdf`,
         title: `${check.payable_to}${check.check_number ? ` — Check #${check.check_number}` : ''}`,
@@ -455,28 +457,22 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     setPdfLoading(null);
   };
 
-  const openBlobForPrint = (blob: Blob) => {
-    const url = URL.createObjectURL(blob);
-    const revokeTimer = window.setTimeout(() => URL.revokeObjectURL(url), 120000);
-    const printWindow = window.open(url);
-    if (printWindow) {
-      printWindow.addEventListener('load', () => { printWindow.print(); }, { once: true });
-    } else {
-      window.clearTimeout(revokeTimer);
-      URL.revokeObjectURL(url);
-      notify({ tone: 'error', message: 'Pop-up blocked. Please allow pop-ups to print checks.' });
-    }
-  };
-
   const handlePrintSingle = async (check: NonEmployeeCheck) => {
+    // Opened on the click, before the file is asked for, so a blocked pop-up is never recorded as a print.
+    const printWindow = openPrintWindow();
+    if (!printWindow) {
+      notify({ tone: 'error', message: 'Pop-up blocked. Please allow pop-ups to print checks.' });
+      return;
+    }
     setPdfLoading(check.id);
     try {
-      const blob = await nonEmployeeChecksApi.checkPdf(
+      const blob = await forPurpose('print', () => nonEmployeeChecksApi.checkPdf(
         check,
         isFirstHawaiian4Up ? { startingSlot } : undefined
-      );
-      openBlobForPrint(blob);
+      ));
+      printWindow.print(blob);
     } catch (err) {
+      printWindow.close();
       refuseChangedOr(err, 'Failed to generate PDF');
     } finally {
       setPdfLoading(null);

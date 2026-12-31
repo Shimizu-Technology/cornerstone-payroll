@@ -1,3 +1,4 @@
+import { forPurpose } from '@/lib/file-purpose';
 import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import HrTaskCardSlot from '@/components/employees/HrTaskCardSlot';
 import { EmployeeTippedOccupations } from '@/components/employees/EmployeeTippedOccupations';
@@ -846,10 +847,11 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
 
   const viewStub = async (item: PayHistoryReport['history'][number]): Promise<void> => {
     if (!item.pay_period_id || !item.payroll_item_id) return;
-    setStubLoadingId(item.payroll_item_id);
+    const { pay_period_id: payPeriodId, payroll_item_id: payrollItemId } = item;
+    setStubLoadingId(payrollItemId);
     setStubError(null);
     try {
-      const result = await payStubsApi.batchPdf(item.pay_period_id, [item.payroll_item_id]);
+      const result = await forPurpose('view', () => payStubsApi.batchPdf(payPeriodId, [payrollItemId]));
       setStubArtifact({
         blob: result.blob,
         filename: result.filename || `paystub_${item.pay_date}_${item.payroll_item_id}.pdf`,

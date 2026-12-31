@@ -10,6 +10,8 @@ import { ChecksPanel } from '@/components/payroll/ChecksPanel';
 
 import { payRunPath } from '@/lib/routes';
 
+import { PrintHistory } from '@/components/checks/PrintHistory';
+
 import { useLinkedCheck } from '@/components/checks/useLinkedCheck';
 
 import type { PayRunSectionProps } from './usePayRunController';
@@ -35,7 +37,8 @@ export function PayRunChecks({
               <h3 className="font-semibold text-neutral-900">Checks & direct deposit</h3>
               <Button onClick={() => setCheckPrintOpen(true)} disabled={paperCheckCount === 0 && !nonEmployeeChecks.some((check) => !check.voided)}>Print checks</Button>
             </div>
-            <div className="p-4">
+            <div className="space-y-4 p-4">
+              <PrintHistory payPeriodId={payPeriod.id} companyId={companyId} refreshToken={checkPrintRefreshToken} />
               <ChecksPanel {...linkedCheck} onPrintChecks={() => setCheckPrintOpen(true)} timeTrackingReviewHref={`${payRunPath(companyId, payPeriod.id, 'work', { returnTo })}#time-tracking-sync`} payPeriod={payPeriod} searchTerm={searchTerm} refreshToken={checkPrintRefreshToken} onChecksChanged={async () => {
                 const result = await loadPayPeriod(payPeriod.id, true);
                 if (result === 'failed') throw new Error('Saved checks could not refresh.');

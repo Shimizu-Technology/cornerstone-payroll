@@ -304,6 +304,17 @@ class AuditLogPresenter
     @subject ||= report_action? ? report_subject : record_subject
   end
 
+  # Who acted, as the headline names them: the person, or the support sign-in
+  # that was using their login.
+  def person
+    (sign_in_as_attribution if @staff_view)&.delete_prefix("by ") || actor_name
+  end
+
+  # "Payroll register", for a list of files.
+  def file_report_name
+    report_name.upcase_first
+  end
+
   private
 
   attr_reader :log
@@ -528,6 +539,9 @@ class AuditLogPresenter
   end
 
   def report_verb
+    purpose_verb = PayRunActivityPhrase::PURPOSE_VERBS[(log.metadata || {})["purpose"]]
+    return purpose_verb if purpose_verb
+
     access_type = log.metadata&.fetch("access_type", nil).to_s
     return "downloaded" if access_type == "download"
     return "viewed a preview of" if access_type == "preview"
