@@ -117,6 +117,17 @@ describe('ClientRaises', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
   });
 
+  it.each([
+    [{ names: ['Dana Lead'], more: false }, 'Ask Dana Lead to decide these.'],
+    [{ names: ['Dana Lead', 'Eli Lead'], more: false }, 'Ask Dana Lead or Eli Lead to decide these.'],
+    [{ names: ['Dana Lead', 'Eli Lead', 'Fran Lead'], more: true }, 'Ask Dana Lead, Eli Lead, Fran Lead or another admin to decide these.'],
+    [{ names: [], more: false }, 'Someone who can change employee pay has to decide these.'],
+  ])('names who can decide: %o', async (deciders, words) => {
+    api.raises.mockResolvedValue(list([raise(1, 'Avery Sample')], { can_decide: false, deciders }));
+    show();
+    expect(await screen.findByText(`${words} Importing waits until they do.`)).toBeTruthy();
+  });
+
   it('leaves an amount the files don’t explain for staff to tick', async () => {
     const message = 'The files don’t say if $50,000.00 is for a year or a payday.';
     api.raises.mockResolvedValue(list([raise(1, 'Avery Sample', { per: undefined, warnings: [{ code: 'amount_unclear', key: 'amount_unclear:year', message }] })]));

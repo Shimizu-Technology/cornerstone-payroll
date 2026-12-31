@@ -15,7 +15,8 @@ import { FileRow, RevisionCard } from '@/components/payroll-submissions/PeriodPa
 import { formatDateRange } from '@/lib/display-date';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
-import { SubmissionForm, type ReplaceRequest } from '@/components/payroll-submissions/SubmissionForm';
+import { BlankSheetLinks } from '@/components/payroll-submissions/BlankSheetLinks';
+import { SubmissionForm, type EditRequest, type ReplaceRequest } from '@/components/payroll-submissions/SubmissionForm';
 import { HandChanges } from '@/components/payroll-submissions/HandChanges';
 import { StillNeeded } from '@/components/payroll-submissions/StillNeeded';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
@@ -24,7 +25,7 @@ import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/pa
 import { UnsavedPayrollChangesGuard, type AddressMove } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { canWriteCompany } from '@/lib/company-write-access';
-import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
+import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type ChangeRow, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { WhoToCall } from '@/components/client-portal/WhoToCall';
@@ -55,7 +56,7 @@ function submissionReceipt(detail: PeriodDetail, firm: string, notices: string[]
   }
   const workbook = sent?.workbook_choice === 'none' ? 'No tips or loans'
     : sent?.changes_link_url ? 'Link sent'
-    : sent?.documents.some(doc => doc.role === 'changes_workbook') ? 'Tips & loans sheet ✓' : 'Tips & loans sheet not included';
+    : sent?.documents.some(doc => doc.role === 'changes_workbook') ? 'Tips & loans Excel file ✓' : 'Tips & loans Excel file not included';
   return `${head} Hours report ✓ · ${workbook} · ${changes}`;
 }
 
@@ -99,9 +100,9 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [error, setError] = useState<string | null>(null);
   // An open update belongs to one payday and the files it changes; moving to
   // another payday, or newer files arriving, closes it. replace is the latest
-  // Replace pressed in it.
+  // Replace pressed in it, and edit the latest Edit on a sent change.
   const editingFor = period ? `${period.start_date}_${period.end_date}:${period.submissions.find(s => s.current)?.id ?? ''}` : null;
-  const [editing, setEditing] = useState<{ belongsTo: string | null; replace?: ReplaceRequest } | null>(null);
+  const [editing, setEditing] = useState<{ belongsTo: string | null; replace?: ReplaceRequest; edit?: EditRequest } | null>(null);
   // While drawing, not in an effect: an effect runs a moment after the page
   // appears, and would close a form the person had already opened.
   if (editing && editing.belongsTo !== editingFor) setEditing(null);
@@ -202,10 +203,14 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const otherDrafts = period.drafts.filter(d => d !== currentDraft);
   const canSendFiles = period.accepts_files ?? hasPortalSubmittableAdapter(activeCompany);
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
+  // An entry whose job or person can't be used now isn't on the form, so there's nothing to open.
+  const canEditLine = (row: ChangeRow): boolean => !row.availability_error
+    && (!row.standing_change_id || Boolean(period.standing_changes?.some(entry => entry.standing_change_id === row.standing_change_id && entry.kind === row.kind && !entry.availability_error)));
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
   const state = clientPeriodState(period, firm);
   // Nothing owed, or the preview is waiting for approval: either way the files are in.
-  const filesDone = nothingOwedForPayday(period, questionWaiting)
+  // A question in Messages doesn't change that, so nothing here waits to hear about one.
+  const filesDone = nothingOwedForPayday(period, false)
     || (Boolean(current) && [period.client_state, period.client_payroll_status].includes('pending') && !period.file_requests?.some(request => request.status === 'requested'));
   const headerDescription = audience === 'client'
     ? period.pay_date
@@ -225,7 +230,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             {audience === 'staff' && period.pay_period_id && <Link className="text-sm font-medium text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.pay_period_id}`}>Open pay run</Link>}</div>
           {/* The status reads here, once, as it does on the home page. */}
           {audience === 'client' && state.sentence && <p className="text-sm text-neutral-700">{state.sentence}</p>}
-          {audience === 'client' && nothingOwedForPayday(period, questionWaiting) && <p className="text-sm font-semibold text-success-800">You don’t owe us anything for this payday.</p>}
+          {/* Its line is kept while the page checks for an unanswered question, so nothing below moves when it's said. */}
+          {audience === 'client' && nothingOwedForPayday(period, false) && <p className="min-h-5 text-sm font-semibold text-success-800">{nothingOwedForPayday(period, questionWaiting) && 'You don’t owe us anything for this payday.'}</p>}
           {audience === 'client' && <StillNeeded period={period} canAdd={canSubmit && !formBusy} updating={Boolean(editing)} onBusyChange={setAnswerBusy}
             onSent={(detail, message) => { setNotice(message); accept(detail); setSentCount(count => count + 1); }} />}
           {audience === 'client' && period.review_pay_period_id && reviewCompanyId && (
@@ -260,12 +266,14 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" disabled={answerBusy} onClick={() => setEditing({ belongsTo: editingFor })}>Send an update</Button>}
           </div>
           {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor}
-            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} replaceDisabled={formBusy || answerBusy} />)
+            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ ...open, belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} replaceDisabled={formBusy || answerBusy}
+            onEdit={audience === 'client' && canSubmit ? index => setEditing(open => ({ ...open, belongsTo: editingFor, edit: { index, seq: (open?.edit?.seq || 0) + 1 } })) : undefined} canEdit={canEditLine}
+            blankSheets={audience === 'client' && canSubmit && period.intake_descriptor?.files.filter(slot => slot.portal_role).map(slot => <BlankSheetLinks key={slot.role} slot={slot} periodRef={period.ref} payday={period.pay_date || period.end_date} excelOnly={period.intake_descriptor?.key === 'cornerstone_workbook'} />)} />)
             : <p className="text-sm text-neutral-600">{canSendFiles ? 'No files for this period yet.' : audience === 'staff' ? 'Use this period for source files and messages. Review payroll in the preview section.' : 'Review files and payroll previews for this period.'}</p>}
           {/* An update opens right here, under the files it changes. */}
           {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">
             {/* One form for the whole update: each Replace adds to it, nothing chosen is lost. */}
-            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} onCancel={() => setEditing(null)} onBusyChange={setFormBusy}
+            <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} edit={editing.edit} onCancel={() => setEditing(null)} onBusyChange={setFormBusy}
               onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); setSentCount(count => count + 1); }} />
           </div>}
         </section>

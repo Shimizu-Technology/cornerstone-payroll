@@ -32,6 +32,7 @@ import { paidLeaveStates } from '@/lib/paidLeavePreview';
 import { cn, formatCurrency, formatGuamDateTime } from '@/lib/utils';
 import { acceptMapForDescriptor, carryRowOutcomes, defaultDisposition, fileSha256, importSourceFiles, noticeTitle, pickersForDescriptor, sameSourceFiles } from '@/lib/importSources';
 import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeStatusTransitionDialog';
+import { RaiseAnswer } from '@/components/payroll-submissions/RaiseAnswer';
 import { ImportSourcePanel } from './ImportSourcePanel';
 import { ImportSourceChecklist } from './ImportSourceChecklist';
 import { InstallmentLoanSetup, type InstallmentLoanSubmission } from './InstallmentLoanSetup';
@@ -56,6 +57,11 @@ interface ImportModalProps {
 
 type Step = 'upload' | 'preview' | 'applying' | 'done';
 type EditableSourceRow = MosaSourceRow;
+// The boxes staff tick before Apply. The line beside a grey Apply quotes the same words.
+const OVERWRITE_TICK = 'Replace existing hours, tips and direct loan deductions';
+const HAND_EDITED_TICK = 'Replace the hand-entered hours with the Revel hours above.';
+const MATCHES_TICK = 'I reviewed these suggestions and they point to the correct employees.';
+const TICK_FOCUS = 'focus:outline-2 focus:outline-offset-4 focus:outline-primary-700';
 const SUPPORTED_REVIEWED_IMPORT_ROLES = new Set(['revel_hours', 'supplemental_workbook']);
 
 // Whether a row's tips go on the check or were already paid out (the row's
@@ -171,7 +177,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       if (!active) return;
       setCurrentPackage(response.imports.find((entry) => entry.source_type === activeSourceType && entry.current) || null);
     }).catch((err) => {
-      if (active) setError(err instanceof Error ? err.message : 'Could not load retained source history');
+      if (active) setError(err instanceof Error ? err.message : 'Could not load the files already imported');
     });
     return () => { active = false; };
   }, [open, payPeriodId, activeSourceType, setError]);
@@ -868,7 +874,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     if (row.kind === 'paid_leave') return !row.error && paidLeaveReview.get(row.change_index)!.adjusted;
     return extraHoursReviewState(row).adjusted;
   };
-  const clientChangesInvalid = clientChanges.some(row => {
+  const clientChangeUnanswered = (row: (typeof clientChanges)[number]): boolean => {
     if (isNoPay(row)) return !noPayReason(row).trim() || noPayReason(row).length > 1000;
     if (clientDeclines[row.change_index]) return !clientDeclineReasons[row.change_index]?.trim() || clientDeclineReasons[row.change_index].length > 1000;
     // The server refuses hours whose file row is left out: staff include the row or turn the hours down.
@@ -881,7 +887,9 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     }
     if (row.kind === 'paid_leave') return !paidLeaveReview.get(row.change_index)!.valid;
     return !extraHoursReviewState(row).preview.valid;
-  });
+  };
+  const unansweredClientChanges = clientChanges.filter(clientChangeUnanswered);
+  const clientChangesInvalid = unansweredClientChanges.length > 0;
   const matched = (previewData?.preview.matched || []).map(row => {
     const owner = clientChanges.find(change => change.kind === 'owner_pay' && change.employee_id === row.employee_id && !change.error && !clientDeclines[change.change_index] && !isNoPay(change));
     if (!owner) return row;
@@ -995,6 +1003,18 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     section?.scrollIntoView?.({ block: 'center' });
     section?.focus();
   };
+  const goTo = (target: HTMLElement | null | undefined) => {
+    target?.scrollIntoView?.({ block: 'center' });
+    target?.focus();
+  };
+  const jumpToTick = (name: string) => goTo(reviewRef.current?.querySelector<HTMLElement>(`[data-tick="${name}"]`));
+  // The box that is still empty on that change, or the first one staff can use.
+  const jumpToClientChange = (changeIndex: number) => {
+    const row = reviewRef.current?.querySelector<HTMLElement>(`[data-client-change="${changeIndex}"]`);
+    const controls = Array.from(row?.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input:not(:disabled), select:not(:disabled)') || []);
+    const answers = controls.filter((control) => control.type !== 'checkbox');
+    goTo(answers.find((control) => control.value.trim() === '') || answers[0] || controls[0]);
+  };
   const jumpToNextRow = () => {
     if (unresolvedRows.length === 0) return;
     const row = unresolvedRows[nextAttentionRow.current % unresolvedRows.length];
@@ -1005,6 +1025,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     target?.scrollIntoView?.({ block: 'center' });
     target?.focus();
   };
+  const clientChangesTick = `${clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}${removals > 0 ? ' Remove these hours from this payroll.' : ''}${changedPaidLeave.length > 0 ? ' I’ll check the listed paychecks myself.' : ''}`;
   const attention: { key: string; label: string; reason: string; jump: () => void }[] = [];
   if (missingSources.length > 0) {
     const labels = missingSources.map((source) => source.label).join(' and ');
@@ -1015,7 +1036,15 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     attention.push({ key: 'tips', label: 'Choose how the workbook’s tips were paid', reason: 'how the older workbook’s tips were paid is not chosen', jump: () => jumpToSection('tip-treatment') });
   }
   if (reviewClientChanges && (!reviewedClientChanges || clientChangesInvalid)) {
-    attention.push({ key: 'client-changes', label: 'Review the client’s amounts and hours', reason: 'client changes need confirmation', jump: () => jumpToSection('client-changes') });
+    const unanswered = unansweredClientChanges[0];
+    attention.push({
+      key: 'client-changes',
+      label: 'Review the client’s amounts and hours',
+      reason: unanswered
+        ? `the client’s change for ${unanswered.employee_name || 'a missing employee'} still needs an answer`
+        : `“${clientChangesTick}” isn’t ticked`,
+      jump: () => (unanswered ? jumpToClientChange(unanswered.change_index) : jumpToTick('client-changes')),
+    });
   }
   if (missingPeriodPay.length > 0) {
     const names = missingPeriodPay.map((row) => row.employee_name).join(', ');
@@ -1030,13 +1059,13 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     attention.push({ key: 'rows', label: `Next row needing attention (${count})`, reason: `${count} source row${count === 1 ? ' needs' : 's need'} an outcome`, jump: jumpToNextRow });
   }
   if (suggestedMatchCount > 0 && !reviewedSuggestedMatches) {
-    attention.push({ key: 'matches', label: `Confirm ${suggestedMatchCount} name match${suggestedMatchCount === 1 ? '' : 'es'}`, reason: 'suggested name matches are not confirmed', jump: () => jumpToSection('suggested-matches') });
+    attention.push({ key: 'matches', label: `Confirm ${suggestedMatchCount} name match${suggestedMatchCount === 1 ? '' : 'es'}`, reason: `“${MATCHES_TICK}” isn’t ticked`, jump: () => jumpToTick('suggested-matches') });
   }
   if (overwriteRows.length > 0 && !reviewedOverwrite) {
-    attention.push({ key: 'overwrite', label: 'Confirm replacing saved entries', reason: 'replacing saved entries is not confirmed', jump: () => jumpToSection('overwrite') });
+    attention.push({ key: 'overwrite', label: 'Confirm replacing saved entries', reason: `“${OVERWRITE_TICK}” isn’t ticked`, jump: () => jumpToTick('overwrite') });
   }
   if (handEditedRows.length > 0 && !confirmHoursOverwrite) {
-    attention.push({ key: 'hand-edited', label: 'Confirm replacing hand-entered hours', reason: 'replacing hand-entered hours is not confirmed', jump: () => jumpToSection('hand-edited') });
+    attention.push({ key: 'hand-edited', label: 'Confirm replacing hand-entered hours', reason: `“${HAND_EDITED_TICK}” isn’t ticked`, jump: () => jumpToTick('hand-edited') });
   }
   // Notices that do not block Apply are grouped and collapsed to one line each.
   const sourceNotices = (previewData?.preview.source_warnings || []).filter((warning) => !(warning.code === 'missing_workbook' && packageSources.length > 0));
@@ -1054,7 +1083,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     }] : []),
     ...(activeChangePrefill?.manual_review_warnings || []).map((message) => ({ key: `review-${message}`, title: noticeTitle(undefined, message), message })),
   ];
-  const applyBlockedReason = canApply ? null : attention.length > 0 ? `Apply is off: ${attention.map((item) => item.reason).join('; ')}.` : 'Apply is off until the items marked in this review are finished.';
+  const applyBlockedReason = canApply ? null : attention.length > 0
+    ? `Apply is off: ${attention[0].reason}${attention.length > 1 ? `, and ${attention.length - 1} more to do after that` : ''}.` : 'Apply is off until the items marked in this review are finished.';
 
   const rateChoiceControl = (row: ImportPreviewRow): ReactElement | null => row.wage_rate_options?.length ? (
     <div className="mt-2 min-w-0 max-w-xs space-y-1 whitespace-normal text-left">
@@ -1200,22 +1230,22 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         {previewData?.pending_portal_source && !previewData.portal_source && <section className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-4" aria-label="Client’s files waiting">
           <p className="text-sm">{previewData.pending_portal_source.revision > 1 ? 'The client sent updated files.' : 'The client sent files.'} Confirm that this import uses those files and changes. The choice is recorded only when this import applies successfully.</p>
           <h3 className="font-semibold">{sentenceStart(clientFilesName(previewData.pending_portal_source.revision))} · changes for this period</h3>
-          <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.pending_portal_source.period_id}`}>Open retained portal submission</Link>
-          <p className="text-sm">Choose these files to fill owner pay, hours and vacation for review. Review other changes separately before finalizing payroll.</p>
+          <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.pending_portal_source.period_id}`}>Open what the client sent</Link>
+          <p className="text-sm">Tick the box below to fill in owner pay, hours and vacation from these files. Check the client’s other changes yourself before you finalize payroll.</p>
           <p className="text-sm">Workbook choice: {previewData.pending_portal_source.workbook_choice === 'attach' ? 'Attached workbook' : previewData.pending_portal_source.workbook_choice === 'link' ? 'Link sent' : previewData.pending_portal_source.workbook_choice === 'none' ? 'No tips or loans this period' : 'Not recorded'}</p>
           {previewData.pending_portal_source.no_changes && <p className="text-sm">No changes this period.</p>}
-          <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.pending_portal_source.changes.map((row, index) => <li className="break-words [overflow-wrap:anywhere]" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
+          <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.pending_portal_source.changes.map((row, index) => <li className="break-words [overflow-wrap:anywhere]" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}{row.answer && <RaiseAnswer answer={row.answer} />}</li>)}</ul>
           {previewData.pending_portal_source.notes && <p className="whitespace-pre-wrap break-words text-sm">{previewData.pending_portal_source.notes}</p>}
           {previewData.pending_portal_source.changes_link_url && <a className="break-all text-sm underline" href={previewData.pending_portal_source.changes_link_url} target="_blank" rel="noopener noreferrer">Client’s tips &amp; loans workbook link</a>}
           <label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" disabled={loading} checked={usePendingRevision} onChange={e => { setUsePendingRevision(e.target.checked); setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setClientLeaveJobs({}); setReviewedOverwrite(false); }} />Use this import for {clientFilesName(previewData.pending_portal_source.revision)}</label>
         </section>}
         {previewData?.portal_source && <section aria-label="Portal change checklist" className="min-w-0 space-y-2 rounded-lg border border-primary-200 bg-primary-50 p-4">
           <h3 className="font-semibold">{sentenceStart(clientFilesName(previewData.portal_source.revision))} · changes for this period</h3>
-          <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.portal_source.period_id}`}>Open retained portal submission</Link>
-          <p className="text-sm">Submitted evidence stays unchanged. Owner pay, hours and vacation are filled below for confirmation; other changes still need staff review before finalizing payroll.</p>
+          <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.portal_source.period_id}`}>Open what the client sent</Link>
+          <p className="text-sm">Nothing you do here changes what the client sent. Owner pay, hours and vacation are filled in below for you to check. Check the client’s other changes yourself before you finalize payroll.</p>
           {!previewData.portal_source.current && <p className="text-sm font-semibold">You chose files the client sent earlier, not their latest ones. Reason: {previewData.portal_source.superseded_reason}</p>}
           {previewData.portal_source.no_changes && <p className="text-sm">No changes this period.</p>}
-          <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.portal_source.changes.map((row, index) => <li className="break-words" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
+          <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.portal_source.changes.map((row, index) => <li className="break-words" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}{row.answer && <RaiseAnswer answer={row.answer} />}</li>)}</ul>
           {previewData.portal_source.notes && <p className="whitespace-pre-wrap break-words text-sm">{previewData.portal_source.notes}</p>}
           {previewData.portal_source.changes_link_url && <a className="break-all text-sm underline" href={previewData.portal_source.changes_link_url} target="_blank" rel="noopener noreferrer">Client’s tips &amp; loans workbook link</a>}
           {previewData.portal_source.staff_workbook && <p className="break-all text-sm">Staff workbook: {previewData.portal_source.staff_workbook.filename} · attached by {previewData.portal_source.staff_workbook.attached_by_name} · {formatGuamDateTime(previewData.portal_source.staff_workbook.attached_at)} · SHA-256 {previewData.portal_source.staff_workbook.sha256}</p>}
@@ -1369,7 +1399,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               <ImportSourceChecklist
                 sources={packageSources}
                 acceptByRole={acceptByRole}
-                summary={`Import version ${previewData.source_package.package_revision} · reference ${previewData.source_package.package_id.slice(0, 8)} · ${previewData.source_package.verified_source_count} of ${previewData.source_package.source_count} file${previewData.source_package.source_count === 1 ? '' : 's'} retained and verified`}
+                summary={`${previewData.source_package.verified_source_count} of ${previewData.source_package.source_count} file${previewData.source_package.source_count === 1 ? '' : 's'} saved and checked · Import version ${previewData.source_package.package_revision} · reference ${previewData.source_package.package_id.slice(0, 8)}`}
                 onAdd={previewData.portal_source ? undefined : (role, file) => void addSourceFile(role, file)}
                 onRemove={canRemoveSources ? removeSourceFile : undefined}
                 busy={addingSource}
@@ -1382,9 +1412,9 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-900">
                 <span className="inline-flex items-center gap-2 font-semibold">
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  {previewData.source_package.verified_source_count} source{previewData.source_package.source_count === 1 ? '' : 's'} retained and verified
+                  {previewData.source_package.verified_source_count} file{previewData.source_package.source_count === 1 ? '' : 's'} saved and checked
                 </span>
-                <span>Import version {previewData.source_package.package_revision} <span className="text-green-800">· reference {previewData.source_package.package_id.slice(0, 8)}</span></span>
+                <span className="text-xs">Import version {previewData.source_package.package_revision} <span className="text-green-800">· reference {previewData.source_package.package_id.slice(0, 8)}</span></span>
               </div>
             )}
             {notice && <p role="status" className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-green-900">{notice}</p>}
@@ -1450,7 +1480,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             )}
             {reviewClientChanges && <section data-attention="client-changes" tabIndex={-1} aria-label="From the client's changes" className="space-y-3 rounded-lg border border-info-200 bg-info-50 p-4">
               <h3 className="font-semibold">From the client’s changes</h3>
-              {clientChanges.length > 0 && <p className="text-sm">Review each person’s figures. You can edit them here before applying. Other submitted changes still need staff review.</p>}
+              {clientChanges.length > 0 && <p className="text-sm">Review each person’s figures. You can edit them here before applying. Check the client’s other changes yourself.</p>}
               {removals > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
                 <p className="font-medium">Hours to remove</p>
                 <ul className="mt-1 list-disc space-y-1 pl-5">
@@ -1468,7 +1498,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                 const extraState = change.kind === 'extra_hours' ? extraHoursReviewState(change) : null;
                 const leaveState = change.kind === 'paid_leave' ? paidLeaveReview.get(change.change_index)! : null;
                 const rowDisabled = loading || !!change.error || !!clientDeclines[change.change_index] || isNoPay(change) || fileRowLeftOut(change);
-                return <div key={change.change_index} className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
+                return <div key={change.change_index} data-client-change={change.change_index} className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
                   {change.label && <h4 className="break-words text-sm font-semibold text-neutral-950">{change.label}: {change.employee_name || 'missing employee'}</h4>}
                   {change.requires_pay_decision && <p className="text-sm font-medium text-warning-900">Earlier client pay is no longer selected. Enter new pay for this period, or choose No pay this period and record why. Exclude from payroll below has the same effect: no paycheck for this run.</p>}
                   <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" disabled={loading} checked={isNoPay(change) || !!clientDeclines[change.change_index]} onChange={event => { setClientDeclines(current => ({ ...current, [change.change_index]: event.target.checked })); setConfirmedClientChangeList(null); setReviewedOverwrite(false); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id ? { ...row, disposition: event.target.checked ? 'excluded' : 'included', disposition_reason: event.target.checked ? noPayReason(change) : '' } : row)); }} />{change.requires_pay_decision ? 'No pay this period for' : 'Don’t apply this change for'} {change.employee_name || 'missing employee'}</label>
@@ -1627,7 +1657,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {change.kind !== 'paid_leave' && <p className="text-xs text-neutral-600">{change.kind === 'owner_pay' ? 'This person only · from the client’s changes' : `${change.wage_rate_label || 'Missing job'} · $${change.wage_rate || '?'} /hr · ${extraState?.mode === 'workweek' ? 'recomputed with 40-hour workweek overtime' : extraState?.mode === 'straight_time' ? 'added as straight-time hours' : 'added to matching regular and overtime buckets'}`}</p>}
                 </div>;
               })}
-              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}{removals > 0 ? ' Remove these hours from this payroll.' : ''}{changedPaidLeave.length > 0 ? ' I’ll check the listed paychecks myself.' : ''}</span></label>
+              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" data-tick="client-changes" className={cn('mt-1 shrink-0', TICK_FOCUS)} disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChangesTick}</span></label>
             </section>}
             {missingPeriodPay.length > 0 && (
               <section role="alert" aria-label="Pay needed" data-attention="missing-pay" tabIndex={-1} className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
@@ -1663,8 +1693,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             )}
             {overwriteRows.length > 0 && (
               <label data-attention="overwrite" tabIndex={-1} className="flex items-start gap-2 rounded-lg border border-warning-200 bg-warning-50 p-4 text-xs text-warning-900">
-                <input type="checkbox" checked={reviewedOverwrite} onChange={(event) => setReviewedOverwrite(event.target.checked)} className="shrink-0 self-start" />
-                <span>Replace existing hours, tips and direct loan deductions with the reviewed source values for {overwriteRows.map((row) => row.employee_name).join(', ')}. {clientChanges.some(change => change.kind === 'owner_pay') ? 'Confirmed owner-pay changes replace the named owners’ period pay. Other saved period pay and manually entered bonuses are retained.' : 'Saved period pay and manually entered bonuses are retained.'}</span>
+                <input type="checkbox" data-tick="overwrite" checked={reviewedOverwrite} onChange={(event) => setReviewedOverwrite(event.target.checked)} className={cn('shrink-0 self-start', TICK_FOCUS)} />
+                <span>{OVERWRITE_TICK} with the reviewed source values for {overwriteRows.map((row) => row.employee_name).join(', ')}. {clientChanges.some(change => change.kind === 'owner_pay') ? 'Confirmed owner-pay changes replace the named owners’ period pay. Other saved period pay and manually entered bonuses are kept.' : 'Saved period pay and manually entered bonuses are kept.'}</span>
               </label>
             )}
             {handEditedRows.length > 0 && (
@@ -1684,8 +1714,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   })}
                 </ul>
                 <label className="mt-3 flex min-h-11 items-start gap-2 font-medium">
-                  <input type="checkbox" className="mt-1 shrink-0" checked={confirmHoursOverwrite} onChange={(event) => setConfirmHoursOverwrite(event.target.checked)} />
-                  <span>Replace the hand-entered hours with the Revel hours above.</span>
+                  <input type="checkbox" data-tick="hand-edited" className={cn('mt-1 shrink-0', TICK_FOCUS)} checked={confirmHoursOverwrite} onChange={(event) => setConfirmHoursOverwrite(event.target.checked)} />
+                  <span>{HAND_EDITED_TICK}</span>
                 </label>
               </section>
             )}
@@ -1746,11 +1776,12 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                 <label className="mt-3 flex items-start gap-2 font-medium">
                   <input
                     type="checkbox"
+                    data-tick="suggested-matches"
                     checked={reviewedSuggestedMatches}
                     onChange={(event) => setReviewedSuggestedMatches(event.target.checked)}
-                    className="mt-0.5 rounded border-amber-300"
+                    className={cn('mt-0.5 rounded border-amber-300', TICK_FOCUS)}
                   />
-                  <span>I reviewed these suggestions and they point to the correct employees.</span>
+                  <span>{MATCHES_TICK}</span>
                 </label>
               </div>
             )}
@@ -1779,7 +1810,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                     </dl>
                     {sourceLoanAmount > 0 && (row.loan_reconciliation_matches || []).length > 0 && <p className="text-xs font-medium text-green-700">Matched loan: {(row.loan_reconciliation_matches || []).map((match) => match.name).join(', ')}</p>}
                     {(row.payroll_components || []).length > 0 && <div className="border-t border-neutral-100 pt-3 text-xs"><p className="mb-2 font-semibold text-neutral-700">One-time items</p>{(row.payroll_components || []).map((component, index) => <div key={`${component.label}-${index}`} className="py-1"><p className="flex justify-between gap-2"><span>{component.label}</span><span className="font-semibold tabular-nums">{formatCurrency(component.amount)}</span></p><p className="text-neutral-500">{component.tax_treatment.replaceAll('_', ' ')} · {component.category.replaceAll('_', ' ')}</p></div>)}</div>}
-                    {(row.effective_bonus || 0) > 0 && <p className="text-xs text-neutral-600">Legacy bonus {formatCurrency(row.effective_bonus || 0)}{row.bonus_keeps_manual ? ' · retained manual value' : ''}</p>}
+                    {(row.effective_bonus || 0) > 0 && <p className="text-xs text-neutral-600">Legacy bonus {formatCurrency(row.effective_bonus || 0)}{row.bonus_keeps_manual ? ' · amount entered by hand kept' : ''}</p>}
                   </section>
                 );
               })}
@@ -1891,7 +1922,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                               ))}
                               {(row.effective_bonus || 0) > 0 && (
                                 <div className="text-xs text-neutral-700">
-                                  Legacy bonus {formatCurrency(row.effective_bonus || 0)}{row.bonus_keeps_manual ? ' · retained manual value' : ''}
+                                  Legacy bonus {formatCurrency(row.effective_bonus || 0)}{row.bonus_keeps_manual ? ' · amount entered by hand kept' : ''}
                                 </div>
                               )}
                             </div>
@@ -1934,7 +1965,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                 {previewData.preview.pdf_count} PDF records, {previewData.preview.excel_count} Excel records, {reviewedEmployeeCount} to import
               </p>
               <p>
-                Gross pay and taxes will be calculated from employee profiles, imported hours, separate per-person period pay, tips, and typed one-time components. A manually entered legacy bonus is retained during reimport.
+                Gross pay and taxes will be calculated from employee profiles, imported hours, separate per-person period pay, tips, and typed one-time components. A manually entered legacy bonus is kept when you import again.
               </p>
               <p>
                 Named recurring deductions and installment payments must match a configured ledger before import. The ledger records them only when payroll is committed. A separately labeled one-payroll deduction applies only to this run.
@@ -1979,9 +2010,12 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
 
         <div className={(step === 'preview' || step === 'applying') ? 'sticky -bottom-4 z-10 -mx-4 border-t border-neutral-200 bg-white px-4 pb-4 sm:-bottom-6 sm:-mx-6 sm:px-6 sm:pb-6' : undefined}>
           {step === 'preview' && applyBlockedReason && (
-            <p id="apply-blocked-reason" role="status" className="pt-3 text-sm font-medium text-amber-900">{applyBlockedReason}</p>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pt-3">
+              <p id="apply-blocked-reason" role="status" className="min-w-0 flex-1 basis-64 text-sm font-medium text-amber-900">{applyBlockedReason}</p>
+              {attention.length > 0 && <Button type="button" variant="outline" className="min-h-11 shrink-0" aria-label={`Go to it: ${attention[0].label}`} onClick={attention[0].jump}>Go to it</Button>}
+            </div>
           )}
-          <BusyStatus className="pt-3" busy={step === 'applying'}>Importing payroll data and calculating taxes…</BusyStatus>
+          <BusyStatus className={step === 'preview' && applyBlockedReason ? 'sr-only' : 'pt-3'} busy={step === 'applying'}>Importing payroll data and calculating taxes…</BusyStatus>
           <DialogFooter>
             {step === 'upload' && (
               <>

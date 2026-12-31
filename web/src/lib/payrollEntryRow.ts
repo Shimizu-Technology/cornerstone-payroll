@@ -3,6 +3,9 @@ import type { ChangeRow, ExtraHoursConfig } from '@/services/payrollSubmissions'
 
 export type HoursMode = 'split' | 'workweek' | 'straight_time';
 
+/** Said under the regular and overtime boxes, wherever both show. */
+export const OVERTIME_HINT = 'Count each week on its own. Only hours past 40 in one week are overtime.';
+
 /** Which hours boxes a row gets: regular and overtime, hours in a workweek, or straight time. */
 export function hoursMode(contractor: boolean | undefined, config: ExtraHoursConfig): HoursMode {
   if (contractor) return 'straight_time';

@@ -25,7 +25,7 @@ it('keeps retained evidence in the import company even from an unscoped route', 
   render(<MemoryRouter initialEntries={['/settings/payroll-submissions/90']}>
     <ImportModal open payPeriodId={9} companyId={7} initialPreview={preview} onOpenChange={vi.fn()} onImportComplete={vi.fn()} />
   </MemoryRouter>);
-  expect((await screen.findByRole('link', { name: 'Open retained portal submission' })).getAttribute('href')).toBe('/companies/7/payroll-submissions/90');
+  expect((await screen.findByRole('link', { name: 'Open what the client sent' })).getAttribute('href')).toBe('/companies/7/payroll-submissions/90');
 });
 
 
@@ -53,7 +53,7 @@ it('requires a deliberate pending revision selection and sends it with apply', a
   expect(screen.getByText(/Avery · 6/)).toBeTruthy();
   expect(screen.getByText('Please check all three changes')).toBeTruthy();
   expect(screen.getByText('Workbook choice: Link sent')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Open retained portal submission' }).getAttribute('href')).toBe('/companies/7/payroll-submissions/90');
+  expect(screen.getByRole('link', { name: 'Open what the client sent' }).getAttribute('href')).toBe('/companies/7/payroll-submissions/90');
   expect(screen.getByRole('link', { name: 'Client’s tips & loans workbook link' }).getAttribute('href')).toBe('https://example.test/tips');
   fireEvent.click(choice);
   fireEvent.click(screen.getByRole('button', { name: /Apply/ }));

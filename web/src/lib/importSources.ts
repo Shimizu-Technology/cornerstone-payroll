@@ -112,7 +112,7 @@ export const DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR: PayrollIntakeDescriptor = 
       waivable: null,
       portal_role: 'payroll_workbook',
       portal_label: 'Hours workbook (Excel)',
-      portal_hint: 'Download this pay period’s Excel template (your employees are already listed), type each person’s hours and any tips, then upload it here. Cornerstone checks it right away.\n\nTips Already Paid is about the whole Tips amount on that row. YES = the whole amount was already paid to the employee in cash or daily (Cornerstone reports it but doesn’t add it to the check). NO = pay the whole amount in this check. Blank uses your usual setting, shown on the template’s START HERE sheet. If some was paid in cash and some should be in the check, don’t put both on one row: add a note and message Cornerstone.',
+      portal_hint: 'Download this pay period’s blank hours workbook (your employees are already listed), type each person’s hours and any tips, then upload it here. Cornerstone checks it right away.\n\nTips Already Paid is about the whole Tips amount on that row. YES = the whole amount was already paid to the employee in cash or daily (Cornerstone reports it but doesn’t add it to the check). NO = pay the whole amount in this check. Blank uses your usual setting, shown on the template’s START HERE sheet. If some was paid in cash and some should be in the check, don’t put both on one row: add a note and message Cornerstone.',
       supports_link: false,
       template_formats: ['xlsx', 'csv'],
       provides: [
@@ -220,6 +220,16 @@ export function intakeMenuLabel(descriptor: PayrollIntakeDescriptor): string {
 
 export function templateFormatsForSlot(slot?: PayrollIntakeFileSlot | null): Array<'xlsx' | 'csv'> {
   return (slot?.template_formats || []).filter((format): format is 'xlsx' | 'csv' => format === 'xlsx' || format === 'csv');
+}
+
+/** The client's own name for a sheet, inside a sentence or a file name: "tips & loans Excel file". */
+export const sheetName = (slot: PayrollIntakeFileSlot): string => slot.portal_label || slot.label;
+
+/** A blank sheet is saved under the name the page uses for it, with the payday it's for. */
+export function blankSheetFileName(slot: PayrollIntakeFileSlot, payday: string | null | undefined, format: 'xlsx' | 'csv'): string {
+  // "(Excel)" says what the file is; its ending already does.
+  const name = sheetName(slot).replace(/\s*\([^)]*\)\s*$/, '').replace(/[\\/:*?"<>|]/g, ' ').trim();
+  return `${[name, payday].filter(Boolean).join(' ')}.${format}`;
 }
 
 // The retained files import review can show beside the review: the Revel

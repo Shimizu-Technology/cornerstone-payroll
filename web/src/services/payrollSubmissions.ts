@@ -106,6 +106,8 @@ export type ClientRaise = {
 };
 export type ClientRaises = {
   rows: ClientRaise[]; waiting: number; can_decide: boolean;
+  /** Who can decide, for staff who can't: up to three names, and whether there are more. */
+  deciders?: { names: string[]; more: boolean };
   /** Approved, then taken off the list by the client. Their pay stays as approved. */
   removed: { employee_id: number; employee_name: string; new_pay: string; per?: RaisePer; starts_on?: string }[];
   results?: { employee_id: number; key: string; ok: boolean; message: string }[];
@@ -139,6 +141,9 @@ const MAX_EMPLOYEE_PAGES = 50;
 
 // Every active employee, page by page, so a large company's later employees
 // can still be chosen in a change row.
+/** People in the order their names read on screen, first name first. */
+export const byShownName = (a: { name: string }, b: { name: string }): number => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
+
 export async function loadAllEmployees(fetchPage: (page: number) => Promise<EmployeePage>): Promise<PickerEmployee[]> {
   const rows: EmployeeRow[] = [];
   for (let page = 1; page <= MAX_EMPLOYEE_PAGES; page += 1) {
@@ -147,8 +152,10 @@ export async function loadAllEmployees(fetchPage: (page: number) => Promise<Empl
     if (!response.data.length || page >= (response.meta?.total_pages ?? page)) break;
   }
   const seen = new Set<number>();
+  // Names are shown first name first, so the list is in that order too.
   return rows.filter(row => !seen.has(row.id) && seen.add(row.id))
-    .map(row => ({ id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), regular_extra_hours_rate: row.regular_extra_hours_rate, ...(row.raise_pay_now === undefined ? {} : { pay_now: row.raise_pay_now }), wage_rates: row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null), ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly: row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly'), contractor: row.employment_type === 'contractor' } : {}) }));
+    .map(row => ({ id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), regular_extra_hours_rate: row.regular_extra_hours_rate, ...(row.raise_pay_now === undefined ? {} : { pay_now: row.raise_pay_now }), wage_rates: row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null), ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly: row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly'), contractor: row.employment_type === 'contractor' } : {}) }))
+    .sort(byShownName);
 }
 
 type SharedPeriodApi = {
@@ -251,18 +258,18 @@ export const STATUS_STEPS: { status: SubmissionStatus; label: string }[] = [
 // The words for each kind of change. The server writes the same ones on what was
 // sent and on staff's review (api/app/services/payroll_submissions/change_rows.rb).
 const CHANGE_KINDS: { kind: ChangeKind; label: string; hint: string }[] = [
+  { kind: 'paid_leave', label: 'Vacation or time off', hint: 'Hours to pay for time off' },
   { kind: 'extra_hours', label: 'Hours not in your files', hint: 'For someone who worked but isn’t in your files, or hours the files missed' },
-  { kind: 'owner_pay', label: 'Owner pay', hint: 'Each person’s pay for this period' },
-  { kind: 'paid_leave', label: 'Vacation or other paid time off', hint: 'Hours to pay for time off' },
   { kind: 'new_hire', label: 'New hire', hint: 'Name, starting wage, and any hours they worked this payday' },
+  { kind: 'deduction', label: 'Deduction or insurance', hint: 'Start, keep going or stop a deduction or insurance' },
+  { kind: 'direct_deposit_addition', label: 'Switch to direct deposit', hint: 'For someone who gets a paper check now. Send bank details on the signed form, not here.' },
+  { kind: 'owner_pay', label: 'Owner pay', hint: 'Each person’s pay for this period' },
   { kind: 'wage_change', label: 'Raise', hint: 'New pay for someone who already works here' },
-  { kind: 'deduction', label: 'Deduction', hint: 'Start, continue or stop a deduction' },
-  { kind: 'direct_deposit_addition', label: 'Direct deposit addition', hint: 'Employee newly on direct deposit. Send bank details on the signed form, not here.' },
 ];
 
 const REVEL_HOURS = { label: 'Hours not in the Revel report', hint: 'For someone who worked but isn’t in Revel, or hours Revel missed' };
 
-/** The kinds of change a client can list, worded for the files they send. */
+/** The kinds of change a client can list, in the order their buttons show, worded for the files they send. */
 export function changeKinds(sourceType?: string | null): typeof CHANGE_KINDS {
   return sourceType === 'mosa_revel' ? CHANGE_KINDS.map(kind => kind.kind === 'extra_hours' ? { ...kind, ...REVEL_HOURS } : kind) : CHANGE_KINDS;
 }

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { MemoryRouter } from 'react-router';
 import { createRoot, type Root } from 'react-dom/client';
 import { ImportModal } from '@/components/import/ImportModal';
 import { PayrollIntakeImportModal } from '@/components/import/PayrollIntakeImportModal';
@@ -14,7 +15,7 @@ function renderHarness(element: ReactNode): void {
     document.body.appendChild(container);
   }
   root ||= createRoot(container);
-  root.render(element);
+  root.render(<MemoryRouter>{element}</MemoryRouter>);
 }
 
 function ImportModalHarness(): ReactNode {

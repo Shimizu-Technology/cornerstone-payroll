@@ -69,14 +69,12 @@ test('hours for someone not in Revel and vacation reach both checks without staf
   await client.getByLabel(`Regular hours: ${rowan} · Hours`).fill('10');
   await client.getByLabel(`Overtime hours: ${rowan} · Hours`).fill('0');
   await client.getByLabel('Yes, add what changed').check();
-  await expect(client.getByLabel('Add a change').getByRole('option')).toContainText(['Hours not in the Revel report', 'Owner pay', 'Vacation or other paid time off']);
-  await client.getByLabel('Add a change').selectOption('paid_leave');
-  await client.getByRole('button', { name: 'Add change' }).click();
+  await client.getByRole('button', { name: 'Vacation or time off' }).click();
   await client.getByLabel('Employee', { exact: true }).selectOption({ label: jamie });
   await client.getByLabel('Hours', { exact: true }).fill('16');
   await atBothWidths(client, 'send-page', client.getByRole('button', { name: /^Send to / }), [2700, 2000]);
   await client.getByRole('button', { name: /^Send to / }).click();
-  await expect(client.getByRole('listitem').filter({ hasText: `Vacation or other paid time off: ${jamie} · 16 hours` })).toBeVisible();
+  await expect(client.getByRole('listitem').filter({ hasText: `Vacation or time off: ${jamie} · 16 hours` })).toBeVisible();
   await client.context().close();
 
   const staff = await openAs(browser, fixture.accountant_email);
@@ -84,7 +82,7 @@ test('hours for someone not in Revel and vacation reach both checks without staf
   await staff.getByRole('button', { name: 'Use the client’s files' }).click();
   const review = staff.getByRole('dialog');
   const changes = review.getByRole('region', { name: 'From the client\'s changes' });
-  await expect(changes.getByRole('heading', { name: `Vacation or other paid time off: ${jamie}` })).toBeVisible();
+  await expect(changes.getByRole('heading', { name: `Vacation or time off: ${jamie}` })).toBeVisible();
   await expect(changes.getByRole('region', { name: `Paid time off for ${jamie}` })).toContainText('16 hours × $15.00');
   await expect(changes.getByRole('region', { name: `Paid time off for ${jamie}` })).toContainText('$240.00');
   // Rowan's row in the review says whose hours it uses, and follows staff's choice.

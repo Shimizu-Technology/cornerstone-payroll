@@ -216,7 +216,7 @@ test('ImportModal blocks dismissal while parsing and applying, then recovers aft
     });
   });
   await dialog.getByRole('button', { name: 'Preview Import' }).click();
-  await expect(dialog.getByText('1 source retained and verified')).toBeVisible();
+  await expect(dialog.getByText('1 file saved and checked')).toBeVisible();
   await expect(dialog.getByRole('button', { name: /Apply Import/ })).toBeEnabled();
 
   const applyFailure = await holdAndRejectPost(page, '**/admin/pay_periods/701/apply_import', 'Import apply failed');

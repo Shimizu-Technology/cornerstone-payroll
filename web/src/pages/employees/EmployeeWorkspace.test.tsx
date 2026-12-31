@@ -308,7 +308,7 @@ describe('EmployeeWorkspace imported setup certification', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/Payment method has not been reviewed/)).toBeTruthy();
+    expect(await screen.findByText(/No one has chosen a payment method yet/)).toBeTruthy();
     expect(screen.getAllByText('Paper check (default)').length).toBeGreaterThan(0);
     expect(screen.getByText('Set each pay period')).toBeTruthy();
   });

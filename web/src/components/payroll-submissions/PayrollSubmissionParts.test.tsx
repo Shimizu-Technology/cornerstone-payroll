@@ -148,8 +148,8 @@ it('recognizes attached workbooks under a custom descriptor linkable portal role
   } as SubmissionRevision;
 
   render(<RevisionCard revision={attachedRevision} api={{} as PayrollSubmissionsApi} descriptor={customLinkableDescriptor} />);
-  expect(screen.getByText('Tips & loans workbook attached.')).toBeTruthy();
-  expect(screen.getByText('No changes listed; see the workbook or link.')).toBeTruthy();
+  expect(screen.getByText('Payroll workbook attached.')).toBeTruthy();
+  expect(screen.getByText('No changes listed; see the Excel file or link.')).toBeTruthy();
   expect(screen.queryByText(/Legacy revision/)).toBeNull();
 });
 

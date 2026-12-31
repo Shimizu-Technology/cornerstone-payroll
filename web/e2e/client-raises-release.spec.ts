@@ -55,29 +55,26 @@ test('eleven raises, hours sent later and the rest of a busy payday reach the ch
 
   // One list: a person, what they're paid now, the new pay, one start date.
   const card = client.getByRole('region', { name: 'Raises' });
+  await card.getByRole('button', { name: 'Add raises' }).click();
   for (const person of raised) {
-    await card.getByRole('button', { name: /^Add (a raise|another person)$/ }).click();
-    const box = card.getByLabel('Person').last();
-    await expect(box).toBeFocused();
-    await box.selectOption({ label: person.name });
-    const row = card.getByRole('listitem', { name: `Raise for ${person.name}` });
-    await expect(row).toContainText('$15.00 an hour');
-    await row.getByRole('textbox').fill('17');
+    const line = card.locator(`[data-person="${person.id}"]`);
+    await expect(line).toContainText('$15.00 an hour');
+    await line.locator('input').fill('17');
   }
+  await card.getByRole('button', { name: 'Done with raises' }).click();
   await expect(card.getByLabel('Raises start on')).toHaveValue('2026-10-01');
   await expect(card.getByRole('listitem')).toHaveCount(11);
 
-  const add = async (kind: string, person: Person): Promise<Locator> => {
-    await client.getByLabel('Add a change').selectOption(kind);
-    await client.getByRole('button', { name: 'Add change' }).click();
+  const add = async (button: string, person: Person): Promise<Locator> => {
+    await client.getByRole('button', { name: button, exact: true }).click();
     const row = client.getByRole('listitem').filter({ has: client.getByLabel('Employee', { exact: true }) }).last();
     await row.getByLabel('Employee', { exact: true }).selectOption({ label: person.name });
     return row;
   };
-  await (await add('paid_leave', away)).getByLabel('Hours', { exact: true }).fill('24');
-  for (const person of depositors) await add('direct_deposit_addition', person);
-  const insurance = await add('deduction', away);
-  await insurance.getByLabel('Action').selectOption('stop');
+  await (await add('Vacation or time off', away)).getByLabel('Hours', { exact: true }).fill('24');
+  for (const person of depositors) await add('Switch to direct deposit', person);
+  const insurance = await add('Deduction or insurance', away);
+  await insurance.getByLabel('Start, keep going or stop?').selectOption('stop');
   await insurance.getByRole('textbox', { name: 'Deduction' }).fill('Auto insurance');
   await atBothWidths(client, '1-client-raises', card);
   await atBothWidths(client, '2-send-later', client.getByRole('group', { name: 'Payroll entries this period' }));
@@ -122,16 +119,17 @@ test('eleven raises, hours sent later and the rest of a busy payday reach the ch
   await atBothWidths(staff, '5-staff-set-up', hand);
   for (const person of depositors) {
     await hand.getByRole('link', { name: `Open payment method for ${person.name}` }).click();
-    await staff.getByRole('button', { name: 'Change future payment method' }).click();
-    await staff.getByLabel('Future payroll payment method').selectOption('direct_deposit');
-    await staff.getByRole('button', { name: 'Save future default' }).click();
-    await expect(staff.getByText('Future default: Direct deposit')).toBeVisible();
+    await staff.getByRole('button', { name: 'Change how they’re paid from now on' }).click();
+    await staff.getByLabel('How they’re paid from now on').selectOption('direct_deposit');
+    await staff.getByRole('button', { name: 'Save payment method' }).click();
+    await expect(staff.getByText('How they’re paid from now on: Direct deposit')).toBeVisible();
     await staff.goto(files);
     await hand.getByLabel(new RegExp(`^Done: ${person.name}`)).check();
   }
   await hand.getByRole('link', { name: `Open deductions for ${away.name}` }).click();
   await staff.getByTestId(`pay-item-${bistro.insurance_id}`).getByRole('button', { name: 'Stop' }).click();
   await expect(staff.getByTestId(`pay-item-${bistro.insurance_id}`).getByRole('button', { name: 'Stop' })).toHaveCount(0);
+  await expect(staff.getByTestId(`pay-item-${bistro.insurance_id}`)).toContainText('Stopped. Saved.');
   await staff.goto(files);
   await hand.getByLabel(new RegExp(`^Done: ${away.name}`)).check();
   await expect(hand).toContainText('All done');
