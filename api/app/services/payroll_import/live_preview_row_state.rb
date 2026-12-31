@@ -55,21 +55,27 @@ module PayrollImport
 
       items = @pay_period.payroll_items.where(employee_id: employee_ids).index_by(&:employee_id)
       applied_hours = self.class.applied_hours_by_employee(@pay_period)
-      rows = with_current_rates(rows) if @source_type.blank?
+      rows = with_current_rates(rows, items) if @source_type.blank?
       rows.map { |row| refresh_row(row, items[row["employee_id"]], applied_hours) }
     end
 
     private
 
-    def with_current_rates(rows)
+    def with_current_rates(rows, items)
       employees = Employee.where(company_id: @pay_period.company_id, id: rows.pluck("employee_id"))
         .includes(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
       rows.map do |row|
         employee = employees[row["employee_id"]]
-        next row unless employee && row.key?("pay_rate") && rates_changed?(row, employee)
+        paycheck = items[row["employee_id"]] if row["workbook_only"]
+        next row unless employee && row.key?("pay_rate")
 
-        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period).preview
-        row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f).merge(choice.deep_stringify_keys)
+        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period)
+        # The saved hours name a job now, or did when this was last shown.
+        from_hours = choice.saved_jobs(paycheck).any? || row["wage_rate_default_source"] == WageRateChoice::SAVED_HOURS_JOB
+        next row unless from_hours || rates_changed?(row, employee)
+
+        row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f)
+          .merge(choice.preview(paycheck: paycheck).deep_stringify_keys)
       end
     end
 
