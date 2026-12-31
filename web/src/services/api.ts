@@ -6198,11 +6198,13 @@ export interface ClientPortalThread {
 
 export interface EmployeeRaisePlan {
   revision: string;
-  main: { label: string; from_cents: number; to_cents: number };
+  main: { label: string; from_cents: number; to_cents: number; current_cents?: number; refusal?: string | null };
   jobs: {
     id: number;
     label: string;
     from_cents: number;
+    current_cents?: number | null;
+    starts_on?: string | null;
     moves: boolean;
     selectable: boolean;
     note?: string | null;
@@ -6212,6 +6214,7 @@ export interface EmployeeRaisePlan {
 
 export interface EmployeeChangeRequest {
   raise_plan?: EmployeeRaisePlan;
+  applied_raise_jobs?: { id: number; label: string; from_cents: number; to_cents: number; starts_on: string }[];
   profile_address?: boolean;
   note_visible_to_employee?: boolean;
   can_review?: boolean;

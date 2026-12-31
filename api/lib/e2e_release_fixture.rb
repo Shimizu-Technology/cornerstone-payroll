@@ -654,12 +654,13 @@ class E2eReleaseFixture
         email: "gate0-raise-worker@example.test", ssn: "000-00-0043", pay_rate: 15, hire_date: Date.new(2026, 1, 5))
       employee.employee_wage_rates.create!(label: "Hourly rate", rate: 15, is_primary: true)
       joint = employee.employee_wage_rates.create!(label: "Joint", rate: 15)
-      employee.employee_wage_rates.create!(label: "Vacation", rate: 15)
+      vacation = employee.employee_wage_rates.create!(label: "Vacation", rate: 15)
       employee.employee_wage_rates.create!(label: "Delivery", rate: 20)
       period = company.pay_periods.create!(start_date: Date.new(2026, 12, 15), end_date: Date.new(2026, 12, 28),
         pay_date: Date.new(2026, 12, 31), status: "draft", cycle: "regular")
 
-      { company_id: company.id, client_email: client.email, worker_id: employee.id, joint_id: joint.id, period_id: period.id }
+      { company_id: company.id, client_email: client.email, worker_id: employee.id, joint_id: joint.id,
+        vacation_id: vacation.id, period_id: period.id }
     end
 
     def build_payment_delivery_fixture!(organization, admin)

@@ -270,6 +270,13 @@ class EmployeeChangeRequest < ApplicationRecord
     original_values.is_a?(Hash) ? original_values.except("pay_basis") : original_values
   end
 
+  # A waiting request captures the main rate. The other jobs are resolved at review.
+  def raise_original_main
+    rates = Array(original_values.is_a?(Hash) ? original_values["wage_rates"] : nil).grep(Hash)
+    rate = rates.find { |row| row["is_primary"] } || rates.first
+    { id: rate&.fetch("id", nil)&.to_i, rate: rate&.fetch("rate", nil)&.to_d }
+  end
+
   # seen_warnings: for a raise, leaving or return, the keys of the warnings
   # staff saw before approving. Checked under the locks against the warnings for
   # the date being applied; nil (console, jobs) skips the check.
@@ -298,7 +305,7 @@ class EmployeeChangeRequest < ApplicationRecord
         plan = approval.raise_plan
         verify_raise_plan_seen!(plan, approval, seen_warnings, raise_plan_revision, raise_job_ids)
         verify_raise_still_applies!
-        verify_main_rate_unchanged!(effective_on.presence || proposed_compensation_effective_on)
+        raise NoLongerApplies, plan.main_identity_refusal if plan.main_identity_refusal
         verify_warnings_seen!(seen_warnings, approval: approval)
       end
       verify_original_values!
@@ -477,76 +484,6 @@ class EmployeeChangeRequest < ApplicationRecord
       basis["contractor_pay_type"] == "hourly" ? "contractor, paid by the hour" : "contractor, paid a flat fee"
     else basis["employment_type"].to_s.tr("_", " ").presence || "unknown"
     end
-  end
-
-  # An hourly raise must change the rate payroll really pays. Payroll pays
-  # the main wage rate on the day (Employee#default_payroll_rate_on), or the
-  # pay rate when there are no wage rates. So the main rate must still be the
-  # one captured when the client asked (original_values["wage_rates"]; none
-  # captured means they had no wage rates) today, on the start date and on
-  # every later date a wage rate is already due to change, or approving could
-  # save the new pay where payroll doesn't read it, now or later on.
-  def verify_main_rate_unchanged!(start)
-    today = PayrollBusinessClock.today
-    return unless employee.payroll_compensation_on(today).hourly_pay_basis?
-
-    start = begin
-      start.respond_to?(:to_date) && !start.is_a?(String) ? start.to_date : Date.iso8601(start.to_s)
-    rescue Date::Error, ArgumentError
-      nil
-    end
-    asked = raise_main_rate_id
-    main_today = employee.primary_wage_rate_on(today)&.id
-    same_amount = asked.nil? || employee.primary_wage_rate_on(today)&.rate.to_d == raise_main_rate_amount
-    name = employee.full_name
-    if same_amount && main_today == asked
-      other = other_main_rate_on(start || today, asked)
-      return unless other
-
-      if other > today
-        raise NoLongerApplies, "#{name}'s main pay rate is already set to change on #{other.strftime('%b %-d, %Y')}, " \
-          "so payroll would stop paying this raise that day. Review or cancel that change on their pay history first, " \
-          "then approve this request, or refuse it with a note."
-      end
-      raise NoLongerApplies, "On #{other.strftime('%b %-d, %Y')}, #{name}'s main pay rate was a different one from the rate " \
-        "the client asked to raise, so payroll wouldn't pay the raise from that day. " \
-        "Choose a later date in Raise starts, or refuse this request with a note."
-    end
-    raise NoLongerApplies, "#{name}'s main pay rate was added or changed after the client asked for this raise, " \
-      "so approving it might not change what payroll pays them. " \
-      "Refuse this request with a note and ask the client to send a new one."
-  end
-
-  # The first date from start on when payroll's main rate isn't the one the
-  # raise changes, or nil. The main rate can only change on a day a wage
-  # rate's version starts, or the day after one ends. When it already changed
-  # between today and a later start, that earlier day is the one to name.
-  def other_main_rate_on(start, asked)
-    changes = employee.employee_wage_rate_versions.pluck(:effective_on, :ends_on)
-      .flat_map { |from, to| [ from, to && to + 1 ] }.compact.uniq.sort
-    different = ->(date) { employee.primary_wage_rate_on(date)&.id != asked }
-    today = PayrollBusinessClock.today
-    # A main rate that didn't exist yet on an earlier start date is refused by
-    # the compensation service, which says so ("didn't exist yet on …").
-    if different.call(start) && (start > today || employee.primary_wage_rate_on(start))
-      return changes.select { |date| date > today && date <= start }.reverse.take_while(&different).last || start
-    end
-    changes.find { |date| date > start && different.call(date) }
-  end
-
-  # The wage-rate row a raise changes: the main rate captured when the client
-  # asked, or nil when they had no wage rates then.
-  def raise_main_rate_id
-    raise_main_rate&.fetch("id", nil)&.to_i
-  end
-
-  def raise_main_rate_amount
-    raise_main_rate&.fetch("rate", nil)&.to_d
-  end
-
-  def raise_main_rate
-    rates = Array(original_values.is_a?(Hash) ? original_values["wage_rates"] : nil).select { |rate| rate.is_a?(Hash) }
-    rates.find { |rate| rate["is_primary"] } || rates.first
   end
 
   def verify_raise_plan_seen!(plan, approval, seen_warnings, revision, job_ids)
@@ -827,7 +764,9 @@ class EmployeeChangeRequest < ApplicationRecord
     if raise_plan
       wage_rate_edits = raise_plan.wage_rate_edits(selected_ids: raise_job_ids)
       wage_rates = nil
-      conflict_wage_rate_ids = wage_rate_edits.pluck(:id)
+      # The plan checks each job's timeline under the employee lock. The
+      # writer also applies its ordinary scheduled-change checks to the main rate.
+      conflict_wage_rate_ids = [ raise_plan.main[:id] ].compact
     end
     result = EmployeeCompensationChangeService.new(
       employee: employee,
@@ -845,6 +784,7 @@ class EmployeeChangeRequest < ApplicationRecord
     if raise_plan
       @applied_compensation_effective_on = result&.effective_on
       verify_raise_is_paid!(@applied_compensation_effective_on || effective_on, requested_pay_rate, wage_rate_edits)
+      self.direct_changes_applied = direct_changes_applied.to_h.merge("wage_rates" => raise_plan.applied_jobs(selected_ids: raise_job_ids))
     end
     refuse_duplicate_contractor_tin_after_basis!(tin_identity_before)
   end
@@ -862,17 +802,24 @@ class EmployeeChangeRequest < ApplicationRecord
     saved = Employee.find(employee.id)
     changes = [ saved.employee_compensation_changes, saved.employee_wage_rate_versions ].flat_map { |rows| rows.pluck(:effective_on, :ends_on) }
       .flat_map { |from, to| [ from, to && to + 1 ] }.compact.select { |date| date > start }
-    job_ids = wage_rate_edits.pluck(:id).drop(1)
+    job_starts = wage_rate_edits.filter_map do |edit|
+      [ edit[:id], edit[:starts_on] ] if edit[:starts_on]
+    end.to_h
     [ start, *changes.uniq.sort ].each do |date|
       if saved.default_payroll_rate_on(date).to_d.round(2) != asked.to_d.round(2)
         raise_unpaid!(saved.full_name, date)
       end
-      next if job_ids.empty?
+      next if job_starts.empty?
 
       rates = saved.wage_rates_on(date).index_by(&:id)
-      unpaid_id = job_ids.find { |id| !rates[id] || rates[id].rate.to_d.round(2) != asked.to_d.round(2) }
+      unpaid_id = job_starts.find do |id, starts_on|
+        next if date < starts_on
+
+        rate = rates[id]
+        rate ? rate.rate.to_d.round(2) != asked.to_d.round(2) : date == starts_on
+      end&.first
       if unpaid_id
-        label = saved.wage_rates_on(start).find { |rate| rate.id == unpaid_id }&.label || saved.employee_wage_rates.find(unpaid_id).label
+        label = saved.wage_rates_on(job_starts.fetch(unpaid_id)).find { |rate| rate.id == unpaid_id }&.label || saved.employee_wage_rates.find(unpaid_id).label
         raise_unpaid!(saved.full_name, date, job: label)
       end
     end

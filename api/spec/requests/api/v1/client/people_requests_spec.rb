@@ -238,15 +238,39 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       response.parsed_body.dig("data", "raise_plan")
     end
 
-    def calculate_with_jobs!(*jobs)
+    def calculate_with_jobs!(*jobs, period: nil)
       ensure_verified_test_tax_years(2026)
-      period = create(:pay_period, company: company, start_date: TODAY - 13, end_date: TODAY, pay_date: TODAY + 3)
+      period ||= create(:pay_period, company: company, start_date: TODAY - 13, end_date: TODAY, pay_date: TODAY + 3)
       post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: {
         employee_ids: [ employee.id ], hours: { employee.id.to_s => { wage_rates: jobs } }
       }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("results", "errors")).to be_empty
       period.payroll_items.find_by!(employee: employee)
+    end
+
+    it "raises a same-rate job that starts after today" do
+      start = TODAY + 1
+      held = create(:pay_period, company: company, start_date: TODAY - 13, end_date: TODAY,
+        pay_date: start, status: "approved")
+      create(:payroll_item, employee: employee, company: company, pay_period: held, pay_rate: 15)
+      counter = employee.employee_wage_rates.create!(label: "Counter", rate: 15)
+      period = create(:pay_period, company: company, start_date: start, end_date: start + 1, pay_date: start + 2)
+      id = pending_raise!(start)
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(calculate_with_jobs!({ employee_wage_rate_id: counter.id, regular_hours: 8 }, period: period).gross_pay).to eq(144)
+    end
+
+    it "raises an ended job for the draft that still pays it" do
+      period = create(:pay_period, company: company, start_date: TODAY - 20, end_date: TODAY - 7, pay_date: TODAY)
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY - 6,
+        wage_rate_edits: [ { id: joint.id, remove: true } ]).call!
+      id = pending_raise!(period.start_date)
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(calculate_with_jobs!({ employee_wage_rate_id: joint.id, regular_hours: 8 }, period: period).gross_pay).to eq(144)
+      expect(employee.reload.wage_rates_on(TODAY).map(&:id)).not_to include(joint.id)
     end
 
     it "pays hours on Joint at the approved rate when all three jobs started at the same rate" do
@@ -278,20 +302,27 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(EmployeeChangeRequest.find(id).proposed_changes.fetch("wage_rates").pluck("id")).to eq([ main_rate.id ])
       approve!(id, raise_job_ids: [ vacation.id, delivery.id ])
       expect(response).to have_http_status(:ok), response.body
+      approved = response.parsed_body.fetch("data")
+      expect(approved.fetch("message")).to include("Vacation $15.00 → $18.00", "Delivery $20.00 → $18.00")
+      expect(approved.fetch("applied_raise_jobs").pluck("label")).to contain_exactly("Hourly rate", "Vacation", "Delivery")
+      audit = AuditLog.find_by!(action: "employee_change_requests#approve", record_id: id)
+      expect(audit.metadata.fetch("wage_rates")).to eq(approved.fetch("applied_raise_jobs"))
+      get "/api/v1/admin/employee_change_requests/#{id}"
+      expect(response.parsed_body.dig("data", "applied_raise_jobs")).to eq(approved.fetch("applied_raise_jobs"))
       expect(employee.reload.wage_rates_on(TODAY).to_h { |rate| [ rate.label, rate.rate ] })
         .to eq("Hourly rate" => 18, "Joint" => 15, "Vacation" => 18, "Delivery" => 18)
     end
 
-    it "shows why a same-rate job added after a backdated start stays at its current rate" do
+    it "starts the raise on the day a same-rate job was added after the requested start" do
       EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY,
         wage_rate_edits: [ { label: "Counter", rate: 15 } ]).call!
       id = pending_raise!(DATES[:past])
       expect(job_plan(id).fetch("jobs").find { |job| job["label"] == "Counter" })
-        .to include("moves" => false, "selectable" => false, "note" => "This job wasn't active on Dec 18, 2026.")
+        .to include("moves" => true, "selectable" => true, "note" => "This job was added on Dec 28, 2026. Its raise starts that day.")
       approve!(id)
       expect(response).to have_http_status(:ok), response.body
       expect(employee.reload.wage_rates_on(TODAY).to_h { |rate| [ rate.label, rate.rate ] })
-        .to eq("Hourly rate" => 18, "Joint" => 18, "Vacation" => 18, "Counter" => 15)
+        .to eq("Hourly rate" => 18, "Joint" => 18, "Vacation" => 18, "Counter" => 18)
     end
 
     it "leaves a job unchecked if it matched the main rate only today" do
@@ -302,7 +333,7 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
 
       id = pending_raise!(DATES[:past])
       expect(job_plan(id).fetch("jobs").find { |job| job["id"] == joint.id })
-        .to include("moves" => false, "selectable" => true, "from_cents" => 1400)
+        .to include("moves" => false, "selectable" => true, "from_cents" => 1400, "current_cents" => 1500)
       approve!(id)
       expect(response).to have_http_status(:ok), response.body
       expect(employee.reload.wage_rates_on(TODAY).to_h { |rate| [ rate.label, rate.rate ] })
@@ -382,6 +413,7 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(response.parsed_body.fetch("data")).not_to have_key("raise_plan")
       expect(response.parsed_body.dig("data", "proposed_changes")).to eq({})
       expect(response.parsed_body.dig("data", "original_values")).to eq({})
+      expect(response.parsed_body.dig("data", "direct_changes_applied")).to eq({})
       expect(response.body).not_to include("Private job")
     end
 
@@ -805,7 +837,7 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(rates_on(TODAY)).to eq("Regular" => 18, "Weekend" => 20)
       expect(EmployeeChangeRequest.find(request_id).proposed_changes.fetch("wage_rates").map { |rate| rate["label"] }).to eq([ "Regular" ])
 
-      # The form tells the client the raise is for the main rate.
+      # The form explains how staff review the other job rates.
       get "/api/v1/client/employees/#{employee.id}"
       expect(response.parsed_body.dig("data", "people_requests", "main_rate")).to eq("label" => "Regular", "other_rates" => 1)
     end
@@ -815,7 +847,11 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
         EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
           reason: "Scheduled raise", effective_on: "2027-01-10", pay_rate: 16).call!
         ask!("raise", date: DATES[:past])
-        approve!(response.parsed_body.dig("data", "id"))
+        id = response.parsed_body.dig("data", "id")
+        get "/api/v1/admin/employee_change_requests/#{id}"
+        expect(response.parsed_body.dig("data", "raise_plan", "main", "refusal"))
+          .to include("already has a pay change scheduled for Jan 10, 2027")
+        approve!(id)
         expect(response).to have_http_status(:unprocessable_entity)
         expect(approve_error).to eq("Nothing was changed. Mia Cruz already has a pay change scheduled for Jan 10, 2027. " \
           "Review or cancel that one on their pay history first, then approve this request. A later Raise starts date won't help.")
