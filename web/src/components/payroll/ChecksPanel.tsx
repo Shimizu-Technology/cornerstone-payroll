@@ -1,3 +1,4 @@
+import { ReleasedCheckNumber } from '@/components/checks/ReleasedCheckNumber';
 import { forPurpose } from '@/lib/file-purpose';
 import { openPrintWindow } from '@/lib/print-window';
 import { formatGuamDateTimeShort } from '@/lib/utils';
@@ -92,6 +93,7 @@ function eventLabel(eventType: string): string {
     case 'batch_downloaded': return 'Batch downloaded';
     case 'replaced': return 'Replaced';
     case 'renumbered': return 'Renumbered';
+    case 'number_released': return 'Number given up for reuse';
     default: return eventType;
   }
 }
@@ -842,6 +844,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                     <MobileField label="Net pay" value={formatCurrency(item.net_pay)} />
                   </div>
 
+                  {item.number_release && <ReleasedCheckNumber history={item.number_release} />}
                   {item.reprint_of_check_number && (
                     <p className="mt-2 text-xs text-orange-700">Replaces #{item.reprint_of_check_number}</p>
                   )}
@@ -940,7 +943,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                 >
                   <td className="px-3 py-2 text-gray-800">
                     <div className="flex items-center gap-2">
-                      {item.voided || !item.check_number ? (
+                      {item.number_release ? <ReleasedCheckNumber history={item.number_release} /> : item.voided || !item.check_number ? (
                         <span className="font-mono">{item.check_number || '—'}</span>
                       ) : (
                         <InlineCheckNumberField

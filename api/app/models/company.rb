@@ -365,7 +365,7 @@ class Company < ApplicationRecord
     numbers = Array(numbers).compact
     return Set.new if numbers.empty?
 
-    CheckNumberIdentity.identities(CheckEvent.where(company_id: id, event_type: "voided"), :check_number, numbers) +
+    CheckNumberIdentity.identities(CheckNumberReleaseHistory.unreleased_voids(id), :check_number, numbers) +
       CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :reprint_of_check_number, numbers) +
       CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :replaced_check_number, numbers)
   end

@@ -33,7 +33,7 @@ class CheckRegisterService
     rows.select! { |row| row[:status] == status } if status
     rows.select! { |row| matches_query?(row) } if query
     # Newest first: latest register date, then the highest check number.
-    rows.sort_by! { |row| [ row[:register_date], row[:check_number].to_i, row[:source_type], row[:source_id] ] }
+    rows.sort_by! { |row| [ row[:register_date], (row.dig(:number_release, :number) || row[:check_number]).to_i, row[:source_type], row[:source_id] ] }
     rows.reverse!
 
     total_pages = [ (rows.size.to_f / per_page).ceil, 1 ].max
@@ -54,7 +54,7 @@ class CheckRegisterService
     term = query.delete_prefix("#")
     return true if row[:payee].to_s.downcase.include?(term)
 
-    numbers = [ row[:check_number], *row[:previous_check_numbers] ].compact.map(&:to_s)
+    numbers = [ row[:check_number], row.dig(:number_release, :number), *row[:previous_check_numbers] ].compact.map(&:to_s)
     numbers.any? { |number| number.include?(term) || (term.match?(/\A\d+\z/) && number.sub(/\A0+(?=\d)/, "") == term.sub(/\A0+(?=\d)/, "")) }
   end
 
@@ -68,13 +68,24 @@ class CheckRegisterService
   end
 
   def employee_rows
-    PayrollItem
+    scope = PayrollItem.where(company_id: company.id)
+    items = CheckNumberReleaseHistory.with_check_history(scope)
       .joins(:pay_period)
-      .where(company_id: company.id)
-      .where.not(check_number: [ nil, "" ])
       .where(pay_periods: { pay_date: from..to })
       .includes(:employee, :pay_period, { check_events: :user }, { check_reconciliation_events: :recorded_by })
-      .filter_map { |item| build_employee_row(item) }
+      .to_a
+    histories = CheckNumberReleaseHistory.for_items(items, company_id: company.id)
+    items.filter_map do |item|
+      history = histories[item.id]
+      next if item.check_number.in?([ nil, "" ]) && !history
+
+      row = build_employee_row(item)
+      if row && history
+        row[:previous_check_numbers].delete(history[:number])
+        row.merge!(number_release: history, status: "voided", reconciliation_status: "reconciled")
+      end
+      row
+    end
   end
 
   def non_employee_rows
@@ -112,7 +123,7 @@ class CheckRegisterService
       issued_by: issued_event&.user&.name,
       issuance_method: issued_event&.evidence_type,
       issuance_reference: issued_event&.evidence_reference,
-      previous_check_numbers: item.check_events.map(&:check_number).compact.uniq - [ item.check_number ]
+      previous_check_numbers: item.check_events.reject { |event| event.event_type == "number_released" }.map(&:check_number).compact.uniq - [ item.check_number ]
     ).merge(committed_payroll: item.pay_period.committed?)
   end
 

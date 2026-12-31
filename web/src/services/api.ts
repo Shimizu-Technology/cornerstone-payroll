@@ -858,6 +858,7 @@ import type {
   CheckSettings,
   NextCheckNumberAdvanceConfirmation,
   CheckRegister,
+  CheckNumberRelease,
   CheckRegisterSourceType,
   CheckStockType,
   W2GuReportResponse,
@@ -4405,6 +4406,7 @@ export interface QuarterlyOfficialFormFields {
 }
 
 export interface PayrollFinalRecord {
+  released_check_history?: Array<CheckNumberRelease & { payroll_item_id: number; employee_name: string }>;
   schema_version: string;
   generated_at: string;
   record_fingerprint: string;
