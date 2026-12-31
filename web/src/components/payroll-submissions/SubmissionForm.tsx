@@ -9,6 +9,8 @@ import { Select } from '@/components/ui/select';
 import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextarea';
 import { acceptStringForSlot, DEFAULT_MOSA_DESCRIPTOR, templateFormatsForSlot } from '@/lib/importSources';
 import { ClientLoansList } from './ClientLoansList';
+import { RaisesCard } from './RaisesCard';
+import { blankRaise, cleanPay, raiseProblem } from '@/lib/raisePay';
 import { parseDecimalHundredths } from '@/lib/extraHoursPreview';
 import { changeKinds, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionDocument, type SubmissionRevision } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/display-date';
@@ -339,6 +341,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
   const [busy, setBusy] = useState(false);
   const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
   const [details, setDetails] = useState<Record<string, string[]>>({});
+  // What's wrong with each raise, by its row, shown beside that person.
+  const [raiseErrors, setRaiseErrors] = useState<Record<string, string[]>>({});
   // Remounts a file input so a removed file can be chosen again.
   const [inputKeys, setInputKeys] = useState<Record<string, number>>({});
   const { notify, dismiss } = useFeedback();
@@ -561,6 +565,15 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
   const hasNewWorkbook = Boolean(linkableSlot && workbookChoice === 'attach' && workbook);
   const keptWorkbook = linkableSlot ? keptDocumentFor(linkableRole) : undefined;
   const update = (key: string, patch: Partial<ChangeRow>): void => setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
+  const raises = rows.filter(row => row.kind === 'wage_change');
+  // Changing or removing one raise can settle another's "already on the list".
+  const updateRaise = (key: string, patch: Partial<ChangeRow>): void => { setRaiseErrors({}); update(key, patch); };
+  const refuseRaises = (problems: Record<string, string[]>): void => {
+    setRaiseErrors(problems);
+    const count = Object.keys(problems).length;
+    reportError(`Your files were not sent. ${count === 1 ? 'Check the raise marked' : `Check the ${count} raises marked`} in the list, then send again.`);
+    setFocusRequest({ kind: 'problem' });
+  };
   const extraHoursModeForRow = (row: ChangeRow): 'split' | 'workweek' | 'straight_time' => {
     const selectedEmployee = employees.find(employee => employee.id === row.employee_id);
     if (row.contractor || selectedEmployee?.contractor) return 'straight_time';
@@ -670,6 +683,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       return;
     }
     setDetails({});
+    setRaiseErrors({});
     for (const slot of portalSlots) {
       if (slot.portal_role === linkableSlot?.portal_role) continue;
       if (isPortalSlotRequired(slot) && !slotFiles[slot.portal_role] && !keptDocumentFor(slot.portal_role)) {
@@ -700,12 +714,17 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       setFocusRequest({ kind: 'question' });
       return;
     }
-    if (!noChanges && !rows.some(row => !row.skipped)) { block({ changes: ['Add what changed, or answer No to “Anything else changed?”'] }); return; }
+    if (!noChanges && !rows.some(row => !row.skipped && !blankRaise(row))) { block({ changes: ['Add what changed, or answer No to “Anything else changed?”'] }); return; }
     // Answering No hides the changes below it but keeps them; never drop one that has something typed in it.
     // Changes carried from the last send, untouched, are what No takes back.
     // A row counts as filled once anything in it differs from how it started:
     // a carried row from the last send, a new one from a blank row of its kind.
-    const filled = rows.filter(row => !row.standing_change_id).findIndex(row => rowContent(row) !== (carriedRows.get(row.key) ?? rowContent(blankRow(row.kind))));
+    const touched = (row: DraftRow): boolean => row.kind === 'wage_change' && !carriedRows.has(row.key) ? !blankRaise(row) : rowContent(row) !== (carriedRows.get(row.key) ?? rowContent(blankRow(row.kind)));
+    if (noChanges && raises.some(touched)) {
+      block({ changes: ['You answered No to “Anything else changed?”, but the raises list has someone on it. Answer Yes to send it, or remove them'] });
+      return;
+    }
+    const filled = rows.filter(row => !row.standing_change_id && row.kind !== 'wage_change').findIndex(touched);
     if (noChanges && filled >= 0) {
       block({ changes: [`You answered No to “Anything else changed?”, but change ${filled + 1} is filled in. Answer Yes to send it, or remove it`] });
       return;
@@ -718,7 +737,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       return Boolean(doc) && !dropReason(doc!);
     });
     const hasExtraHoursInput = (row: ChangeRow): boolean => Boolean(row.hours || row.regular_hours || row.overtime_hours);
-    const activeRows = rows.filter(row => (!noChanges || row.standing_change_id) && (!row.standing_change_id || row.required || row.skipped || row.amount || hasExtraHoursInput(row)));
+    const activeRows = rows.filter(row => !blankRaise(row) && (!noChanges || row.standing_change_id) && (!row.standing_change_id || row.required || row.skipped || row.amount || hasExtraHoursInput(row)));
     // Said before "complete each entry": an entry that can't be used has its own way out.
     const stuck = activeRows.find(row => row.standing_change_id && unavailable(row));
     if (stuck) {
@@ -727,7 +746,14 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       return;
     }
     if (rows.some(row => row.standing_change_id && ((row.skipped && row.allow_none === false) || (row.required && !row.skipped && !row.amount && !hasExtraHoursInput(row))))) { block({ changes: ['Complete each required payroll entry or choose None this period where allowed.'] }); return; }
-    const changes = activeRows.map((row) => {
+    const asked = activeRows.filter(row => row.kind === 'wage_change');
+    const wrongRaises = Object.fromEntries(asked.flatMap((row, index) => {
+      const problem = raiseProblem(row, asked.slice(0, index), employees, carriedRows.get(row.key) === rowContent(row));
+      return problem ? [[row.key, [problem]]] : [];
+    }));
+    if (Object.keys(wrongRaises).length) { refuseRaises(wrongRaises); return; }
+    const changes = activeRows.map((typed) => {
+      const row = typed.kind === 'wage_change' ? { ...typed, new_wage: cleanPay(typed.new_wage) } : typed;
       const fields = rowFields(row, row.kind === 'extra_hours' ? extraHoursModeForRow(row) : undefined, singleWorkweek);
       const shown = shownRate(row, employees);
       return shown ? { ...fields, shown_rate: shown } : fields;
@@ -844,8 +870,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       onSent(response.data, response.outcome, response.notices);
     } catch (err) {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
-      const returned = data?.details || {};
-      setDetails(returned);
+      const problems = Object.entries(data?.details || {});
+      // A raise the server refused is said beside that person; "changes.3" is the third row sent.
+      const refusedRaise = (key: string): DraftRow | undefined => { const row = activeRows[Number(/^changes\.(\d+)$/.exec(key)?.[1]) - 1]; return row?.kind === 'wage_change' ? row : undefined; };
+      setRaiseErrors(Object.fromEntries(problems.flatMap(([key, messages]) => { const row = refusedRaise(key); return row ? [[row.key, messages]] : []; })));
+      const returned = Object.fromEntries(problems);
+      setDetails(Object.fromEntries(problems.filter(([key]) => !refusedRaise(key))));
       // A change refused (a pay rate that moved since the list loaded, a person
       // no longer listed): load the people again so the form shows what is
       // true now. Every typed row, the notes and the files stay as they are.
@@ -1064,8 +1094,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
             <span>The employee list did not load, so employees cannot be chosen yet.</span>
             <Button type="button" size="sm" variant="outline" onClick={() => void loadEmployees()}>Try again</Button>
           </div>}
+          <RaisesCard rows={raises} employees={employees} defaultStart={period.start_date || ''} firm={Firm} errors={raiseErrors}
+            onAdd={start => { setRaiseErrors({}); setRows(list => [...list, { ...blankRow('wage_change'), effective_date: start || undefined }]); }}
+            onUpdate={updateRaise} onRemove={key => { setRaiseErrors({}); setRows(list => list.filter(row => row.key !== key)); }} />
           <ul className="space-y-3">
-            {rows.filter(row => !row.standing_change_id).map((row, index) => {
+            {rows.filter(row => !row.standing_change_id && row.kind !== 'wage_change').map((row, index) => {
               const meta = kinds.find(k => k.kind === row.kind)!;
               return <li key={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                 <div className="mb-2 flex items-start justify-between gap-2"><p className="font-semibold text-neutral-900">{index + 1}. {meta.label}</p>
@@ -1075,7 +1108,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
                 <p className="mb-2 text-xs text-neutral-600">{meta.hint}</p>
                 {row.kind === 'extra_hours' && !row.standing_change_id && <p className="mb-2 text-xs text-neutral-600">Only people paid by the hour are listed. For someone on a salary or a flat fee, remove this row and write what to pay in “Notes for {firm}” below; if nothing else changed, answer No above. Someone added today who is waiting for {firm}’s approval isn’t listed yet: put their hours on a New hire row.</p>}
                 <fieldset disabled={row.skipped} className="grid min-w-0 gap-3 sm:grid-cols-2">
-                  {['owner_pay', 'extra_hours', 'paid_leave', 'wage_change', 'deduction', 'direct_deposit_addition'].includes(row.kind) && employeeSelect(row, 'Employee')}
+                  {['owner_pay', 'extra_hours', 'paid_leave', 'deduction', 'direct_deposit_addition'].includes(row.kind) && employeeSelect(row, 'Employee')}
                   {row.kind === 'paid_leave' && <Input label="Hours" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })} />}
                   {row.kind === 'paid_leave' && (() => {
                     const note = handledByFirm(employees.find(employee => employee.id === row.employee_id), firm);
@@ -1159,11 +1192,6 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
                     <Input label="Hours worked this payday (optional)" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })}
                       helperText={`${firm} adds these to payroll once they approve the new hire.`} />
                   </>}
-                  {row.kind === 'wage_change' && <>
-                    <Input label="New wage ($)" inputMode="decimal" value={row.new_wage || ''} onChange={e => update(row.key, { new_wage: e.target.value })} />
-                    <Select label="Wage type" value={row.wage_unit || 'hourly'} onChange={e => update(row.key, { wage_unit: e.target.value as 'hourly' | 'salary' })}><option value="hourly">Hourly</option><option value="salary">Salary</option></Select>
-                    <Input label="Effective date (optional)" type="date" value={row.effective_date || ''} onChange={e => update(row.key, { effective_date: e.target.value })} />
-                  </>}
                   {row.kind === 'deduction' && <>
                     <Select label="Action" aria-describedby={row.deduction_action === 'stop' ? `stop-means-${row.key}` : undefined} value={row.deduction_action || ''} onChange={e => update(row.key, { deduction_action: (e.target.value || undefined) as ChangeRow['deduction_action'] })}><option value="">Choose</option><option value="start">Start</option><option value="continue">Continue</option><option value="stop">Stop</option></Select>
                     {/* Retest: "does Stop mean now, or after Thursday?" */}
@@ -1179,7 +1207,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
             })}
           </ul>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <div className="sm:w-72"><Select label="Add a change" value={addKind} onChange={e => setAddKind(e.target.value as ChangeKind)}>{kinds.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</Select></div>
+            <div className="sm:w-72"><Select label="Add a change" value={addKind} onChange={e => setAddKind(e.target.value as ChangeKind)}>{kinds.filter(k => k.kind !== 'wage_change').map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</Select></div>
             <Button type="button" variant="outline" onClick={() => setRows(list => [...list, blankRow(addKind)])}><Plus className="mr-1 h-4 w-4" aria-hidden />Add change</Button>
           </div>
           {/* Someone leaving isn't a change here; it's the existing request on the person's page. A new tab keeps this form. */}

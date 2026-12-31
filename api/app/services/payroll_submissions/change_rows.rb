@@ -23,7 +23,7 @@ module PayrollSubmissions
       "owner_pay" => "Owner pay",
       "paid_leave" => "Vacation or other paid time off",
       "new_hire" => "New hire",
-      "wage_change" => "Wage change",
+      "wage_change" => "Raise",
       "deduction" => "Deduction",
       "direct_deposit_addition" => "Direct deposit addition"
     }.freeze
@@ -46,20 +46,31 @@ module PayrollSubmissions
     # against the job rates in effect on it (M3-4).
     # extra_hours_config: { mode: "split" | "workweek", workweeks: [...] }
     # source_type: the files this client sends, for the words in a refusal.
-    def self.normalize!(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil)
-      new(rows, company_id: company_id, rates_on: rates_on, extra_hours_config: extra_hours_config, source_type: source_type).normalize!
+    # actor, period_start and previous_rows check raises: who is asking, when a
+    # raise with no date starts, and the client's last answers. A raise sent
+    # before is not checked again, since staff may have approved it by now.
+    def self.normalize!(rows, **options)
+      new(rows, **options).normalize!
     end
 
     def self.label_for(kind, source_type: nil)
       (REVEL_LABELS[kind] if source_type == REVEL_SOURCE) || LABELS[kind]
     end
 
-    def initialize(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil)
+    # One raise, to tell whether two rows ask for the same thing.
+    def self.raise_key(row, period_start:)
+      [ row["employee_id"], row["new_wage"], row["wage_unit"], row["effective_date"].presence || period_start&.iso8601 ]
+    end
+
+    def initialize(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil, actor: nil, period_start: nil, previous_rows: nil)
       @rows = rows
       @company_id = company_id
       @rates_on = rates_on || PayrollBusinessClock.today
       @extra_hours_config = extra_hours_config
       @source_type = source_type
+      @actor = actor
+      @period_start = period_start
+      @sent_raises = Array(previous_rows).select { |row| row["kind"] == "wage_change" }.map { |row| raise_key(row) }
       @errors = Hash.new { |hash, key| hash[key] = [] }
     end
 
@@ -74,6 +85,7 @@ module PayrollSubmissions
       normalized = rows.each_with_index.map { |row, index| normalize_row(row, index) }
       missing = @defaults.values.select { |item| item.active? && item.availability_error(rates_on: @rates_on).nil? && item.required? }.reject { |item| normalized.any? { |row| row["standing_change_id"] == item.id } }
       @errors["changes"] << "Every period defaults changed. Reload and fill in or skip every default." if missing.any?
+      check_raises!(normalized)
       owner_duplicates = normalized.select { |row| row["kind"] == "owner_pay" && !row["skipped"] }
         .group_by { |row| row["employee_id"] }.values.any?(&:many?)
       @errors["changes"] << "Keep one owner-pay row per employee." if owner_duplicates
@@ -88,6 +100,45 @@ module PayrollSubmissions
     end
 
     private
+
+    def raise_key(row) = self.class.raise_key(row, period_start: @period_start)
+
+    # Each refusal sits on its own row, so the form shows it beside that person.
+    def check_raises!(rows)
+      seen = {}
+      rows.each_with_index do |row, index|
+        next unless row["kind"] == "wage_change" && (employee = @employees[row["employee_id"]])
+
+        key = "changes.#{index + 1}"
+        if seen[employee.id]
+          @errors[key] << "#{employee.full_name} is already on the raises list. Keep one row for each person."
+          next
+        end
+        seen[employee.id] = true
+        next if @errors.key?(key) || @sent_raises.include?(raise_key(row))
+
+        problem = raise_problem(employee, row)
+        @errors[key] << problem if problem
+      end
+    end
+
+    # The same rules as "Ask for a raise" on the person's page, so a raise the
+    # client can send is one staff can approve.
+    def raise_problem(employee, row)
+      return unless @period_start
+
+      request = ClientPeopleRequest.new(employee: employee, actor: @actor, company: employee.company, attributes: {
+        kind: "raise", pay_rate: row["new_wage"], requested_effective_on: row["effective_date"].presence || @period_start.iso8601
+      })
+      request.build_raise(check_own_record: @actor.present?)
+      basis = employee.payroll_compensation_on(PayrollBusinessClock.today)
+      return if RaisePay.unit(basis) == row["wage_unit"]
+
+      paid = basis.hourly_pay_basis? ? "by the hour" : "a set amount, not by the hour"
+      "#{employee.full_name} is paid #{paid}. To change how someone is paid, write it in the notes instead."
+    rescue ClientPeopleRequest::Refused, EmployeeProfileIdentity::LinkCheckUnavailable => error
+      error.message
+    end
 
     def label_for(kind)
       self.class.label_for(kind, source_type: @source_type)
@@ -368,6 +419,8 @@ module PayrollSubmissions
     end
 
     def field_message(field, type)
+      return "enter the new pay as a number, like 16.50" if field == "new_wage"
+
       case type
       when :hours, :optional_hours then "enter hours greater than zero"
       when :money, :optional_money then "enter an amount greater than zero"

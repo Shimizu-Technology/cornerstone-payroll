@@ -1066,7 +1066,7 @@ it('shows indexed server change errors only in the summary after rows are filter
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.change(screen.getByLabelText('Amount ($): Mo pay'), { target: { value: '100' } });
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'wage_change' } });
+  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'deduction' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());

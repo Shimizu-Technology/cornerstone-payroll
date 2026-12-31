@@ -359,7 +359,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     data = pay_run_preview(source)
     expect(data["pending_portal_source"]).to include("period_id" => period.id, "workbook_choice" => "link",
       "changes_link_url" => "https://example.test/corrected", "notes" => "Check owner pay and the new hire", "no_changes" => false)
-    expect(data.dig("pending_portal_source", "changes").sole).to include("kind" => "wage_change", "label" => "Wage change", "employee_name" => employee.full_name, "new_wage" => "99.00")
+    expect(data.dig("pending_portal_source", "changes").sole).to include("kind" => "wage_change", "label" => "Raise", "employee_name" => employee.full_name, "new_wage" => "99.00")
   end
 
   it "does not consume a regular client revision after the linked run changes to a special purpose" do

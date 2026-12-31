@@ -88,13 +88,16 @@ export type PeriodDetail = PeriodSummary & {
   standing_changes?: ChangeRow[];
   submissions: SubmissionRevision[]; drafts: SubmissionDraft[]; history: SubmissionHistoryEvent[];
 };
-export type PickerEmployee = { id: number; name: string; variable_salary?: boolean; hourly?: boolean; contractor?: boolean; regular_extra_hours_rate?: string; wage_rates?: { id: number; label: string; rate: string | number | null }[] };
+export type RaisePer = 'hour' | 'year' | 'payday' | 'flat_fee';
+/** What someone is paid now; null when their pay is set each payday. Only sent to a login that may see pay. */
+export type PayNow = { amount: string; unit: 'hourly' | 'salary'; per: RaisePer };
+export type PickerEmployee = { id: number; name: string; pay_now?: PayNow | null; variable_salary?: boolean; hourly?: boolean; contractor?: boolean; regular_extra_hours_rate?: string; wage_rates?: { id: number; label: string; rate: string | number | null }[] };
 type Detail = { data: PeriodDetail };
 /** matches: null when the report's dates couldn't be read. */
 export type HoursReportCheck = { start_date: string | null; end_date: string | null; matches: boolean | null };
 
 const encode = (ref: string): string => encodeURIComponent(ref);
-type EmployeeRow = { id: number; first_name: string; last_name: string; employment_type?: string; salary_type?: string; contractor_pay_type?: string; regular_extra_hours_rate?: string; wage_rates?: { id?: number; label: string; rate: string | number | null }[] };
+type EmployeeRow = { id: number; first_name: string; last_name: string; employment_type?: string; salary_type?: string; contractor_pay_type?: string; regular_extra_hours_rate?: string; raise_pay_now?: PayNow | null; wage_rates?: { id?: number; label: string; rate: string | number | null }[] };
 type EmployeePage = { data: EmployeeRow[]; meta: PaginationMeta };
 const EMPLOYEE_PAGE_SIZE = 200;
 const MAX_EMPLOYEE_PAGES = 50;
@@ -110,7 +113,7 @@ export async function loadAllEmployees(fetchPage: (page: number) => Promise<Empl
   }
   const seen = new Set<number>();
   return rows.filter(row => !seen.has(row.id) && seen.add(row.id))
-    .map(row => ({ id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), regular_extra_hours_rate: row.regular_extra_hours_rate, wage_rates: row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null), ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly: row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly'), contractor: row.employment_type === 'contractor' } : {}) }));
+    .map(row => ({ id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), regular_extra_hours_rate: row.regular_extra_hours_rate, ...(row.raise_pay_now === undefined ? {} : { pay_now: row.raise_pay_now }), wage_rates: row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null), ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly: row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly'), contractor: row.employment_type === 'contractor' } : {}) }));
 }
 
 type SharedPeriodApi = {
@@ -203,7 +206,7 @@ const CHANGE_KINDS: { kind: ChangeKind; label: string; hint: string }[] = [
   { kind: 'owner_pay', label: 'Owner pay', hint: 'Each person’s pay for this period' },
   { kind: 'paid_leave', label: 'Vacation or other paid time off', hint: 'Hours to pay for time off' },
   { kind: 'new_hire', label: 'New hire', hint: 'Name, starting wage, and any hours they worked this payday' },
-  { kind: 'wage_change', label: 'Wage change', hint: 'New wage for an employee' },
+  { kind: 'wage_change', label: 'Raise', hint: 'New pay for someone who already works here' },
   { kind: 'deduction', label: 'Deduction', hint: 'Start, continue or stop a deduction' },
   { kind: 'direct_deposit_addition', label: 'Direct deposit addition', hint: 'Employee newly on direct deposit. Send bank details on the signed form, not here.' },
 ];
