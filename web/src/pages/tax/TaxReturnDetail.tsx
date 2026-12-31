@@ -7,15 +7,15 @@ import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { HandOverDocumentsLink } from '@/components/tax/HandOverDocumentsLink';
+import { SignedReturnOffer } from '@/components/tax/SignedReturnOffer';
 import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
 import { TaxDocumentVault } from '@/components/tax/TaxDocumentVault';
-import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { TaxPreparerPacketButton } from '@/components/tax/TaxPreparerPacketButton';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxReturnBilling } from '@/components/tax/TaxReturnBilling';
 import { TaxReturnClientEmails } from '@/components/tax/TaxReturnClientEmails';
-import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
 import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources';
@@ -24,7 +24,7 @@ import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnS
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   guamDueLabel, isReturnLate, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
-  returnListReturnPath, taxClientPath, taxReturnPath,
+  returnListReturnPath, signatureComplete, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxWorkflowStage } from '@/services/tax-practice';
@@ -48,6 +48,7 @@ export function TaxReturnDetail(): ReactElement {
   const [stagesFailed, setStagesFailed] = useState(false);
   const [stagesAttempt, setStagesAttempt] = useState(0);
   const [notice, setNotice] = useState<string>();
+  const [signedForm, setSignedForm] = useState<{ returnId: number; filename: string }>();
   const valid = Number.isSafeInteger(returnId) && returnId > 0;
   const staffPeople = useTaxStaffPeople(context, { extras: [taxReturn?.assigned_to, taxReturn?.reviewed_by] });
 
@@ -220,10 +221,7 @@ export function TaxReturnDetail(): ReactElement {
         />
       )}
       {tab === 'fees' && (
-        <div key={taxReturn.id} className="space-y-5">
-          <TaxReturnFees taxReturn={taxReturn} onSaved={saved} />
-          <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={reload} />
-        </div>
+        <TaxReturnBilling key={taxReturn.id} taxReturn={taxReturn} onSaved={saved} onReload={reload} />
       )}
       {tab === 'documents' && (
         <div className="space-y-4" key={taxReturn.id}>
@@ -232,7 +230,16 @@ export function TaxReturnDetail(): ReactElement {
             onDocumentsChanged={(delta) => setLoaded((current) => (current?.id === taxReturn.id
               ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
               : current))}
-          />
+            onSignedForm={(document) => {
+              if (signatureComplete(taxReturn.signature_status)) return false;
+              setSignedForm({ returnId: taxReturn.id, filename: document.filename });
+              return true;
+            }}
+          >
+            {signedForm?.returnId === taxReturn.id && (
+              <SignedReturnOffer filename={signedForm.filename} returnId={taxReturn.id} onSaved={saved} onClose={() => setSignedForm(undefined)} />
+            )}
+          </TaxDocumentVault>
           {isNotice && (
             <div className="flex flex-col gap-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-neutral-700">After reading the letter, enter its response due date.</p>

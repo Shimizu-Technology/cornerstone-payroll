@@ -17,7 +17,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.api.getSettings.mockResolvedValue({
     saved: true, transmittal_prefix: 'TR', firm_name: 'Example Firm', firm_address: null, firm_phone: null, firm_email: null,
-    pdf_footer_text: null, transmittal_instructions: null, default_tax_year: 2026,
+    pdf_footer_text: null, transmittal_instructions: null, payment_instructions: null, default_tax_year: 2026,
     notify_on_transmittal_sent: false, notify_on_transmittal_acknowledged: false,
   });
   mocks.api.listNotifications.mockResolvedValue({ items: [], page: 1, perPage: 50, total: 0 });

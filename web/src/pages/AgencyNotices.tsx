@@ -427,7 +427,14 @@ function AgencyNoticesView() {
         contextLabel="Staff Operations"
         contextValue="Employer Payroll Notices"
         title="Tax agency letters"
-        description="Track employer payroll agency notices across authorized clients with ChST deadlines and retained internal proof."
+        description={
+          <>
+            Letters from tax agencies about payroll taxes, for every client you can see.
+            {canOpenTaxNotices && (
+              <> Letters about a client’s tax return are under <Link to={`${TAX_RETURNS_PATH}?type=notice`} className="font-semibold text-primary-800 underline underline-offset-4">Tax Practice</Link>.</>
+            )}
+          </>
+        }
         actions={
           <>
             <Button
@@ -459,12 +466,6 @@ function AgencyNoticesView() {
             <div className="space-y-1">
               <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
               <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
-              {canOpenTaxNotices && (
-                <p className="text-sm text-neutral-800">
-                  For income tax or Guam GRT letters, open{' '}
-                  <Link to={`${TAX_RETURNS_PATH}?type=notice`} className="font-semibold underline underline-offset-4">Tax notices</Link>.
-                </p>
-              )}
             </div>
           </div>
         </Alert>

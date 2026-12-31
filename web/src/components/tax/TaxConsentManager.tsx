@@ -13,7 +13,7 @@ import {
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import {
-  taxPracticeApi, type TaxConsent, type TaxConsentKind, type TaxConsentPurpose, type TaxCopyDeliveryChannel,
+  taxPracticeApi, type TaxConsent, type TaxConsentFirmForm, type TaxConsentKind, type TaxConsentPurpose, type TaxCopyDeliveryChannel,
 } from '@/services/tax-practice';
 import { loadEvidence, type EvidenceOption } from './vaultDocuments';
 import { CheckboxRow, ConfirmDialog, FieldGroup, Segmented, TaxDialog } from './TaxFormParts';
@@ -54,8 +54,11 @@ function coversReturn(consent: TaxConsent, returnId: number, returnYear?: number
   return true;
 }
 
+/** Where the signed paper is: a scan in the client's documents, or the firm's own file. */
+type SignedCopy = '' | 'paper' | 'scan';
+const OTHER_FORM = 'other';
+
 interface ConsentForm {
-  kind: TaxConsentKind;
   purpose: TaxConsentPurpose;
   scope: Scope;
   taxYear: string;
@@ -66,8 +69,11 @@ interface ConsentForm {
   expiresOn: string;
   copyOn: string;
   copyChannel: TaxCopyDeliveryChannel;
+  /** One of the firm's own versions, 'other', or empty for the one in use on the day it was signed. */
+  firmForm: string;
   version: string;
   wording: string;
+  signedCopy: SignedCopy;
   evidenceId: string;
 }
 
@@ -75,9 +81,22 @@ function emptyForm(purpose: TaxConsentPurpose | undefined, returnId: number | un
   const chosen = purpose ?? 'advisory_cross_service';
   const today = guamToday();
   return {
-    kind: CONSENT_PURPOSES[chosen].kind, purpose: chosen, scope: returnId ? 'return' : 'client', taxYear: '', recipient: '', signer: '',
-    signedOn: today, customExpiry: false, expiresOn: '', copyOn: today, copyChannel: 'in_person', version: '', wording: '', evidenceId: '',
+    purpose: chosen, scope: returnId ? 'return' : 'client', taxYear: '', recipient: '', signer: '',
+    signedOn: today, customExpiry: false, expiresOn: '', copyOn: today, copyChannel: 'in_person', firmForm: '', version: '', wording: '', signedCopy: '', evidenceId: '',
   };
+}
+
+/** The firm's form that was in use on the day of signing, or the one in use now. */
+function formInUse(forms: TaxConsentFirmForm[], signedOn: string): TaxConsentFirmForm | undefined {
+  const signed = signedOn ? guamDayStart(signedOn) : undefined;
+  const time = signed ? Date.parse(signed) + 86_399_000 : Date.now();
+  return forms.find((item) => (!item.in_use_from || Date.parse(item.in_use_from) <= time) && (!item.in_use_until || Date.parse(item.in_use_until) > time)) ?? forms[0];
+}
+
+function firmFormLabel(form: TaxConsentFirmForm): string {
+  const name = `${form.title || 'Our form'} (version ${form.version})`;
+  if (form.in_use_until) return `${name}, used until ${formatGuamDate(form.in_use_until)}`;
+  return `${name}, in use now`;
 }
 
 /** A refused consent, in plain English. */
@@ -85,7 +104,10 @@ function consentProblem(error: unknown, kind: TaxConsentKind): string {
   switch (errorCode(error)) {
     case 'tax_consent_evidence_kind_conflict':
       return `That signed copy already backs a ${kind === 'use' ? 'Disclosure' : 'Use'} consent. Federal rules keep Use and Disclosure consents on separate signed forms, so choose the signed copy of this ${kind === 'use' ? 'Use' : 'Disclosure'} consent instead.`;
+    case 'tax_consent_form_unknown':
+      return 'That version of your form isn’t available any more. Close this, open it again and choose the form. Nothing was recorded.';
     case 'tax_consent_signature_evidence_required':
+      return 'Say where the signed paper is: choose its scan, or say it’s in your file.';
     case 'tax_consent_signature_evidence_invalid':
       return 'Choose the taxpayer’s signed copy from this client’s documents. It must have passed the virus scan and not been deleted.';
     case 'tax_consent_combined_refused':
@@ -101,11 +123,12 @@ interface RecordDialogProps {
   returnId?: number;
   returnYear?: number;
   purpose?: TaxConsentPurpose;
+  firmForms: TaxConsentFirmForm[];
   onClose: () => void;
   onRecorded: (consent: TaxConsent) => void;
 }
 
-function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, onClose, onRecorded }: RecordDialogProps): ReactElement {
+function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, firmForms, onClose, onRecorded }: RecordDialogProps): ReactElement {
   const [form, setForm] = useState<ConsentForm>(() => emptyForm(purpose, returnId));
   const [evidence, setEvidence] = useState<EvidenceOption[]>();
   const [evidenceFailed, setEvidenceFailed] = useState(false);
@@ -128,14 +151,8 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
   }, [open, clientId, purpose, returnId, returnYear]);
 
   const update = (changes: Partial<ConsentForm>) => {
-    setForm((current) => {
-      const next = { ...current, ...changes };
-      // Each purpose has exactly one kind; changing the kind picks that kind's first purpose.
-      if (changes.kind && CONSENT_PURPOSES[next.purpose].kind !== changes.kind) {
-        next.purpose = (Object.keys(CONSENT_PURPOSES) as TaxConsentPurpose[]).find((key) => CONSENT_PURPOSES[key].kind === changes.kind) ?? next.purpose;
-      }
-      return next;
-    });
+    // Each purpose has its own forms, so a choice made for the last one doesn't carry over.
+    setForm((current) => ({ ...current, ...(changes.purpose ? { firmForm: '' } : {}), ...changes }));
     setErrors((current) => {
       const next = { ...current };
       Object.keys(changes).forEach((key) => { delete next[key]; });
@@ -144,20 +161,25 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
   };
 
   const purposeInfo = CONSENT_PURPOSES[form.purpose];
-  const purposes = (Object.keys(CONSENT_PURPOSES) as TaxConsentPurpose[]).filter((key) => CONSENT_PURPOSES[key].kind === form.kind);
+  // Each purpose is either a Use or a Disclosure consent; the two are never one record.
+  const kind = purposeInfo.kind;
+  const forms = firmForms.filter((item) => item.purpose_key === form.purpose);
+  const chosenForm = form.firmForm || formInUse(forms, form.signedOn)?.version || OTHER_FORM;
+  const otherForm = chosenForm === OTHER_FORM;
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     const found: Record<string, string> = {};
-    if (form.kind === 'disclosure' && !form.recipient.trim()) found.recipient = 'Name who the information goes to.';
-    if (!form.signer.trim()) found.signer = 'Enter the name of the taxpayer who signed.';
+    if (kind === 'disclosure' && !form.recipient.trim()) found.recipient = 'Name who the information goes to.';
+    if (!form.signer.trim()) found.signer = 'Enter the name of the client who signed.';
     if (!form.signedOn || form.signedOn > guamToday()) found.signedOn = 'Enter the day it was signed (not a future day).';
     if (!form.copyOn || form.copyOn < form.signedOn || form.copyOn > guamToday()) found.copyOn = 'Enter the day they got their copy: on or after signing, not in the future.';
     if (form.customExpiry && (!form.expiresOn || form.expiresOn <= form.signedOn)) found.expiresOn = 'Choose an end date after the signing day.';
     if (!purposeInfo.clientWide && form.scope === 'year' && !/^(19|20|21)\d{2}$/.test(form.taxYear)) found.taxYear = 'Enter a four-digit tax year.';
-    if (!form.version.trim()) found.version = 'Enter the consent form’s version.';
-    if (!form.wording.trim()) found.wording = 'Paste the consent wording the taxpayer signed.';
-    if (!form.evidenceId) found.evidenceId = 'Choose the signed copy.';
+    if (otherForm && !form.version.trim()) found.version = 'Enter the version or date printed on the form.';
+    if (otherForm && !form.wording.trim()) found.wording = 'Paste the wording they signed.';
+    if (!form.signedCopy) found.signedCopy = 'Say where the signed paper is.';
+    if (form.signedCopy === 'scan' && !form.evidenceId) found.evidenceId = 'Choose the scan, or say the paper is in your file.';
     setErrors(found);
     if (Object.keys(found).length > 0) {
       setFailure('Fix the highlighted fields, then record the consent again.');
@@ -166,17 +188,17 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
     void run(async () => {
       setFailure(undefined);
       try {
-        const hash = await sha256Hex(form.wording.trim());
         const consent = await taxPracticeApi.createConsent(clientId, {
-          consent_kind: form.kind,
+          consent_kind: kind,
           purpose_key: form.purpose,
           tax_return_id: !purposeInfo.clientWide && form.scope === 'return' ? returnId ?? null : null,
           tax_year: !purposeInfo.clientWide && form.scope === 'year' ? Number(form.taxYear) : null,
-          recipient_name: form.kind === 'disclosure' ? form.recipient.trim() : null,
-          disclosure_version: form.version.trim(),
-          disclosure_text_sha256: hash,
+          recipient_name: kind === 'disclosure' ? form.recipient.trim() : null,
+          ...(otherForm
+            ? { disclosure_version: form.version.trim(), disclosure_text_sha256: await sha256Hex(form.wording.trim()) }
+            : { firm_form_version: chosenForm }),
           signer_name: form.signer.trim(),
-          signature_evidence_document_id: Number(form.evidenceId),
+          ...(form.signedCopy === 'paper' ? { paper_on_file: true } : { signature_evidence_document_id: Number(form.evidenceId) }),
           granted_at: guamDayStart(form.signedOn),
           expires_at: form.customExpiry ? guamDayStart(form.expiresOn) : null,
           copy_delivered_at: guamDayStart(form.copyOn),
@@ -184,7 +206,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
         });
         onRecorded(consent);
       } catch (error) {
-        setFailure(consentProblem(error, form.kind));
+        setFailure(consentProblem(error, kind));
         if (errorCode(error) === 'tax_consent_evidence_kind_conflict') setErrors({ evidenceId: 'Choose a different signed copy.' });
       }
     });
@@ -202,34 +224,32 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
       wide
-      title="Record a signed client consent"
-      description="For a consent the taxpayer signed on paper or outside the portal. Use and Disclosure consents are always separate records, each with its own signed copy."
+      title="Record a signed paper consent"
+      description="For a form the client signed on paper. If they signed two forms, record each one on its own."
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button type="submit" form="tax-consent-form" loading={busy} disabled={!evidence || evidence.length === 0}>Record consent</Button>
+        <Button type="submit" form="tax-consent-form" loading={busy}>Record consent</Button>
       </>}
     >
       <form id="tax-consent-form" noValidate onSubmit={submit} className="space-y-6">
         {failure && <Alert tone="error">{failure}</Alert>}
-        <FieldGroup title="What the taxpayer agreed to">
-          {!purpose && (
-            <Segmented<TaxConsentKind>
-              label="Kind of consent"
-              value={form.kind}
-              options={(['use', 'disclosure'] as const).map((value) => ({ value, label: KIND_LABELS[value].label }))}
-              onChange={(value) => update({ kind: value })}
-            />
-          )}
-          <p className="text-sm text-neutral-600">{KIND_LABELS[form.kind].detail}</p>
+        <FieldGroup title="What the client agreed to">
           {purpose ? (
             <p className="rounded-xl bg-neutral-50 p-3 text-sm text-neutral-800"><strong className="font-semibold">{purposeInfo.label}.</strong> {purposeInfo.detail}</p>
           ) : (
-            <Select label="Purpose" value={form.purpose} onChange={(event) => update({ purpose: event.target.value as TaxConsentPurpose })}>
-              {purposes.map((key) => <option key={key} value={key}>{CONSENT_PURPOSES[key].label}</option>)}
-            </Select>
+            <div className="space-y-1.5">
+              <Select label="They agreed to" value={form.purpose} onChange={(event) => update({ purpose: event.target.value as TaxConsentPurpose })}>
+                {(['use', 'disclosure'] as const).map((group) => (
+                  <optgroup key={group} label={group === 'use' ? 'Your firm uses their information' : 'Someone outside your firm sees it'}>
+                    {(Object.keys(CONSENT_PURPOSES) as TaxConsentPurpose[]).filter((key) => CONSENT_PURPOSES[key].kind === group)
+                      .map((key) => <option key={key} value={key}>{CONSENT_PURPOSES[key].label}</option>)}
+                  </optgroup>
+                ))}
+              </Select>
+              <p className="text-sm text-neutral-600">{purposeInfo.detail}</p>
+            </div>
           )}
-          {!purpose && <p className="text-sm text-neutral-600">{purposeInfo.detail}</p>}
-          {form.kind === 'disclosure' && (
+          {kind === 'disclosure' && (
             <Input label="Who receives the information" autoComplete="off" value={form.recipient} error={errors.recipient} onChange={(event) => update({ recipient: event.target.value })} />
           )}
           {purposeInfo.clientWide ? (
@@ -245,38 +265,58 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
             </>
           )}
         </FieldGroup>
-        <FieldGroup title="The signature">
+        <FieldGroup title="Who signed, and when">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Input label="Taxpayer who signed" autoComplete="off" value={form.signer} error={errors.signer} onChange={(event) => update({ signer: event.target.value })} />
+            <Input label="Client who signed" autoComplete="off" value={form.signer} error={errors.signer} onChange={(event) => update({ signer: event.target.value })} />
             <Input label="Day signed" type="date" max={guamToday()} value={form.signedOn} error={errors.signedOn} onChange={(event) => update({ signedOn: event.target.value })} />
           </div>
-          {evidenceFailed ? (
-            <Alert tone="error">The client’s documents couldn’t be loaded. Close this and try again.</Alert>
+          <Segmented<SignedCopy>
+            label="Where is the signed paper?"
+            value={form.signedCopy}
+            options={[{ value: 'paper', label: 'In our paper file' }, { value: 'scan', label: 'Scanned here' }]}
+            onChange={(signedCopy) => update({ signedCopy })}
+          />
+          {errors.signedCopy && <p className="text-sm text-danger-600">{errors.signedCopy}</p>}
+          {form.signedCopy === 'paper' && <p className="text-sm text-neutral-600">Keep the paper. The record says it’s in your file, with your name and today’s date.</p>}
+          {form.signedCopy === 'scan' && (evidenceFailed ? (
+            <Alert tone="error">The client’s documents couldn’t be loaded. Close this and try again, or say the paper is in your file.</Alert>
           ) : !evidence ? (
             <WorkspaceLoader label="Loading the client’s documents" minHeightClassName="min-h-16" />
           ) : evidence.length === 0 ? (
             <Alert tone="warning">
-              No signed copy is ready yet. Upload the taxpayer’s signed consent form on one of their returns’ Documents tab. Once its virus scan
-              finds it clean, come back and record the consent.
+              No scan is ready yet. Upload it on one of the client’s returns, under Documents. Once the virus check finds it clean, it shows here.
+              If you don’t have a scan, choose “In our paper file”.
             </Alert>
           ) : (
-            <Select label="Signed copy in the client’s documents" value={form.evidenceId} error={errors.evidenceId} onChange={(event) => update({ evidenceId: event.target.value })}>
-              <option value="">Choose the signed form</option>
+            <Select label="Scan of the signed form" value={form.evidenceId} error={errors.evidenceId} onChange={(event) => update({ evidenceId: event.target.value })}>
+              <option value="">Choose the scan</option>
               {evidence.map((option) => <option key={option.document.id} value={option.document.id}>{option.label}</option>)}
             </Select>
-          )}
+          ))}
         </FieldGroup>
-        <FieldGroup title="The consent form">
-          <div className="sm:w-60">
-            <Input label="Form version" placeholder="For example 2026-1" autoComplete="off" value={form.version} error={errors.version} onChange={(event) => update({ version: event.target.value })} />
-          </div>
-          <div className="space-y-1.5">
-            <label htmlFor="tax-consent-wording" className={FIELD_LABEL}>Consent wording the taxpayer signed</label>
-            <Textarea id="tax-consent-wording" rows={4} value={form.wording} aria-invalid={errors.wording ? 'true' : 'false'} onChange={(event) => update({ wording: event.target.value })} />
-            <p className={errors.wording ? 'text-sm text-danger-600' : 'text-xs text-neutral-600'}>
-              {errors.wording ?? 'Only a fingerprint of the wording is saved, so you can later prove which text they signed.'}
-            </p>
-          </div>
+        <FieldGroup title="The form they signed">
+          {forms.length > 0 && (
+            <Select label="Which form?" value={chosenForm} onChange={(event) => update({ firmForm: event.target.value })}>
+              {forms.map((item) => <option key={item.version} value={item.version}>{firmFormLabel(item)}</option>)}
+              <option value={OTHER_FORM}>A different form</option>
+            </Select>
+          )}
+          {!otherForm ? (
+            <p className="text-sm text-neutral-600">This is your firm’s own form, so its wording is already here. Nothing to type.</p>
+          ) : (
+            <>
+              <div className="sm:w-60">
+                <Input label="Version or date on the form" placeholder="For example 2026-1" autoComplete="off" value={form.version} error={errors.version} onChange={(event) => update({ version: event.target.value })} />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="tax-consent-wording" className={FIELD_LABEL}>The wording they signed</label>
+                <Textarea id="tax-consent-wording" rows={4} value={form.wording} aria-invalid={errors.wording ? 'true' : 'false'} aria-describedby="tax-consent-wording-help" onChange={(event) => update({ wording: event.target.value })} />
+                <p id="tax-consent-wording-help" className={errors.wording ? 'text-sm text-danger-600' : 'text-xs text-neutral-600'}>
+                  {errors.wording ?? 'Only a fingerprint of the wording is saved, so you can later prove which text they signed.'}
+                </p>
+              </div>
+            </>
+          )}
         </FieldGroup>
         <FieldGroup title="Their copy and how long it lasts">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -320,6 +360,7 @@ interface TaxConsentManagerProps {
  */
 export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = 'Client consents', onChanged }: TaxConsentManagerProps): ReactElement {
   const [consents, setConsents] = useState<TaxConsent[]>();
+  const [firmForms, setFirmForms] = useState<TaxConsentFirmForm[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [recording, setRecording] = useState(false);
@@ -332,8 +373,12 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
   useEffect(() => {
     const controller = new AbortController();
     setLoadFailed(false);
-    taxPracticeApi.listConsents(clientId, controller.signal)
-      .then((items) => { if (!controller.signal.aborted) setConsents(items.filter((item) => !purpose || item.purpose_key === purpose)); })
+    taxPracticeApi.listConsentsWithForms(clientId, controller.signal)
+      .then(({ consents: items, firmForms: forms }) => {
+        if (controller.signal.aborted) return;
+        setConsents(items.filter((item) => !purpose || item.purpose_key === purpose));
+        setFirmForms(forms);
+      })
       .catch(() => { if (!controller.signal.aborted) setLoadFailed(true); });
     return () => controller.abort();
   }, [clientId, purpose, attempt]);
@@ -376,8 +421,8 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
             beyond preparing their return.
           </p>
         </div>
-        <Button type="button" variant="outline" onClick={() => { setNotice(undefined); setRecording(true); }}>
-          <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Record a signed consent
+        <Button type="button" variant="outline" disabled={!consents} onClick={() => { setNotice(undefined); setRecording(true); }}>
+          <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Record a signed paper consent
         </Button>
       </div>
       <div aria-live="polite">{notice && <Alert tone="success">{notice}</Alert>}</div>
@@ -411,7 +456,7 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
                         {consent.status === 'revoked' && consent.revoked_at
                           ? ` · revoked ${formatGuamDate(consent.revoked_at)}`
                           : ` · ${consent.status === 'expired' ? 'ended' : 'ends'} ${formatGuamDate(consent.expires_at)}`}
-                        {consent.signature_method === 'portal_esign' ? ' · signed in the portal' : ''}
+                        {consent.signature_method === 'portal_esign' ? ' · signed in the portal' : consent.paper_on_file ? ' · paper in our file' : ''}
                       </span>
                     </span>
                     {consent.status !== 'revoked' && (
@@ -433,6 +478,7 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
         returnId={returnId}
         returnYear={returnYear}
         purpose={purpose}
+        firmForms={firmForms}
         onClose={() => setRecording(false)}
         onRecorded={(consent) => {
           setRecording(false);

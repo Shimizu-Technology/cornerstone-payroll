@@ -4,7 +4,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 interface HeaderProps {
   title: string;
-  description?: string;
+  description?: React.ReactNode;
   subtitle?: string;
   actions?: React.ReactNode;
   contextLabel?: string;

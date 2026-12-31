@@ -8,6 +8,9 @@ import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedbac
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { taxReturnPath } from '@/lib/tax-practice';
+import { taxPracticeApi, type TaxBill } from '@/services/tax-practice';
+import { TaxBillNextSteps, TaxBillsCard } from '@/components/tax/TaxBills';
+import { useTaxBills } from '@/hooks/useTaxBills';
 import {
   Archive,
   Bot,
@@ -519,15 +522,39 @@ export function InvoiceCenter() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, linkedInvoiceId, linkedBookId, linkedOrganizationId, invoiceOrganizationId, activeBook.id, books, companies, switchBook, locationState]);
 
-  const run = async (action: () => Promise<void>, message: string) => {
+  // Tax bills have their own list, for someone with Tax access who can bill for this organization.
+  const mayBillTax = user?.tax_staff === true && user.tax_workspace_active === true && invoiceOrganizationId === user.organization_id
+    && user.organization_modules?.includes('org.firm_ops') === true && user.capabilities?.includes('manage_organization') === true;
+  const taxBills = useTaxBills(mayBillTax);
+  const selectedBill = selected?.manual_delivery_only ? taxBills.bills?.find((bill) => bill.invoice_id === selected.id) : undefined;
+  const linkedReturnId = selected && linkedReturn?.invoiceId === selected.id && Number.isSafeInteger(linkedReturn.returnId) && linkedReturn.returnId > 0
+    ? linkedReturn.returnId : undefined;
+  const selectedReturnId = selected?.manual_delivery_only ? selectedBill?.tax_return?.id ?? linkedReturnId : undefined;
+  const openTaxBill = (bill: TaxBill) => {
+    setSearchParams({ invoice: String(bill.invoice_id), finance_book_id: String(bill.finance_book_id) }, {
+      replace: true, state: bill.tax_return ? { taxInvoice: { invoiceId: bill.invoice_id, returnId: bill.tax_return.id } } : null,
+    });
+  };
+  /** Copies a tax bill's payments to its return right away. The payment itself is already saved, so a failure here only says so. */
+  const copyPaymentsToReturn = async (message: string): Promise<string> => {
+    if (!mayBillTax || !selected || !selectedReturnId) return message;
+    try {
+      await taxPracticeApi.syncInvoicePayment(selectedReturnId, activeBook.id);
+      return `${message} The tax return is updated too.`;
+    } catch {
+      return `${message} The tax return couldn’t be updated: open it and choose Update paid amount.`;
+    }
+  };
+
+  const run = async (action: () => Promise<string | void>, message: string) => {
     if (financeReadOnly) { setError(financeWriteBlockedMessage); return; }
     setBusy(true);
     setError(null);
     setSuccess(null);
     try {
-      await action();
-      await load({ silent: true });
-      setSuccess(message);
+      const outcome = await action();
+      await Promise.all([load({ silent: true }), taxBills.reload()]);
+      setSuccess(outcome || message);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Invoice action failed');
     } finally {
@@ -706,6 +733,7 @@ export function InvoiceCenter() {
       });
       applyInvoice(response.invoice);
       setDetailAction(null);
+      if (selectedReturnId) return copyPaymentsToReturn('Payment recorded.');
     }, 'Payment recorded and the receivable balance updated.');
   };
 
@@ -779,8 +807,10 @@ export function InvoiceCenter() {
             ? await invoicesApi.reversePayment(selected.id, id, reason)
             : await invoicesApi.voidCredit(selected.id, id, reason);
           applyInvoice(response.invoice);
-          await load({ silent: true });
-          setSuccess(reversing ? 'Payment reversed; the original record remains in history.' : 'Credit note voided; its history remains intact.');
+          const reversed = 'Payment reversed; the original record remains in history.';
+          const message = reversing ? await copyPaymentsToReturn(reversed) : 'Credit note voided; its history remains intact.';
+          await Promise.all([load({ silent: true }), taxBills.reload()]);
+          setSuccess(message);
         } finally {
           setBusy(false);
         }
@@ -1041,6 +1071,8 @@ export function InvoiceCenter() {
         </CardContent>
       </Card>
 
+      {mayBillTax && <TaxBillsCard state={taxBills} disabled={busy || scopeLoading} onOpen={openTaxBill} />}
+
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
         <Card>
           <CardContent className="p-0">
@@ -1059,7 +1091,7 @@ export function InvoiceCenter() {
             {loading ? (
               <div className="flex min-h-64 items-center justify-center text-neutral-500"><Loader2 className="mr-2 h-5 w-5 animate-spin" />Loading invoices</div>
             ) : filteredInvoices.length === 0 ? (
-              <div className="flex min-h-64 flex-col items-center justify-center p-8 text-center"><ReceiptText className="h-10 w-10 text-neutral-300" /><h3 className="mt-3 font-semibold text-neutral-900">No invoices in this view</h3><p className="mt-1 max-w-sm text-sm text-neutral-500">Create a new invoice here or import one that was made outside Cornerstone.</p></div>
+              <div className="flex min-h-64 flex-col items-center justify-center p-8 text-center"><ReceiptText className="h-10 w-10 text-neutral-300" /><h3 className="mt-3 font-semibold text-neutral-900">No invoices in this view</h3><p className="mt-1 max-w-sm text-sm text-neutral-500">Create a new invoice here or import one that was made outside Cornerstone.</p>{(taxBills.bills?.length ?? 0) > 0 && <p className="mt-2 max-w-sm text-sm font-medium text-neutral-700"><a href="#tax-bills-title" className="text-primary-800 underline underline-offset-4">Tax bills are in their own list above.</a></p>}</div>
             ) : (
               <div className="divide-y divide-neutral-100">
                 {filteredInvoices.map((invoice) => (
@@ -1189,7 +1221,7 @@ export function InvoiceCenter() {
           {selected.discount_type !== 'none' && <div className="flex flex-wrap gap-x-6 gap-y-1 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-700"><span>Subtotal <strong>{money(selected.subtotal_amount, selected.currency)}</strong></span><span>Discount{selected.discount_type === 'percent' ? ` (${selected.discount_value}%)` : ''} <strong>−{money(selected.discount_amount, selected.currency)}</strong></span></div>}
           {selected.legacy_artifact_missing && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">This legacy invoice has lifecycle history but no exact preserved file. New and imported invoices always preserve immutable evidence.</div>}
           {selected.manual_delivery_only && (
-            <p className="text-sm text-neutral-700">Send this tax invoice yourself. Issue it first if it’s still a draft, then download the PDF to send or print.</p>
+            <TaxBillNextSteps status={selected.status} sent={(selected.deliveries?.length ?? 0) > 0} taxReturn={mayBillTax ? selectedBill?.tax_return : undefined} returnId={selectedReturnId} onShared={() => { void taxBills.reload(); }} />
           )}
           <div className="flex min-h-11 flex-wrap gap-2 transition-all duration-200">
             <Button ref={previewButtonRef} variant="outline" onClick={previewSelected} disabled={busy}><Eye className="mr-1.5 h-4 w-4" />Preview</Button>
@@ -1204,10 +1236,10 @@ export function InvoiceCenter() {
           </div>
           {selected.manual_delivery_only && selected.status === 'draft' && (
             <p className="text-sm text-neutral-700">
-              {linkedReturn?.invoiceId === selected.id && Number.isSafeInteger(linkedReturn.returnId) && linkedReturn.returnId > 0
-                ? <Link className="font-semibold text-primary-800 underline" to={taxReturnPath(linkedReturn.returnId, 'fees')}>Change the fee on the return</Link>
+              {selectedReturnId
+                ? <Link className="font-semibold text-primary-800 underline" to={taxReturnPath(selectedReturnId, 'fees')}>Change the fee on the return</Link>
                 : 'Change the fee on the return'}.
-              {' '}Unlink this draft and create a new invoice from the return to bill the updated fee.
+              {' '}Then unlink this draft there and make a new one to bill the updated fee.
             </p>
           )}
 

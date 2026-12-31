@@ -3,7 +3,7 @@ import { Eye, EyeOff, Landmark, ShieldCheck } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { validationMessage } from '@/lib/tax-practice';
+import { SSN_NOT_KEPT, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxClientDetail, type TaxClientRevealed } from '@/services/tax-practice';
 import { CheckboxRow, ConfirmDialog, DetailItem, Segmented, TaxDialog } from './TaxFormParts';
 
@@ -31,6 +31,7 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
   const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
+  const [saved, setSaved] = useState<string>();
   const [routing, setRouting] = useState('');
   const [account, setAccount] = useState('');
   const [accountType, setAccountType] = useState<'checking' | 'savings'>(client.bank_account_type ?? 'checking');
@@ -70,6 +71,7 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
 
   function openEditor(kind: Editing): void {
     setFailure(undefined);
+    setSaved(undefined);
     setRouting('');
     setAccount('');
     setAccountType(client.bank_account_type ?? 'checking');
@@ -79,7 +81,7 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
     setEditing(kind);
   }
 
-  async function save(input: Parameters<typeof taxPracticeApi.updateClient>[1], after: () => void): Promise<void> {
+  async function save(input: Parameters<typeof taxPracticeApi.updateClient>[1], message: string, after: () => void): Promise<void> {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
@@ -87,6 +89,7 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
     try {
       onUpdated(await taxPracticeApi.updateClient(client.id, input));
       after();
+      setSaved(message);
     } catch (error) {
       setFailure(`${validationMessage(error, 'The change couldn’t be saved.')} Nothing was changed.`);
     } finally {
@@ -109,13 +112,14 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
       ...(accountDigits ? { bank_account_number: accountDigits } : {}),
       bank_account_type: accountType,
       wants_direct_deposit: directDeposit,
-    }, () => setEditing(null));
+    }, 'Saved. The refund bank details are updated.', () => setEditing(null));
   }
 
   function submitDates(event: FormEvent): void {
     event.preventDefault();
     if (!dob && !spouseDob) return setFailure('Enter a date to save, or cancel.');
-    void save({ ...(dob ? { date_of_birth: dob } : {}), ...(spouseDob ? { spouse_dob: spouseDob } : {}) }, () => setEditing(null));
+    void save({ ...(dob ? { date_of_birth: dob } : {}), ...(spouseDob ? { spouse_dob: spouseDob } : {}) },
+      dob && spouseDob ? 'Saved. Both dates of birth are updated.' : 'Saved. The date of birth is updated.', () => setEditing(null));
   }
 
   const shown = (value: string | null | undefined, masked: string | null, has: boolean) =>
@@ -129,6 +133,7 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
             <ShieldCheck aria-hidden="true" className="h-4 w-4 text-primary-700" />Private details
           </h2>
           <p className="mt-1 text-sm leading-6 text-neutral-600">Hidden by default. Showing them is recorded in the Tax activity log.</p>
+          {individual && <p className="mt-1 max-w-2xl text-sm leading-6 text-neutral-600">{SSN_NOT_KEPT}</p>}
         </div>
         <Button type="button" variant="outline" loading={revealing} onClick={() => { if (revealed) setRevealed(undefined); else void reveal(); }}>
           {revealed ? <><EyeOff aria-hidden="true" className="mr-2 h-4 w-4" />Hide</> : <><Eye aria-hidden="true" className="mr-2 h-4 w-4" />Show for {REVEAL_SECONDS} seconds</>}
@@ -162,9 +167,10 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
         </Button>
         {individual && <Button type="button" variant="secondary" onClick={() => openEditor('dates')}>Update dates of birth</Button>}
         {client.has_bank_details && (
-          <Button type="button" variant="ghost" onClick={() => { setFailure(undefined); setClearing(true); }}>Remove bank details</Button>
+          <Button type="button" variant="ghost" onClick={() => { setFailure(undefined); setSaved(undefined); setClearing(true); }}>Remove bank details</Button>
         )}
       </div>
+      <p role="status" className="mt-2 min-h-5 text-sm text-success-800">{saved ?? ''}</p>
 
       <TaxDialog
         open={editing === 'bank'}
@@ -220,7 +226,7 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
         onCancel={() => setClearing(false)}
         onConfirm={() => {
           void save({ bank_routing_number: null, bank_account_number: null, bank_account_type: null, wants_direct_deposit: false },
-            () => setClearing(false));
+            'Saved. The refund bank details are removed.', () => setClearing(false));
         }}
       />
     </section>

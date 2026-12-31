@@ -14,8 +14,9 @@ import {
   isReturnLate, RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
   taxReturnPath,
 } from '@/lib/tax-practice';
-import { cn } from '@/lib/utils';
+import { cn, formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxReturnsSummary, type TaxReturnSummary, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPortalAccessApi, type TaxPortalShareRequest } from '@/services/tax-portal-access';
 import { taxWorkApi, type DailyTask } from '@/services/tax-practice-work';
 
 function returnLabel(item: TaxReturnSummary): string {
@@ -73,6 +74,8 @@ export function TaxHome(): ReactElement {
   const [loadError, setLoadError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [shareRequests, setShareRequests] = useState<TaxPortalShareRequest[]>([]);
+  const [canInvite, setCanInvite] = useState(false);
   const [creatingClient, setCreatingClient] = useState(false);
   const [creatingReturn, setCreatingReturn] = useState(false);
 
@@ -118,6 +121,20 @@ export function TaxHome(): ReactElement {
 
     return () => controller.abort();
   }, [today, attempt]);
+
+  // People clients asked to share with, waiting for an invitation. A failure
+  // here never hides the rest of the page; each client's Portal access lists them too.
+  useEffect(() => {
+    const controller = new AbortController();
+    taxPortalAccessApi.shareRequests(undefined, controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        setShareRequests(response.share_requests);
+        setCanInvite(response.can_invite);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [attempt]);
 
   const metrics = useMemo(() => {
     const counts = summary?.counts;
@@ -217,6 +234,33 @@ export function TaxHome(): ReactElement {
               />
             </div>
           </section>
+
+          {shareRequests.length > 0 && (
+            <section aria-labelledby="tax-home-share-title" className="rounded-2xl border border-warning-200 bg-warning-50/60 p-4 sm:p-5">
+              <div className="flex items-center gap-2">
+                <h2 id="tax-home-share-title" className="text-base font-bold text-neutral-950">People to invite</h2>
+                <Badge variant="warning">{shareRequests.length}</Badge>
+              </div>
+              <p className="mt-1 text-sm text-neutral-700">These clients signed a form asking you to let someone see their returns.{canInvite ? '' : ' A Tax admin sends the invitation.'}</p>
+              <ul aria-label="People to invite" className="mt-3 divide-y divide-warning-200">
+                {shareRequests.slice(0, 6).map((item) => (
+                  <li key={item.id} className="flex flex-col gap-2 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="break-words font-semibold text-neutral-950">{item.client_name} wants to share with {item.person_name}</p>
+                      <p className="text-xs text-neutral-700">Signed {formatGuamDate(item.requested_at)}</p>
+                    </div>
+                    <Link
+                      to={taxClientPath(item.tax_client_id, canInvite ? 'portal' : 'consents')}
+                      className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-800 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10"
+                    >
+                      {canInvite ? `Invite ${item.person_name}` : 'See the signed form'}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {shareRequests.length > 6 && <p className="mt-3 text-sm text-neutral-700">Showing the first 6 of {shareRequests.length}. More appear as you finish these.</p>}
+            </section>
+          )}
 
           <div className="grid gap-6 lg:grid-cols-2">
             <section aria-labelledby="tax-home-review-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">

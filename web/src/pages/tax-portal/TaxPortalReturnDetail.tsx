@@ -4,15 +4,17 @@ import { ArrowLeft, CircleAlert, CircleCheck } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { PortalBill } from '@/components/tax-portal/PortalBill';
 import { PortalDocuments } from '@/components/tax-portal/PortalDocuments';
 import { PortalReturnStepper } from '@/components/tax-portal/PortalReturnStepper';
-import { useActingLink } from '@/components/tax-portal/TaxPortalSession';
+import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { JURISDICTION_LABELS, PORTAL_RETURNS_PATH, parseProfileId, portalPath, returnTitle } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
 import { taxPortalApi, type TaxPortalReturn } from '@/services/tax-portal';
 
 export function TaxPortalReturnDetail(): ReactElement {
   const link = useActingLink();
+  const { branding } = useTaxPortalSession();
   const { returnId: rawId } = useParams();
   const returnId = parseProfileId(rawId ?? null);
   const [loaded, setLoaded] = useState<TaxPortalReturn>();
@@ -107,6 +109,8 @@ export function TaxPortalReturnDetail(): ReactElement {
           </ul>
         </section>
       )}
+
+      {taxReturn.bill && <PortalBill bill={taxReturn.bill} firmName={branding?.name ?? 'your tax preparer'} />}
 
       <PortalDocuments link={link} taxReturn={taxReturn} onDocumentsChanged={refreshReturn} />
     </div>

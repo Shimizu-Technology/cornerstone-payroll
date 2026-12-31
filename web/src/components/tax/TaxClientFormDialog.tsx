@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
-import { CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, newClientDraftKey, validationMessage } from '@/lib/tax-practice';
+import { CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, newClientDraftKey, SSN_NOT_KEPT, validationMessage } from '@/lib/tax-practice';
 import { useTaxPractice } from './TaxPracticeContext';
 import { taxPracticeApi, type TaxClientDetail, type TaxClientInput, type TaxClientType, type TaxFilingStatus } from '@/services/tax-practice';
 import { CheckboxRow, FieldGroup, Segmented, TaxDialog } from './TaxFormParts';
@@ -227,7 +227,7 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
           />
         )}
         <FieldGroup title={individual ? 'Taxpayer' : 'Business'}>
-          {creating && individual && <p className="text-sm text-neutral-600">Social Security numbers aren’t stored on tax client profiles.</p>}
+          {creating && individual && <p className="text-sm text-neutral-600">{SSN_NOT_KEPT}</p>}
           {individual ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <Input label="First name" autoComplete="off" value={draft.first_name} error={errors.first_name} onChange={(event) => update('first_name', event.target.value)} />

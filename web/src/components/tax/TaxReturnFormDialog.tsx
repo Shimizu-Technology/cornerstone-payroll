@@ -42,7 +42,9 @@ interface ReturnDraft {
 
 function emptyDraft(returnType: TaxReturnType = 'individual'): ReturnDraft {
   return {
-    tax_client_id: null, client_name: '', tax_year: defaultTaxYear(), return_type: returnType, form_type: '', jurisdiction: 'guam',
+    tax_client_id: null, client_name: '', tax_year: defaultTaxYear(), return_type: returnType, form_type: '',
+    // A notice comes from one agency. A return starts as both, like every other return in the practice, so nobody files short by missing it.
+    jurisdiction: returnType === 'notice' ? 'guam' : 'both',
     priority: 'normal', due_on: '', stage_id: '', assigned_to_id: '', reviewed_by_id: '', notice_category: 'income_tax',
     notice_number: '', notice_received_on: '', payroll_notice_reference: '', notes: '',
   };

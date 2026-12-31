@@ -58,6 +58,19 @@ export interface TaxPortalActionItem {
   upload_allowed?: boolean;
 }
 
+/** What the client owes, once the firm shares it. Null on a return means the firm hasn't. */
+export type TaxPortalBill =
+  | { status: 'waived' }
+  | {
+    status: 'due' | 'partially_paid' | 'paid';
+    fee_cents: number;
+    paid_cents: number;
+    credit_cents: number;
+    balance_cents: number;
+    due_on: string | null;
+    how_to_pay: string | null;
+  };
+
 export interface TaxPortalReturn {
   id: number;
   tax_year: number;
@@ -75,6 +88,7 @@ export interface TaxPortalReturn {
   progress: TaxPortalStep[];
   action_items: TaxPortalActionItem[];
   documents: { available_count: number; processing_count: number; blocked_count: number };
+  bill?: TaxPortalBill | null;
 }
 
 export interface TaxPortalDocument {
@@ -158,6 +172,24 @@ export interface TaxPortalAccountLink {
   can_revoke: boolean;
 }
 
+/** How the person a client shares with is related to them. */
+export const TAX_PORTAL_SHARE_RELATIONSHIPS = {
+  spouse: 'Husband or wife', child: 'Son or daughter', parent: 'Mother or father', relative: 'Another relative', friend: 'Friend',
+  advisor: 'Accountant or adviser', business_owner: 'Business partner or owner', other: 'Someone else',
+} as const;
+export type TaxPortalShareRelationship = keyof typeof TAX_PORTAL_SHARE_RELATIONSHIPS;
+
+/** Someone the client signed to share with. The firm sends the invitation. */
+export interface TaxPortalShareRequestStatus {
+  id: number;
+  person_name: string;
+  email: string;
+  relationship: TaxPortalShareRelationship;
+  status: 'waiting' | 'dismissed' | 'invited';
+  consent_id: number;
+  requested_at: string;
+}
+
 export interface TaxPortalConsentSignInput {
   typed_signature_name: string;
   affirmative_consent: true;
@@ -165,6 +197,9 @@ export interface TaxPortalConsentSignInput {
   template_sha256: string;
   tax_year?: number;
   recipient_name?: string;
+  /** Only when letting someone see the profile: where to invite them. Kept beside the signed form, never in its text. */
+  recipient_email?: string;
+  recipient_relationship?: TaxPortalShareRelationship;
 }
 
 export interface TaxPortalDownloadLink {
@@ -228,7 +263,7 @@ export const taxPortalApi = {
     return { file: blob, filename: filename || `section-7216-consent-${id}.txt` };
   },
   accountLinks: (linkId: number, signal?: AbortSignal) =>
-    api.get<{ can_manage_links: boolean; links: TaxPortalAccountLink[] }>('/tax_portal/account_links', link(linkId), { signal }),
+    api.get<{ can_manage_links: boolean; links: TaxPortalAccountLink[]; share_requests?: TaxPortalShareRequestStatus[] }>('/tax_portal/account_links', link(linkId), { signal }),
   revokeAccountLink: (linkId: number, id: number, reason?: string) =>
     api.post<{ link: TaxPortalAccountLink }>(`/tax_portal/account_links/${id}/revoke`, { link_id: linkId, ...(reason ? { reason } : {}) })
       .then((response) => response.link),

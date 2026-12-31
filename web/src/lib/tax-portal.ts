@@ -1,5 +1,6 @@
+import { formatCents } from '@/lib/tax-practice';
 import type {
-  TaxPortalAccountLink, TaxPortalConsent, TaxPortalAuthorizationBasis, TaxPortalLink, TaxPortalRelationship, TaxPortalScanStatus,
+  TaxPortalAccountLink, TaxPortalBill, TaxPortalConsent, TaxPortalAuthorizationBasis, TaxPortalLink, TaxPortalRelationship, TaxPortalScanStatus,
 } from '@/services/tax-portal';
 
 // Plain-word labels and paths for the Tax Client Portal (#990). The acting
@@ -149,4 +150,12 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The bill in a few words for the returns list, or undefined when there is nothing to say. */
+export function billLine(bill: TaxPortalBill | null | undefined): string | undefined {
+  if (!bill) return undefined;
+  if (bill.status === 'waived') return 'Nothing owed';
+  if (bill.balance_cents > 0) return `You owe ${formatCents(bill.balance_cents)}`;
+  return 'Paid in full';
 }

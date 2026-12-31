@@ -130,6 +130,16 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("return", "stage", "id")).to eq(filing.id)
 
+    # Staff can say which day the taxpayer signed, never one after today.
+    patch "#{returns_path}/#{tax_return.fetch('id')}", headers: tax_sign_in(preparer), as: :json,
+      params: { tax_return: { signed_at: 3.days.from_now.iso8601 } }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("errors")).to eq([ "Signed at can't be in the future" ])
+    signed_on = 2.days.ago.in_time_zone("Pacific/Guam").beginning_of_day
+    patch "#{returns_path}/#{tax_return.fetch('id')}", headers: tax_sign_in(preparer), as: :json,
+      params: { tax_return: { signature_status: "signed", signed_at: signed_on.iso8601 } }
+    expect(Time.zone.parse(response.parsed_body.dig("return", "signed_at"))).to eq(signed_on)
+
     # Losing the signature while in the stage is refused too.
     patch "#{returns_path}/#{tax_return.fetch('id')}", headers: tax_sign_in(preparer), as: :json,
       params: { tax_return: { signature_status: "requested" } }

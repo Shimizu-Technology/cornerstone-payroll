@@ -1,5 +1,5 @@
 import api from '@/services/api';
-import type { TaxPortalAuthorizationBasis, TaxPortalNotificationPreference, TaxPortalRelationship } from '@/services/tax-portal';
+import type { TaxPortalAuthorizationBasis, TaxPortalNotificationPreference, TaxPortalRelationship, TaxPortalShareRelationship } from '@/services/tax-portal';
 
 // Staff Portal Access (/api/v1/tax_practice/clients/:id/portal_access, #985):
 // Tax admins only. An invitation's raw link comes back once, in the create
@@ -65,6 +65,23 @@ export interface StaffPortalInvitation {
   email?: { status: 'queued'; batch_id: number } | { status: 'not_sent'; code: string };
 }
 
+/** A client's signed request, from the portal, that the firm invite someone to see their profile. */
+export interface TaxPortalShareRequest {
+  id: number;
+  tax_client_id: number;
+  client_name: string;
+  person_name: string;
+  /** Tax admins only: they send the invitation. */
+  email: string | null;
+  relationship: TaxPortalShareRelationship;
+  /** The portal relationship the invitation starts with. */
+  link_relationship: TaxPortalRelationship;
+  tax_return_consent_id: number;
+  tax_year: number | null;
+  consent_expires_at: string;
+  requested_at: string;
+}
+
 const accessPath = (clientId: number) => `/tax_practice/clients/${clientId}/portal_access`;
 
 export const taxPortalAccessApi = {
@@ -75,4 +92,10 @@ export const taxPortalAccessApi = {
   revoke: (clientId: number, linkId: number, reason?: string) =>
     api.post<{ link: StaffPortalLink }>(`${accessPath(clientId)}/${linkId}/revoke`, reason ? { reason } : undefined)
       .then((response) => response.link),
+  /** Requests still waiting for an invitation: the whole practice's, or one client's. */
+  shareRequests: (clientId?: number, signal?: AbortSignal) =>
+    api.get<{ share_requests: TaxPortalShareRequest[]; can_invite: boolean }>('/tax_practice/portal_share_requests', { client_id: clientId }, { signal }),
+  /** Closes a request without inviting anyone. The client's signed form stays. */
+  dismissShareRequest: (id: number) =>
+    api.post<{ share_request: { id: number; status: string } }>(`/tax_practice/portal_share_requests/${id}/dismiss`),
 };

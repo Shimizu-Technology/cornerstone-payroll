@@ -25,13 +25,13 @@ import {
 
 interface SettingsDraft {
   transmittal_prefix: string; firm_name: string; firm_address: string; firm_phone: string; firm_hours: string; firm_email: string; pdf_footer_text: string;
-  transmittal_instructions: string; default_tax_year: string; notify_on_transmittal_sent: boolean; notify_on_transmittal_acknowledged: boolean;
+  transmittal_instructions: string; payment_instructions: string; default_tax_year: string; notify_on_transmittal_sent: boolean; notify_on_transmittal_acknowledged: boolean;
 }
 
 const fromSettings = (settings: Settings | undefined): SettingsDraft => ({
   transmittal_prefix: settings?.transmittal_prefix ?? 'TR', firm_name: settings?.firm_name ?? '', firm_address: settings?.firm_address ?? '',
   firm_phone: settings?.firm_phone ?? '', firm_hours: settings?.firm_hours ?? '', firm_email: settings?.firm_email ?? '', pdf_footer_text: settings?.pdf_footer_text ?? '',
-  transmittal_instructions: settings?.transmittal_instructions ?? '', default_tax_year: settings?.default_tax_year ? String(settings.default_tax_year) : '',
+  transmittal_instructions: settings?.transmittal_instructions ?? '', payment_instructions: settings?.payment_instructions ?? '', default_tax_year: settings?.default_tax_year ? String(settings.default_tax_year) : '',
   notify_on_transmittal_sent: settings?.notify_on_transmittal_sent ?? false,
   notify_on_transmittal_acknowledged: settings?.notify_on_transmittal_acknowledged ?? false,
 });
@@ -53,7 +53,7 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: (set
     const input: TaxPracticeSettingsInput = {
       transmittal_prefix: prefix, firm_name: draft.firm_name.trim() || null, firm_address: draft.firm_address.trim() || null,
       firm_phone: draft.firm_phone.trim() || null, firm_hours: draft.firm_hours.trim() || null, firm_email: draft.firm_email.trim() || null, pdf_footer_text: draft.pdf_footer_text.trim() || null,
-      transmittal_instructions: draft.transmittal_instructions.trim() || null, default_tax_year: year,
+      transmittal_instructions: draft.transmittal_instructions.trim() || null, payment_instructions: draft.payment_instructions.trim() || null, default_tax_year: year,
       notify_on_transmittal_sent: draft.notify_on_transmittal_sent, notify_on_transmittal_acknowledged: draft.notify_on_transmittal_acknowledged,
     };
     void run(async () => {
@@ -72,7 +72,7 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: (set
 
   return (
     <form noValidate onSubmit={submit} aria-labelledby="tax-settings-title" className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-6">
-      <h2 id="tax-settings-title" className="text-base font-bold text-neutral-950">Transmittals and PDFs</h2>
+      <h2 id="tax-settings-title" className="text-base font-bold text-neutral-950">Transmittals, PDFs and bills</h2>
       {failure && <Alert tone="error">{failure}</Alert>}
       <FieldGroup title="Numbering">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -96,6 +96,17 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: (set
         <div className="space-y-1.5">
           <label htmlFor="tax-settings-instructions" className={FIELD_LABEL}>Instructions printed on transmittals (optional)</label>
           <Textarea id="tax-settings-instructions" rows={3} maxLength={2000} value={draft.transmittal_instructions} onChange={(event) => edit({ transmittal_instructions: event.target.value })} />
+        </div>
+      </FieldGroup>
+      <FieldGroup title="How clients pay you">
+        <div className="space-y-1.5">
+          <label htmlFor="tax-settings-payment" className={FIELD_LABEL}>Shown on every bill in the client portal</label>
+          <Textarea
+            id="tax-settings-payment" rows={4} maxLength={1000} aria-describedby="tax-settings-payment-help" value={draft.payment_instructions}
+            placeholder={'Pay by cash or check at our office.\nMake checks payable to Example Tax Services.\n123 Example Street, Monday to Friday, 8am to 5pm.'}
+            onChange={(event) => edit({ payment_instructions: event.target.value })}
+          />
+          <p id="tax-settings-payment-help" className="text-xs text-neutral-600">Say who checks are payable to, where your office is and when it’s open. Clients can’t pay online here, so don’t put card or bank account numbers.</p>
         </div>
       </FieldGroup>
       <FieldGroup title="Notifications">

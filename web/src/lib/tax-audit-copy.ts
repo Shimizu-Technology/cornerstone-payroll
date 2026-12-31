@@ -65,6 +65,11 @@ const DESCRIPTIONS: Record<string, ActionWords> = {
   tax_return_invoice_links: {
     show: 'Viewed an invoice link', create: 'Linked an invoice', destroy: 'Unlinked an invoice', sync_payment: 'Updated payment from the invoice',
   },
+  tax_return_payments: {
+    index: 'Viewed payments on a return', create: 'Recorded a payment', remove: 'Removed a payment', paid_before: 'Corrected what was paid before',
+  },
+  bills: { index: 'Viewed tax bills' },
+  portal_share_requests: { index: 'Viewed requests to share a profile', dismiss: 'Closed a request to share a profile' },
   audit_logs: { index: 'Viewed the audit log', export: 'Exported the audit log' },
   service_types: STANDARD('service type'),
   service_tasks: STANDARD('service task'),

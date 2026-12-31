@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { centsToDollarsInput, formatCents, parseDollarsToCents, PAYMENT_STATUS_LABELS, validationMessage } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
+import { ShareBillOffer } from './TaxBillSharing';
 import { CheckboxRow, FieldGroup } from './TaxFormParts';
 import { useReturnDraft } from './useReturnDraft';
 
@@ -18,7 +19,6 @@ interface FeeDraft {
   lines: LineDraft[];
   discount: string;
   discountReason: string;
-  paid: string;
   waived: boolean;
   paymentNotes: string;
 }
@@ -29,7 +29,6 @@ function draftFrom(taxReturn: TaxReturnDetail): FeeDraft {
     lines: (taxReturn.fee_line_items ?? []).map((item, index) => ({ key: index, label: item.label, amount: centsToDollarsInput(item.amount_cents) })),
     discount: centsToDollarsInput(taxReturn.discount_amount_cents),
     discountReason: taxReturn.discount_reason ?? '',
-    paid: centsToDollarsInput(taxReturn.amount_paid_cents),
     waived: taxReturn.payment_status === 'waived',
     paymentNotes: taxReturn.payment_notes ?? '',
   };
@@ -38,16 +37,18 @@ function draftFrom(taxReturn: TaxReturnDetail): FeeDraft {
 type FieldErrors = Record<string, string>;
 
 /**
- * The return's fee: a base fee, itemized lines, a discount with its reason
- * and what's been paid. The server works out the totals, payment status and
- * balance due; a waived fee stays waived.
+ * The return's fee: a base fee, itemized lines and a discount with its
+ * reason. The server works out the totals, payment status and balance due; a
+ * waived fee stays waived. Payments are listed below it (TaxReturnPayments).
  */
 export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDetail; onSaved: (saved: TaxReturnDetail) => void }): ReactElement {
-  // Unsaved fee edits survive a reload (an invoice payment sync); untouched fields, like the synced amount paid, follow it.
+  // Unsaved fee edits survive a reload (a recorded payment, an invoice payment sync); untouched fields follow it.
   const { draft, edit, settle } = useReturnDraft(taxReturn, draftFrom);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
   const [saved, setSavedNote] = useState(false);
+  // Offered after a save that leaves a fee the client can't see, with whether their portal shows the return.
+  const [offerShare, setOfferShare] = useState<{ portalVisible: boolean }>();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const nextKey = useRef(1000);
@@ -55,6 +56,7 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
   const update = (changes: Partial<FeeDraft>) => {
     edit(changes);
     setSavedNote(false);
+    setOfferShare(undefined);
   };
   const updateLine = (key: number, changes: Partial<LineDraft>) =>
     update({ lines: draft.lines.map((line) => (line.key === key ? { ...line, ...changes } : line)) });
@@ -75,7 +77,6 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
     });
     const discount = money(draft.discount, 'discount');
     if (discount > 0 && !draft.discountReason.trim()) found.discountReason = 'Say why the discount was given.';
-    const paid = money(draft.paid, 'paid');
     setErrors(found);
     if (Object.keys(found).length > 0) {
       setFailure('Fix the highlighted fields, then save again.');
@@ -87,13 +88,15 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
     try {
       const next = await taxPracticeApi.updateReturn(taxReturn.id, {
         base_fee_cents: base, fee_line_items: lines, discount_amount_cents: discount,
-        discount_reason: discount > 0 ? draft.discountReason.trim() : null, amount_paid_cents: paid,
+        discount_reason: discount > 0 ? draft.discountReason.trim() : null,
         // Without a waiver the server sets the status from the amounts.
         payment_status: draft.waived ? 'waived' : 'unpaid', payment_notes: draft.paymentNotes.trim() || null,
       });
       settle();
       onSaved(next);
       setSavedNote(true);
+      const hidden = !next.bill_shared && (next.final_fee_cents ?? 0) > 0 && next.payment_status !== 'waived';
+      setOfferShare(hidden ? { portalVisible: next.portal_visible === true } : undefined);
     } catch (error) {
       setFailure(`${validationMessage(error, 'The fees couldn’t be saved.')} Nothing was saved.`);
     } finally {
@@ -104,7 +107,7 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
 
   return (
     <section aria-labelledby="tax-fees-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
-      <h2 id="tax-fees-title" className="text-base font-bold text-neutral-950">Fees and payments</h2>
+      <h2 id="tax-fees-title" className="text-base font-bold text-neutral-950">Fee</h2>
       <dl className="mt-3 grid grid-cols-2 gap-3 rounded-xl bg-neutral-50 p-3 text-sm sm:grid-cols-4">
         <div><dt className="text-xs font-semibold text-neutral-600">Fee after discount</dt><dd className="font-semibold tabular-nums text-neutral-950">{formatCents(taxReturn.final_fee_cents)}</dd></div>
         <div><dt className="text-xs font-semibold text-neutral-600">Paid</dt><dd className="font-semibold tabular-nums text-neutral-950">{formatCents(taxReturn.amount_paid_cents)}</dd></div>
@@ -149,13 +152,10 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
             <Input label="Reason for the discount" helperText="Needed when there’s a discount." value={draft.discountReason} error={errors.discountReason} onChange={(event) => update({ discountReason: event.target.value })} />
           </div>
         </FieldGroup>
-        <FieldGroup title="Payment">
-          <div className="sm:w-60">
-            <Input label="Amount paid so far ($)" inputMode="decimal" value={draft.paid} error={errors.paid} onChange={(event) => update({ paid: event.target.value })} />
-          </div>
+        <FieldGroup title="Other">
           <CheckboxRow label="Waive the fee" hint="Nothing is owed, whatever was charged." checked={draft.waived} onChange={(value) => update({ waived: value })} />
           <div className="space-y-1.5">
-            <label htmlFor={`tax-payment-notes-${taxReturn.id}`} className={FIELD_LABEL}>Payment notes (optional)</label>
+            <label htmlFor={`tax-payment-notes-${taxReturn.id}`} className={FIELD_LABEL}>Payment notes for your team (optional)</label>
             <Textarea id={`tax-payment-notes-${taxReturn.id}`} rows={2} value={draft.paymentNotes} onChange={(event) => update({ paymentNotes: event.target.value })} />
           </div>
         </FieldGroup>
@@ -163,6 +163,7 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
           <Button type="submit" loading={busy}>Save fees</Button>
           <span role="status" className="min-h-5 text-sm text-success-800">{saved ? 'Saved.' : ''}</span>
         </div>
+        {offerShare && <ShareBillOffer returnId={taxReturn.id} portalVisible={offerShare.portalVisible} onShared={onSaved} />}
       </form>
     </section>
   );

@@ -30,6 +30,27 @@ interface PanelProps {
   onSaved: (saved: TaxReturnDetail) => void;
 }
 
+const SIGNATURE_FIELD_ID = 'tax-signature-status';
+
+/** Takes staff straight to the "Taxpayer's signature" setting further down the page. */
+function SignatureSettingLink(): ReactElement {
+  return (
+    <a
+      href={`#${SIGNATURE_FIELD_ID}`}
+      className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0"
+      onClick={(event) => {
+        const field = document.getElementById(SIGNATURE_FIELD_ID);
+        if (!field) return;
+        event.preventDefault();
+        field.scrollIntoView?.({ block: 'center' });
+        field.focus({ preventScroll: true });
+      }}
+    >
+      Go to the Taxpayer’s signature setting
+    </a>
+  );
+}
+
 function SignatureNeeded({ status, onMark, busy }: { status?: TaxSignatureStatus; onMark: (status: 'signed' | 'waived') => void; busy: boolean }): ReactElement {
   return (
     <Alert tone="warning" className="space-y-3">
@@ -42,6 +63,7 @@ function SignatureNeeded({ status, onMark, busy }: { status?: TaxSignatureStatus
         <Button type="button" variant="outline" disabled={busy} onClick={() => onMark('signed')}>Mark as signed</Button>
         <Button type="button" variant="ghost" disabled={busy} onClick={() => onMark('waived')}>Mark as waived</Button>
       </div>
+      <SignatureSettingLink />
     </Alert>
   );
 }
@@ -292,7 +314,8 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
       )}
       {needsSignature && !signatureRefused && (
         <p className="mt-2 text-sm text-warning-900">
-          {targetStage?.name} needs the taxpayer’s signature marked Signed or Waived first. It’s {SIGNATURE_STATUS_LABELS[taxReturn.signature_status ?? 'not_needed'].toLowerCase()} now.
+          {targetStage?.name} needs the taxpayer’s signature marked Signed or Waived first. It’s {SIGNATURE_STATUS_LABELS[taxReturn.signature_status ?? 'not_needed'].toLowerCase()} now.{' '}
+          <SignatureSettingLink />
         </p>
       )}
       <div className="mt-3 space-y-3" aria-live="polite">
@@ -355,7 +378,7 @@ export function TaxReturnFilingPanel({ taxReturn, onSaved }: PanelProps): ReactE
       </p>
       <form noValidate onSubmit={(event) => { void submit(event); }} className="mt-4 space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Select label="Taxpayer’s signature" value={draft.signature} onChange={(event) => change({ signature: event.target.value as TaxSignatureStatus })}>
+          <Select id={SIGNATURE_FIELD_ID} label="Taxpayer’s signature" value={draft.signature} onChange={(event) => change({ signature: event.target.value as TaxSignatureStatus })}>
             {(Object.keys(SIGNATURE_STATUS_LABELS) as TaxSignatureStatus[]).map((value) => <option key={value} value={value}>{SIGNATURE_STATUS_LABELS[value]}</option>)}
           </Select>
           <Select label="Filing" value={draft.filing} onChange={(event) => change({ filing: event.target.value as TaxReturnFilingStatus })}>

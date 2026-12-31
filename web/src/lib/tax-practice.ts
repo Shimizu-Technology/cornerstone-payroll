@@ -2,7 +2,7 @@ import { ApiError } from '@/services/api';
 import { formatDate } from '@/lib/display-date';
 import type {
   TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
-  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnFilingStatus, TaxReturnType,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnFilingStatus, TaxReturnInput, TaxReturnType,
   TaxScanStatus, TaxSignatureStatus,
 } from '@/services/tax-practice';
 
@@ -147,6 +147,8 @@ export const PAYMENT_STATUS_LABELS: Record<TaxPaymentStatus, string> = {
   unpaid: 'Unpaid', partially_paid: 'Partly paid', paid: 'Paid', waived: 'Fee waived',
 };
 
+export const PAYMENT_METHOD_LABELS: Record<TaxPaymentMethod, string> = { cash: 'Cash', check: 'Check', card: 'Card', other: 'Other' };
+
 export const NOTICE_CATEGORY_LABELS: Record<TaxNoticeCategory, string> = {
   income_tax: 'Income tax', guam_grt: 'Guam GRT', other: 'Other tax notice',
 };
@@ -183,8 +185,8 @@ export const CONSENT_PURPOSES: Record<TaxConsentPurpose, { kind: 'use' | 'disclo
     detail: 'Lets your team see this business’s tax returns next to its payroll. Covers the whole client.',
   },
   advisory_cross_service: {
-    kind: 'use', label: 'Use tax information for other firm services', clientWide: false,
-    detail: 'For example, billing a return through Invoice Center to an existing customer, or advisory work.',
+    kind: 'use', label: 'Use tax information for other work, like bookkeeping', clientWide: false,
+    detail: 'Lets your own firm use it for other services, such as bookkeeping, payroll, advice or billing.',
   },
   third_party_disclosure: {
     kind: 'disclosure', label: 'Share tax information with a named third party', clientWide: false,
@@ -321,6 +323,11 @@ export function parseDollarsToCents(value: string): number | null {
   const [whole, fraction = ''] = text.split('.');
   const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
   return Number.isSafeInteger(cents) ? cents : null;
+}
+
+/** 32 hex characters naming one attempt, so a retry after a lost answer is recorded once. */
+export function requestKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function centsToDollarsInput(cents?: number | null): string {
@@ -564,3 +571,9 @@ export const AUDIT_CATEGORY_LABELS: Record<string, string> = {
 };
 
 export const AUDIT_OUTCOME_LABELS: Record<string, string> = { success: 'Allowed', denied: 'Refused', error: 'Failed' };
+
+/** Said once wherever staff look for a place to type the number. */
+export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Enter the number in your tax software; the client’s own papers, like a W-2, go under Documents on their return.';
+
+/** Shows the bill to the client. A bill sits on its return, so the return has to be in their portal too. */
+export const SHARE_BILL: TaxReturnInput = { bill_shared: true, portal_visible: true };

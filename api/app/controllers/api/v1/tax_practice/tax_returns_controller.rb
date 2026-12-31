@@ -23,7 +23,7 @@ module Api
         MAX_EVENTS = 500
         EDITABLE = %i[
           tax_year return_type form_type jurisdiction priority due_on assigned_to_id reviewed_by_id filing_status filed_at
-          drt_confirmation irs_confirmation signature_status tax_outcome_status tax_outcome_amount_cents tax_outcome_notes
+          drt_confirmation irs_confirmation signature_status signed_at tax_outcome_status tax_outcome_amount_cents tax_outcome_notes
           base_fee_cents discount_amount_cents discount_reason amount_paid_cents payment_status payment_notes
           portal_visible documents_enabled bill_shared bill_due_on notes received_at notice_category notice_number notice_received_on
           payroll_notice_reference related_tax_return_id
@@ -193,6 +193,7 @@ module Api
           save_return!(@tax_return) do
             @tax_return.lock!
             @tax_return.assign_attributes(return_params)
+            refuse_future_signing!
             refuse_typed_total!
             lock_stage_for_share!(@tax_return)
             @tax_return.save!
@@ -252,6 +253,16 @@ module Api
         def set_tax_return
           @tax_return = find_tax_record!(TaxReturn, params[:id])
           @tax_audit_tax_client_id = @tax_return&.tax_client_id
+        end
+
+        # Staff may say which day the taxpayer signed (a paper form is often
+        # recorded later). It never falls after today in Guam.
+        def refuse_future_signing!
+          return unless @tax_return.signed_at_changed? && @tax_return.signed_at.present?
+          return if @tax_return.signed_at <= Time.current.in_time_zone("Pacific/Guam").end_of_day
+
+          @tax_return.errors.add(:signed_at, "can't be in the future")
+          raise ActiveRecord::RecordInvalid, @tax_return
         end
 
         def return_params

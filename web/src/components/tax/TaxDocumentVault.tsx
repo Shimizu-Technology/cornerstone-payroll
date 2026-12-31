@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { Download, Eye, EyeOff, FileSearch, FileUp, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -38,15 +38,20 @@ function uploadProblem(error: unknown): string {
 const MAX_BATCH = 20;
 
 type QueueStatus = 'queued' | 'uploading' | 'done' | 'failed';
-interface QueuedFile { key: string; file: File; category: TaxDocumentCategory; status: QueueStatus; problem?: string }
+/** The taxpayer's signed signature form is stored as Other; naming it here lets the page offer to mark the return signed. */
+const SIGNED_FORM = 'signed_form';
+const SIGNED_FORM_LABEL = 'Signed signature form (Form 8879)';
+type UploadKind = TaxDocumentCategory | typeof SIGNED_FORM;
+interface QueuedFile { key: string; file: File; category: UploadKind; status: QueueStatus; problem?: string }
 
 const QUEUE_STATUS_LABELS: Record<QueueStatus, string> = {
   queued: 'Ready to upload', uploading: 'Uploading…', done: 'Uploaded', failed: 'Not uploaded',
 };
 
 /** A best guess at the category from the file name, so most files need no change. */
-function guessCategory(name: string): TaxDocumentCategory {
+function guessCategory(name: string): UploadKind {
   const lower = name.toLowerCase();
+  if (/8879|8453|signature/.test(lower)) return SIGNED_FORM;
   if (/(^|[^a-z0-9])w-?2([^0-9]|$)/.test(lower)) return 'w2';
   if (lower.includes('1099')) return '1099';
   return 'other';
@@ -54,8 +59,8 @@ function guessCategory(name: string): TaxDocumentCategory {
 
 interface UploadFormProps {
   returnId: number;
-  /** Called once a batch finishes, with every file that went up. */
-  onUploaded: (documents: TaxDocument[]) => void;
+  /** Called once a batch finishes, with every file that went up, and the one added as the signed signature form. */
+  onUploaded: (documents: TaxDocument[], signedForm?: TaxDocument) => void;
 }
 
 function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
@@ -109,21 +114,24 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
     void run(async () => {
       setProblem(undefined);
       const uploaded: TaxDocument[] = [];
+      let signedForm: TaxDocument | undefined;
       // One at a time, so each file shows where it stands and one failure never stops the rest.
       for (const item of pending) {
         patch(item.key, { status: 'uploading', problem: undefined });
         try {
           const document = await taxPracticeApi.uploadDocument(returnId, item.file, {
-            category: item.category, description: description.trim() || undefined, client_visible: clientVisible,
+            category: item.category === SIGNED_FORM ? 'other' : item.category,
+            description: description.trim() || (item.category === SIGNED_FORM ? SIGNED_FORM_LABEL : undefined), client_visible: clientVisible,
           });
           uploaded.push(document);
+          if (item.category === SIGNED_FORM) signedForm = document;
           patch(item.key, { status: 'done' });
         } catch (error) {
           patch(item.key, { status: 'failed', problem: uploadProblem(error) });
         }
       }
       if (uploaded.length > 0) {
-        onUploaded(uploaded);
+        onUploaded(uploaded, signedForm);
         setQueue((current) => current.filter((item) => item.status !== 'done'));
         if (uploaded.length === pending.length) {
           setDescription('');
@@ -201,8 +209,9 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
                   label={`What is ${item.file.name}?`}
                   value={item.category}
                   disabled={busy}
-                  onChange={(event) => patch(item.key, { category: event.target.value as TaxDocumentCategory })}
+                  onChange={(event) => patch(item.key, { category: event.target.value as UploadKind })}
                 >
+                  <option value={SIGNED_FORM}>{SIGNED_FORM_LABEL}</option>
                   {CATEGORIES.map((value) => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}
                 </Select>
               </div>
@@ -476,7 +485,14 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
  * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
  * return header (the Preparer packet button) can keep its document count current without reloading the page.
  */
-export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: number; onDocumentsChanged?: (delta: number) => void }): ReactElement {
+export function TaxDocumentVault({ returnId, onDocumentsChanged, onSignedForm, children }: {
+  returnId: number;
+  onDocumentsChanged?: (delta: number) => void;
+  /** A file went up as the client's signed signature form. True when the page now shows what to do with it. */
+  onSignedForm?: (document: TaxDocument) => boolean;
+  /** Shown right under the upload form. */
+  children?: ReactNode;
+}): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -583,7 +599,7 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
           This return’s private document vault. Files open only after the virus scan finds them clean, and stay staff-only unless you show them to the client.
         </p>
       </div>
-      <UploadForm returnId={returnId} onUploaded={(uploaded) => {
+      <UploadForm returnId={returnId} onUploaded={(uploaded, signedForm) => {
         setDocuments((current) => mergeDocuments(current, uploaded));
         if (uploaded.length > 0) onDocumentsChanged?.(uploaded.length);
         setNotice({
@@ -592,9 +608,11 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
             ? `${uploaded[0].filename} was uploaded. It can be opened once the virus check finds it clean.`
             : `${uploaded.length} files were uploaded. Each can be opened once the virus check finds it clean.`,
         });
-        setScrollToId(uploaded[uploaded.length - 1]?.id);
+        const offered = signedForm ? onSignedForm?.(signedForm) === true : false;
+        if (!offered) setScrollToId(uploaded[uploaded.length - 1]?.id);
       }} />
       <div aria-live="polite">{notice && <Alert tone={notice.tone}>{notice.text}</Alert>}</div>
+      {children}
       {loadError ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>The documents couldn’t be loaded.</span>
