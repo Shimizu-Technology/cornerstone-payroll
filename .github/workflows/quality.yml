@@ -225,9 +225,7 @@ jobs:
           ruby -e 'abort("YJIT is not enabled on Ruby #{RUBY_VERSION}") unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?; puts "Ruby #{RUBY_VERSION} YJIT enabled"'
       - name: Install libvips for logo variant generation
         if: runner.environment == 'github-hosted'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
-          sudo apt-get install -y --no-install-recommends libvips-tools
+        run: '"$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh" libvips-tools'
       - name: Restore pinned RSpec timings
         if: needs.changes.outputs.rspec_timings_key != ''
         uses: actions/cache/restore@v4
@@ -302,9 +300,7 @@ jobs:
           working-directory: api
       - name: Install libvips for logo variant generation
         if: runner.environment == 'github-hosted'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
-          sudo apt-get install -y --no-install-recommends libvips-tools
+        run: '"$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh" libvips-tools'
       # Schema-only setup keeps deterministic test fixtures separate from
       # operational tax-rule seeds loaded by db:prepare on a new database.
       - run: bundle exec rails db:schema:load
@@ -727,9 +723,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install libvips for logo variant generation
         if: runner.environment == 'github-hosted'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
-          sudo apt-get install -y --no-install-recommends libvips-tools
+        run: '"$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh" libvips-tools'
       - run: bundle exec rails db:schema:load db:seed
         if: matrix.shard == 'release'
         working-directory: api
