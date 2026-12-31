@@ -7,7 +7,9 @@
 # committed, not in a voided payroll, not reversed. A paper check that was
 # voided to be written again still counts, because the pay itself stands.
 # Locked imported paychecks count too, so someone paid by an earlier provider
-# last month isn't "Not paid yet". A paycheck of zero is not being paid.
+# last month isn't "Not paid yet". A paycheck of zero is not being paid, and
+# neither is a correction that takes pay back; one whose deductions used up
+# the whole paycheck is.
 class EmployeeLastPaid
   NOT_PAID_DAYS = 60
   JOIN_NAME = "employee_last_paid"
@@ -60,7 +62,7 @@ class EmployeeLastPaid
     def payroll_paychecks(company_id)
       PayrollItem.joins(:pay_period).financially_reportable.reportable
         .where(company_id: company_id, pay_period_id: PayPeriod.client_finished.where(company_id: company_id).select(:id))
-        .where("payroll_items.gross_pay > 0 OR payroll_items.net_pay > 0")
+        .where("payroll_items.net_pay > 0 OR (payroll_items.gross_pay > 0 AND payroll_items.net_pay = 0)")
         .select("payroll_items.employee_id", "#{PayrollItem::PAID_ON_SQL} AS paid_on")
     end
 
@@ -69,13 +71,13 @@ class EmployeeLastPaid
     def imported_paychecks(company_id)
       adjusted = ->(field) do
         "historical_paychecks.#{field} + COALESCE((SELECT SUM(adjustments.#{field}) FROM historical_paycheck_adjustments adjustments " \
-          "WHERE adjustments.historical_paycheck_id = historical_paychecks.id), 0) > 0"
+          "WHERE adjustments.historical_paycheck_id = historical_paychecks.id), 0)"
       end
       HistoricalPaycheck.joins(:historical_import_batch, :historical_pay_period)
         .where(company_id: company_id, historical_import_batches: { company_id: company_id, status: "locked" })
         .where(historical_pay_periods: { period_type: "regular" })
         .where.not(employee_id: nil)
-        .where("#{adjusted.call(:gross_pay)} OR #{adjusted.call(:net_pay)}")
+        .where("#{adjusted.call(:net_pay)} > 0 OR (#{adjusted.call(:gross_pay)} > 0 AND #{adjusted.call(:net_pay)} = 0)")
         .select("historical_paychecks.employee_id", "historical_paychecks.pay_date AS paid_on")
     end
   end

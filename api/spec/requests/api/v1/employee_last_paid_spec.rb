@@ -81,6 +81,18 @@ RSpec.describe "Employee last paid", type: :request, frozen_at: Time.utc(2027, 1
         expect(dates(fetch(reader, path, include_last_paid: true)).values.uniq).to eq([ good.iso8601 ])
       end
 
+      it "leaves out a correction that takes pay back, and counts a paycheck its deductions used up" do
+        pay(person("Back"), Date.new(2026, 10, 9)).tap do |first|
+          # More gross but more withholding: the correction pays nothing out.
+          pay(first.employee, Date.new(2026, 12, 18)).update_columns(gross_pay: 10, net_pay: -40)
+        end
+        pay(person("Garnished"), Date.new(2026, 12, 18)).update_columns(net_pay: 0)
+
+        body = fetch(reader, path, include_last_paid: true)
+        expect(dates(body)).to eq("Back" => "2026-10-09", "Garnished" => "2026-12-18")
+        expect(body.dig("meta", "not_paid_recently_count")).to eq(1)
+      end
+
       it "counts a payroll that replaced a voided one, and pay whose paper check was voided to be written again" do
         redone = person("Redone")
         original = payday(Date.new(2026, 12, 31), :voided)
