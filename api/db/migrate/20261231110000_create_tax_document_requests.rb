@@ -18,6 +18,9 @@ require_relative "support/tax_document_request_guards"
 # - tax_return_documents takes two more document types, 1099-INT and 1099-DIV,
 #   and gains the (id, tax_return_id, organization_id) key a request's file
 #   foreign key points at.
+# - tax_returns gains stage_changed_at, when the return last moved to another
+#   stage (empty until it does), so the portal can tell documents that came in
+#   before staff moved it back to "documents needed" from those sent since.
 # - tax_client_account_links takes a third email choice, action_needed: only
 #   email me when I need to do something or my return is ready.
 #
@@ -49,6 +52,7 @@ class CreateTaxDocumentRequests < ActiveRecord::Migration[8.1]
     replace_check(DOCUMENTS, DOCUMENT_CHECK, "category", NEW_CATEGORIES)
     replace_check(LINKS, PREFERENCE_CHECK, "notification_preference", NEW_PREFERENCES)
     add_index DOCUMENTS, %i[id tax_return_id organization_id], unique: true, name: FILE_KEY_INDEX
+    add_column :tax_returns, :stage_changed_at, :timestamptz
 
     create_table TABLE do |t|
       t.references :organization, null: false, index: false, foreign_key: { on_delete: :restrict }
@@ -88,8 +92,10 @@ class CreateTaxDocumentRequests < ActiveRecord::Migration[8.1]
           WHEN received_via = 'paper' THEN tax_return_document_id IS NULL
           ELSE false END
       SQL
-      # Why the last file didn't count: the virus check refused it.
-      t.check_constraint "file_problem IS NULL OR (file_problem IN ('infected', 'error') AND status = 'needed')",
+      # Why the last file didn't count: the virus check refused it. On a
+      # cancelled one, that is why it was closed: the same name was already
+      # being asked for again.
+      t.check_constraint "file_problem IS NULL OR (file_problem IN ('infected', 'error') AND status <> 'received')",
         name: "#{TABLE}_file_problem_check"
       t.check_constraint "(status = 'cancelled') = (cancelled_at IS NOT NULL) AND (cancelled_by_id IS NULL OR cancelled_at IS NOT NULL)",
         name: "#{TABLE}_cancelled_check"
@@ -120,6 +126,7 @@ class CreateTaxDocumentRequests < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
     execute TaxDocumentRequestGuards.drop_sql(current_schema)
     drop_table TABLE
+    remove_column :tax_returns, :stage_changed_at
     remove_index DOCUMENTS, name: FILE_KEY_INDEX
     remove_check_constraint DOCUMENTS, name: DOCUMENT_CHECK
     remove_check_constraint LINKS, name: PREFERENCE_CHECK

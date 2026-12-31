@@ -273,6 +273,105 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       expect(portal_return.fetch("document_requests").sole).to include("status" => "received", "file_problem" => nil)
     end
 
+    it "always settles a refused file, even when the same name has been asked for again meanwhile" do
+      %w[infected error].each_with_index do |verdict, index|
+        label = "1099-INT #{index}"
+        first = request!(label: label)
+        scanner.result = verdict
+        enforce_as_runtime_role! if index.zero?
+        document_id = send_file(first).dig("document", "id")
+        second = request!(label: label.downcase)
+        perform_enqueued_jobs
+
+        expect(staff { TaxReturnDocument.find(document_id) }).to have_attributes(scan_status: verdict)
+        # The open ask carries the need, and says what was wrong with the file.
+        expect(reload(second)).to have_attributes(status: "needed", file_problem: verdict)
+        expect(reload(first)).to have_attributes(status: "cancelled", file_problem: verdict, cancelled_by_id: nil, tax_return_document_id: nil)
+        item = portal_return
+        listed = item.fetch("document_requests").select { |entry| entry["label"].casecmp?(label) }
+        expect(listed.pluck("id", "status")).to eq([ [ second.id, "needed" ] ])
+        expect(item.fetch("action_items").pluck("kind")).to eq(%w[document_requests])
+        expect(item.to_json).not_to include("all_documents_received")
+      end
+      entries = audit_entries.select { |entry| entry.action == "tax_document_requests#file_refused" }
+      expect(entries.size).to eq(2)
+      expect(entries.map { |entry| entry.metadata["still_needed_as"] }).to all(be_present)
+      expect(entries.map { |entry| entry.metadata.to_json }.join).not_to include("1099")
+    end
+
+    it "asks for a signature that is still outstanding, whatever stage the return is in" do
+      request!(status: "received", received_at: Time.current, received_via: "paper")
+      staff { published.update!(stage: stages.fetch("in_review"), signature_status: "requested") }
+      enforce_as_runtime_role!
+      item = portal_return
+      expect(item.to_json).not_to include("Nothing else is needed")
+      expect(item.fetch("action_items")).to eq([
+        { "kind" => "signature_needed", "message" => "We still need your signature. Contact your tax preparer to sign." },
+        { "kind" => "all_documents_received", "message" => "You’ve sent everything we asked for." }
+      ])
+
+      staff { published.update!(signature_status: "signed") }
+      expect(portal_return.fetch("action_items").sole).to include("kind" => "all_documents_received",
+        "message" => "You’ve sent everything we asked for. Nothing else is needed from you right now.")
+    end
+
+    it "says more is needed when staff move the return back to documents needed after everything came in" do
+      request!(status: "received", received_at: 1.hour.ago, received_via: "paper")
+      staff { published.update!(stage: stages.fetch("in_review")) }
+      enforce_as_runtime_role!
+      expect(portal_return.dig("action_items", 0, "kind")).to eq("all_documents_received")
+
+      staff { TaxReturn.find(published.id).update!(stage: stages.fetch("documents_pending")) }
+      item = portal_return
+      expect(item.to_json).not_to match(/Nothing else is needed|sent everything|Documents received/)
+      expect(item.fetch("action_items")).to eq([ { "kind" => "documents_needed", "upload_allowed" => true,
+        "message" => "We need something more from you. Contact your tax preparer if you’re not sure what." } ])
+      expect(item.fetch("current_stage")).to include("name" => "Documents Pending")
+      expect(item.fetch("document_requests").sole).to include("status" => "received")
+
+      # What comes in after the move counts again, named or not.
+      post "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(taxpayer), params: { file: upload_file, category: "w2" }
+      expect(response).to have_http_status(:created)
+      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[documents_received])
+      send_file(request!(label: "Page 2"))
+      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[all_documents_received])
+    end
+
+    it "asks for nothing once staff have taken everything off the list, without claiming the client sent it" do
+      request = request!
+      enforce_as_runtime_role!
+      staff { TaxDocumentRequest.find(request.id).update!(status: "cancelled", cancelled_at: Time.current) }
+      item = portal_return
+      expect(item).to include("document_requests" => [], "documents_waiting_count" => 0,
+        "action_items" => [ { "kind" => "nothing_needed", "message" => "Nothing is needed from you right now." } ])
+      expect(item.fetch("current_stage")).to include("name" => "With your tax preparer",
+        "description" => "If we need anything from you, it will be listed here.")
+      expect(item.fetch("progress").find { |step| step["state"] == "current" }).to include("name" => "With your tax preparer")
+      expect(item.to_json).not_to match(/sent everything|Documents received|Documents Pending|waiting for your documents/)
+
+      staff { TaxReturn.find(published.id).update!(signature_status: "requested") }
+      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[signature_needed])
+
+      # Moving it to "documents needed" again asks again.
+      staff do
+        TaxReturn.find(published.id).update!(stage: stages.fetch("in_review"), signature_status: "not_needed")
+        TaxReturn.find(published.id).update!(stage: stages.fetch("documents_pending"))
+      end
+      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[documents_needed])
+      expect(portal_return.dig("current_stage", "name")).to eq("Documents Pending")
+    end
+
+    it "says the seeded documents stage to the client, and leaves a firm's own words alone" do
+      enforce_as_runtime_role!
+      expect(portal_return.dig("current_stage", "description")).to eq("We’re waiting for your documents.")
+      stage = stages.fetch("documents_pending")
+      expect(staff { stage.reload.description }).to eq("Waiting for the client's documents.")
+      staff { stage.update!(description: "Drop off or send your papers any weekday.") }
+      expect(portal_return.dig("current_stage", "description")).to eq("Drop off or send your papers any weekday.")
+      staff { stage.update!(description: "Waiting for the client's documents.", portal_action_kind: "none") }
+      expect(portal_return.dig("current_stage", "description")).to eq("Waiting for the client's documents.")
+    end
+
     it "keeps the file and says what happened when the request changed while it was being sent" do
       cancelled = request!(label: "Cancelled", status: "cancelled", cancelled_at: Time.current)
       again = request!(label: "Again", ask_round: 2)

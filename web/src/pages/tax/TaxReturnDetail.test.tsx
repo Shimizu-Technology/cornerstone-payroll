@@ -586,6 +586,72 @@ describe('Preparer packet button', () => {
 
 });
 
+describe('When the client sends a file while staff are on the page', () => {
+  const portal = { portal_on: true, return_shown: true, uploads_on: true, client_has_login: true };
+  const email = { will_email: true, subject: null, skip_reason: null, skip_label: null, hold_minutes: 5 };
+  const waiting = {
+    id: 301, label: '1099-INT', category: '1099_int', note: null, needed_by: null, status: 'needed', ask_round: 1, asked_at: '2026-12-10T00:00:00Z',
+    asked_by: null, ask_again_reason: null, received_at: null, received_via: null, received_by: null, document: null, file_problem: null,
+    cancelled_at: null, cancelled_by: null,
+  };
+  const sent = { ...waiting, status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'interest.pdf', scan_status: 'clean' } };
+  const packetButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /download preparer packet/i });
+  const staffFile = {
+    id: 95, tax_return_id: 71, tax_client_id: 5, category: 'w2', filename: 'sample-w2.pdf', content_type: 'application/pdf', byte_size: 2048,
+    checksum_sha256: 'a'.repeat(64), description: null, client_visible: false, scan_status: 'clean', scanned_at: '2026-12-02T00:00:00Z',
+    downloadable: true, upload_source: 'staff', uploaded_by: { id: 3, name: 'Example Preparer' }, created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.api.listDocuments.mockResolvedValue({ documents: [], nextAfterId: null });
+    mocks.api.listDocumentRequests.mockResolvedValue({ document_requests: [waiting], email, portal });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** The list's next look, a minute on, finds the client's file. */
+  async function clientSends(): Promise<void> {
+    mocks.api.listDocumentRequests.mockResolvedValue({ document_requests: [sent], email, portal });
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(screen.getByText('Everything you asked for is in.')).toBeTruthy();
+  }
+
+  it('keeps what staff have typed in Edit details, and still lets the packet be downloaded', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    renderDetail('/tax/returns/71/documents');
+    await screen.findByText('Waiting for 1 of 1 document.');
+    await user.click(screen.getByRole('button', { name: 'Edit details' }));
+    const form = await screen.findByLabelText<HTMLInputElement>('Form (optional)');
+    await user.clear(form);
+    await user.type(form, '1040-X');
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 1 }));
+    await clientSends();
+    expect(screen.getByLabelText<HTMLInputElement>('Form (optional)').value).toBe('1040-X');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(packetButton().disabled).toBe(false));
+  });
+
+  it('never puts back an older document count over an upload made here meanwhile', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.uploadDocument.mockResolvedValue(staffFile);
+    renderDetail('/tax/returns/71/documents');
+    await screen.findByText('Waiting for 1 of 1 document.');
+    let answer: (value: unknown) => void = () => undefined;
+    mocks.api.getReturn.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await clientSends();
+    await user.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'sample-w2.pdf', { type: 'application/pdf' }));
+    await user.selectOptions(screen.getByLabelText('What is sample-w2.pdf?'), 'w2');
+    await user.click(screen.getByRole('button', { name: /^Upload$/ }));
+    await waitFor(() => expect(packetButton().disabled).toBe(false));
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 2 }));
+    await act(async () => { answer(record({ document_count: 0 })); await vi.advanceTimersByTimeAsync(10); });
+    expect(packetButton().disabled).toBe(false);
+    expect(mocks.api.getReturn).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('Asking from another page', () => {
   it('opens “Ask for a document” from its link, and closing it leaves the Documents tab', async () => {
     mocks.api.listDocuments.mockResolvedValue({ documents: [], nextAfterId: null });

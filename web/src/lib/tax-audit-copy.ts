@@ -69,6 +69,7 @@ const DESCRIPTIONS: Record<string, ActionWords> = {
     cancel: 'Marked a document no longer needed',
     ask_again: 'Asked the client again for a document',
     file_refused: 'A client’s file didn’t pass the virus check, so it’s needed again',
+    file_deleted: 'Deleted the file for a document asked for, so it’s needed again',
   },
   document_requests: { received: 'Client sent a document they were asked for' },
   tax_return_invoice_links: {

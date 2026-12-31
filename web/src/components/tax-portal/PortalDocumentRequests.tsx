@@ -14,15 +14,18 @@ const FILE_PROBLEM: Record<'infected' | 'error', string> = {
   error: 'We couldn’t check the file you sent, so we can’t open it. Please send it again.',
 };
 
-function RequestRow({ request, canSend, open, link, taxReturn, onOpen, onClose, onUploaded }: {
+function RequestRow({ request, canSend, open, locked, link, taxReturn, onOpen, onClose, onUploaded, onBusyChange }: {
   request: TaxPortalDocumentRequest;
   canSend: boolean;
   open: boolean;
+  /** A file is being sent for another one; its form stays open until that has finished. */
+  locked: boolean;
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
   onOpen: () => void;
   onClose: () => void;
   onUploaded: (result: TaxPortalUploadResult) => void;
+  onBusyChange: (busy: boolean) => void;
 }): ReactElement {
   const needed = request.status === 'needed';
   const Icon = needed ? CircleAlert : CircleCheck;
@@ -46,17 +49,21 @@ function RequestRow({ request, canSend, open, link, taxReturn, onOpen, onClose, 
           </div>
         </div>
         {needed && canSend && !open && (
-          <Button type="button" className="w-full shrink-0 sm:w-auto" aria-label={`Send this: ${request.label}`} onClick={onOpen}>
+          <Button type="button" className="w-full shrink-0 sm:w-auto" disabled={locked} aria-label={`Send this: ${request.label}`} onClick={onOpen}>
             <FileUp aria-hidden="true" className="mr-2 h-4 w-4" />Send this
           </Button>
         )}
       </div>
-      {needed && canSend && open && <PortalUploadForm link={link} taxReturn={taxReturn} request={request} onUploaded={onUploaded} onCancel={onClose} />}
+      {needed && canSend && open && <PortalUploadForm link={link} taxReturn={taxReturn} request={request} onUploaded={onUploaded} onCancel={onClose} onBusyChange={onBusyChange} />}
     </li>
   );
 }
 
-/** Exactly what the tax preparer asked for on a return, each with its own way to send it. */
+/**
+ * Exactly what the tax preparer asked for on a return, each with its own way
+ * to send it. Render it even with nothing asked for: if staff take the last
+ * one off while the client is sending it, this still says what became of the file.
+ */
 export function PortalDocumentRequests({ link, taxReturn, requests, status, onUploaded }: {
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
@@ -64,10 +71,11 @@ export function PortalDocumentRequests({ link, taxReturn, requests, status, onUp
   /** The server's one line for the whole list: how many are waiting, or that everything is in. */
   status?: TaxPortalActionItem;
   onUploaded: (result: TaxPortalUploadResult) => void;
-}): ReactElement {
+}): ReactElement | null {
   const [openId, setOpenId] = useState<number | null>(null);
   const [said, setSaid] = useState<{ requestId: number; answered: boolean; text: string }>();
-  const [focusId, setFocusId] = useState<number>();
+  const [sending, setSending] = useState(false);
+  const [focusId, setFocusId] = useState<number | 'message'>();
   const sectionRef = useRef<HTMLElement>(null);
   const viewOnly = isViewOnlyLink(link);
   const canSend = !viewOnly && taxReturn.documents_enabled;
@@ -76,29 +84,32 @@ export function PortalDocumentRequests({ link, taxReturn, requests, status, onUp
   const message = said && !(said.answered && requests.some((request) => request.id === said.requestId && request.status === 'needed')) ? said : undefined;
   const done = status?.kind === 'all_documents_received';
 
-  // The form or button that had the focus is gone, so the row it was in takes it.
+  // The form or button that had the focus is gone, so the row it was in takes it, or the explanation when there is one.
   useEffect(() => {
     if (focusId === undefined) return;
-    sectionRef.current?.querySelector<HTMLElement>(`#portal-request-${focusId}`)?.focus({ preventScroll: true });
+    sectionRef.current?.querySelector<HTMLElement>(focusId === 'message' ? '#portal-request-message' : `#portal-request-${focusId}`)?.focus({ preventScroll: true });
     setFocusId(undefined);
   }, [focusId]);
 
+  const listed = requests.length > 0;
+  if (!listed && !message) return null;
   return (
-    <section ref={sectionRef} aria-labelledby="portal-requests-title" className="space-y-3">
-      <h2 id="portal-requests-title" className="text-lg font-bold text-neutral-950">{waiting ? 'What we need from you' : 'What we asked for'}</h2>
-      {status && (
+    <section ref={sectionRef} aria-labelledby={listed ? 'portal-requests-title' : undefined} aria-label={listed ? undefined : 'Your file'} className="space-y-3">
+      {listed && <h2 id="portal-requests-title" className="text-lg font-bold text-neutral-950">{waiting ? 'What we need from you' : 'What we asked for'}</h2>}
+      {listed && status && (
         <p role="status" className={cn('flex gap-3 rounded-xl border p-4 text-sm font-medium leading-6', done ? 'border-success-200 bg-success-50 text-success-950' : 'border-warning-200 bg-warning-50 text-warning-950')}>
           {done ? <CircleCheck aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" /> : <CircleAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />}
           <span>{status.message}</span>
         </p>
       )}
-      <ul aria-label="Documents we asked for" className="space-y-2">
+      {listed && <ul aria-label="Documents we asked for" className="space-y-2">
         {requests.map((request) => (
           <RequestRow
             key={request.id}
             request={request}
             canSend={canSend}
             open={openId === request.id}
+            locked={sending && openId !== request.id}
             link={link}
             taxReturn={taxReturn}
             onOpen={() => { setSaid(undefined); setOpenId(request.id); }}
@@ -106,15 +117,16 @@ export function PortalDocumentRequests({ link, taxReturn, requests, status, onUp
             onUploaded={(result) => {
               const { answered, text } = sentMessage(result, request.label);
               setOpenId(null);
-              setFocusId(request.id);
+              setFocusId(answered ? request.id : 'message');
               setSaid({ requestId: request.id, answered, text });
               onUploaded(result);
             }}
+            onBusyChange={setSending}
           />
         ))}
-      </ul>
+      </ul>}
       {/* The row itself says "Thanks, we got it", so that is only read out; a file that crossed with a change is explained. */}
-      <div aria-live="polite" className={message?.answered ? 'sr-only' : undefined}>
+      <div id="portal-request-message" tabIndex={-1} aria-live="polite" className={message?.answered ? 'sr-only' : 'rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300'}>
         {message && (message.answered ? message.text : <Alert tone="warning" role="none">{message.text}</Alert>)}
       </div>
       {waiting && !viewOnly && !taxReturn.documents_enabled && <Alert tone="info">You can’t send files here for this return right now. Contact your tax preparer to send these another way.</Alert>}

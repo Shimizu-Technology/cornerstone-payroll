@@ -8614,7 +8614,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_110000) do
     t.check_constraint "ask_round >= 1 AND ask_round <= 1000", name: "tax_document_requests_ask_round_check"
     t.check_constraint "category::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, '1099_int'::character varying::text, '1099_div'::character varying::text, 'id'::character varying::text, 'prior_return'::character varying::text, 'tax_notice'::character varying::text, 'organizer'::character varying::text, 'supporting_statement'::character varying::text, 'other'::character varying::text])", name: "tax_document_requests_category_check"
     t.check_constraint "char_length(btrim(label::text)) >= 1 AND char_length(btrim(label::text)) <= 120", name: "tax_document_requests_label_check"
-    t.check_constraint "file_problem IS NULL OR (file_problem::text = ANY (ARRAY['infected'::character varying::text, 'error'::character varying::text])) AND status::text = 'needed'::text", name: "tax_document_requests_file_problem_check"
+    t.check_constraint "file_problem IS NULL OR (file_problem::text = ANY (ARRAY['infected'::character varying::text, 'error'::character varying::text])) AND status::text <> 'received'::text", name: "tax_document_requests_file_problem_check"
     t.check_constraint "note IS NULL OR char_length(note::text) <= 500", name: "tax_document_requests_note_check"
     t.check_constraint "status::text = ANY (ARRAY['needed'::character varying::text, 'received'::character varying::text, 'cancelled'::character varying::text])", name: "tax_document_requests_status_check"
   end
@@ -9061,6 +9061,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_110000) do
     t.datetime "updated_at", null: false
     t.bigint "linked_invoice_id"
     t.boolean "client_emails_off", default: false, null: false
+    t.timestamptz "stage_changed_at"
     t.index ["id", "organization_id"], name: "idx_tax_returns_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index ["linked_invoice_id"], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"

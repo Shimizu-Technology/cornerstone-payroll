@@ -146,6 +146,21 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
         "portal" => { "portal_on" => false, "return_shown" => true, "uploads_on" => true, "client_has_login" => false })
     end
 
+    it "says how long is left when the ask joins an email already waiting" do
+      freeze_time do
+        ask({ label: "1099-INT" })
+        travel(3.minutes)
+        expect(email_state.fetch("email")).to include("will_email" => true, "hold_minutes" => 2)
+        expect(ask({ label: "Photo ID" }).fetch("email")).to include("hold_minutes" => 2)
+        # One whose send failed waits for hours, so the next ask gets its own.
+        as_tax_staff(organization) { notices.sole.update!(attempts: 4, next_attempt_at: 2.hours.from_now) }
+        travel(3.minutes)
+        expect(email_state.fetch("email")).to include("hold_minutes" => 5)
+        ask({ label: "Property tax bill" })
+        expect(notices.map(&:status)).to eq(%w[skipped pending])
+      end
+    end
+
     it "gives the reason staff will read, and records the ask's email as not sent for it" do
       as_tax_staff(organization) { tax_return.update!(client_emails_off: true) }
       expect(email_state.fetch("email")).to include("will_email" => false, "skip_label" => "This return is set to no client email")
@@ -163,6 +178,31 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
         "portal" => a_hash_including("client_has_login" => true))
       as_tax_staff(organization) { link.update!(notification_preference: "none") }
       expect(email_state.fetch("email")).to include("will_email" => false, "skip_reason" => "client_portal_emails_off")
+    end
+
+    context "when it is a demo practice" do
+      let(:organization) { create(:organization, demo: true) }
+
+      it "doesn't promise an email a demo practice will refuse to send" do
+        refused = { "will_email" => false, "skip_reason" => "demo_address_refused", "skip_label" => "A demo practice only emails approved addresses" }
+        stage = as_tax_staff(organization) { TaxWorkflowStage.seed_defaults!(organization).find(&:notify_client) }
+        stage_preview = lambda do
+          get "/api/v1/tax_practice/returns/#{tax_return.id}/client_emails/preview", headers: headers, params: { tax_workflow_stage_id: stage.id }
+          response.parsed_body.fetch("preview")
+        end
+        expect(email_state.fetch("email")).to include(refused)
+        expect(stage_preview.call).to include(refused)
+        expect(ask({ label: "1099-INT" }).fetch("email")).to include(refused)
+        # Looking is not trying: only the email itself records a refusal.
+        expect(tax_audit_entries.map(&:action).grep(/demo/)).to be_empty
+
+        approval = DemoOrganizationEmailApproval.method(:approved?)
+        allow(DemoOrganizationEmailApproval).to receive(:approved?) do |organization_id:, email:|
+          email == "avery.sample@example.test" || approval.call(organization_id: organization_id, email: email)
+        end
+        expect(email_state.fetch("email")).to include("will_email" => true)
+        expect(stage_preview.call).to include("will_email" => true)
+      end
     end
 
     context "when the practice's Tax email is on hold" do
@@ -206,7 +246,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
     body = act(:receive, first, document_id: file.id)
     expect(body.fetch("document_requests").find { |item| item["id"] == first["id"] }).to include("status" => "received",
       "received_via" => "staff_file", "received_by" => { "id" => preparer.id, "name" => "Pat Preparer" },
-      "document" => { "id" => file.id, "filename" => "statement.pdf", "scan_status" => "clean", "deleted" => false })
+      "document" => { "id" => file.id, "filename" => "statement.pdf", "scan_status" => "clean" })
 
     other_return = as_tax_staff(organization) { TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2025) }
     [ document!(on: other_return), document!(status: "infected") ].each do |unusable|
@@ -216,13 +256,78 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
     act(:receive, second, document_id: file.id, on_paper: true, expect_status: :unprocessable_content)
     body = act(:receive, second, on_paper: true)
     expect(body.fetch("document_requests").last).to include("status" => "received", "received_via" => "paper", "document" => nil)
+  end
 
-    # Deleting the file later keeps the record of what came in.
-    delete "/api/v1/tax_practice/returns/#{tax_return.id}/documents/#{file.id}", headers: headers
-    expect(response).to have_http_status(:ok).or have_http_status(:no_content)
-    get path, headers: headers
-    expect(response.parsed_body.fetch("document_requests").find { |item| item["id"] == first["id"] })
-      .to include("status" => "received", "document" => a_hash_including("deleted" => true))
+  describe "deleting the file that answered a request" do
+    def delete_file(file, expect_status: :ok)
+      delete "/api/v1/tax_practice/returns/#{tax_return.id}/documents/#{file.id}", headers: headers
+      expect(response).to have_http_status(expect_status), response.body
+      response.parsed_body
+    end
+
+    def listed(id)
+      get path, headers: headers
+      response.parsed_body.fetch("document_requests").find { |item| item["id"] == id }
+    end
+
+    it "puts the request back on the client's list and says so, without emailing them" do
+      first, second = ask({ label: "1099-INT" }, { label: "Photo ID" }).fetch("document_requests")
+      file = document!
+      act(:receive, first, document_id: file.id)
+      act(:receive, second, on_paper: true)
+      sent = notices.size
+      deleted = delete_file(file)
+      expect(listed(first["id"])).to include("status" => "needed", "document" => nil, "received_at" => nil, "file_problem" => nil,
+        "ask_again_reason" => "the file we had was removed")
+      expect(listed(second["id"])).to include("status" => "received")
+      expect(deleted).to include("asked_for_again" => [ "1099-INT" ])
+      expect(notices.size).to eq(sent)
+
+      entry = tax_audit_entries.find { |item| item.action == "api/v1/tax_practice/tax_document_requests#file_deleted" }
+      expect(entry).to have_attributes(outcome: "success", actor_user_id: preparer.id, tax_client_id: client.id,
+        resource_type: "TaxDocumentRequest", resource_id: first["id"].to_s)
+      expect(entry.metadata.to_json).not_to include("1099")
+    end
+
+    it "leaves one open request when the same name has been asked for again" do
+      first = ask({ label: "1099-INT" }).fetch("document_requests").sole
+      file = document!
+      act(:receive, first, document_id: file.id)
+      second = ask({ label: "1099-int" }).fetch("document_requests").find { |item| item["id"] != first["id"] }
+      deleted = delete_file(file)
+      expect(listed(first["id"])).to include("status" => "cancelled", "cancelled_by" => { "id" => preparer.id, "name" => "Pat Preparer" })
+      expect(deleted).to include("asked_for_again" => [])
+      expect(listed(second["id"])).to include("status" => "needed", "file_problem" => nil)
+    end
+
+    it "puts back only one of two requests with the same name that the same file answered" do
+      file = document!
+      ids = Array.new(2) do
+        request = ask({ label: "1099-INT" }).fetch("document_requests").find { |item| item["status"] == "needed" }
+        act(:receive, request, document_id: file.id)
+        request["id"]
+      end
+      expect(delete_file(file)).to include("asked_for_again" => [ "1099-INT" ])
+      expect(ids.map { |id| listed(id)["status"] }).to eq(%w[needed cancelled])
+    end
+
+    it "keeps the request as it was when the file is kept, and leaves other files' requests alone" do
+      first = ask({ label: "1099-INT" }).fetch("document_requests").sole
+      act(:receive, first, document_id: document!.id)
+      other = document!(filename: "other.pdf")
+      expect(delete_file(other)).to include("asked_for_again" => [])
+      expect(listed(first["id"])).to include("status" => "received")
+      allow(TaxAuditLog).to receive(:append!).and_wrap_original do |original, **entry|
+        raise ActiveRecord::StatementInvalid, "audit is down" if entry[:action].to_s.end_with?("#file_deleted")
+
+        original.call(**entry)
+      end
+      file_id = listed(first["id"]).dig("document", "id")
+      delete "/api/v1/tax_practice/returns/#{tax_return.id}/documents/#{file_id}", headers: headers
+      expect(response).not_to have_http_status(:ok)
+      expect(as_tax_staff(organization) { TaxReturnDocument.find(file_id).deleted_at }).to be_nil
+      expect(listed(first["id"])).to include("status" => "received")
+    end
   end
 
   it "cancels one, and asks again with a reason once something is in" do

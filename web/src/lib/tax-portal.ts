@@ -162,7 +162,7 @@ export function portalApiCode(error: unknown): string | undefined {
 
 /** Action items that only say something is in: nothing for the client to do. */
 export function isDoneItem(item: Pick<TaxPortalActionItem, 'kind'>): boolean {
-  return item.kind === 'documents_received' || item.kind === 'all_documents_received';
+  return item.kind === 'documents_received' || item.kind === 'all_documents_received' || item.kind === 'nothing_needed';
 }
 
 /** What the file did for the request it was sent for, when that isn't simply "we got it". */

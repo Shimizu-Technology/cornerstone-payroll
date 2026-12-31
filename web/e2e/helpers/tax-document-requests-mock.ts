@@ -15,7 +15,8 @@ const RETURN_BASE: Json = {
   signature_status: 'not_needed', documents_enabled: true, received_at: '2027-01-05T00:00:00Z', completed_at: null,
 };
 const STAFF = { id: 3, name: 'Example Preparer' };
-const NEEDED_STAGE = { name: 'Documents Pending', description: 'Waiting for the client’s documents' };
+const NEEDED_STAGE = { name: 'Documents Pending', description: 'We’re waiting for your documents.' };
+const NONE_LEFT_STAGE = { name: 'With your tax preparer', description: 'If we need anything from you, it will be listed here.' };
 const LOOKING_STAGE = { name: 'Documents received', description: 'We’re looking over what you sent.' };
 
 export interface AskedDocument {
@@ -32,6 +33,8 @@ export class SampleFirm {
   uploads: string[] = [];
   preference = 'email';
   viewOnly = false;
+  /** Something staff do while the client's file is on its way. */
+  duringUpload?: () => void;
   private nextId = 300;
 
   add(label: string, category: string, extra: Partial<AskedDocument> = {}): AskedDocument {
@@ -53,7 +56,7 @@ export class SampleFirm {
         id: item.id, label: item.label, category: item.category, note: item.note, needed_by: item.needed_by, status: item.status,
         ask_round: item.ask_round, asked_at: '2027-01-12T01:00:00Z', asked_by: STAFF, ask_again_reason: item.ask_again_reason,
         received_at: item.status === 'received' ? '2027-01-12T01:30:00Z' : null, received_via: item.via, received_by: item.via === 'paper' ? STAFF : null,
-        document: item.file ? { id: 801, filename: item.file, scan_status: 'clean', deleted: false } : null, file_problem: item.problem,
+        document: item.file ? { id: 801, filename: item.file, scan_status: 'clean' } : null, file_problem: item.problem,
         cancelled_at: item.status === 'cancelled' ? '2027-01-12T01:30:00Z' : null, cancelled_by: item.status === 'cancelled' ? STAFF : null,
       })),
       email: { will_email: true, subject: 'Please send us something for your 2026 tax return', skip_reason: null, skip_label: null, hold_minutes: 5 },
@@ -73,14 +76,17 @@ export class SampleFirm {
   portalReturn(): Json {
     const listed = this.asked.filter((item) => item.status !== 'cancelled').sort((a, b) => Number(a.status !== 'needed') - Number(b.status !== 'needed') || a.id - b.id);
     const waiting = this.open().length;
-    const nothingLeft = listed.length > 0 ? waiting === 0 : this.documents.length > 0;
-    const stage = nothingLeft ? LOOKING_STAGE : NEEDED_STAGE;
+    const cameIn = listed.length > 0 ? waiting === 0 : this.documents.length > 0;
+    const noneLeft = !cameIn && listed.length === 0 && this.asked.length > 0;
+    const stage = cameIn ? LOOKING_STAGE : noneLeft ? NONE_LEFT_STAGE : NEEDED_STAGE;
     const things = waiting === 1 ? '1 thing is' : `${waiting} things are`;
     let action: Json = { kind: 'documents_needed', message: 'Upload the documents your tax preparer asked for.', upload_allowed: !this.viewOnly };
     if (waiting > 0) {
       action = { kind: 'document_requests', count: waiting, upload_allowed: !this.viewOnly, message: this.viewOnly ? `${things} still needed from the taxpayer.` : `${things} waiting for you to send.` };
     } else if (listed.length > 0) {
       action = { kind: 'all_documents_received', message: 'You’ve sent everything we asked for. Nothing else is needed from you right now.' };
+    } else if (noneLeft) {
+      action = { kind: 'nothing_needed', message: 'Nothing is needed from you right now.' };
     } else if (this.documents.length > 0) {
       action = { kind: 'documents_received', upload_allowed: true, message: 'We received an upload for this return. Your tax preparer can tell you if anything else is needed.' };
     }
@@ -145,6 +151,7 @@ export class SampleFirm {
 
   private receiveUpload(form: string): Json {
     this.uploads.push(form);
+    this.duringUpload?.();
     const field = (name: string) => new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`).exec(form)?.[1];
     const filename = /filename="([^"]+)"/.exec(form)?.[1] ?? 'file.pdf';
     const document: Json = {

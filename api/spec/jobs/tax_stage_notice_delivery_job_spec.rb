@@ -342,6 +342,67 @@ it "is picked up by the sweep, after its grace, when its delivery job was lost" 
       travel_to(70.minutes.from_now) { expect(deliver(again)).to eq(:sent) }
     end
 
+    it "sends no stage email either once everything asked for is in, as the portal says" do
+      asked = ask!("1099-INT")
+      stage_notice = move!("documents_pending")
+      travel_to(1.minute.from_now) { finish!(requests.sole, "received") }
+      travel_to(6.minutes.from_now) do
+        expect(deliver(asked)).to eq(:skipped)
+        expect(deliver(stage_notice)).to eq(:skipped)
+      end
+      expect(reload(stage_notice)).to have_attributes(status: "skipped", skip_reason: "nothing_still_needed")
+      expect(PortalNotifications::Transport.captured).to be_empty
+    end
+
+    it "sends no stage email for something staff no longer need" do
+      stage_notice = move!("documents_pending")
+      ask!("1099-INT")
+      travel_to(1.minute.from_now) { finish!(requests.sole, "cancelled") }
+      travel_to(6.minutes.from_now) { expect(deliver(stage_notice)).to eq(:skipped) }
+      expect(reload(stage_notice).skip_reason).to eq("nothing_still_needed")
+    end
+
+    it "sends a new email, not an old one's retry, for something asked for after a send failed" do
+      first = ask!("1099-INT")
+      second = nil
+      travel_to(6.minutes.from_now) do
+        allow(PortalNotifications::Transport).to receive(:deliver).and_raise(Timeout::Error)
+        expect(deliver(first)).to eq(:retry)
+        allow(PortalNotifications::Transport).to receive(:deliver).and_call_original
+        second = ask!("Photo ID")
+        expect(second.id).not_to eq(first.id)
+        expect(second.deliver_after).to be_within(1.second).of(5.minutes.from_now)
+        expect(reload(first)).to have_attributes(status: "skipped", skip_reason: "replaced_by_later_ask")
+        expect(deliver(first)).to eq(:gone)
+      end
+      travel_to(12.minutes.from_now) { expect(deliver(second)).to eq(:sent) }
+      expect(PortalNotifications::Transport.captured.sole).to include(idempotency_key: "tax-stage-notice-#{second.id}")
+    end
+
+    it "sends no stage email when the client sent something in the meantime, and still sends one when only some of it is in" do
+      stage_notice = move!("documents_pending")
+      travel_to(1.minute.from_now) do
+        as_tax_staff(organization) do
+          key = TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: organization.id,
+            tax_return_id: tax_return.id, filename: "sample.pdf")
+          TaxReturnDocument.create!(organization: organization, tax_return: tax_return, tax_client_id: client.id, category: "other",
+            filename: "sample.pdf", content_type: "application/pdf", byte_size: 10, checksum_sha256: "a" * 64, client_visible: true,
+            scan_status: "pending", upload_source: "portal", quarantine_key: key)
+        end
+      end
+      travel_to(6.minutes.from_now) { expect(deliver(stage_notice)).to eq(:skipped) }
+      expect(reload(stage_notice).skip_reason).to eq("documents_came_in")
+
+      travel_to(1.hour.from_now) do
+        move!("in_review")
+        asked = ask!("1099-INT", "Photo ID")
+        as_tax_staff(organization) { TaxReturns::StageNotice.skip!(reload(asked)) }
+        stage_notice = move!("documents_pending")
+        finish!(requests.first, "received")
+      end
+      travel_to(70.minutes.from_now) { expect(deliver(stage_notice)).to eq(:sent) }
+    end
+
     it "is picked up by the sweep when its job was lost" do
       notice = ask!("1099-INT")
       travel_to(1.hour.from_now) do

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -74,6 +74,28 @@ describe('Asking', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it.each([
+    ['all set', {}, 'The client sees each one in their portal, with a button to send it.'],
+    ['uploads off', { uploads_on: false }, 'The client sees each one in their portal, but can’t send files there, because sending files is off for this return.'],
+    ['return hidden', { return_shown: false }, 'It goes on this return’s list. The client can’t see that list in their portal yet.'],
+    ['no login', { client_has_login: false }, 'It goes on this return’s list. The client can’t see that list in their portal yet.'],
+    ['portal closed', { portal_on: false }, 'It goes on this return’s list. The client can’t see that list in their portal yet.'],
+  ])('promises only what the client will really see (%s)', async (_name, portal, words) => {
+    api.listDocumentRequests.mockResolvedValue(state([], { portal: { ...state([]).portal, ...portal } }));
+    render(<Panel />);
+    const sees = await screen.findByText(/^Ask for what’s missing/);
+    expect(sees.textContent).toBe(words.startsWith('The client sees') ? 'Ask for what’s missing, and the client sees it in their portal.' : 'Ask for what’s missing, and keep track of what came in.');
+    await userEvent.click(screen.getByRole('button', { name: 'Ask for a document' }));
+    expect(within(screen.getByRole('dialog')).getByText(words)).toBeTruthy();
+  });
+
+  it('says how long is left when the email is already on its way', async () => {
+    api.listDocumentRequests.mockResolvedValue(state([], { email: { ...state([]).email, hold_minutes: 1 } }));
+    render(<Panel />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Ask for a document' }));
+    expect(screen.getByTestId('ask-email-line').textContent).toContain('The client will be emailed in about 1 minute, in one email');
+  });
+
   it('keeps what was typed when the ask is refused, and never sends an empty one', async () => {
     api.listDocumentRequests.mockResolvedValue(state([], { email: { will_email: false, subject: null, skip_reason: 'no_email_on_file', skip_label: 'The client has no email address on file', hold_minutes: null } }));
     render(<Panel />);
@@ -103,19 +125,23 @@ describe('The list', () => {
     api.listDocumentRequests.mockResolvedValue(state([
       request({ needed_by: '2020-01-01', ask_again_reason: 'the picture was blurry' }),
       request({ id: 305, label: 'Letter', file_problem: 'infected' }),
-      request({ id: 302, label: 'Photo ID', status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'id.jpg', scan_status: 'clean', deleted: true } }),
+      request({ id: 302, label: 'Photo ID', status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'id.jpg', scan_status: 'clean' } }),
       request({ id: 303, label: 'W-2', status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'paper', received_by: staff }),
       request({ id: 304, label: 'Old bill', status: 'cancelled', cancelled_at: '2026-12-13T00:00:00Z', cancelled_by: staff }),
+      request({ id: 306, label: '1099-INT', status: 'cancelled', cancelled_at: '2026-12-14T00:00:00Z', file_problem: 'infected' }),
     ]));
     render(<Panel />);
     const list = await screen.findByRole('list', { name: 'Documents asked for' });
     expect(screen.getByText('Waiting for 2 of 4 documents.')).toBeTruthy();
-    const [first, second, third, fourth, fifth] = within(list).getAllByRole('listitem').map((item) => item.textContent ?? '');
+    const [first, second, third, fourth, fifth, sixth] = within(list).getAllByRole('listitem').map((item) => item.textContent ?? '');
     expect(first).toMatch(/1099-INTWaitingLate.*Asked Dec 10, 2026 by Example Preparer.*Asked again: the picture was blurry/);
     expect(second).toContain('The client sent a file with a virus in it');
-    expect(third).toContain('The client sent id.jpg (deleted since) on Dec 12, 2026');
+    expect(third).toContain('The client sent id.jpg on Dec 12, 2026');
     expect(fourth).toContain('Came in on paper Dec 12, 2026, marked by Example Preparer');
     expect(fifth).toContain('Taken off the list Dec 13, 2026 by Example Preparer');
+    // Closed by the virus check, because the same name was already being asked for again.
+    expect(sixth).toMatch(/^1099-INTClosed/);
+    expect(sixth).toContain('The file that came in had a virus in it. You had already asked for “1099-INT” again, so that one is still waiting.');
   });
 
   it('marks one received with a file on the return, picking the likely one', async () => {
@@ -132,6 +158,20 @@ describe('The list', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark received' }));
     await waitFor(() => expect(api.receiveDocumentRequest).toHaveBeenCalledWith(71, expect.objectContaining({ id: 301, status: 'needed', ask_round: 1 }), { document_id: 92 }));
     expect(await screen.findByText('Everything you asked for is in.')).toBeTruthy();
+  });
+
+  it('offers every file on the return, the newest first, however many there are', async () => {
+    api.listDocumentRequests.mockResolvedValue(state([request()]));
+    const file = (id: number) => ({ id, filename: `file-${id}.pdf`, category: '1099_int', scan_status: 'clean', created_at: '2026-12-12T00:00:00Z' });
+    api.listDocuments.mockImplementation(async (_returnId: number, params: { after_id?: number }) => (params.after_id
+      ? { documents: [file(101)], nextAfterId: null }
+      : { documents: Array.from({ length: 100 }, (_, index) => file(index + 1)), nextAfterId: 100 }));
+    render(<Panel />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark received: 1099-INT' }));
+    const select = await screen.findByLabelText<HTMLSelectElement>('Which file?');
+    expect(select.value).toBe('101');
+    expect(select.options).toHaveLength(102);
+    expect(select.options[1].textContent).toContain('file-101.pdf');
   });
 
   it('needs a reason to ask again for something already in', async () => {
@@ -152,13 +192,38 @@ describe('The list', () => {
     api.listDocumentRequests.mockResolvedValue(state([request()]));
     render(<Panel />);
     await userEvent.click(await screen.findByRole('button', { name: 'Not needed: 1099-INT' }));
-    const fresh = state([request({ status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'interest.pdf', scan_status: 'pending', deleted: false } })]);
+    const fresh = state([request({ status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'interest.pdf', scan_status: 'pending' } })]);
     api.cancelDocumentRequest.mockRejectedValue(new ApiError('“1099-INT” has come in since you opened this page. Nothing was changed.', 409, undefined, { code: 'document_request_changed', ...fresh }));
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Take it off the list' }));
     expect(await screen.findByText(/has come in since you opened this page/)).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('The client sent interest.pdf on Dec 12, 2026')).toBeTruthy();
     expect(onClientFile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Keeping up', () => {
+  it('keeps looking while a file that came in is still being checked for viruses', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const received = (scan_status: 'pending' | 'clean') => request({ status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'interest.pdf', scan_status } });
+      api.listDocumentRequests.mockResolvedValue(state([received('pending')]));
+      render(<Panel />);
+      expect(await screen.findByText('Everything you asked for is in.')).toBeTruthy();
+      api.listDocumentRequests.mockResolvedValue(state([request({ file_problem: 'infected' })]));
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+      expect(screen.getByText('Waiting for 1 of 1 document.')).toBeTruthy();
+
+      // Once the file is clean there is nothing to look for.
+      api.listDocumentRequests.mockResolvedValue(state([received('clean')]));
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+      expect(screen.getByText('Everything you asked for is in.')).toBeTruthy();
+      const calls = api.listDocumentRequests.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(180_000); });
+      expect(api.listDocumentRequests).toHaveBeenCalledTimes(calls);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

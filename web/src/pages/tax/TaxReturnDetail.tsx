@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, Banknote, FileSignature, FileText, FolderLock, History, Pencil, UserCheck, UserRound, Wallet } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -96,7 +96,26 @@ export function TaxReturnDetail(): ReactElement {
   // deleted there shows on the request it answered.
   const [clientFiles, setClientFiles] = useState(0);
   const [vaultDeletes, setVaultDeletes] = useState(0);
-  const clientSentFile = useCallback(() => { setClientFiles((value) => value + 1); reload(); }, [reload]);
+  const clientSentFile = useCallback(() => setClientFiles((value) => value + 1), []);
+
+  // A file the client sent changes only the document count here. The rest of the page stays as it is, so nothing being
+  // typed (Edit details, say) is lost; an answer older than an upload or delete made here meanwhile is asked for again.
+  const countChanges = useRef(0);
+  const [countCheck, setCountCheck] = useState(0);
+  useEffect(() => {
+    if (clientFiles === 0) return undefined;
+    const controller = new AbortController();
+    const started = countChanges.current;
+    taxPracticeApi.getReturn(returnId, controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        if (countChanges.current !== started) setCountCheck((value) => value + 1);
+        else setLoaded((current) => (current?.id === next.id ? { ...current, document_count: next.document_count } : current));
+      })
+      // The file itself still shows in both lists.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [returnId, clientFiles, countCheck]);
 
   if (!valid) return <Navigate to="/tax/returns" replace />;
   const tab: Tab = (TABS as readonly string[]).includes(rawTab ?? '') ? rawTab as Tab : 'overview';
@@ -246,6 +265,7 @@ export function TaxReturnDetail(): ReactElement {
             returnId={taxReturn.id}
             refreshKey={clientFiles}
             onDocumentsChanged={(delta) => {
+              countChanges.current += 1;
               if (delta < 0) setVaultDeletes((value) => value + 1);
               setLoaded((current) => (current?.id === taxReturn.id
                 ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }

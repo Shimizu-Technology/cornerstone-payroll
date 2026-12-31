@@ -70,6 +70,16 @@ describe('Tax Documents Vault', () => {
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
+  it('says when a deleted file puts something back on the client’s list', async () => {
+    mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: ['W-2'] });
+    render(<TaxDocumentVault returnId={71} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' });
+    expect(dialog.textContent).toContain('If it came in for something you asked for, that goes back on the client’s list.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete file' }));
+    expect(await screen.findByText('sample-w2.pdf was deleted. “W-2” is back on the client’s list as needed. They aren’t emailed about it; choose Ask again above to email them.')).toBeTruthy();
+  });
+
   it('explains a refused upload in plain English', async () => {
     mocks.api.uploadDocument.mockRejectedValue(new ApiError('Unavailable', 503, undefined, { code: 'tax_document_uploads_unavailable' }));
     render(<TaxDocumentVault returnId={71} />);

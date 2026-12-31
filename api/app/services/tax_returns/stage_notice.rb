@@ -55,6 +55,8 @@ module TaxReturns
       "stage_emails_off" => "This stage no longer emails the client",
       "document_request_covers_it" => "The email asking for documents already covers this",
       "nothing_still_needed" => "Everything asked for is already in or no longer needed",
+      "replaced_by_later_ask" => "Sending it failed, and a newer email asks for this too",
+      "documents_came_in" => "The client sent documents before the email went out",
       "email_on_hold" => "Client emails are on hold for this practice",
       "email_not_set_up" => "Email sending isn't set up",
       "demo_address_refused" => "A demo practice only emails approved addresses",
@@ -212,7 +214,7 @@ module TaxReturns
 
       subject = StageNoticeEmail.subject_for(to, tax_return)
       reason = recipient_skip_reason(tax_return, tax_return.tax_client, client_must_act: client_must_act?(to)) ||
-        gate_reason(organization)
+        gate_reason(organization) || demo_reason(organization, tax_return.tax_client)
       Preview.new(will_email: reason.nil?, subject: subject, skip_reason: reason, skip_label: SKIP_REASONS[reason],
         hold_minutes: (HOLD / 60).to_i)
     end
@@ -354,6 +356,11 @@ module TaxReturns
       return "email_not_set_up" unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
 
       nil
+    end
+
+    # The demo rule delivery applies, for a preview: it records no refusal.
+    def demo_reason(organization, client)
+      "demo_address_refused" if DemoOutbound.organization_refuses?(organization: organization, email: client&.email)
     end
 
     def audit_hold!(organization, notices, actor)

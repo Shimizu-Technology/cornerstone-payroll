@@ -614,8 +614,8 @@ export interface TaxDocumentRequest {
   received_at: string | null;
   received_via: 'portal' | 'staff_file' | 'paper' | null;
   received_by: TaxPersonReference | null;
-  document: { id: number; filename: string; scan_status: TaxScanStatus; deleted: boolean } | null;
-  /** Why a file the client sent put this back to needed. */
+  document: { id: number; filename: string; scan_status: TaxScanStatus } | null;
+  /** Why a file the client sent put this back to needed; on a cancelled one, why it was closed (the same name was already asked for again). */
   file_problem: 'infected' | 'error' | null;
   cancelled_at: string | null;
   cancelled_by: TaxPersonReference | null;
@@ -873,7 +873,7 @@ export const taxPracticeApi = {
   rescanDocument: (returnId: number, id: number) =>
     api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),
   deleteDocument: (returnId: number, id: number) =>
-    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean }>(`${returnPath(returnId)}/documents/${id}`),
+    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean; asked_for_again?: string[] }>(`${returnPath(returnId)}/documents/${id}`),
 
   /** The return's Invoice Center invoice (#976): only with org.firm_ops and firm billing authorization. */
   getInvoiceLink: (returnId: number, financeBookId?: number, signal?: AbortSignal) =>

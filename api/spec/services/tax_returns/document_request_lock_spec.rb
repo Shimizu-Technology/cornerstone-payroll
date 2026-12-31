@@ -137,4 +137,40 @@ RSpec.describe "Document request locking", :postgres_concurrency do
     expect(settled).to have_attributes(status: "cancelled", tax_return_document_id: nil)
     expect(TenantScope.with_tax_staff(@organization.id) { TaxReturnDocument.exists?(uploaded.last) }).to be(true)
   end
+
+  # The virus check refuses the first file while staff ask for the same name again.
+  def refuse_file!(document_id)
+    document = TenantScope.with_tax_staff(@organization.id) { TaxReturnDocument.find(document_id) }
+    ScanTaxReturnDocumentJob.new.send(:settle!, document, "infected")
+  end
+
+  def ask_same_name!
+    TaxReturns::DocumentRequests.new(tax_return: TaxReturn.find(@tax_return.id), actor: @staff)
+      .ask!([ { label: "1099-int", category: "1099_int" } ]) { nil }
+    :asked
+  end
+
+  it "settles a refused file when staff are asking for the same name at that moment" do
+    document_id = nil
+    portal.call { ApplicationRecord.transaction { document_id = upload!.last } }
+    itself_scoped = ->(&block) { block.call }
+    asked, refused = one_then_other(staff, -> { ask_same_name! }, itself_scoped, -> { refuse_file!(document_id) })
+    expect(asked).to eq(:asked)
+    expect(refused).to be(true)
+    TenantScope.with_tax_staff(@organization.id) do
+      expect(TaxReturnDocument.find(document_id).scan_status).to eq("infected")
+      expect(TaxDocumentRequest.order(:id).pluck(:status, :file_problem)).to eq([ %w[cancelled infected], %w[needed infected] ])
+    end
+  end
+
+  it "refuses the same name again when the refused file has just put it back" do
+    document_id = nil
+    portal.call { ApplicationRecord.transaction { document_id = upload!.last } }
+    itself_scoped = ->(&block) { block.call }
+    refused, asked = one_then_other(itself_scoped, -> { refuse_file!(document_id) }, staff, -> { ask_same_name! })
+    expect(refused).to be(true)
+    expect(asked).to be_a(TaxReturns::DocumentRequests::Refused)
+    expect(asked.code).to eq("document_request_already_open")
+    expect(settled).to have_attributes(status: "needed", file_problem: "infected")
+  end
 end

@@ -54,7 +54,7 @@ export interface TaxPortalStep {
 }
 
 export interface TaxPortalActionItem {
-  kind: Exclude<TaxPortalActionKind, 'none'> | 'documents_received' | 'document_requests' | 'all_documents_received';
+  kind: Exclude<TaxPortalActionKind, 'none'> | 'documents_received' | 'document_requests' | 'all_documents_received' | 'nothing_needed' | 'signature_needed';
   message: string;
   /** document_requests only: how many are still to send. */
   count?: number;

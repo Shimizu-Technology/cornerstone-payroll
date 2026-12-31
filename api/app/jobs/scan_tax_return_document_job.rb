@@ -203,28 +203,28 @@ class ScanTaxReturnDocumentJob < ApplicationJob
   # document is left alone. Returns whether this result was recorded.
   def settle!(document, status, **attributes)
     now = Time.current
+    refused = TaxDocumentRequest::FILE_PROBLEMS.include?(status)
     tax_system(document.organization_id, document.id, "tax_document_scan_result", result: status) do
       TaxReturnDocument.transaction do
-        TaxReturnDocument.live.where(id: document.id, organization_id: document.organization_id, scan_status: "pending")
-          .update_all(attributes.merge(scan_status: status, scanned_at: now, updated_at: now)) == 1 &&
-          reopen_document_requests!(document, status)
+        # Staff lock the return first too, so nobody asks for the same name while its request reopens.
+        TaxReturn.for_organization(document.organization_id).lock.find_by(id: document.tax_return_id) if refused && document.tax_return_id
+        recorded = TaxReturnDocument.live.where(id: document.id, organization_id: document.organization_id, scan_status: "pending")
+          .update_all(attributes.merge(scan_status: status, scanned_at: now, updated_at: now)) == 1
+        reopen_document_requests!(document, status) if recorded && refused
+        recorded
       end
     end
   end
 
   def reopen_document_requests!(document, status)
-    return true unless TaxDocumentRequest::FILE_PROBLEMS.include?(status)
-
-    TaxDocumentRequest.for_organization(document.organization_id)
-      .where(tax_return_document_id: document.id, status: "received").order(:id).lock.each do |request|
-      request.update!(TaxDocumentRequest.needed_again_attributes.merge(file_problem: status))
+    TaxDocumentRequest.file_lost!(document, file_problem: status) do |request, open|
       TaxAuditLog.append!(organization_id: request.organization_id, tax_client_id: request.tax_client_id, actor_type: "system",
         actor_label: self.class.name, event_category: "mutation", action: "tax_document_requests#file_refused", outcome: "success",
         resource_type: "TaxDocumentRequest", resource_id: request.id, reason: "The file didn't pass its virus check",
         metadata: { tax_return_id: request.tax_return_id, tax_return_document_id: document.id, scan_status: status,
-                    changed_fields: %w[file_problem status tax_return_document_id] })
+                    status: request.status, still_needed_as: open&.id,
+                    changed_fields: %w[file_problem status tax_return_document_id] }.compact)
     end
-    true
   end
 
   def tax_system(organization_id, document_id, action, **metadata, &)

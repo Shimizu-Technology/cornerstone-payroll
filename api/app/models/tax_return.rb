@@ -192,6 +192,8 @@ class TaxReturn < ApplicationRecord
     if stage&.requests_signature_on_entry && signature_status == "not_needed"
       self.signature_status = "requested"
     end
+    # Empty until the first move: what came in since counts (TaxReturns::DocumentsIn).
+    self.stage_changed_at = Time.current if persisted?
     self.completed_at = stage&.is_terminal ? (completed_at || Time.current) : nil
   end
 

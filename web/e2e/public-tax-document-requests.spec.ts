@@ -59,6 +59,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(list.getByRole('listitem')).toHaveCount(2);
       await expect(list.getByText('The one from Sample Bank')).toBeVisible();
       await expect(client.getByText('Documents Pending')).toHaveCount(2);
+      await expect(client.getByText('We’re waiting for your documents.')).toBeVisible();
       await checkPage(client, '4-client-what-is-needed');
 
       const send = list.getByRole('button', { name: 'Send this: 1099-INT' });
@@ -145,6 +146,24 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByText(/^Thanks, we got/)).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Send this: 1099-INT' })).toBeVisible();
       await checkPage(page, '10-client-file-refused');
+    });
+
+    test('staff take the last thing off while the client is sending it', async ({ page }) => {
+      const firm = new SampleFirm();
+      const item = firm.add('1099-INT', '1099_int');
+      firm.duringUpload = () => { item.status = 'cancelled'; };
+      await firm.openPortal(page, '/returns/71?profile=11');
+      await page.getByRole('button', { name: 'Send this: 1099-INT' }).click();
+      const form = page.getByRole('form', { name: 'Send “1099-INT”' });
+      await form.locator('input[type=file]').first().setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
+      await form.getByRole('button', { name: 'Send document' }).click();
+      const explained = page.getByText('Your file was sent. Your tax preparer no longer needs “1099-INT”, so there’s nothing more to do for it.');
+      await expect(page.getByRole('list', { name: 'Documents we asked for' })).toHaveCount(0);
+      await expect(explained).toBeVisible();
+      await expect(page.locator('#portal-request-message')).toBeFocused();
+      await expect(page.getByText('interest-form.pdf')).toBeVisible();
+      await expect(page.getByText(/Upload the documents your tax preparer asked for/)).toHaveCount(0);
+      await checkPage(page, '12-client-cancelled-while-sending');
     });
 
     test('a view-only link sees the list but can’t send, and a client can choose fewer emails', async ({ page, context }) => {

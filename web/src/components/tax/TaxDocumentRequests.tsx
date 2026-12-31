@@ -49,7 +49,19 @@ function plural(count: number): string {
 function emailSentence(email: TaxClientEmailPreview): string {
   if (!email.will_email) return `The client won’t be emailed: ${lowerFirst(email.skip_label ?? 'email is off for this client')}. Tell them yourself.`;
   const minutes = email.hold_minutes ?? 5;
-  return `The client will be emailed in about ${minutes} minutes, in one email for everything you ask for by then.`;
+  return `The client will be emailed in about ${minutes === 1 ? '1 minute' : `${minutes} minutes`}, in one email for everything you ask for by then.`;
+}
+
+/** Whether the client can open the list at all. */
+function clientSeesList(portal: TaxDocumentRequestState['portal']): boolean {
+  return portal.portal_on && portal.client_has_login && portal.return_shown;
+}
+
+/** What asking does on the client's side, as things stand now. */
+function askSentence(portal: TaxDocumentRequestState['portal']): string {
+  if (!clientSeesList(portal)) return 'It goes on this return’s list. The client can’t see that list in their portal yet.';
+  if (!portal.uploads_on) return 'The client sees each one in their portal, but can’t send files there, because sending files is off for this return.';
+  return 'The client sees each one in their portal, with a button to send it.';
 }
 
 function lowerFirst(text: string): string {
@@ -69,10 +81,11 @@ function EmailLine({ email }: { email: TaxClientEmailPreview }): ReactElement {
 interface AskRow { key: number; label: string; note: string; neededBy: string }
 
 /** Ask for one or several documents at once. */
-function AskDialog({ open, returnId, email, onClose, onAsked }: {
+function AskDialog({ open, returnId, email, portal, onClose, onAsked }: {
   open: boolean;
   returnId: number;
   email: TaxClientEmailPreview;
+  portal: TaxDocumentRequestState['portal'];
   onClose: () => void;
   onAsked: (state: TaxDocumentRequestState, count: number) => void;
 }): ReactElement {
@@ -139,7 +152,7 @@ function AskDialog({ open, returnId, email, onClose, onAsked }: {
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
       title="Ask for a document"
-      description="The client sees each one in their portal, with a button to send it."
+      description={askSentence(portal)}
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
         <Button type="submit" form={formId} loading={busy} loadingLabel="Asking…">{count > 1 ? `Ask for ${count} documents` : 'Ask the client'}</Button>
@@ -206,6 +219,18 @@ function AskDialog({ open, returnId, email, onClose, onAsked }: {
   );
 }
 
+/** Every file on the return, however many pages that takes. */
+async function allFiles(returnId: number, signal: AbortSignal): Promise<TaxDocument[]> {
+  const files: TaxDocument[] = [];
+  let after: number | null = null;
+  do {
+    const page = await taxPracticeApi.listDocuments(returnId, after ? { per_page: 100, after_id: after } : { per_page: 100 }, signal);
+    files.push(...page.documents);
+    after = page.nextAfterId;
+  } while (after && !signal.aborted);
+  return files;
+}
+
 /** Mark one received: with a file already on the return, or on paper. */
 function ReceiveDialog({ returnId, request, onClose, onDone, onStale }: {
   returnId: number;
@@ -223,10 +248,10 @@ function ReceiveDialog({ returnId, request, onClose, onDone, onStale }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    taxPracticeApi.listDocuments(returnId, { per_page: 100 }, controller.signal)
-      .then((page) => {
+    allFiles(returnId, controller.signal)
+      .then((all) => {
         if (controller.signal.aborted) return;
-        const choices = page.documents.filter((file) => file.scan_status !== 'infected' && file.scan_status !== 'error').sort((a, b) => b.id - a.id);
+        const choices = all.filter((file) => file.scan_status !== 'infected' && file.scan_status !== 'error').sort((a, b) => b.id - a.id);
         setFiles(choices);
         // Most likely the newest file of the right kind.
         const match = choices.find((file) => file.category === request.category && request.category !== 'other');
@@ -359,7 +384,7 @@ function receivedLine(request: TaxDocumentRequest): string {
   const on = formatGuamDate(request.received_at);
   const by = request.received_by ? `, marked by ${request.received_by.name}` : '';
   if (request.received_via === 'paper') return `Came in on paper ${on}${by}`;
-  const file = request.document ? `${request.document.filename}${request.document.deleted ? ' (deleted since)' : ''}` : 'a file';
+  const file = request.document ? `${request.document.filename}` : 'a file';
   return request.received_via === 'portal' ? `The client sent ${file} on ${on}` : `Received ${on}: ${file}${by}`;
 }
 
@@ -368,17 +393,24 @@ const FILE_PROBLEM: Record<'infected' | 'error', string> = {
   error: 'The client’s file couldn’t be checked for viruses, so this is needed again. Their portal asks them to send it again.',
 };
 
+/** Closed by the virus check, not by staff: the same name was already being asked for again. */
+const CLOSED: Record<'infected' | 'error', string> = {
+  infected: 'The file that came in had a virus in it.',
+  error: 'The file that came in couldn’t be checked for viruses.',
+};
+
 type Action = 'receive' | 'again' | 'cancel';
 
 function RequestRow({ request, today, onAction }: { request: TaxDocumentRequest; today: string; onAction: (action: Action, request: TaxDocumentRequest) => void }): ReactElement {
   const needed = request.status === 'needed';
+  const closed = request.status === 'cancelled' && request.file_problem ? CLOSED[request.file_problem] : undefined;
   const late = needed && request.needed_by !== null && request.needed_by < today;
   return (
     <li id={`tax-request-${request.id}`} tabIndex={-1} className="flex flex-col gap-3 px-4 py-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0 space-y-1 text-sm text-neutral-700">
         <p className="flex flex-wrap items-center gap-2">
           <span className={cn('break-words font-semibold [overflow-wrap:anywhere]', request.status === 'cancelled' ? 'text-neutral-600' : 'text-neutral-950')}>{request.label}</span>
-          <Badge variant={STATUS[request.status].variant}>{STATUS[request.status].label}</Badge>
+          <Badge variant={STATUS[request.status].variant}>{closed ? 'Closed' : STATUS[request.status].label}</Badge>
           {late && <Badge variant="danger">Late</Badge>}
         </p>
         <p>
@@ -389,7 +421,8 @@ function RequestRow({ request, today, onAction }: { request: TaxDocumentRequest;
         {needed && request.ask_again_reason && <p className="break-words [overflow-wrap:anywhere]">Asked again: {request.ask_again_reason}</p>}
         {needed && request.file_problem && <p className="font-medium text-danger-800">{FILE_PROBLEM[request.file_problem]}</p>}
         {request.status === 'received' && <p className="break-words [overflow-wrap:anywhere]">{receivedLine(request)}</p>}
-        {request.status === 'cancelled' && request.cancelled_at && (
+        {closed && <p className="break-words [overflow-wrap:anywhere]">{closed} You had already asked for “{request.label}” again, so that one is still waiting.</p>}
+        {!closed && request.status === 'cancelled' && request.cancelled_at && (
           <p>Taken off the list {formatGuamDate(request.cancelled_at)}{request.cancelled_by ? ` by ${request.cancelled_by.name}` : ''}</p>
         )}
       </div>
@@ -439,7 +472,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   asking: boolean;
   onAskingChange: (asking: boolean) => void;
   onClientFile?: () => void;
-  /** A new value loads the list again (a file below was deleted). */
+  /** A new value loads the list again (a file below was deleted, which puts what it answered back). */
   refreshKey?: number;
 }): ReactElement {
   const [state, setState] = useState<TaxDocumentRequestState>();
@@ -479,9 +512,11 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   }, [returnId, attempt, refreshKey, show]);
 
   const waiting = state?.document_requests.filter((item) => item.status === 'needed').length ?? 0;
+  // A file that fails its virus check puts its request back, so the list isn't finished until the checks are.
+  const checking = state?.document_requests.some((item) => item.status === 'received' && (item.document?.scan_status === 'pending' || item.document?.scan_status === 'not_scanned')) ?? false;
   useLiveRefresh({
     intervalMs: REFRESH_MS,
-    enabled: waiting > 0,
+    enabled: waiting > 0 || checking,
     paused: asking || open !== undefined || busy,
     resetKey: returnId,
     onRefresh: async (signal) => {
@@ -550,7 +585,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
         <div>
           <h2 id="tax-requests-title" className="text-base font-bold text-neutral-950">Asked of the client</h2>
           <p className="mt-1 max-w-3xl text-sm text-neutral-600">
-            {live === 0 ? 'Ask for what’s missing, and the client sees it in their portal.'
+            {live === 0 ? (state && !clientSeesList(state.portal) ? 'Ask for what’s missing, and keep track of what came in.' : 'Ask for what’s missing, and the client sees it in their portal.')
               : waiting === 0 ? 'Everything you asked for is in.'
                 : `Waiting for ${waiting} of ${plural(live)}.`}
           </p>
@@ -587,6 +622,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
           open
           returnId={returnId}
           email={state.email}
+          portal={state.portal}
           onClose={() => { onAskingChange(false); setAttempt((value) => value + 1); }}
           onAsked={(next, count) => {
             onAskingChange(false);

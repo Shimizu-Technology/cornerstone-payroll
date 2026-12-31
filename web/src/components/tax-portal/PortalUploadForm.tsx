@@ -31,20 +31,26 @@ function uploadProblem(error: unknown): string {
  * Sends one file. With `request` it's for that one thing and asks nothing
  * else; without, the client says what it is, and anything still asked for
  * (`requests`) is first in that list, so the file is matched to it.
+ *
+ * A file answers a request as it stood when the file was chosen. If staff ask
+ * for it again after that, the file is dropped and the client is told why, so
+ * the page never sends an old picture as the answer to the new ask.
  */
-export function PortalUploadForm({ link, taxReturn, request, requests = [], onUploaded, onCancel }: {
+export function PortalUploadForm({ link, taxReturn, request, requests = [], onUploaded, onCancel, onBusyChange }: {
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
   request?: TaxPortalDocumentRequest;
   requests?: TaxPortalDocumentRequest[];
   onUploaded: (result: TaxPortalUploadResult) => void;
   onCancel?: () => void;
+  /** Told when a file starts being sent, and when that has finished either way. */
+  onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
   const formId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const chooseRef = useRef<HTMLButtonElement>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [picked, setPicked] = useState<{ file: File; rounds: Map<number, number> } | null>(null);
   const [what, setWhat] = useState('');
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,38 +64,50 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
   // Something chosen in "What is it?" may stop being asked for while the page is open.
   const chosenRequest = request ?? requests.find((item) => what === `${REQUEST_VALUE}${item.id}`);
   const choice = what.startsWith(REQUEST_VALUE) && !chosenRequest ? '' : what;
+  // The round the file was chosen for; a request that has come up since is taken as it is now.
+  const round = chosenRequest && (picked?.rounds.get(chosenRequest.id) ?? chosenRequest.ask_round);
+  const askedAgain = !busy && picked !== null && round !== chosenRequest?.ask_round;
+  const file = askedAgain ? null : picked?.file ?? null;
 
   const pick = (chosen: File | undefined) => {
     setDone(undefined);
     setProblem(undefined);
     if (!chosen) return;
     if (chosen.size > TAX_PORTAL_UPLOAD_MAX_BYTES) {
-      setFile(null);
+      setPicked(null);
       setProblem(`${chosen.name} is ${formatBytes(chosen.size)}. Files can be up to 50 MB.`);
       return;
     }
     if (chosen.size === 0) {
-      setFile(null);
+      setPicked(null);
       setProblem(`${chosen.name} is empty. Choose another file.`);
       return;
     }
-    setFile(chosen);
+    setPicked({ file: chosen, rounds: new Map((request ? [request] : requests).map((item) => [item.id, item.ask_round])) });
+  };
+
+  // Emptied first, so choosing the same file again counts as choosing it.
+  const choose = (input: HTMLInputElement | null) => {
+    if (!input) return;
+    input.value = '';
+    input.click();
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || askedAgain) return;
     if (!file) return setProblem('Choose a file or take a photo first.');
     if (!chosenRequest && !choice) return setProblem('Choose what kind of document this is.');
     setBusy(true);
+    onBusyChange?.(true);
     setProblem(undefined);
     try {
       const result = await taxPortalApi.upload(link.id, taxReturn.id, {
         file, category: chosenRequest?.category ?? choice, description: description.trim() || undefined,
-        ...(chosenRequest ? { request: { id: chosenRequest.id, ask_round: chosenRequest.ask_round } } : {}),
+        ...(chosenRequest ? { request: { id: chosenRequest.id, ask_round: round ?? chosenRequest.ask_round } } : {}),
       });
       setDone(sentMessage(result, chosenRequest?.label).text);
-      setFile(null);
+      setPicked(null);
       setWhat('');
       setDescription('');
       if (fileRef.current) fileRef.current.value = '';
@@ -99,6 +117,7 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
       setProblem(uploadProblem(error));
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   };
 
@@ -117,10 +136,10 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
         <p className="mt-1 text-sm text-neutral-600">PDFs, photos, Word or Excel files, up to 50 MB each.</p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Button ref={chooseRef} type="button" variant="outline" className="w-full" onClick={() => fileRef.current?.click()} disabled={busy}>
+        <Button ref={chooseRef} type="button" variant="outline" className="w-full" onClick={() => choose(fileRef.current)} disabled={busy}>
           <FileUp aria-hidden="true" className="mr-2 h-4 w-4" />Choose a file
         </Button>
-        <Button type="button" variant="outline" className="w-full" onClick={() => cameraRef.current?.click()} disabled={busy}>
+        <Button type="button" variant="outline" className="w-full" onClick={() => choose(cameraRef.current)} disabled={busy}>
           <Camera aria-hidden="true" className="mr-2 h-4 w-4" />Take a photo
         </Button>
         <input ref={fileRef} type="file" accept={PORTAL_UPLOAD_ACCEPT} className="sr-only" tabIndex={-1} aria-label="Choose a file" onChange={(event) => pick(event.target.files?.[0])} />
@@ -143,7 +162,8 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
           {note}
         </div>
       )}
-      {problem && <Alert tone="error">{problem}</Alert>}
+      {askedAgain && <Alert tone="warning">Your tax preparer asked for this again after you chose a file. Check what they need, then choose the file to send.</Alert>}
+      {problem && !askedAgain && <Alert tone="error">{problem}</Alert>}
       {done && <Alert tone="success">{done}</Alert>}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Button type="submit" className="w-full sm:w-auto" loading={busy} loadingLabel="Sending…">Send document</Button>

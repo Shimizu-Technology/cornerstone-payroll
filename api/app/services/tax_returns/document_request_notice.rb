@@ -7,8 +7,10 @@ module TaxReturns
   # same delivery job and retries, and the same list of what was sent and why
   # not. It names the return and links to the portal, never the document.
   #
-  # Several asks go in one email: while a return's notice is still waiting (or
-  # waiting to be tried again), another ask joins it. Whether anything is
+  # Several asks go in one email: while a return's notice is still waiting,
+  # another ask joins it. One whose send failed isn't joined: its retry may be
+  # hours away, and the provider may have taken it already and would send
+  # nothing more for it. The new ask's own email takes its place. Whether anything is
   # still needed is checked again when it is sent, so a request that came in
   # or was cancelled during the wait doesn't email the client.
   #
@@ -24,9 +26,10 @@ module TaxReturns
     # Records (or joins) the email for these just-asked requests. Returns the
     # notice.
     def enqueue(tax_return, requests:, actor:, now: Time.current)
-      waiting = waiting_scope(tax_return).order(:id).lock.first
-      return waiting if waiting
+      joined, failed = waiting_scope(tax_return).order(:id).lock.partition { |notice| notice.attempts.zero? }
+      return joined.first if joined.any?
 
+      failed.each { |notice| notice.update!(status: "skipped", skip_reason: "replaced_by_later_ask") }
       organization = Organization.find_by(id: tax_return.organization_id)
       client = tax_return.tax_client
       reason = skip_reason(tax_return, client, organization)
@@ -41,11 +44,19 @@ module TaxReturns
       notice
     end
 
-    # What asking now would email, for the line staff see before they ask.
+    # What asking now would email, and when, for the line staff see before they ask.
     def preview(tax_return, organization:)
-      reason = skip_reason(tax_return, tax_return.tax_client, organization)
+      client = tax_return.tax_client
+      reason = skip_reason(tax_return, client, organization) || StageNotice.demo_reason(organization, client)
       StageNotice::Preview.new(will_email: reason.nil?, subject: subject_for(tax_return), skip_reason: reason,
-        skip_label: StageNotice::SKIP_REASONS[reason], hold_minutes: (StageNotice::HOLD / 60).to_i)
+        skip_label: StageNotice::SKIP_REASONS[reason], hold_minutes: minutes_left(tax_return))
+    end
+
+    # Until the email this ask would join goes, or a new one's full wait.
+    def minutes_left(tax_return, now: Time.current)
+      joined = waiting_scope(tax_return).where(attempts: 0).minimum(:deliver_after)
+      wait = joined ? joined - now : StageNotice::HOLD
+      [ (wait / 60.0).ceil, 1 ].max
     end
 
     def notice?(notice)

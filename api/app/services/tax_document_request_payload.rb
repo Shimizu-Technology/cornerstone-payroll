@@ -11,7 +11,7 @@ module TaxDocumentRequestPayload
       needed_by: request.needed_by&.iso8601, status: request.status, ask_round: request.ask_round,
       asked_at: request.asked_at.iso8601, asked_by: person(request.asked_by), ask_again_reason: request.ask_again_reason,
       received_at: request.received_at&.iso8601, received_via: request.received_via, received_by: person(request.received_by),
-      document: (document && { id: document.id, filename: document.filename, scan_status: document.scan_status, deleted: document.deleted? }),
+      document: (document && { id: document.id, filename: document.filename, scan_status: document.scan_status }),
       file_problem: request.file_problem,
       cancelled_at: request.cancelled_at&.iso8601, cancelled_by: person(request.cancelled_by)
     }

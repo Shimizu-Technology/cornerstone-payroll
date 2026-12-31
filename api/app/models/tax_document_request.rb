@@ -66,6 +66,27 @@ class TaxDocumentRequest < ApplicationRecord
       file_problem: nil)
   end
 
+  # The file that answered these requests is gone: the virus check refused it
+  # (file_problem) or staff deleted it (by). Each goes back to needed, unless
+  # staff have asked for the same name again since: then that open request
+  # carries the need, and this one is closed. Yields each request and the open
+  # one that stands in for it, if any. Call it with the return locked, so
+  # nobody asks for the same name meanwhile.
+  def self.file_lost!(document, file_problem: nil, by: nil, reason: nil, now: Time.current)
+    scope = for_organization(document.organization_id).where(tax_return_id: document.tax_return_id)
+    scope.where(tax_return_document_id: document.id, status: "received").order(:id).lock.each do |request|
+      open = scope.needed.where("lower(btrim(label)) = lower(btrim(?))", request.label).lock.first
+      if open
+        request.update!(needed_again_attributes.merge(status: "cancelled", cancelled_at: now, cancelled_by_id: by&.id,
+          file_problem: file_problem))
+        open.update!(file_problem: file_problem) if file_problem
+      else
+        request.update!(needed_again_attributes.merge({ file_problem: file_problem, ask_again_reason: reason }.compact))
+      end
+      yield request, open
+    end
+  end
+
   # What a request looks like once it is needed again.
   def self.needed_again_attributes
     { status: "needed", received_at: nil, received_via: nil, received_by_id: nil, tax_return_document_id: nil,

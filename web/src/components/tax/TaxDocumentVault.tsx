@@ -459,6 +459,13 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
   );
 }
 
+/** What a deleted file had answered is needed again, and nobody has told the client. */
+function askedAgainSentence(labels: string[]): string {
+  if (labels.length === 0) return '';
+  const names = labels.map((label) => `“${label}”`).join(', ');
+  return ` ${names} ${labels.length === 1 ? 'is' : 'are'} back on the client’s list as needed. They aren’t emailed about it; choose Ask again above to email them.`;
+}
+
 /**
  * A return's private Tax Documents Vault. Files land in quarantine and can be
  * opened only after the virus scan finds them clean; staff uploads stay
@@ -549,9 +556,9 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged, refreshKey = 0 
     void run(async () => {
       setDeleteProblem(undefined);
       try {
-        await taxPracticeApi.deleteDocument(returnId, deleting.id);
+        const result = await taxPracticeApi.deleteDocument(returnId, deleting.id);
         removeDocument(deleting.id);
-        setNotice({ tone: 'success', text: `${deleting.filename} was deleted.` });
+        setNotice({ tone: 'success', text: `${deleting.filename} was deleted.${askedAgainSentence(result?.asked_for_again ?? [])}` });
         setDeleting(null);
       } catch (error) {
         // Already gone (someone else deleted it): drop the row, close the dialog so it can't be confirmed again,
@@ -634,7 +641,7 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged, refreshKey = 0 
       <ConfirmDialog
         open={deleting !== null}
         title={`Delete ${deleting?.filename ?? 'this file'}?`}
-        description="The file is removed from the vault for everyone, including the client. A record that it was deleted stays in the audit log."
+        description="The file is removed from the vault for everyone, including the client. If it came in for something you asked for, that goes back on the client’s list. A record that it was deleted stays in the audit log."
         confirmLabel="Delete file"
         danger
         busy={busy}

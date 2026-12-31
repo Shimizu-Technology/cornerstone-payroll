@@ -132,20 +132,18 @@ export function TaxPortalReturnDetail(): ReactElement {
         </section>
       )}
 
-      {requests.length > 0 && (
-        <PortalDocumentRequests
-          link={link}
-          taxReturn={taxReturn}
-          requests={requests}
-          status={taxReturn.action_items.find(isRequestItem)}
-          onUploaded={(result) => {
-            setSent(result);
-            // The row says so at once; the refresh brings the rest of the page along.
-            setLoaded((current) => current && withAnswer(current, result));
-            refreshReturn();
-          }}
-        />
-      )}
+      <PortalDocumentRequests
+        link={link}
+        taxReturn={taxReturn}
+        requests={requests}
+        status={taxReturn.action_items.find(isRequestItem)}
+        onUploaded={(result) => {
+          setSent(result);
+          // The row says so at once; the refresh brings the rest of the page along.
+          setLoaded((current) => current && withAnswer(current, result));
+          refreshReturn();
+        }}
+      />
 
       <PortalDocuments link={link} taxReturn={taxReturn} sent={sent} onDocumentsChanged={refreshReturn} />
     </div>

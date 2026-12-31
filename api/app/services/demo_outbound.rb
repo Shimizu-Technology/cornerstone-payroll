@@ -107,14 +107,19 @@ module DemoOutbound
     channel.to_s.start_with?(TAX_CHANNEL_PREFIX)
   end
 
+  # Whether a demo organization would refuse this address, for saying so
+  # before anything is sent. Unlike organization_permit?, it records nothing.
+  def organization_refuses?(organization:, email:)
+    demo_organization?(organization) && !organization_listed?(organization, email)
+  end
+
   # True when the recipient may be contacted on this organization's behalf:
   # always for a live organization, an allow-listed or demo-org-approved
   # address for a demo organization, or a demo-company-listed address when
   # targeting a demo company in that organization. A refusal is logged and
   # audited, and the caller must not send.
   def organization_permit?(organization:, email:, channel:, user: nil, company: nil)
-    return true unless demo_organization?(organization)
-    return true if organization_listed?(organization, email)
+    return true unless organization_refuses?(organization: organization, email: email)
     return true if company&.demo? && company.organization_id == organization.id && listed?(company, email)
 
     refuse!(company: nil, organization: organization, email: email, channel: channel, user: user)
