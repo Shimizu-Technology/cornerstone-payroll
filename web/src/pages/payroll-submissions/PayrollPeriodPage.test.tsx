@@ -680,6 +680,27 @@ describe('something the client said they’d send later', () => {
     expect(document.activeElement?.textContent).toContain('Sent the hours for Avery Sample');
   });
 
+  it('shows the new pay when a raise was approved meanwhile, and sends again with it', async () => {
+    mocks.get.mockResolvedValue({ data: waiting() });
+    const message = 'Avery Sample’s Office rate is now $17.00, not $15.00. Check it and send again.';
+    mocks.answerLater.mockRejectedValueOnce(Object.assign(new Error('Not sent'), { data: { details: { changes: [message] } } }))
+      .mockResolvedValueOnce({ data: period({ current_revision: 3, still_needed: [] }), outcome: 'created' });
+    renderAt('client');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add hours for Avery Sample' }));
+    const form = within(screen.getByRole('form', { name: 'Add hours for Avery Sample' }));
+    fireEvent.change(form.getByLabelText('Regular hours: Avery Sample · Office'), { target: { value: '8' } });
+    mocks.get.mockResolvedValue({ data: { ...waiting(), standing_changes: [{ ...standing, wage_rate: '17.0' }] } });
+    fireEvent.click(form.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
+    await waitFor(() => expect(form.getByRole('alert').textContent).toBe(message));
+    expect(form.getByText('Office · $17.00/hr')).toBeTruthy();
+    expect(form.getByLabelText('Regular hours: Avery Sample · Office')).toHaveProperty('value', '8');
+    fireEvent.click(form.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
+    await waitFor(() => expect(screen.queryByText(/Still needed/)).toBeNull());
+    const calls = mocks.answerLater.mock.calls.slice(-2).map(call => call[1]);
+    expect(calls.map(call => call.answer.shown_rate)).toEqual(['15.0', '17.0']);
+    expect(calls[1].idempotency_key).not.toBe(calls[0].idempotency_key);
+  });
+
   it('shows a view-only login what is needed with no button', async () => {
     mocks.viewOnly = true;
     mocks.get.mockResolvedValue({ data: waiting() });

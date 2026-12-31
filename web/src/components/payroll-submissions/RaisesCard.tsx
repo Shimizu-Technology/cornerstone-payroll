@@ -71,8 +71,8 @@ export function RaisesCard({ rows, employees, defaultStart, firm, errors, onAdd,
           const lower = Boolean(now && typed > 0 && typed < Number(now.amount));
           const problems = errors[row.key];
           return <li key={row.key} aria-label={name ? `Raise for ${name}` : `Raise ${index + 1}`} data-raise={row.key} className="min-w-0 space-y-2 p-3">
-            <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_2.75rem] sm:items-end">
-              <div className="min-w-0"><Select label="Person" value={row.employee_id ? String(row.employee_id) : ''} aria-describedby={problems?.length ? `raise-problem-${row.key}` : undefined}
+            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_2.75rem]">
+              <div className="col-span-2 min-w-0 sm:col-span-1"><Select label="Person" value={row.employee_id ? String(row.employee_id) : ''} aria-describedby={problems?.length ? `raise-problem-${row.key}` : undefined}
                 onChange={event => {
                   const next = employees.find(employee => employee.id === Number(event.target.value));
                   onUpdate(row.key, { employee_id: next?.id, employee_name: undefined, wage_unit: next?.pay_now?.unit || 'hourly' });
@@ -82,21 +82,21 @@ export function RaisesCard({ rows, employees, defaultStart, firm, errors, onAdd,
                 {row.employee_id && !listed.some(employee => employee.id === row.employee_id) && <option value={row.employee_id}>{name || 'Not on the list now'}</option>}
                 {listed.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
               </Select></div>
-              <div className="flex items-baseline justify-between gap-3 text-sm sm:block sm:space-y-1.5">
-                <p className="text-neutral-600 sm:font-medium sm:text-neutral-700">Paid now</p>
-                <p className="flex items-center font-medium tabular-nums text-neutral-900 sm:min-h-11">{now ? raisePayText(now.amount, now.per) : '—'}</p>
+              <div className="col-span-2 flex items-baseline justify-between gap-3 text-sm sm:col-span-1 sm:block sm:space-y-1.5">
+                <p className="text-neutral-600 sm:text-xs sm:font-medium">Paid now</p>
+                <p className="flex items-center font-medium tabular-nums text-neutral-900 sm:min-h-10 sm:pointer-coarse:min-h-11">{now ? raisePayText(now.amount, now.per) : '—'}</p>
               </div>
-              <Input label={raiseNewPayLabel(now?.per)} inputMode="decimal" autoComplete="off" value={row.new_wage || ''} aria-describedby={problems?.length ? `raise-problem-${row.key}` : undefined}
-                onChange={event => onUpdate(row.key, { new_wage: event.target.value })} />
-              <Button type="button" variant="ghost" className="min-h-11 justify-self-start px-3 sm:justify-self-end" aria-label={`Remove the raise${name ? ` for ${name}` : ''}`}
+              <div className="col-span-2 min-w-0 sm:col-span-1"><Input label={raiseNewPayLabel(now?.per)} inputMode="decimal" autoComplete="off" value={row.new_wage || ''} aria-describedby={problems?.length ? `raise-problem-${row.key}` : undefined}
+                onChange={event => onUpdate(row.key, { new_wage: event.target.value })} /></div>
+              <Button type="button" variant="ghost" className="order-last min-h-11 justify-self-end px-3 sm:order-none" aria-label={`Remove the raise${name ? ` for ${name}` : ''}`}
                 onClick={() => { move.current = 'add'; onRemove(row.key); }}><Trash2 className="h-4 w-4" aria-hidden /><span className="ml-2 sm:hidden">Remove</span></Button>
-            </div>
             {own
-              ? <div className="flex flex-wrap items-end gap-3">
+              ? <div className="col-span-2 flex flex-wrap items-end gap-3 sm:col-span-4">
                 <div className="w-full sm:w-56"><Input label={name ? `Start date for ${name}` : 'Start date'} type="date" value={row.effective_date || ''} onChange={event => onUpdate(row.key, { effective_date: event.target.value || undefined })} /></div>
                 <button type="button" className="min-h-11 text-sm font-semibold text-primary-800 underline" onClick={() => separate(row, false)}>Use the same date as everyone{start ? ` (${formatDate(start)})` : ''}</button>
               </div>
-              : <button type="button" className="min-h-11 text-sm font-semibold text-primary-800 underline" aria-label={`Different start date${name ? ` for ${name}` : ''}`} onClick={() => separate(row, true)}>Different start date</button>}
+              : <button type="button" className="min-h-11 justify-self-start text-left text-sm font-semibold text-primary-800 underline sm:col-span-4" aria-label={`Different start date${name ? ` for ${name}` : ''}`} onClick={() => separate(row, true)}>Different start date</button>}
+            </div>
             {row.note && <p className="break-words text-sm text-neutral-700">Note: {row.note}</p>}
             {lower && !problems?.length && <p role="status" className="text-sm text-warning-800">This is less than {name} is paid now ({formatCurrency(Number(now!.amount))}). Check it before you send.</p>}
             {Boolean(problems?.length) && <p id={`raise-problem-${row.key}`} role="alert" data-field-error className="text-sm text-danger-700">{problems.join(' ')}</p>}

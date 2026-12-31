@@ -24,18 +24,20 @@ RSpec.describe PayItemWorkflowQaFixture do
 
     expect(fixture).to be_present
     committed = PayPeriod.where(status: "committed").order(:company_id).pluck(:company_id)
-    # The restaurant client starts with one draft payroll and no history.
-    expect(committed.uniq).to eq(Company.where.not(id: fixture.dig(:client_hours, :company_id)).order(:id).pluck(:id))
+    # The restaurant clients start with one draft payroll and no history.
+    restaurants = %i[client_hours client_raises].map { |name| fixture.fetch(name) }
+    expect(committed.uniq).to eq(Company.where.not(id: restaurants.pluck(:company_id)).order(:id).pluck(:id))
     expect(committed.uniq.size).to eq(2)
 
-    # client-hours-release.spec.ts opens this period on any later date.
-    cafe = Company.find(fixture.dig(:client_hours, :company_id))
+    # client-hours-release.spec.ts and client-raises-release.spec.ts open these on any later date.
     travel_to(Time.zone.local(2028, 3, 1, 9)) do
-      catalog = PayrollSubmissions::Catalog.new(company: cafe)
-      entry = catalog.resolve(fixture.dig(:client_hours, :period_ref))
-      expect(entry).to be_present
-      expect(catalog.live_pay_period(entry)&.id).to eq(fixture.dig(:client_hours, :pay_period_id))
-      expect(catalog.open_for_files?(entry)).to be(true)
+      restaurants.each do |restaurant|
+        catalog = PayrollSubmissions::Catalog.new(company: Company.find(restaurant[:company_id]))
+        entry = catalog.resolve(restaurant[:period_ref])
+        expect(entry).to be_present
+        expect(catalog.live_pay_period(entry)&.id).to eq(restaurant[:pay_period_id])
+        expect(catalog.open_for_files?(entry)).to be(true)
+      end
     end
   ensure
     FileUtils.rm_f(output) if output

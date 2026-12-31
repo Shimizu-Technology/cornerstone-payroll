@@ -42,7 +42,7 @@ export function HandChanges({ period, companyId, onChanged }: { period: PeriodDe
           </div>
           <div className="flex shrink-0 items-center gap-5">
             {to && <Link to={to} aria-label={`${deposit ? 'Open payment method' : 'Open deductions'} for ${name}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">{deposit ? 'Open payment method' : 'Open deductions'}</Link>}
-            <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" className="h-5 w-5" checked={change.done} aria-disabled={saving !== null} onChange={() => void mark(change)} aria-label={`Done: ${name}, ${what}`} />Done</label>
+            <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" className="h-5 w-5" checked={saving === change.key ? !change.done : change.done} aria-disabled={saving !== null} onChange={() => void mark(change)} aria-label={`Done: ${name}, ${what}`} />Done</label>
           </div>
         </li>;
       })}

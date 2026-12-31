@@ -49,6 +49,7 @@ function AddEntry({ entry, standing, period, onSent, onBusyChange }: {
   const mode = hoursMode(standing.contractor, config);
   const oneWeek = config.workweeks.length === 1;
   const [row, setRow] = useState<ChangeRow>(standing);
+  const [rate, setRate] = useState(standing.wage_rate);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const retry = useRef<{ answer: string; key: string } | null>(null);
@@ -63,7 +64,7 @@ function AddEntry({ entry, standing, period, onSent, onBusyChange }: {
       setError(pay ? 'Enter an amount greater than zero.' : mode === 'workweek' && !oneWeek && !row.workweek ? 'Enter the hours and choose the week they were worked in.' : 'Enter hours greater than zero.');
       return;
     }
-    const answer = { ...rowFields(row, pay ? undefined : mode, oneWeek), ...(!pay && !row.skipped && standing.wage_rate ? { shown_rate: standing.wage_rate } : {}) };
+    const answer = { ...rowFields(row, pay ? undefined : mode, oneWeek), ...(!pay && !row.skipped && rate ? { shown_rate: rate } : {}) };
     // The same answer pressed again after a lost connection is sent only once.
     const said = JSON.stringify([answer, period.current_revision]);
     if (retry.current?.answer !== said) retry.current = { answer: said, key: crypto.randomUUID() };
@@ -75,6 +76,13 @@ function AddEntry({ entry, standing, period, onSent, onBusyChange }: {
       onSent(response.data, message);
     } catch (err) {
       const details = (err as { data?: { details?: Record<string, string[]> } }).data?.details;
+      // Refused, maybe because their raise was approved while this was open:
+      // show the pay it uses now, so checking it and sending again works.
+      if (details && !pay) {
+        const now = await clientPayrollSubmissionsApi.get(period.ref).catch(() => null);
+        const current = now?.data.standing_changes?.find(item => item.standing_change_id === entry.standing_change_id)?.wage_rate;
+        if (current) setRate(current);
+      }
       setError(Object.values(details || {}).flat()[0] || (err instanceof Error ? err.message : 'That did not send. Try again.'));
       setBusy(false);
     } finally { onBusyChange(false); }
@@ -83,7 +91,7 @@ function AddEntry({ entry, standing, period, onSent, onBusyChange }: {
   return <form onSubmit={event => void send(event)} noValidate aria-label={`Add ${entry.text}`} className="rounded-lg border border-neutral-200 bg-white p-3">
     <fieldset disabled={busy} className="min-w-0 space-y-3">
       {standing.help_text && <p className="break-words text-sm text-neutral-600">{standing.help_text}</p>}
-      {!pay && standing.wage_rate && <p className="text-sm text-neutral-700">{standing.wage_rate_label ? `${standing.wage_rate_label} · ` : ''}{rateText(standing.wage_rate)}/hr</p>}
+      {!pay && rate && <p className="text-sm text-neutral-700">{standing.wage_rate_label ? `${standing.wage_rate_label} · ` : ''}{rateText(rate)}/hr</p>}
       <EntryFields row={row} label={label} mode={mode} workweeks={config.workweeks} disabled={row.skipped} onChange={change} />
       {standing.allow_none !== false && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={event => change({ skipped: event.target.checked || undefined })} />None this period: {label}</label>}
       {/* Room kept for a problem, so Send never moves under the finger. */}
