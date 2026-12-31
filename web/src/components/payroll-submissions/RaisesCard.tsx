@@ -15,7 +15,7 @@ export type RaiseJump = { key: string; seq: number };
 type Line = { id: string; name: string; person?: PickerEmployee; row?: RaiseRow };
 
 // "Ken20.50": the pay typed on after the name, still in the search.
-const TYPED_AMOUNT = /\s*\$?(?:\d[\d,.]*|\.\d+)$/;
+const TYPED_AMOUNT = /\s*\$?(?:\d[\d,.]*|\.\d+)\s*$/;
 const wordsOf = (text: string): string[] => text.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
 // The date most of the raises already share, so an update opens the way it was sent.

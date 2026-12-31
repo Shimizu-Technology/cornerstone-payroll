@@ -172,7 +172,7 @@ it('finds the person when their pay was typed into the search, and never lets wo
   const search = screen.getByRole('searchbox', { name: 'Search people' }) as HTMLInputElement;
   const enter = (text: string) => { fireEvent.change(search, { target: { value: text } }); fireEvent.keyDown(search, { key: 'Enter' }); };
   // "Blake", no Enter, then the pay: the list still shows Blake and says where the pay goes.
-  for (const text of ['Blake18.50', 'blake 18', 'Blake $18.']) {
+  for (const text of ['Blake18.50', 'blake 18', 'Blake $18.', 'Blake 18.50 ']) {
     fireEvent.change(search, { target: { value: text } });
     expect(within(everyone()).getAllByRole('textbox')).toHaveLength(1);
     expect(screen.getByText('Type the new pay in the box beside their name.')).toBeTruthy();
