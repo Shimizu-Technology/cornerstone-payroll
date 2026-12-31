@@ -790,9 +790,9 @@ test('uses today without an invented minimum when terminating a migrated employe
   await terminationTrigger.click();
   const dialog = page.getByRole('dialog', { name: /Terminate Migrated/ });
   const dateInputs = dialog.locator('input[type="date"]');
-  await expect(dateInputs.nth(0)).toHaveValue(today);
+  await expect(dateInputs).toHaveCount(1);
+  await expect(dialog.getByLabel('Last day worked')).toHaveValue(today);
   await expect(dateInputs.nth(0)).not.toHaveAttribute('min');
-  await expect(dateInputs.nth(1)).not.toHaveAttribute('min');
   await expect(dateInputs.nth(0)).toBeFocused();
   await expect(page.locator('#root')).toHaveAttribute('inert', '');
   await page.keyboard.press('Shift+Tab');
@@ -807,7 +807,7 @@ test('uses today without an invented minimum when terminating a migrated employe
   await terminationTrigger.click();
   await dialog.getByRole('button', { name: 'Terminate employee' }).click();
 
-  await expect.poll(() => submittedTermination).toEqual({ effective_date: today });
+  await expect.poll(() => submittedTermination).toEqual({ effective_date: today, last_worked_on: today });
 });
 
 test('keeps the page inert until the final overlapping dialog closes', async ({ page }) => {
