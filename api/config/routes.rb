@@ -1718,6 +1718,7 @@ Rails.application.routes.draw do
 
         # CPR-66: Per-item check actions (payroll_item_id param)
         get  "payroll_items/:payroll_item_id/check",             to: "checks#show",           as: :payroll_item_check
+        post "payroll_items/:payroll_item_id/check/release_number", to: "checks#release_check_number"
         post "payroll_items/:payroll_item_id/check/mark_printed", to: "checks#mark_printed",  as: :payroll_item_check_mark_printed
         post "payroll_items/:payroll_item_id/check/mark_delivered", to: "checks#mark_delivered", as: :payroll_item_check_mark_delivered
         patch "payroll_items/:payroll_item_id/check_number",      to: "checks#update_check_number", as: :payroll_item_check_number

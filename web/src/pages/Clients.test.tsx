@@ -1211,7 +1211,8 @@ describe('Client payroll file formats', () => {
     try {
       render(<Clients />);
       const option = await screen.findByRole('checkbox', { name: 'Revel hours + change workbook' });
-      expect(document.activeElement).toBe(option);
+      // The jump follows the form in an effect, a moment later on a busy machine.
+      await waitFor(() => expect(document.activeElement).toBe(option));
       expect(option).toHaveProperty('checked', false);
     } finally {
       window.history.replaceState({}, '', url);

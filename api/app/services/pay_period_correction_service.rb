@@ -41,7 +41,7 @@ class PayPeriodCorrectionService
   # @param actor      [User]        – user initiating the void
   # @param reason     [String]      – mandatory explanation
   # @return [PayPeriodCorrectionEvent]
-  def self.void!(authorization:, pay_period:, actor:, reason:, acknowledge_later_runs: false)
+  def self.void!(authorization:, pay_period:, actor:, reason:, acknowledge_later_runs: false, check_number_releases: nil)
     require_override_authorization!(authorization)
     raise ArgumentError, "reason is required" if reason.blank?
 
@@ -92,6 +92,7 @@ class PayPeriodCorrectionService
         financial_snapshot_from: (was_correction_run ? :resulting_pay_period : :pay_period)
       )
 
+      number_reviews = CheckNumberRelease.prepare_run!(locked, check_number_releases)
       # Retire check identities before reversing accounting, inside this same transaction.
       payments.retire!(actor: actor, reason: reason)
 
@@ -136,6 +137,7 @@ class PayPeriodCorrectionService
         voided_by_id:      actor&.id,
         void_reason:       reason
       )
+      number_reviews.each { |review| review.record!(actor) }
       # Unfinished fulfillment steps never outlive the run, whatever the
       # payroll.firm_ops switch says now.
       FulfillmentSteps::Canceller.cancel_open!(pay_period: locked, actor: actor, reason: :void)
@@ -266,14 +268,15 @@ class PayPeriodCorrectionService
 
   # An unpaid committed run is replaced, never reset to draft in place. Fresh
   # item IDs prevent previously reversed loan payments from being reapplied.
-  def self.reopen_unpaid!(authorization:, pay_period:, actor:, reason:, scope_attributes: {})
+  def self.reopen_unpaid!(authorization:, pay_period:, actor:, reason:, scope_attributes: {}, check_number_releases: nil)
     require_override_authorization!(authorization)
     PayPeriod.transaction do
       lock_company!(pay_period.company_id)
       locked = PayPeriod.lock.find(pay_period.id)
       PayrollRevisionPaymentPreflight.new(pay_period: locked, lock: true).ensure_eligible!(reopen: true)
       FulfillmentSteps::Canceller.cancel_open!(pay_period: locked, actor: actor, reason: :reopen_unpaid)
-      void!(authorization: authorization, pay_period: locked, actor: actor, reason: reason)
+      void!(authorization: authorization, pay_period: locked, actor: actor, reason: reason,
+        check_number_releases: check_number_releases)
       correction = create_correction_run!(source_pay_period: locked.reload, actor: actor, reason: reason)
       correction.update!(scope_attributes.slice(:includes_base_salary, :includes_recurring_items))
       correction

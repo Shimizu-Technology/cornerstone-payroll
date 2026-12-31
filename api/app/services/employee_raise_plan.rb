@@ -206,31 +206,34 @@ class EmployeeRaisePlan
     return "This job can't be changed here because it was the main rate or pay wasn't based on jobs on #{day(starts_on)}." unless selectable
 
     versions = job_timelines.fetch(rate.id, [])
-    if reopened_on?(versions, starts_on)
+    if last_active_before_reopening(versions, starts_on)
       "This job is back from #{day(starts_on)}. Its raise starts that day."
     elsif starts_on > effective_on || versions.first&.effective_on == starts_on
       "This job was added on #{day(starts_on)}. Its raise starts that day."
     end
   end
 
-  def reopened_on?(versions, date)
+  def last_active_before_reopening(versions, date)
     index = versions.index { |version| version.effective_on == date }
-    return false unless index&.positive? && versions.take(index).any?(&:active?)
+    return unless index&.positive?
 
     previous = versions[index - 1]
-    !previous.active? || (previous.ends_on && previous.ends_on.next_day < date)
+    return if previous.active? && (previous.ends_on.nil? || previous.ends_on.next_day >= date)
+
+    versions.take(index).reverse_each.find(&:active?)
   end
 
   def job_conflict(rate, starts_on)
     versions = job_timelines.fetch(rate.id, [])
     imported = versions.find { |version| !version.historical_correction? }
-    if imported&.source == "backfill" && imported.active? && starts_on < imported.effective_on && cents(imported.rate) != cents(@pay_rate)
-      return "Imported pay for #{rate.label} starts on #{day(imported.effective_on)}. Choose a later Raise starts date or leave this job's rate as it is."
-    end
+    refusal = imported_job_conflict(rate, imported, starts_on)
+    return refusal if refusal
 
+    previous_active = last_active_before_reopening(versions, starts_on)
     conflict = versions.reverse_each.find do |version|
       next unless version.active? && !version.source.in?(%w[backfill wage_rate_created]) &&
         (version.effective_on >= starts_on || version.effective_on > today)
+      next if previous_active && version.effective_on == starts_on && cents(version.rate) == cents(previous_active.rate)
 
       version != versions.first || (version.source == "client_approved" && !created_by_client_approval?(version))
     end
@@ -241,6 +244,16 @@ class EmployeeRaisePlan
       "#{rate.label} already has a pay change scheduled for #{day(date)}. Review or cancel it, or leave this job's rate as it is."
     else
       "#{rate.label} already has a pay change on #{day(date)}. Choose a later Raise starts date or leave this job's rate as it is."
+    end
+  end
+
+  def imported_job_conflict(rate, imported, starts_on)
+    return unless imported&.source == "backfill" && imported.active? && cents(imported.rate) != cents(@pay_rate)
+
+    if starts_on < imported.effective_on
+      "Imported pay for #{rate.label} starts on #{day(imported.effective_on)}. Choose a later Raise starts date or leave this job's rate as it is."
+    elsif starts_on == imported.effective_on && employee.employee_compensation_changes.any? { |change| !change.historical_correction? && change.effective_on < starts_on }
+      "Starting on #{day(starts_on)} would remove earlier imported pay for #{rate.label}. Choose a later Raise starts date or leave this job's rate as it is."
     end
   end
 

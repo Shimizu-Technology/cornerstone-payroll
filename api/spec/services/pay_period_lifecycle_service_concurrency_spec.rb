@@ -62,6 +62,49 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     expect_exactly_once_commit_effects
   end
 
+  it "lets only one of two staff take the same released number, including its padded spelling" do
+    alternate_actor = create(:user, company:, organization:, role: "admin")
+    company.update!(next_check_number: 3000)
+    pay_period.update!(status: "committed", committed_at: Time.current)
+    payroll_item.update!(check_number: "2001")
+    other_period = create(:pay_period, :committed, company:, start_date: Date.new(2026, 6, 15),
+      end_date: Date.new(2026, 6, 28), pay_date: Date.new(2026, 7, 2))
+    other_item = create(:payroll_item, :with_check, company:, employee:, pay_period: other_period, check_number: "2002")
+    source_period = create(:pay_period, :voided, company:, start_date: Date.new(2026, 5, 18),
+      end_date: Date.new(2026, 5, 31), pay_date: Date.new(2026, 6, 5))
+    source = create(:payroll_item, company:, employee:, pay_period: source_period, check_number: "01001", voided: true)
+    create(:check_event, payroll_item: source, user: actor, event_type: "voided", check_number: source.check_number)
+    review = CheckNumberRelease.new(source).preview
+    CheckNumberRelease.release_existing!(source, {
+      "token" => review.fetch(:token), "confirmation" => CheckNumberReleaseHistory::CONFIRMATION
+    }) { actor }
+
+    ready = Queue.new
+    start = Queue.new
+    threads = [
+      [ payroll_item.id, actor.id, "01001" ],
+      [ other_item.id, alternate_actor.id, "1001" ]
+    ].map do |item_id, user_id, number|
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ready << true
+          start.pop
+          CheckNumberCorrectionService.new(payroll_item: PayrollItem.find(item_id), new_check_number: number,
+            actor: User.find(user_id), reason: "Use reviewed blank check stock").call
+          :assigned
+        rescue CheckNumberConflict::Error, CheckNumberCorrectionService::Error
+          :taken
+        end
+      end
+    end
+    2.times { Timeout.timeout(10) { ready.pop } }
+    2.times { start << true }
+    expect(threads.map { |thread| Timeout.timeout(10) { thread.value } }).to contain_exactly(:assigned, :taken)
+    expect(CheckNumberIdentity.matching(company.payroll_items, :check_number, [ "1001" ]).count).to eq(1)
+  ensure
+    threads&.each { |thread| thread.kill if thread.alive? }
+  end
+
   it "does not let a delayed unapprove overwrite a completed commit" do
     first_at_posting, release_first = pause_first_commit_at_liability_posting
     results = Queue.new
@@ -468,7 +511,7 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     Employee.where(id: employee_id).delete_all
     Department.where(id: department.id).delete_all
     with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_id).delete_all }
-    User.where(id: actor.id).delete_all
+    User.where(company_id: company_id).delete_all
     Company.where(id: company_id).delete_all
     Organization.where(id: organization.id).delete_all
   end

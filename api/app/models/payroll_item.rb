@@ -337,6 +337,11 @@ class PayrollItem < ApplicationRecord
         end
         # p5.04: a detached AIRE check is re-read under lock before its bytes are served.
         Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_batch!(pay_period, items)
+        current = where(company_id: pay_period.company_id, pay_period_id: pay_period.id, id: items.map(&:id))
+          .order(:id).lock.pluck(:id, :check_number, :voided)
+        unless current == items.map { |item| [ item.id, item.check_number, item.voided? ] }
+          raise ReviewedCheckChanged, "A check number or void status changed. Open the check file again."
+        end
         now = Time.current
         CheckEvent.insert_all!(items.map do |item|
           { payroll_item_id: item.id, company_id: item.company_id, user_id: user.id, event_type: "batch_downloaded",

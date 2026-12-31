@@ -24,6 +24,7 @@ module Api
       #   GET    /companies/:company_id/alignment_test_pdf       → alignment_test_pdf
       #   PATCH  /companies/:company_id/next_check_number        → update_next_check_number
       class ChecksController < BaseController
+        include RecentVerification
         CHECK_SETTINGS_SCALAR_PARAMS = %i[
           check_stock_type
           check_offset_x
@@ -40,7 +41,7 @@ module Api
         skip_before_action :track_authenticated_user_activity, only: :preview_pdf
 
         before_action :set_pay_period,    only: [ :index, :issue_review, :preview_pdf, :rehearsal_preview_pdf, :batch_pdf, :mark_all_printed, :mark_all_delivered ]
-        before_action :set_payroll_item,  only: [ :show, :mark_printed, :mark_delivered, :confirm_direct_deposit_payment, :void, :reverse_paycheck, :reprint, :update_check_number, :replace_preview, :replace_check ]
+        before_action :set_payroll_item,  only: [ :show, :mark_printed, :mark_delivered, :confirm_direct_deposit_payment, :void, :reverse_paycheck, :reprint, :update_check_number, :release_check_number, :replace_preview, :replace_check ]
         before_action :set_company,       only: [ :check_settings, :update_check_settings, :check_layout, :test_check_pdf, :alignment_test_pdf, :update_next_check_number ]
 
         # -----------------------------------------------------------------------
@@ -59,6 +60,10 @@ module Api
 
           loaded_items = items.to_a
           histories = CheckNumberReleaseHistory.for_items(loaded_items, company_id: @pay_period.company_id)
+          if StaffRolePolicy.allowed?(current_user, :break_glass, company: @pay_period.company)
+            retired = loaded_items.select { |item| item.check_number.present? && (@pay_period.voided? || item.payroll_reversed_at.present?) }
+            release_reviews = CheckNumberRelease.previews(retired, pay_period: @pay_period)
+          end
           packaged_numbers = CheckExposureHistory.packaged_numbers(company_id: @pay_period.company_id, checks: loaded_items)
           statement_items = @pay_period.payroll_items.financially_reportable.reportable
             .includes(:employee, :direct_deposit_payment_confirmation, :payroll_item_earnings, :payroll_item_deductions, :payroll_item_field_entries, :check_events, :aire_payroll_entry_acknowledgements, :time_tracking_manual_allocations)
@@ -72,6 +77,7 @@ module Api
             checks: loaded_items.map do |item|
               payload = check_item_json(item, packaged_numbers:)
               payload[:number_release] = histories[item.id] if histories.key?(item.id)
+              payload[:number_release_review] = release_reviews[item.id] if release_reviews&.key?(item.id)
               payload
             end,
             direct_deposit_items: deposit_items.map do |item|
@@ -374,8 +380,22 @@ module Api
         end
 
         # -----------------------------------------------------------------------
-        # POST /api/v1/admin/payroll_items/:payroll_item_id/check/mark_printed
+        # POST /api/v1/admin/payroll_items/:payroll_item_id/check/release_number
         # -----------------------------------------------------------------------
+        def release_check_number
+          require_direct_recent_verification!(impersonation_error: "Exit Sign in as before releasing a check number.")
+          return if performed?
+
+          release = CheckNumberRelease.release_existing!(@payroll_item, params.permit(:token, :confirmation).to_h) do
+            revalidate_current_company_write_access!(company: @payroll_item.company, capability: :break_glass)
+          end
+          skip_default_audit_log!
+          render json: { release: check_event_json(release) }
+        rescue CheckNumberRelease::Error, ActiveRecord::RecordInvalid => error
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        # POST /api/v1/admin/payroll_items/:payroll_item_id/check/mark_printed
         def mark_printed
           unless @payroll_item.pay_period.committed?
             return render json: { error: "Check actions are only available for committed pay periods" }, status: :unprocessable_entity
