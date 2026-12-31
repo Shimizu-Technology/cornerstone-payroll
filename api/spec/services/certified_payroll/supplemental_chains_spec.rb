@@ -7,6 +7,8 @@ require "rails_helper"
 # corrections count with their original, orphans count netted, and negative
 # hours never offset hours on another paycheck.
 RSpec.describe "Certified payroll supplemental chains (CP-1.3a §10 E5, E7)" do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:setup) { certified_setup! }
   let(:company) { setup.fetch(:company) }
   let(:admin) { setup.fetch(:admin) }
@@ -62,10 +64,19 @@ RSpec.describe "Certified payroll supplemental chains (CP-1.3a §10 E5, E7)" do
     message = PayPeriodCorrectionService::CERTIFIED_SWITCH_MESSAGE
     expect { void!(second) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, message)
     expect(PayrollRevisionPaymentPreflight.new(pay_period: second.reload).call).to include(eligible: false, blockers: include(message))
-    blockers = PayrollRevisionPaymentPreflight.new(pay_period: first.reload).call[:blockers].join(" ")
-    expect(blockers).to include("run ##{second.id} paid Jun 26, 2026 was issued after this one and has to be voided first, " \
-      "but it can't be voided right now: #{message.delete_suffix('.')}. To change it, issue a new correction.")
-    expect(blockers).not_to include("Void that one first")
+    blockers_at = lambda do |guam_time|
+      travel_to(Time.find_zone("Pacific/Guam").parse(guam_time)) do
+        PayrollRevisionPaymentPreflight.new(pay_period: first.reload).call[:blockers].join(" ")
+      end
+    end
+    held = "run ##{second.id} paid Jun 26, 2026 was issued after this one and has to be voided first, " \
+      "but it can't be voided right now: #{message.delete_suffix('.')}."
+    # A new correction is only offered while the corrected year is open in Guam.
+    open_year = blockers_at.call("2026-12-31 23:55")
+    closed_year = blockers_at.call("2027-01-01 00:05")
+    expect(open_year).to include("#{held} To change it, issue a new correction.")
+    expect(closed_year).to include("#{held} To change it, ask your firm's admin, because the 2026 tax year has ended.")
+    expect([ open_year, closed_year ].join).not_to include("Void that one first")
   end
 
   it "E5 counts an orphan supplemental as its own netted member (7.19): 35 + 8 = 43 blocks" do
