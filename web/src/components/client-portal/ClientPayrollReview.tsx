@@ -13,6 +13,7 @@ import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { apiErrorCode } from '@/lib/api-error-code';
 import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
 import { useOptionalAuth } from '@/contexts/AuthContext';
@@ -46,6 +47,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
   const viewOnly = useClientViewOnly();
   // The decision is the client's own: nobody gives it for them under Sign in as.
   const supportSession = useSupportSession();
+  const messageBlocked = useMessageFirmBlock();
   const run = useRunWithFeedback();
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
@@ -245,13 +247,16 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone, questionHref
             void decide(true);
           }}>Approve this payroll</Button>
           <Button variant="outline" disabled={busy || !note.trim()} onClick={() => void decide(false)}>Request changes</Button>
-          <p className="text-sm text-neutral-700">Just have a question? <Link className="font-semibold text-primary-800 underline" to={questionHref}>Send a message</Link>. You can still approve.</p>
+          {!messageBlocked && <p className="text-sm text-neutral-700">Just have a question? <Link className="font-semibold text-primary-800 underline" to={questionHref}>Send a message</Link>. You can still approve.</p>}
         </div>
+        {messageBlocked && <WhoToCall question="Just have a question? You can still approve." />}
       </div>}
       {decisionOpen && supportSession && <SupportSessionNote className="max-w-3xl" />}
       {viewOnly && canReview && review?.status === 'pending' && <div className="max-w-3xl space-y-3">
         <ViewOnlyNotice does="approves this payroll or asks for a change" />
-        <WhoToCall question="Questions about this draft?" />
+        {messageBlocked
+          ? <WhoToCall question="Questions about this draft?" />
+          : <p className="text-sm text-neutral-700">Have a question about this draft? <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={questionHref}>Send {firm} a message</Link></p>}
       </div>}
       {error && <ActionFeedback tone="error" message={error} />}
       {!!payPeriod.payroll_review_history?.length && <details>

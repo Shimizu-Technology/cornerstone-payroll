@@ -57,6 +57,10 @@ class StaffRolePolicy
     # Cost and margin per client from the practice's own staff pay: owners
     # and admins only, never managers or accountants.
     view_client_profitability: %w[super_admin org_admin admin],
+    # See everyone clocked in at a company they can open, without being in a
+    # review group. Looking only: approving, fixing or exporting time still
+    # needs the review group (Timekeeping::TeamActivity).
+    view_whole_team_clocked_in: %w[super_admin org_admin admin],
     # Live user presence, cross-client work in progress, and 30-day usage:
     # organization/platform admins only (staff-sensitive & cross-client).
     view_system_activity: %w[super_admin org_admin admin],
@@ -123,6 +127,7 @@ class StaffRolePolicy
     manage_organization: "Admin access required",
     manage_i9_verification: "Form I-9 verification access required",
     view_client_profitability: "Admin access required to see client profitability",
+    view_whole_team_clocked_in: "Firm admin access required to see everyone clocked in",
     view_system_activity: "Admin access required to view live activity",
     view_deploy_readiness: "Super admin access required to view deploy readiness",
     reveal_hidden_employee_notes: "Only super admins and organization admins can view hidden staff notes",

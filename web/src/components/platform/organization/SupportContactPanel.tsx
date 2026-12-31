@@ -55,9 +55,8 @@ export function SupportContactPanel({ access }: OrganizationPanelProps) {
     <CardHeader>
       <CardTitle>Who clients call</CardTitle>
       <p className="text-sm text-neutral-700">
-        The phone number and email your clients’ logins see when they have a question about payroll. Logins that can only look
-        see it on Messages, payday pages, draft payroll and file requests, instead of a message box they can’t use. Client
-        managers see it small on Messages, for urgent questions. Employees in the employee app don’t see it.
+        The phone number and email your clients’ logins see beside Messages, for urgent questions. Where someone can’t send
+        you a message, they see it instead. Employees in the employee app don’t see it.
       </p>
     </CardHeader>
   );
@@ -131,7 +130,7 @@ function SupportContactMissing({ link }: { link?: boolean }) {
     <Alert tone="warning" className="flex gap-3">
       <PhoneOff aria-hidden="true" className="mt-1 h-4 w-4 flex-none" />
       <p className="min-w-0">
-        Your clients have no number to call. Without a phone number or email, logins that can only look are told to ask a manager at their company.
+        Your clients have no number to call. Without a phone number or email, they have no way to reach you when something is urgent.
         {link && <> <Link className="font-semibold underline" to={organizationPackagePath(FIRM_CLIENT_CONTACT_TAB)}>Add them under Who clients call</Link>.</>}
       </p>
     </Alert>

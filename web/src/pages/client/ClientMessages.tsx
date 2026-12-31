@@ -28,7 +28,7 @@ export function ClientMessages(): ReactElement {
           documentsApi={clientDocumentsApi}
           audience="client"
           audienceLabel={firm}
-          description={viewOnly ? 'Questions, replies and file requests about your payroll.' : 'Ask a question, reply, or send a file your payroll team asked for.'}
+          description={viewOnly ? 'Ask a question or reply. A manager at your company sends any files.' : 'Ask a question, reply, or send a file your payroll team asked for.'}
         />
       </div>
     </div>

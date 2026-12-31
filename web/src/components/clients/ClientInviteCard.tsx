@@ -21,7 +21,7 @@ function accessOptions(approvalRequired: boolean): { value: ClientInviteAccess; 
     approvalRequired
       ? { value: 'manager', label: 'Can send files and approve', hint: 'Sends payroll files and messages, asks for staff changes, and approves payroll.' }
       : { value: 'manager', label: 'Can send files', hint: 'Sends payroll files and messages, and asks for staff changes.' },
-    { value: 'viewer', label: 'Can only look', hint: 'Sees payroll, staff and reports. Can’t change anything.' },
+    { value: 'viewer', label: 'Can only look', hint: 'Sees payroll, staff and reports, and can send messages. Can’t change anything.' },
   ];
 }
 

@@ -76,7 +76,7 @@ describe('Client access level', () => {
     expect(within(access).getAllByRole('option').map((option) => option.textContent)).toEqual(['Client manager', 'Client viewer']);
 
     await user.selectOptions(access, 'viewer');
-    expect(screen.getByText(/View only: sees payroll, employees, reports, documents and messages/)).toBeTruthy();
+    expect(screen.getByText(/View only: sees payroll, employees, reports and documents, and can send messages\. Can’t change anything\./)).toBeTruthy();
     await user.click(await screen.findByRole('checkbox', { name: /Sample Bakery/ }));
     await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
     await waitFor(() => expect(apiMocks.users.create).toHaveBeenCalledExactlyOnceWith({

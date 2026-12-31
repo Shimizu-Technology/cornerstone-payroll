@@ -56,7 +56,7 @@ describe('Who clients call', () => {
     vi.mocked(firmSupportContactApi.update).mockResolvedValue(settings({ support_phone: '671-555-0100', support_email: 'help@harbor-books.example' }));
     open({ role: 'admin' });
     expect(await screen.findByText(/Your clients have no number to call/)).toBeTruthy();
-    expect(screen.getByText(/Logins that can only look see it on Messages/)).toBeTruthy();
+    expect(screen.getByText(/see beside Messages, for urgent questions/)).toBeTruthy();
     expect(screen.getByText(/Employees in the employee app don’t see it/)).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Phone number'), { target: { value: ' 671-555-0100 ' } });
@@ -129,7 +129,7 @@ describe('Who clients call', () => {
     expect(savedMessage({ support_phone: phone, support_email: email })).toBe('Saved. Your clients see this phone number and email the next time they open a page.');
     expect(savedMessage({ support_phone: phone, support_email: null })).toBe('Saved. Your clients see this phone number, and no email, the next time they open a page.');
     expect(savedMessage({ support_phone: null, support_email: email })).toBe('Saved. Your clients see this email, and no phone number, the next time they open a page.');
-    expect(savedMessage({ support_phone: null, support_email: null })).toBe('Saved. Your clients see no phone number or email; logins that can only look are told to ask a manager at their company.');
+    expect(savedMessage({ support_phone: null, support_email: null })).toBe('Saved. Your clients see no phone number or email to use when something is urgent.');
   });
 
   it('shows the server’s check beside the box it is about', async () => {

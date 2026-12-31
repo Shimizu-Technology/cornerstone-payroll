@@ -140,9 +140,11 @@ RSpec.describe "Company entitlement enforcement concurrency", :postgres_concurre
   end
 
   def client_portal_writer
+    client = User.find(@client.id)
     Class.new(ActionController::API) do
       include ClientPortalAccess
       public :client_portal_write_locks
+      define_method(:current_user) { client }
     end.new
   end
 

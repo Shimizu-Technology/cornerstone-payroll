@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { MessageComposer } from './MessageComposer';
-import { clearAllDrafts } from './messageDrafts';
+import { clearAllDrafts, EMPTY_DRAFT, writeDraft, type MessageDraft } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
 
 afterEach(() => { cleanup(); clearAllDrafts(); vi.restoreAllMocks(); });
@@ -80,4 +80,19 @@ it('keeps "attach the file first" when Send is pressed the moment the box shows'
   } finally {
     observer.disconnect();
   }
+});
+
+it('sends words only from a view-only login, even when an old draft holds a file', async () => {
+  const documents = { id: 9, title: 'hours.csv' } as unknown as Extract<MessageDraft['attachments'][number], { kind: 'document' }>['document'];
+  writeDraft('company:1:new', { ...EMPTY_DRAFT, body: 'When is payday?', attachments: [{ kind: "document", id: "doc-9", document: documents }] as MessageDraft['attachments'] });
+  const onSend = vi.fn().mockResolvedValue({});
+  const { container } = render(<FeedbackProvider>
+    <MessageComposer draftKey="company:1:new" documentsApi={{} as PortalDocumentsApi} label="Message" submitLabel="Send" textOnly onSend={onSend} />
+  </FeedbackProvider>);
+  expect(container.querySelector('input[type="file"]')).toBeNull();
+  expect(screen.queryByText('hours.csv')).toBeNull();
+  expect(screen.queryByRole('button', { name: /attach|file/i })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0]).toMatchObject({ body: 'When is payday?', document_ids: [] });
 });

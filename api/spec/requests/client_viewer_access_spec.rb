@@ -2,8 +2,9 @@
 
 require "rails_helper"
 
-# A client viewer sees everything a client manager sees and changes nothing:
-# ClientPortalAccess refuses every write in the client namespace. The write
+# A client viewer sees everything a client manager sees and changes nothing
+# except messages (client_viewer_messages_spec.rb): ClientPortalAccess refuses
+# every other write in the client namespace. The write
 # sweep reads the routes, so a new client write endpoint is covered without
 # editing this spec.
 RSpec.describe "Client viewer access", type: :request do
@@ -70,7 +71,7 @@ RSpec.describe "Client viewer access", type: :request do
 
     expect(routes.size).to be >= 25
     routes.each do |verb, path, action|
-      next if ClientPortalAccess::VIEWER_WRITES.include?(action)
+      next if ClientPortalAccess::VIEWER_WRITES.include?(action) || ClientPortalAccess::VIEWER_MESSAGE_WRITES.include?(action)
 
       public_send(verb, path, headers: headers(viewer), params: {}, as: :json)
       expect(response).to have_http_status(:forbidden), "#{verb.upcase} #{path} (#{action}) answered #{response.status}"
@@ -78,6 +79,14 @@ RSpec.describe "Client viewer access", type: :request do
     end
     expect(Department.where(company: company).count).to eq(1)
     expect(ClientDocument.count).to eq(0)
+  end
+
+  it "opens exactly three writes to a viewer, all of them messages to the firm" do
+    expect(ClientPortalAccess::VIEWER_WRITES).to contain_exactly("api/v1/client/documents#opened", "api/v1/client/portal_threads#mark_read")
+    expect(ClientPortalAccess::VIEWER_MESSAGE_WRITES).to contain_exactly(
+      "api/v1/client/portal_threads#create", "api/v1/client/portal_messages#create", "api/v1/client/payroll_submission_periods#messages"
+    )
+    expect(client_write_routes.map(&:last)).to include(*ClientPortalAccess::VIEWER_MESSAGE_WRITES)
   end
 
   it "still records a viewer's own read receipts for a document and a conversation" do

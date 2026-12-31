@@ -374,6 +374,7 @@ RSpec.describe "Payroll intake golden files", type: :request do
   it "applies the current portal revision with the retained workbook and audits the import" do
     set_up_payroll_tax
     client = create(:user, company: company, role: "client")
+    CompanyAssignment.create!(user: client, company: company)
     period_key = "#{run.start_date}_#{run.end_date}"
     send_revision = lambda do |**params|
       catalog = PayrollSubmissions::Catalog.new(company: company, today: run.end_date + 1)
@@ -414,6 +415,7 @@ RSpec.describe "Payroll intake golden files", type: :request do
   it "makes a portal Revel revision wait for a source choice before changing payroll or submission status" do
     set_up_payroll_tax
     client = create(:user, company: company, role: "client")
+    CompanyAssignment.create!(user: client, company: company)
     # An earlier tips/loans workbook saved the MoSa import marker without
     # replacing the worked hours from the timecard.
     item = create(:payroll_item, company: company, pay_period: run, employee: worker,

@@ -28,7 +28,7 @@ it('says who prepares the W-2s, when they are due, and where staff see theirs in
   expect(screen.getByRole('button', { name: 'Ask Tasa Bookkeeping' })).toBeTruthy();
 });
 
-it('says staff don’t see theirs online when the employee app is off, and a viewer gets the firm’s number', () => {
+it('says staff don’t see theirs online when the employee app is off, and a viewer can ask the firm', () => {
   company.appOn = false;
   company.viewOnly = true;
   render(<MemoryRouter><ClientStaffW2s today="2027-08-01" /></MemoryRouter>);
@@ -36,8 +36,7 @@ it('says staff don’t see theirs online when the employee app is off, and a vie
   expect(text).toMatch(/The 2027 forms are due to your staff by Mon.*Jan.* 31, 2028\./);
   expect(text).not.toContain('weekend');
   expect(text).toContain('Your company doesn’t use the employee app');
-  expect(screen.queryByRole('button', { name: /Ask/ })).toBeNull();
-  expect(text).toContain('(671) 555-0100');
+  expect(screen.getByRole('button', { name: 'Ask Tasa Bookkeeping' })).toBeTruthy();
 });
 
 it('from February through June still talks about the year just ended', () => {
