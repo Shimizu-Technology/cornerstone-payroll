@@ -10,10 +10,10 @@ module TaxReturns
   # With portal access the email has one button to the client portal.
   # Without it, it gives the office phone and hours and has no link.
   module StageNoticeEmail
-    # What each standard stage tells the client. A firm's own stage that
-    # emails the client uses its portal action, or the plain "update" email,
-    # and so does a standard stage once the firm changes its portal action:
-    # the email never asks for what the portal no longer does.
+    # What each standard stage tells the client. What a stage has the client
+    # do in the portal decides the email first, so the two always agree. With
+    # nothing to do there, a standard stage that only gives news keeps its own
+    # email, and any other stage sends the plain "update" one.
     TEMPLATE_KEYS = %w[intake_received documents_pending ready_to_sign filing ready_for_pickup update].freeze
     # Emails that aren't about a stage: staff asked for a document.
     OTHER_TEMPLATE_KEYS = %w[documents_requested].freeze
@@ -27,11 +27,11 @@ module TaxReturns
     module_function
 
     def template_for(stage)
-      by_action = PORTAL_ACTION_TEMPLATES.fetch(stage&.portal_action_kind.to_s, "update")
-      key = stage&.platform_default_key
-      return by_action if key.blank? || TEMPLATE_KEYS.exclude?(key) || PORTAL_ACTION_TEMPLATES.value?(key)
+      by_action = PORTAL_ACTION_TEMPLATES[stage&.portal_action_kind.to_s]
+      return by_action if by_action
 
-      key
+      key = stage&.platform_default_key
+      TEMPLATE_KEYS.include?(key) && !PORTAL_ACTION_TEMPLATES.value?(key) ? key : "update"
     end
 
     # The subject staff see before the move, without building the whole email.

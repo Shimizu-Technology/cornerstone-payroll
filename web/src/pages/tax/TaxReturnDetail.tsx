@@ -97,7 +97,8 @@ export function TaxReturnDetail(): ReactElement {
   const [clientFiles, setClientFiles] = useState(0);
   const [vaultDeletes, setVaultDeletes] = useState(0);
   // Deleting a file says what it asks the client for again; if staff have that in another file, they choose it above.
-  const [requests, setRequests] = useState<TaxDocumentRequest[]>();
+  const [asked, setAsked] = useState<{ requests: TaxDocumentRequest[]; clientSees: boolean }>();
+  const requestsLoaded = useCallback((requests: TaxDocumentRequest[], clientSees: boolean) => setAsked({ requests, clientSees }), []);
   const [receiveId, setReceiveId] = useState<number>();
   const receiveOpened = useCallback(() => setReceiveId(undefined), []);
   const clientSentFile = useCallback(() => setClientFiles((value) => value + 1), []);
@@ -262,7 +263,7 @@ export function TaxReturnDetail(): ReactElement {
               asking={params.get('ask') === '1'}
               onAskingChange={(asking) => setParams(asking ? { ask: '1' } : {}, { replace: true })}
               onClientFile={clientSentFile}
-              onRequests={setRequests}
+              onRequests={requestsLoaded}
               receiveId={receiveId}
               onReceiveOpened={receiveOpened}
               refreshKey={vaultDeletes}
@@ -271,7 +272,8 @@ export function TaxReturnDetail(): ReactElement {
           <TaxDocumentVault
             returnId={taxReturn.id}
             refreshKey={clientFiles}
-            requests={requests}
+            requests={asked?.requests}
+            clientSeesRequests={asked?.clientSees}
             onHaveAnotherFile={setReceiveId}
             onDocumentsChanged={(delta) => {
               countChanges.current += 1;

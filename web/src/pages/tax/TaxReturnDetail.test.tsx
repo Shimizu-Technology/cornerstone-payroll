@@ -695,6 +695,19 @@ describe('Deleting a copy of something the client was asked for', () => {
     expect(screen.queryByText(/is back on the client’s list/)).toBeNull();
   });
 
+  it('doesn’t say the client is asked while the return is hidden from them', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 1 }));
+    mocks.api.listDocuments.mockResolvedValue({ documents: [file(91, 'w2.pdf')], nextAfterId: null });
+    mocks.api.listDocumentRequests.mockResolvedValue({
+      ...list({ status: 'received', received_at: '2026-12-02T00:00:00Z', received_via: 'staff_file', document: { id: 91, filename: 'w2.pdf', scan_status: 'clean' } }),
+      portal: { portal_on: true, return_shown: false, uploads_on: true, client_has_login: true },
+    });
+    renderDetail('/tax/returns/71/documents');
+    await screen.findByText('Everything you asked for is in.');
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete w2.pdf' }));
+    expect(screen.getByRole('dialog', { name: 'Delete w2.pdf?' }).textContent).toContain('back on this return’s list as needed. The client can’t see that list');
+  });
+
   it('says so instead when the client has sent it again meanwhile', async () => {
     await deleteFirstCopy();
     const button = await screen.findByRole('button', { name: 'We have it in another file' });

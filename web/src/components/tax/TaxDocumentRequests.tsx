@@ -480,8 +480,8 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   asking: boolean;
   onAskingChange: (asking: boolean) => void;
   onClientFile?: () => void;
-  /** The list, each time it is loaded or changed. */
-  onRequests?: (requests: TaxDocumentRequest[]) => void;
+  /** The list, each time it is loaded or changed, and whether the client can see it. */
+  onRequests?: (requests: TaxDocumentRequest[], clientSees: boolean) => void;
   receiveId?: number;
   onReceiveOpened?: () => void;
   /** A new value loads the list again (a file below was deleted, which puts what it answered back). */
@@ -504,7 +504,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     const next = usable(raw);
     if (!next) return false;
     setState(next);
-    onRequests?.(next.document_requests);
+    onRequests?.(next.document_requests, clientSeesList(next.portal));
     const files = next.document_requests.flatMap((item) => (item.received_via === 'portal' && item.document ? [item.document.id] : []));
     const before = seenFiles.current;
     seenFiles.current = new Set(files);

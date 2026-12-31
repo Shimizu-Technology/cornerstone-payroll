@@ -91,7 +91,8 @@ module TaxReturns
     # Asking again for something already in needs a reason the client can act
     # on ("the picture was blurry"); a reminder for one still needed doesn't.
     # A new reason for one still needed starts a new round, like reopening it,
-    # so a file chosen for the old instruction isn't taken as the answer.
+    # so a file chosen for the old instruction isn't taken as the answer. A
+    # reminder with no reason leaves the client's instruction as it was.
     # needed_by: a new date, nil to clear it, or :unchanged.
     def ask_again!(id, reason:, expected:, needed_by: :unchanged)
       with_locked_return do
@@ -108,7 +109,7 @@ module TaxReturns
 
         now = Time.current
         request.assign_attributes(TaxDocumentRequest.needed_again_attributes) if reopening
-        request.assign_attributes(ask_again_reason: reason, asked_at: now, asked_by: @actor,
+        request.assign_attributes(ask_again_reason: reason || (request.ask_again_reason unless reopening), asked_at: now, asked_by: @actor,
           ask_round: request.ask_round + (new_round ? 1 : 0))
         request.needed_by = needed_by unless needed_by == :unchanged
         save_or_refuse!(request)

@@ -97,6 +97,17 @@ describe('Tax Documents Vault', () => {
       expect(screen.queryByRole('button', { name: /in another file/ })).toBeNull();
     });
 
+    it('doesn’t say the client is asked when they can’t see the list yet', async () => {
+      mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }] });
+      render(<TaxDocumentVault returnId={71} requests={[asked(301, 'W-2')]} clientSeesRequests={false} onHaveAnotherFile={vi.fn()} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+      const dialog = screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' });
+      expect(within(dialog).getByText('This is the file for “W-2”. Deleting it puts it back on this return’s list as needed. The client can’t see that list in their portal yet.')).toBeTruthy();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Delete file' }));
+      expect(await screen.findByText('sample-w2.pdf was deleted. “W-2” is back on this return’s list as needed. The client can’t see that list in their portal yet.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'We have it in another file' })).toBeTruthy();
+    });
+
     it('names each one when the file came in for several', async () => {
       mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }, { id: 303, label: '1099-INT' }] });
       const onHaveAnotherFile = vi.fn();
@@ -113,7 +124,7 @@ describe('Tax Documents Vault', () => {
       const dialog = await openDelete([asked(301, 'W-2'), asked(304, 'w-2', { status: 'needed', document: null, received_at: null, received_via: null })]);
       expect(dialog.textContent).not.toContain('This is the file for');
       cleanup();
-      expect((await openDelete()).textContent).toContain('If it came in for something you asked for, that goes back on the client’s list.');
+      expect((await openDelete()).textContent).toContain('If it came in for something you asked for, that is needed again.');
     });
   });
 

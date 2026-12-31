@@ -363,7 +363,11 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
     # The same reason, or none, only reminds them.
     same = again.call(told, reason: " Send  every page ")
     expect(same).to include("ask_round" => 2, "ask_again_reason" => "Send every page")
-    expect(again.call(same)).to include("ask_round" => 2)
+    # A plain reminder leaves the instruction, so giving the same one after it is still a reminder.
+    reminded = again.call(same)
+    expect(reminded).to include("ask_round" => 2, "ask_again_reason" => "Send every page")
+    same = again.call(reminded, reason: "Send every page")
+    expect(same).to include("ask_round" => 2)
     # Someone else's page still shows the round before.
     expect(act(:ask_again, request, reason: "Send a color copy", expect_status: :conflict)).to include("code" => "document_request_changed")
     expect(again.call(same, reason: "Send a color copy")).to include("ask_round" => 3, "ask_again_reason" => "Send a color copy")

@@ -26,6 +26,10 @@ RSpec.describe TaxReturns::StageNoticeEmail do
       expect(described_class.template_for(stage(platform_default_key: key, portal_action_kind: "none"))).to eq("update")
     end
     expect(described_class.template_for(stage(platform_default_key: "documents_pending", portal_action_kind: "ready_to_sign"))).to eq("ready_to_sign")
+    # Nor does one that only gives news keep saying it once the portal asks for something.
+    %w[intake_received filing].each do |key|
+      expect(described_class.template_for(stage(platform_default_key: key, portal_action_kind: "documents_needed"))).to eq("documents_pending")
+    end
   end
 
   it "renders every preview email, linking the portal only when there is one" do

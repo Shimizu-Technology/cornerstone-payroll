@@ -342,6 +342,15 @@ it "is picked up by the sweep, after its grace, when its delivery job was lost" 
       travel_to(70.minutes.from_now) { expect(deliver(again)).to eq(:sent) }
     end
 
+    it "still covers a move confirmed just after that email went, as staff were told" do
+      asked = ask!("1099-INT")
+      travel_to(6.minutes.from_now) { expect(deliver(asked)).to eq(:sent) }
+      moved = travel_to(7.minutes.from_now) { move!("documents_pending") }
+      travel_to(13.minutes.from_now) { expect(deliver(moved)).to eq(:skipped) }
+      expect(reload(moved).skip_reason).to eq("document_request_covers_it")
+      expect(PortalNotifications::Transport.captured.size).to eq(1)
+    end
+
     it "says so before the move too, as delivery will" do
       stage = ->(key) { stages.fetch(key) }
       preview = lambda do |key|
@@ -357,7 +366,8 @@ it "is picked up by the sweep, after its grace, when its delivery job was lost" 
 
       # Once that email has gone, a later move to the stage emails again; and one for something already in covers nothing.
       travel_to(6.minutes.from_now) { deliver(asked) }
-      travel_to(7.minutes.from_now) do
+      travel_to(7.minutes.from_now) { expect(preview.call("documents_pending")).to have_attributes(will_email: false) }
+      travel_to(12.minutes.from_now) do
         expect(preview.call("documents_pending")).to have_attributes(will_email: true)
         ask!("Photo ID")
         requests.each { |request| finish!(request, "received") }

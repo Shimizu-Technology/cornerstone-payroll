@@ -69,11 +69,15 @@ module TaxReturns
     end
 
     # Whether this email already tells the client what a "documents needed"
-    # stage email would: one is about to go for something still needed, or
-    # went out since the stage email was recorded.
+    # stage email would: one went out since the stage email was recorded, or,
+    # for something still needed, is about to go or went out just before. "Just
+    # before" is the usual wait, so an email that goes while staff have the
+    # move open doesn't turn "already covered" into a second email.
     def covers?(tax_return, since:)
-      (waiting_scope(tax_return).exists? && still_needed?(tax_return)) ||
-        scope(tax_return).where(status: "sent", sent_at: since..).exists?
+      sent = scope(tax_return).where(status: "sent")
+      return true if sent.where(sent_at: since..).exists?
+
+      (waiting_scope(tax_return).exists? || sent.where(sent_at: (since - StageNotice::HOLD)..).exists?) && still_needed?(tax_return)
     end
 
     def still_needed?(tax_return)
