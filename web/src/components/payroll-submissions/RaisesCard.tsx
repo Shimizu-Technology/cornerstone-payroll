@@ -14,6 +14,10 @@ export type RaiseJump = { key: string; seq: number };
 /** One line of the list: a person with a pay box, and their raise if they have one. */
 type Line = { id: string; name: string; person?: PickerEmployee; row?: RaiseRow };
 
+// "Ken20.50": the pay typed on after the name, still in the search.
+const TYPED_AMOUNT = /\s*\$?(?:\d[\d,.]*|\.\d+)\s*$/;
+const wordsOf = (text: string): string[] => text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
 // The date most of the raises already share, so an update opens the way it was sent.
 function sharedStart(rows: RaiseRow[], fallback: string): string {
   const counts = new Map<string, number>();
@@ -96,11 +100,16 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     ...listed.map(person => ({ id: String(person.id), name: person.name, person, row: rowOf.get(person.id) })),
   ].sort(byShownName);
   const raises = lines.filter((line): line is Line & { row: RaiseRow } => Boolean(line.row && !blankRaise(line.row)));
-  const wanted = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (line: Line): boolean => wanted.every(word => line.name.toLowerCase().includes(word));
+  // A pay typed into the search by mistake doesn't lose the person it's for.
+  const found = (text: string) => (line: Line): boolean => wordsOf(text).every(word => line.name.toLowerCase().includes(word));
+  const amountInSearch = TYPED_AMOUNT.test(search) && !lines.some(found(search));
+  const nameOnly = search.replace(TYPED_AMOUNT, '').trim();
+  const typedName = amountInSearch && nameOnly ? nameOnly : search;
+  const wanted = wordsOf(typedName);
+  const matches = found(typedName);
   // The closest match first, so Enter goes to the person they mean.
   const shown = only ? lines.filter(line => only.has(line.id))
-    : wanted.length ? lines.filter(matches).sort((a, b) => nameRank(a.name, search, a.person?.first_name) - nameRank(b.name, search, b.person?.first_name)) : lines;
+    : wanted.length ? lines.filter(matches).sort((a, b) => nameRank(a.name, typedName, a.person?.first_name) - nameRank(b.name, typedName, b.person?.first_name)) : lines;
   const hidden = raises.filter(line => !matches(line)).length;
 
   const moveAll = (date: string): void => {
@@ -138,6 +147,17 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     to?.focus();
     if (to instanceof HTMLInputElement) to.select();
   };
+  // Enter in the search: to the closest person's pay box. With nobody by that
+  // name, what's typed is selected, so the next name replaces it.
+  const choose = (event: KeyboardEvent<HTMLInputElement>): void => {
+    searchEntered.current = false;
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    const box = boxes()[0] ?? event.currentTarget;
+    if (box !== event.currentTarget && typedName !== search) setSearch(typedName);
+    box.focus();
+    box.select();
+  };
   const openOn = (to: 'search' | { row: string }): void => { setSearch(''); setOnly(null); setOpen(true); move.current = to; };
   // Opened before everyone is loaded, the list would grow and push what's under it.
   const loading = employeeState === 'loading' && !employees.length;
@@ -160,10 +180,10 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
           <Input type="search" aria-label="Search people" aria-describedby={searchHint} placeholder="Search people" autoComplete="off" className="pl-9" value={search} onChange={event => { setSearch(event.target.value); setOnly(null); }}
             onFocus={event => { event.currentTarget.select(); searchEntered.current = true; }}
             onClick={event => { const box = event.currentTarget; if (searchEntered.current && box.selectionStart === box.selectionEnd) box.select(); searchEntered.current = false; }}
-            onKeyDown={event => { searchEntered.current = false; if (event.key === 'Enter') { event.preventDefault(); const [first] = boxes(); first?.focus(); first?.select(); } }} />
+            onKeyDown={choose} />
         </div>
         {/* A phone's number pad has no Enter. */}
-        <p id={searchHint} className="text-sm text-neutral-600 pointer-coarse:hidden">Enter goes to their pay, then back here for the next name.</p>
+        <p id={searchHint} aria-live="polite" className={`text-sm text-neutral-600 ${amountInSearch ? '' : 'pointer-coarse:hidden'}`}>{amountInSearch ? 'Type the new pay in the box beside their name.' : 'Enter goes to their pay, then back here for the next name.'}</p>
       </div>
       <div data-raise-list className="scroll-mt-24 overflow-clip rounded-lg border border-neutral-200 bg-white">
         <div aria-hidden className="flex justify-between gap-3 border-b border-neutral-200 px-3 py-2 text-xs font-medium text-neutral-600"><span>Person and pay now</span><span className="w-32 sm:w-40">New pay ($)</span></div>
@@ -177,11 +197,13 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
               const lower = Boolean(now && !otherBasis && typed > 0 && typed < Number(now.amount));
               const problems = row ? errors[row.key] : undefined;
               // Said on leaving the box; the full words come with Send and once the list is folded.
+              const boxId = `${searchHint}-pay-${line.id}`;
               const bad = badPay(row?.new_wage) && typing !== line.id && !problems?.length && !otherBasis;
               return <li key={line.id} data-raise={row?.key} data-person={person?.id} className="min-w-0 px-3 py-2">
                 <div className="flex min-w-0 items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className={`break-words text-sm text-neutral-950 ${wanted.length ? '' : 'font-medium'}`}>{wanted.length ? nameParts(name, wanted).map((part, index) => part.found ? <strong key={index} className="font-bold">{part.text}</strong> : part.text) : name}</p>
+                  <div className="relative min-w-0 flex-1">
+                    {/* Pressing the name, or the line under it, goes to their pay box. */}
+                    <p className={`break-words text-sm text-neutral-950 ${wanted.length ? '' : 'font-medium'}`}><label htmlFor={boxId} className="cursor-pointer after:absolute after:inset-0">{wanted.length ? nameParts(name, wanted).map((part, index) => part.found ? <strong key={index} className="font-bold">{part.text}</strong> : part.text) : name}</label></p>
                     {/* Said on the line that's already there, so typing never moves the next box. */}
                     {bad ? <p id={`raise-problem-${row!.key}`} role="alert" className="text-sm font-medium text-danger-700">Not a number</p>
                     : <p className="text-sm tabular-nums text-neutral-600">{now ? raisePayText(now.amount, now.per) : person ? 'Pay not shown' : 'Not on the employee list now'}
@@ -189,7 +211,7 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
                       {row && ownDate.has(row.key) && !blankRaise(row) && row.effective_date && <span> · starts {formatDate(row.effective_date)}</span>}
                     </p>}
                   </div>
-                  <div className="w-32 shrink-0 sm:w-40"><Input data-new-pay aria-label={raiseNewPayLabel(row?.wage_per ?? (otherBasis ? undefined : now?.per), name)} inputMode="decimal" autoComplete="off" enterKeyHint="next" className="scroll-mb-[calc(6rem+var(--send-bar,0px))] scroll-mt-24"
+                  <div className="w-32 shrink-0 sm:w-40"><Input id={boxId} data-new-pay aria-label={raiseNewPayLabel(row?.wage_per ?? (otherBasis ? undefined : now?.per), name)} inputMode="decimal" autoComplete="off" enterKeyHint="next" className="scroll-mb-[calc(6rem+var(--send-bar,0px))] scroll-mt-24"
                     value={row?.new_wage || ''} aria-invalid={problems?.length || bad ? 'true' : 'false'} aria-describedby={row && (problems?.length || otherBasis || bad) ? `raise-problem-${row.key}` : undefined}
                     onKeyDown={next} onBlur={() => setTyping(null)} onChange={event => type(line, event.target.value)} /></div>
                 </div>

@@ -126,7 +126,7 @@ describe('EmployeeWorkspace imported setup certification', () => {
     });
   });
 
-  it.each([['2026-12-31', 'Last paid Dec 31, 2026'], [null, 'Not paid yet']])('shows when they were last paid beside their status (%s)', async (lastPaidOn, words) => {
+  it.each([['2026-12-31', 'Last paid Dec 31, 2026'], ['2999-01-04', 'Payday Jan 4, 2999'], [null, 'Not paid yet']])('shows when they were last paid beside their status (%s)', async (lastPaidOn, words) => {
     apiMocks.get.mockResolvedValue({ data: { ...employee, last_paid_on: lastPaidOn } });
     render(<MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
       <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>

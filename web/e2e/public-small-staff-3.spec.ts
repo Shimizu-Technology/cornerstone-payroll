@@ -413,6 +413,8 @@ for (const viewport of VIEWPORTS) {
       const sendButton = page.getByRole('button', { name: /^Send to / });
       const longName = 'revel-hours-report-harbor-finch-kitchen-november-30-to-december-13-2026-final-version-2.pdf';
       await noTips.scrollIntoViewIfNeeded();
+      // The web font can still be on its way, and swapping it in rewraps a line.
+      await page.evaluate(async () => { await document.fonts.ready; });
       const before = { choice: (await noTips.boundingBox())!.y, send: (await sendButton.boundingBox())!.y };
       await input.setInputFiles({ ...revelPdf, name: longName });
       // The file takes the picker's line on one line, focus goes to its Remove

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import { Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { useFeedback } from '@/components/ui/action-feedback';
@@ -25,9 +25,9 @@ import { employeesPath } from '@/lib/routes';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
 type DraftRow = ChangeRow & { key: string };
-// The height of the Send bar an update keeps at the bottom of the screen (its
-// border, padding and button), and room for it under any box that gets focus.
-const PINNED_FORM = '[--send-bar:calc(57px+max(0.75rem,env(safe-area-inset-bottom)))] [&_:is(input:not([data-new-pay]),select,textarea,button)]:scroll-mb-[calc(var(--send-bar)+1rem)]';
+// The height of the Send bar an update keeps at the bottom of the screen, until
+// it's measured (barRef), and room for it under any box that gets focus.
+const PINNED_FORM = '[--send-bar:calc(4rem+max(0.75rem,env(safe-area-inset-bottom)))] [&_:is(input:not([data-new-pay]),select,textarea,button)]:scroll-mb-[calc(var(--send-bar)+1rem)]';
 const blankRow = (kind: ChangeKind): DraftRow => ({ key: crypto.randomUUID(), kind, ...(kind === 'new_hire' || kind === 'wage_change' ? { wage_unit: 'hourly' } : {}) });
 // Everything in a change, as one string to compare: every field the client
 // can set (a field added later included), with blanks left out. Only the
@@ -42,6 +42,8 @@ function onlyChoice(list: PickerEmployee[], employeeId?: number): Partial<Change
   if (jobs.length === 1 && !person.regular_extra_hours_rate) return { employee_wage_rate_id: jobs[0].id, wage_rate_label: jobs[0].label };
   return {};
 }
+// The problems about changes; changes_link_url is the tips sheet's link.
+const isChangeProblem = (key: string): boolean => key.startsWith('changes') && key !== 'changes_link_url' && key !== 'changes_workbook';
 const rowContent = (row: ChangeRow): string => JSON.stringify(Object.entries(row)
   .filter(([field, value]) => field !== 'key' && value != null && (Array.isArray(value) ? value.length > 0 : String(value).trim() !== ''))
   .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -238,6 +240,11 @@ function ReplacedNote({ id, name, chosen = false }: { id: string; name: string; 
   </p>;
 }
 
+/** The hours report's printed dates aren't this payday's. */
+function HoursWarning({ text, ref }: { text: string; ref?: Ref<HTMLParagraphElement> }): ReactElement {
+  return <p ref={ref} tabIndex={-1} role="status" className="scroll-mb-[calc(var(--send-bar,0px)+1rem)] break-words rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500">{text}</p>;
+}
+
 /** One press of Replace on a sent file. seq grows with every press, so pressing it again on the same file still opens it. */
 export type ReplaceRequest = { role: string; documentId?: number; seq: number };
 
@@ -323,6 +330,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   const notesOnlyHint = notes.trim() !== '' && anythingElse !== 'no' && !rows.some(row => !row.skipped && !row.later && !blankRaise(row));
   const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState<Record<string, string[]>>({});
+  // Which change each problem in details is about, by its key there. One about
+  // the whole list has none, and goes with any edit to the changes.
+  const [problemRows, setProblemRows] = useState<Record<string, string>>({});
   // What's wrong with each raise, by its row, shown beside that person.
   const [raiseErrors, setRaiseErrors] = useState<Record<string, string[]>>({});
   // Remounts a file input so a removed file can be chosen again.
@@ -330,6 +340,15 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   const { notify, dismiss } = useFeedback();
   const retry = useRef<{ identity: string; key: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const hoursWarningRef = useRef<HTMLParagraphElement>(null);
+  // The Send bar's real height: larger text or a wrapped line makes it taller.
+  const barRef = useCallback((bar: HTMLDivElement | null) => {
+    const form = formRef.current ?? bar?.closest('form');
+    if (!bar || !form || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => form.style.setProperty('--send-bar', `${Math.ceil(bar.getBoundingClientRect().height)}px`));
+    observer.observe(bar, { box: 'border-box' });
+    return () => { observer.disconnect(); form.style.removeProperty('--send-bar'); };
+  }, []);
   // The press that locked the form, and the latest press.
   const sending = useRef<object | null>(null);
   const press = useRef<object | null>(null);
@@ -417,8 +436,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
     setFocusRequest(latest => latest === focusRequest ? null : latest);
   }, [focusRequest, busy]);
   // Validation that stops a send: the message shows by its field, the toast says nothing was sent.
-  const block = (problems: Record<string, string[]>): void => {
+  const block = (problems: Record<string, string[]>, rowKey?: string): void => {
     setDetails(problems);
+    setProblemRows(rowKey ? { changes: rowKey } : {});
     reportError(`Your files were not sent. ${Object.values(problems)[0][0]}.`.replace(/\.\.$/, '.'));
     setFocusRequest({ kind: 'problem' });
   };
@@ -554,7 +574,23 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   ].filter((message): message is string => Boolean(message));
   const hasNewWorkbook = Boolean(linkableSlot && workbookChoice === 'attach' && workbook);
   const keptWorkbook = linkableSlot ? keptDocumentFor(linkableRole) : undefined;
-  const update = (key: string, patch: Partial<ChangeRow>): void => setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
+  // A change being fixed takes its own problem away; Send checks everything again.
+  const clearProblem = (...rowKeys: string[]): void => {
+    const settled = Object.keys(details).filter(key => isChangeProblem(key) && (!problemRows[key] || rowKeys.includes(problemRows[key])));
+    if (!settled.length) return;
+    const left = Object.fromEntries(Object.entries(details).filter(([key]) => !settled.includes(key)));
+    setDetails(left);
+    if (!Object.keys(left).length && !Object.keys(raiseErrors).length) withdrawError();
+  };
+  const update = (key: string, patch: Partial<ChangeRow>): void => {
+    clearProblem(key);
+    setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
+  };
+  const answerAnythingElse = (answer: 'yes' | 'no'): void => {
+    // No hides the one-off changes, so their problems go with them.
+    clearProblem(...(answer === 'no' ? rows.filter(row => !row.standing_change_id).map(row => row.key) : []));
+    setAnythingElse(answer);
+  };
   const raises = rows.filter(row => row.kind === 'wage_change');
   // Changing or removing one raise can settle another's "already on the list".
   const raiseProblemNow = (row: DraftRow): string | null => raiseProblem(row, raises.slice(0, raises.indexOf(row)).filter(other => !blankRaise(other)), employees, carriedRows.get(row.key) === rowContent(row));
@@ -582,8 +618,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
     const typed = typedInRow(row, extraHoursModeForRow(row));
     setRows(list => list.filter(item => item.key !== row.key));
     if (typed) setNotes(text => [text.trimEnd(), typed].filter(Boolean).join('\n'));
-    setDetails(list => Object.fromEntries(Object.entries(list).filter(([key]) => !key.startsWith('changes') || key === 'changes_link_url')));
-    withdrawError();
+    clearProblem(row.key);
     setFocusRequest({ kind: 'notes' });
   };
   // Extra hours for someone with one job (or only their regular rate) start on
@@ -610,6 +645,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   // One press opens the row with its first box ready.
   const addRow = (kind: ChangeKind): void => {
     const row = blankRow(kind);
+    clearProblem();
     setRows(list => [...list, row]);
     setFocusRequest({ kind: 'row', key: row.key });
   };
@@ -741,11 +777,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
     // Said before "complete each entry": an entry that can't be used has its own way out.
     const stuck = activeRows.find(row => row.standing_change_id && unavailable(row));
     if (stuck) {
-      block({ changes: [unavailableText(stuck, employees, firm)] });
+      block({ changes: [unavailableText(stuck, employees, firm)] }, stuck.key);
       setFocusRequest({ kind: 'entry', key: stuck.key });
       return;
     }
-    if (rows.some(row => row.standing_change_id && ((row.skipped && row.allow_none === false) || (row.required && !row.skipped && !row.later && !row.amount && !hasExtraHoursInput(row))))) { block({ changes: ['Complete each required payroll entry, choose I’ll send this later, or choose None this period where allowed.'] }); return; }
+    const unanswered = rows.find(row => row.standing_change_id && ((row.skipped && row.allow_none === false) || (row.required && !row.skipped && !row.later && !row.amount && !hasExtraHoursInput(row))));
+    if (unanswered) { block({ changes: ['Complete each required payroll entry, choose I’ll send this later, or choose None this period where allowed.'] }, unanswered.key); return; }
     const asked = activeRows.filter(row => row.kind === 'wage_change');
     const wrongRaises = Object.fromEntries(asked.flatMap((row, index) => {
       const problem = raiseProblem(row, asked.slice(0, index), employees, carriedRows.get(row.key) === rowContent(row));
@@ -765,7 +802,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
         : invalidRow.kind === 'extra_hours' && extraHoursModeForRow(invalidRow) === 'workweek'
           ? 'Choose an employee, a pay rate and a workweek, and enter hours greater than zero (up to 168 per week).'
           : 'Choose an employee and enter a positive amount or hours, with a pay rate for hours worked. Choose None this period or I’ll send this later for an entry you can’t fill in now.';
-      block({ changes: [message] });
+      block({ changes: [message] }, invalidRow.key);
       return;
     }
     // Hours go only with the rate the client sees, so Send waits for the people list.
@@ -797,14 +834,14 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
         setRows(list => list.map(row => moved.some(item => item.key === row.key)
           ? { ...row, employee_wage_rate_id: undefined, rate_source: undefined, wage_rate_label: undefined } : row));
         const name = fresh.find(employee => employee.id === moved[0].employee_id)?.name || 'this person';
-        block({ changes: [`${name}’s jobs or pay rates changed since you chose them. Choose which job (and pay rate) their extra hours are for, then send again.`] });
+        block({ changes: [`${name}’s jobs or pay rates changed since you chose them. Choose which job (and pay rate) their extra hours are for, then send again.`] }, moved[0].key);
         return;
       }
     }
     // A row whose saved job is gone has no rate to show, so it isn't sent at one the client didn't see.
     const unrated = hourRows.find(row => !shownRate(row, employees));
     if (unrated) {
-      block({ changes: [missingJobText(unrated, employees, firm)] });
+      block({ changes: [missingJobText(unrated, employees, firm)] }, unrated.key);
       return;
     }
     lock();
@@ -845,14 +882,16 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
       const problems = Object.entries(data?.details || {});
       // A raise the server refused is said beside that person; "changes.3" is the third row sent.
-      const refusedRaise = (key: string): DraftRow | undefined => { const row = activeRows[Number(/^changes\.(\d+)$/.exec(key)?.[1]) - 1]; return row?.kind === 'wage_change' ? row : undefined; };
+      const refusedRow = (key: string): DraftRow | undefined => activeRows[Number(/^changes\.(\d+)$/.exec(key)?.[1]) - 1];
+      const refusedRaise = (key: string): DraftRow | undefined => { const row = refusedRow(key); return row?.kind === 'wage_change' ? row : undefined; };
+      setProblemRows(Object.fromEntries(problems.flatMap(([key]) => { const row = refusedRow(key); return row ? [[key, row.key]] : []; })));
       setRaiseErrors(Object.fromEntries(problems.flatMap(([key, messages]) => { const row = refusedRaise(key); return row ? [[row.key, messages]] : []; })));
       const returned = Object.fromEntries(problems);
       setDetails(Object.fromEntries(problems.filter(([key]) => !refusedRaise(key))));
       // A change refused (a pay rate that moved since the list loaded, a person
       // no longer listed): load the people again so the form shows what is
       // true now. Every typed row, the notes and the files stay as they are.
-      if (Object.keys(returned).some(key => key.startsWith('changes') && key !== 'changes_link_url')) void loadEmployees();
+      if (Object.keys(returned).some(isChangeProblem)) void loadEmployees();
       // When each problem shows beside its field, the toast only summarizes.
       // Anything the form has no place for (the company, the retry key) is said in full.
       const shownInline = Object.entries(returned).some(([key, messages]) => Array.isArray(messages) && messages.length > 0 && rendersInline(key));
@@ -864,8 +903,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   // One-off changes from the last send, left as they were: answering No takes them back.
   const takenBack = current && noChanges ? rows.filter(row => !row.standing_change_id && carriedRows.get(row.key) === rowContent(row)) : [];
   // Not while something beside Send has to be read before it's pressed.
-  const pinned = Boolean(current) && !takenBack.length && !recheckFailed && !hoursWarning;
-  const changeErrors = Object.entries(details).filter(([key]) => key.startsWith('changes') && key !== 'changes_link_url').flatMap(([, messages]) => messages);
+  const pinned = Boolean(current) && !takenBack.length && !recheckFailed;
+  const changeErrors = Object.entries(details).filter(([key]) => isChangeProblem(key)).flatMap(([, messages]) => messages);
   return (
     <form ref={formRef} onSubmit={submit} onKeyDown={enterNeverSends} aria-labelledby="send-files-title" noValidate className={pinned ? PINNED_FORM : undefined}>
       <fieldset disabled={busy} data-form-lock className="min-w-0 space-y-5">
@@ -899,7 +938,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
                 {{ attach: 'Attach the Excel file', link: 'Send a link instead', none: slot.waivable || 'No tips or loans this period' }[choice]}
               </label>)}
               <FieldError messages={details.workbook_choice} />
-              {workbookChoice === 'attach' && <div className="space-y-2">
+              {workbookChoice === 'attach' && <div role="group" aria-labelledby={`file-to-attach-${slot.portal_role}`} className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+                {/* Its own box and name: right under the last choice, it read as part of "No tips or loans". */}
+                <p id={`file-to-attach-${slot.portal_role}`} className="text-sm font-semibold text-neutral-900">{label} to attach</p>
                 {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
                 {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
                 {/* The chosen file takes the picker's line, so nothing below it moves. */}
@@ -995,11 +1036,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
         <p id="anything-else-ask" role="status" className={`text-sm font-medium text-warning-950 ${askAnythingElse ? 'min-h-5' : 'empty:hidden'}`}>{askAnythingElse && !anythingElse ? 'Answer this, then press Send again.' : ''}</p>
         <div className="flex flex-col gap-1 sm:flex-row sm:gap-6">
           <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-            <input type="radio" name="anything-else" aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined} className="h-5 w-5" checked={anythingElse === 'no'} onChange={() => setAnythingElse('no')} />
+            <input type="radio" name="anything-else" aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined} className="h-5 w-5" checked={anythingElse === 'no'} onChange={() => answerAnythingElse('no')} />
             No, nothing else changed
           </label>
           <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-            <input type="radio" name="anything-else" aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined} className="h-5 w-5" checked={anythingElse === 'yes'} onChange={() => setAnythingElse('yes')} />
+            <input type="radio" name="anything-else" aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined} className="h-5 w-5" checked={anythingElse === 'yes'} onChange={() => answerAnythingElse('yes')} />
             Yes, add what changed
           </label>
         </div>
@@ -1010,14 +1051,14 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
           </div>}
           <RaisesCard rows={raises} employees={employees} employeeState={employeeState} defaultStart={period.start_date || ''} firm={Firm} errors={raiseErrors} jump={raiseJump}
             problemWith={raiseProblemNow}
-            onAdd={raise => { setRaiseErrors({}); setRows(list => [...list, { ...blankRow('wage_change'), ...raise }]); }}
-            onUpdate={updateRaise} onRemove={key => { setRaiseErrors({}); setRows(list => list.filter(row => row.key !== key)); }} />
+            onAdd={raise => { setRaiseErrors({}); clearProblem(); setRows(list => [...list, { ...blankRow('wage_change'), ...raise }]); }}
+            onUpdate={updateRaise} onRemove={key => { setRaiseErrors({}); clearProblem(key); setRows(list => list.filter(row => row.key !== key)); }} />
           <ul className="space-y-3 empty:hidden">
             {rows.filter(row => !row.standing_change_id && row.kind !== 'wage_change').map((row, index) => {
               const meta = kinds.find(k => k.kind === row.kind)!;
               return <li key={row.key} data-change-row={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                 <div className="mb-2 flex items-start justify-between gap-2"><p className="font-semibold text-neutral-900">{index + 1}. {meta.label}</p>
-                  {!row.standing_change_id && <Button type="button" size="sm" variant="ghost" onClick={() => setRows(list => list.filter(r => r.key !== row.key))} aria-label={`Remove change ${index + 1}, ${meta.label}`}><Trash2 className="h-4 w-4" aria-hidden /></Button>}</div>
+                  {!row.standing_change_id && <Button type="button" size="sm" variant="ghost" onClick={() => { clearProblem(row.key); setRows(list => list.filter(r => r.key !== row.key)); }} aria-label={`Remove change ${index + 1}, ${meta.label}`}><Trash2 className="h-4 w-4" aria-hidden /></Button>}</div>
                 {row.standing_change_id && <div className="mb-3"><p className="text-xs font-semibold text-neutral-700">Every period · {row.employee_name}</p><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />Not this period</label></div>}
                 {row.availability_error && !row.skipped && <p role="alert" className="mb-2 text-sm text-danger-700">{row.availability_error}</p>}
                 <p className="mb-2 text-xs text-neutral-600">{meta.hint}</p>
@@ -1164,14 +1205,22 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
         <p>We couldn’t check {recheckFailed}’s jobs. Try again.</p>
         <Button type="button" variant="outline" disabled={busy} onClick={() => formRef.current?.requestSubmit()}>Try again</Button>
       </div>}
+      {pinned && hoursWarning && <HoursWarning ref={hoursWarningRef} text={hoursWarning} />}
       {/* On an update the change is often far up the form, so Send stays in reach at the bottom of the screen. */}
-      <div data-send-bar={pinned ? '' : undefined} className={pinned ? 'sticky bottom-0 z-10 -mx-4 flex flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3' : 'flex flex-col gap-2 sm:flex-row'}>
-        <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
-        {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
+      <div ref={pinned ? barRef : undefined} data-send-bar={pinned ? '' : undefined} className={pinned ? `sticky bottom-0 z-10 -mx-4 border-t border-neutral-200 bg-white px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] ${hoursWarning ? '' : 'pt-3'}` : undefined}>
+        {/* The whole warning is just above, off the screen until they get there, so the bar says it's there. */}
+        {pinned && hoursWarning && <button type="button" className="flex min-h-14 w-full items-center py-2 text-left text-sm font-semibold text-warning-950 underline" onClick={() => {
+          hoursWarningRef.current?.scrollIntoView?.({ block: 'center' });
+          hoursWarningRef.current?.focus({ preventScroll: true });
+        }}>Check the dates on your hours report</button>}
+        <div className={pinned ? 'flex flex-wrap gap-2' : 'flex flex-col gap-2 sm:flex-row'}>
+          <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
+          {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
+        </div>
       </div>
       {/* Below Send, so neither line moves the choices or Send as it comes and goes. */}
       {!anythingElse && <p className="text-sm text-neutral-600">Before you send, answer “Anything else changed this payday?”</p>}
-      {hoursWarning && <p role="status" className="break-words rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
+      {!pinned && hoursWarning && <HoursWarning text={hoursWarning} />}
       </fieldset>
       {/* Holds focus while the form is locked, so it never falls to the page. */}
       <p ref={sendingStatusRef} tabIndex={-1} role="status" className={busy ? 'mt-2 text-sm text-neutral-700 focus:outline-none' : 'sr-only'}>{busy ? 'Sending… The form is locked until it’s done.' : ''}</p>

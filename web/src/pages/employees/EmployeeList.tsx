@@ -57,7 +57,7 @@ import { loadOnboardingPermissions, type OnboardingPermissions } from '@/service
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { formatDate } from '@/lib/display-date';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
-import { NOT_PAID_YET } from '@/lib/last-paid';
+import { NOT_PAID_YET, paydayAhead } from '@/lib/last-paid';
 import type { Employee, Department, EmployeeWageRate, PaginationMeta } from '@/types';
 
 type SortColumn = 'name' | 'department' | 'rate' | 'last_paid' | 'status';
@@ -845,7 +845,7 @@ function EmployeeMobileCard({
             <MobileField label="Department" value={deptName || '—'} />
             <MobileField label="Pay" value={payRateLabel} />
             <MobileField label="Paid by" value={showReadiness && paymentMethodMissing(employee.readiness) ? 'Not chosen' : employeePaymentDelivery(employee).label} />
-            <MobileField label="Last paid" value={lastPaidDay(employee)} />
+            <MobileField label={paydayAhead(employee.last_paid_on) ? 'Payday' : 'Last paid'} value={lastPaidDay(employee)} />
           </div>
           {!showReadiness && !employee.payment_delivery_method && <p className="mt-2 text-xs font-medium text-amber-700">Payment method not reviewed</p>}
           {hasMultipleRates && (
@@ -951,7 +951,7 @@ function EmployeeTableRow({
         {!showReadiness && !employee.payment_delivery_method && <span className="block text-xs text-amber-700">Not reviewed</span>}
       </TableCell>
       <TableCell>
-        <span className="whitespace-nowrap text-sm text-gray-700">{lastPaidDay(employee)}</span>
+        <span className="text-sm text-gray-700">{paydayAhead(employee.last_paid_on) && 'Payday '}<span className="whitespace-nowrap">{lastPaidDay(employee)}</span></span>
       </TableCell>
       <TableCell>
         <div className="flex flex-col items-start gap-2">

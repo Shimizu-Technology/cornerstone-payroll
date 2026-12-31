@@ -121,6 +121,11 @@ async function fixture(page: Page) {
   });
 }
 
+// EVIDENCE_DIR=<folder> also saves pictures of ending someone's employment there.
+async function shot(page: Page, name: string, width: number) {
+  if (process.env.EVIDENCE_DIR) await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/${width}-end-employment-${name}.png`, animations: 'disabled' });
+}
+
 async function noPageOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
 }
@@ -189,16 +194,23 @@ for (const width of [390, 1280]) {
 
     await page.getByRole('button', { name: 'Terminate', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Terminate Rowan Fixture' });
-    const terminationDate = dialog.getByLabel('Termination date');
     const lastWorked = dialog.getByLabel('Last day worked');
-    await expect(terminationDate).toHaveAttribute('max', today);
-    await terminationDate.fill('2026-11-11');
-    await expect(lastWorked).toHaveValue('2026-11-11');
+    const ended = dialog.getByLabel('Employment ended on');
+    await expect(lastWorked).toHaveAttribute('max', today);
+    await expect(ended).toHaveCount(0);
+    await shot(page, 'one-date', width);
     await dialog.getByLabel('Reason').selectOption('end_of_contract');
-    await lastWorked.fill('2026-11-12');
-    await expect(dialog.getByText('The termination date must be on or after the last day worked.')).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Terminate', exact: true })).toBeDisabled();
     await lastWorked.fill('2026-11-11');
+    await dialog.getByRole('button', { name: 'Employment ended on a different date?' }).press('Enter');
+    await expect(ended).toBeFocused();
+    await ended.fill('2026-11-10');
+    await expect(dialog.getByText('The date employment ended must be on or after the last day worked.')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Terminate', exact: true })).toBeDisabled();
+    await ended.fill('2026-11-12');
+    await expect(dialog.getByRole('button', { name: 'Terminate', exact: true })).toBeEnabled();
+    await shot(page, 'two-dates', width);
+    await dialog.getByRole('button', { name: 'Same as the last day worked' }).press('Enter');
+    await expect(ended).toHaveCount(0);
     await dialog.getByLabel(/Final pay and unused PTO/).fill('Review unused leave.');
     await expect(dialog.getByText(/approve the updated payroll again/)).toBeVisible();
     await expect(dialog.getByText(/already finalized/)).toBeVisible();

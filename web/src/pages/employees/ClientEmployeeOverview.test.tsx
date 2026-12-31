@@ -76,7 +76,7 @@ describe('ClientEmployeeOverview', () => {
     return renderOverview();
   }
 
-  it.each([['2026-12-31', 'Last paid Dec 31, 2026'], [null, 'Not paid yet']])('shows when they were last paid, view-only logins included (%s)', async (lastPaidOn, words) => {
+  it.each([['2026-12-31', 'Last paid Dec 31, 2026'], ['2999-01-04', 'Payday Jan 4, 2999'], [null, 'Not paid yet']])('shows when they were last paid, view-only logins included (%s)', async (lastPaidOn, words) => {
     clientManaged({ ...dina, last_paid_on: lastPaidOn }, true);
     expect(await screen.findByText(words)).toBeTruthy();
   });
@@ -212,10 +212,10 @@ describe('ClientEmployeeOverview', () => {
     clientManaged();
     fireEvent.click(await screen.findByRole('button', { name: 'Terminate' }));
     const lastDay = screen.getByLabelText('Last day worked') as HTMLInputElement;
-    const terminationDate = screen.getByLabelText('Termination date') as HTMLInputElement;
-    expect(terminationDate.max).toBe('2026-11-28');
+    expect(lastDay.max).toBe('2026-11-28');
+    // One date, unless they say employment ended on another.
+    expect(screen.queryByLabelText('Employment ended on')).toBeNull();
     fireEvent.change(lastDay, { target: { value: '2026-11-11' } });
-    expect(terminationDate.value).toBe('2026-11-11');
     expect(screen.getByText(/already finalized for a period/)).toBeTruthy();
     expect(screen.getByText(/approve the updated payroll again/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'voluntary' } });
@@ -246,29 +246,46 @@ describe('ClientEmployeeOverview', () => {
     expect(apiMocks.appPost).toHaveBeenCalledWith('/client/employees/2/rehire', { rehire: { effective_date: '2026-11-28' } });
   });
 
-  it('lets termination be set first and explains invalid date combinations inline', async () => {
+  it('asks for a second date only when employment ended on another day, and explains dates that can’t be right', async () => {
     clientManaged({ ...dina, hire_date: '2026-10-01' });
     fireEvent.click(await screen.findByRole('button', { name: 'Terminate' }));
     const dialog = screen.getByRole('dialog');
     const worked = within(dialog).getByLabelText('Last day worked') as HTMLInputElement;
-    const termination = within(dialog).getByLabelText('Termination date') as HTMLInputElement;
     const confirm = within(dialog).getByRole('button', { name: 'Terminate' }) as HTMLButtonElement;
-    expect(termination.min).toBe('2026-10-01');
-    fireEvent.change(termination, { target: { value: '2026-11-24' } });
-    expect(worked.value).toBe('2026-11-24');
+    expect(worked.min).toBe('2026-10-01');
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'voluntary' } });
+    fireEvent.change(worked, { target: { value: '2026-09-30' } });
+    expect(within(dialog).getByText('The last day worked must be on or after the hire date.')).toBeTruthy();
+    fireEvent.change(worked, { target: { value: '2026-11-29' } });
+    expect(within(dialog).getByText('The last day worked cannot be in the future.')).toBeTruthy();
+    fireEvent.change(worked, { target: { value: '' } });
+    expect(within(dialog).getByText('Enter the last day worked.')).toBeTruthy();
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(worked, { target: { value: '2026-11-20' } });
     expect(confirm.disabled).toBe(false);
 
-    fireEvent.change(worked, { target: { value: '2026-11-25' } });
-    expect(termination.min).toBe('2026-11-25');
-    expect(termination.getAttribute('aria-invalid')).toBe('true');
-    expect(within(dialog).getByText('The termination date must be on or after the last day worked.')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Employment ended on a different date?' }));
+    const ended = within(dialog).getByLabelText('Employment ended on') as HTMLInputElement;
+    expect(document.activeElement).toBe(ended);
+    expect([ended.value, ended.min]).toEqual(['2026-11-20', '2026-11-20']);
+    fireEvent.change(ended, { target: { value: '2026-11-19' } });
+    expect(ended.getAttribute('aria-invalid')).toBe('true');
+    expect(within(dialog).getByText('The date employment ended must be on or after the last day worked.')).toBeTruthy();
     expect(confirm.disabled).toBe(true);
-    fireEvent.change(worked, { target: { value: '2026-11-29' } });
-    expect(termination.min).toBe('2026-10-01');
-    expect(within(dialog).getByText('The last day worked cannot be in the future.')).toBeTruthy();
-    fireEvent.change(termination, { target: { value: '' } });
-    expect(within(dialog).getByText('Enter a termination date.')).toBeTruthy();
+    fireEvent.change(ended, { target: { value: '' } });
+    expect(within(dialog).getByText('Enter the date employment ended.')).toBeTruthy();
+
+    // Back to one date, then two again: both are sent as typed.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Same as the last day worked' }));
+    expect(within(dialog).queryByLabelText('Employment ended on')).toBeNull();
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Employment ended on a different date?' }));
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Employment ended on a different date?' }));
+    fireEvent.change(within(dialog).getByLabelText('Employment ended on'), { target: { value: '2026-11-24' } });
+    apiMocks.appPost.mockResolvedValue({ data: { ...dina, status: 'terminated', lifecycle_edit_context: lifecycle }, message: 'Dina was terminated.' });
+    fireEvent.click(confirm);
+    await screen.findByText('Dina was terminated.');
+    expect(apiMocks.appPost).toHaveBeenCalledWith('/client/employees/2/terminate', { termination: expect.objectContaining({ last_worked_on: '2026-11-20', effective_date: '2026-11-24' }) });
   });
 
   it('explains why an incomplete future hire cannot be terminated', async () => {

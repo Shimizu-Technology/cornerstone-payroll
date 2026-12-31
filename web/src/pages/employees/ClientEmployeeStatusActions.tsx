@@ -10,6 +10,7 @@ import { formatDate, parseDay } from '@/lib/display-date';
 import { clientEmployeeLifecycleApi, lifecycleErrorCode, maskLifecycleNote, type LifecycleEditContext } from '@/services/clientEmployeeLifecycle';
 import { withholdingLettersApi } from '@/services/w4-withholding-letters';
 import type { Employee } from '@/types';
+import { LastDayFields } from '@/components/employees/LastDayFields';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
@@ -71,10 +72,10 @@ function nextDate(value?: string) {
 
 function terminationDateError(date: string, hireDate: string, today: string, lastWorkedOn: string, lastWorkedError?: string): string | undefined {
   if (hireDate > today) return 'This employee’s hire date is in the future. Update the hire date before recording a termination.';
-  if (!parseDay(date)) return 'Enter a termination date.';
-  if (date > today) return 'The termination date cannot be in the future.';
-  if (date < hireDate) return 'The termination date must be on or after the hire date.';
-  if (!lastWorkedError && date < lastWorkedOn) return 'The termination date must be on or after the last day worked.';
+  if (!parseDay(date)) return 'Enter the date employment ended.';
+  if (date > today) return 'The date employment ended cannot be in the future.';
+  if (date < hireDate) return date === lastWorkedOn ? 'The last day worked must be on or after the hire date.' : 'The date employment ended must be on or after the hire date.';
+  if (!lastWorkedError && date < lastWorkedOn) return 'The date employment ended must be on or after the last day worked.';
 }
 
 function StatusDialog({ employee, context, transition, onClose, onSaved }: {
@@ -88,7 +89,8 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
   const terminating = transition === 'terminate';
   const { activeCompany, refreshCompanies } = useCompany();
   const digitalW4 = activeCompany?.w4_digital_enabled === true;
-  const [lastWorkedDraft, setLastWorkedDraft] = useState<string | null>(null);
+  const [lastWorkedOn, setLastWorkedOn] = useState(context.today);
+  // Null while employment ended the day they last worked. The rehire date uses it too.
   const [effectiveDate, setEffectiveDate] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [finalPayNotes, setFinalPayNotes] = useState('');
@@ -96,7 +98,7 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const minDate = terminating ? employee.hire_date || '' : nextDate(employee.termination_date);
-  const date = effectiveDate ?? (terminating ? lastWorkedDraft ?? context.today : context.today);
+  const date = effectiveDate ?? (terminating ? lastWorkedOn : context.today);
   const [lockedOn, setLockedOn] = useState('');
   useEffect(() => {
     if (terminating || !digitalW4 || !parseDay(date)) return;
@@ -106,7 +108,6 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
       .catch(() => { if (!controller.signal.aborted) setLockedOn(''); });
     return () => controller.abort();
   }, [terminating, digitalW4, employee.company_id, employee.id, date]);
-  const lastWorkedOn = lastWorkedDraft ?? date;
   const lastWorkedError = !parseDay(lastWorkedOn)
     ? 'Enter the last day worked.'
     : lastWorkedOn > context.today ? 'The last day worked cannot be in the future.' : undefined;
@@ -115,8 +116,7 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
     : !parseDay(date) || date < minDate || date > context.today
       ? 'The rehire date must be after the termination date and cannot be in the future.'
       : undefined;
-  const minEffectiveDate = terminating && lastWorkedDraft && !lastWorkedError && lastWorkedDraft > minDate
-    ? lastWorkedDraft : minDate;
+  const minEndedOn = !lastWorkedError && lastWorkedOn > minDate ? lastWorkedOn : minDate;
   const label = terminating ? 'Terminate' : 'Rehire';
   const name = `${employee.first_name} ${employee.last_name}`;
   const needsReapproval = terminating && context.approved_runs.some((run) => run.start_date < date && date <= run.end_date);
@@ -155,17 +155,19 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
           <DialogDescription>{terminating ? 'Record the employee’s last day and any final pay details.' : 'Choose the date this employee returned to work.'}</DialogDescription>
         </DialogHeader>
         <form onSubmit={confirm} className="mt-4 min-w-0 space-y-4">
-          {terminating && <Input label="Last day worked" type="date" value={lastWorkedOn} max={context.today} error={lastWorkedError} required onChange={(event) => setLastWorkedDraft(event.target.value)} />}
-          <Input
-            label={terminating ? 'Termination date' : 'Rehire date'}
+          {terminating ? <LastDayFields lastWorkedOn={lastWorkedOn} endedOn={effectiveDate} onLastWorkedOn={setLastWorkedOn} onEndedOn={setEffectiveDate}
+            min={effectiveDate === null ? minDate || undefined : undefined} endedMin={minEndedOn || undefined} max={context.today}
+            lastWorkedError={lastWorkedError ?? (effectiveDate === null ? dateError : undefined)} endedError={dateError} />
+          : <Input
+            label="Rehire date"
             type="date"
             value={date}
-            min={minEffectiveDate || undefined}
+            min={minDate || undefined}
             max={context.today}
             error={dateError}
             required
             onChange={(event) => setEffectiveDate(event.target.value)}
-          />
+          />}
           {terminating && <>
             <Select label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Select a reason" options={terminationReasons} required />
             <label className="block text-sm font-medium">Final pay and unused PTO payout (optional)
@@ -181,7 +183,7 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
           </p>}
           {paidAfterTermination && <Alert>Payroll was already finalized for a period ending after this date. {sentenceStart(firm)} will review the payment for a possible correction.</Alert>}
           {needsReapproval && <Alert>This date falls within an approved payroll. {sentenceStart(firm)} will reopen and recalculate it, then ask you to approve the updated payroll again.</Alert>}
-          {needsUnapproval && <Alert>{sentenceStart(firm)} needs to reopen an approved payroll before you can save this termination date.</Alert>}
+          {needsUnapproval && <Alert>{sentenceStart(firm)} needs to reopen an approved payroll before you can save this date.</Alert>}
           {!terminating && date && lockedOn === date && <Alert>Locked by tax agency. The withholding letter still applies on this rehire date.</Alert>}
           {!terminating && context.rehire_readiness && <EmployeeReadinessCard readiness={context.rehire_readiness} preview />}
           {error && <Alert tone="error">{error}</Alert>}
