@@ -22,11 +22,13 @@ describe('InlineCheckNumberField', () => {
 
   it('prioritizes errors and then unsaved state over the generic assignment message', () => {
     const { rerender } = render(<InlineCheckNumberField value="9303" dirty error="Already used" onChange={vi.fn()} ariaLabel="Check number" />);
-    expect(screen.getAllByText('Already used')).toHaveLength(2);
+    const described = () => document.getElementById(screen.getByLabelText('Check number').getAttribute('aria-describedby') ?? '')?.textContent;
+    expect(screen.getAllByText('Already used')).toHaveLength(1);
+    expect(described()).toBe('Already used');
     expect(screen.queryByText('Check number assigned.')).toBeNull();
 
     rerender(<InlineCheckNumberField value="9304" dirty onChange={vi.fn()} ariaLabel="Check number" />);
-    expect(screen.getByText('This check number has unsaved changes.')).toBeTruthy();
+    expect(described()).toBe('Not saved');
     expect(screen.queryByText('Check number assigned.')).toBeNull();
   });
 });
