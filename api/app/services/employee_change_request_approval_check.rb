@@ -52,7 +52,7 @@ class EmployeeChangeRequestApprovalCheck
     when EmployeeRaisePlan::JobConflict
       error.message
     when EmployeeCompensationChangeService::ConflictError
-      conflict_message(request, start)
+      new(request, effective_on: start).raise_plan&.main_pay_conflict || error.message
     when EmployeeCompensationChangeService::Error
       if error.message == "Unknown wage rate on this date"
         "#{employee.first_name}'s main rate didn't exist yet on #{day(start)}. Choose a later date in Raise starts, or refuse this request."
@@ -76,29 +76,6 @@ class EmployeeChangeRequestApprovalCheck
       nil
     end
     typed || request.proposed_compensation_effective_on || PayrollBusinessClock.today
-  end
-
-  # The compensation service refuses a raise while any pay change is
-  # scheduled after today, or one already starts on or after the raise.
-  def self.conflict_message(request, start)
-    employee = request.employee
-    today = PayrollBusinessClock.today
-    # The same changes EmployeeCompensationChangeService#validate_scheduled_conflict!
-    # counts for a client's raise: pay rate and pay basis, and the main rate only.
-    main_rate_ids = Array(request.proposed_changes["wage_rates"]).filter_map { |rate| rate.is_a?(Hash) ? rate["id"] : nil }
-    scopes = [ employee.employee_compensation_changes.where.not(source: %w[backfill employee_creation client_portal]),
-               employee.employee_wage_rate_versions.where.not(source: %w[backfill wage_rate_created])
-                 .where(employee_wage_rate_id: main_rate_ids) ]
-    scheduled = scopes.filter_map { |scope| scope.where("effective_on > ?", today).minimum(:effective_on) }.min
-    if scheduled
-      "#{employee.full_name} already has a pay change scheduled for #{day(scheduled)}. " \
-        "Review or cancel that one on their pay history first, then approve this request. A later Raise starts date won't help."
-    else
-      later = scopes.filter_map { |scope| scope.where("effective_on >= ?", start).maximum(:effective_on) }.max
-      after = later ? " on #{day(later)}" : " on or after #{day(start)}"
-      "#{employee.full_name} already has a pay change#{after}. " \
-        "Choose a Raise starts date after it, or refuse this request."
-    end
   end
 
   def self.locked_raise_message(request, date: raise_date(request))
@@ -126,7 +103,8 @@ class EmployeeChangeRequestApprovalCheck
     return unless @request.raise_request? && @request.pending?
 
     @raise_plan ||= EmployeeRaisePlan.new(employee: @employee, effective_on: self.class.raise_date(@request, @effective_on),
-      pay_rate: @request.proposed_changes["pay_rate"] || Array(@request.proposed_changes["wage_rates"]).first&.fetch("rate", nil))
+      pay_rate: @request.proposed_changes["pay_rate"] || Array(@request.proposed_changes["wage_rates"]).first&.fetch("rate", nil),
+      original_main: @request.raise_original_main)
   end
 
   # [{ code:, key:, message: }] for the staff review page. Empty when nothing
@@ -241,7 +219,7 @@ class EmployeeChangeRequestApprovalCheck
       list << warning("finished_covers_part", self.class.locked_raise_message(@request, date: start),
         *locked.order("pay_periods.start_date").map { |period| "#{period.id}-#{period.status}" }, start)
     end
-    open_periods = PayrollCompensationImpact.open_periods(@employee).select { |period| period.end_date >= start }
+    open_periods = raise_plan.open_periods
     open_periods.select { |period| period.status == "calculated" }.each do |period|
       list << warning("calculated_needs_recalc", "The #{self.class.payroll_name(period)} is calculated. " \
         "Approving this raise means it needs calculating again.", period, start)

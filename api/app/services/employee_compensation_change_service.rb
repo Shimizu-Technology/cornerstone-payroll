@@ -437,7 +437,7 @@ class EmployeeCompensationChangeService
     requested = @basis.dup
     requested["pay_rate"] = normalized_pay_rate unless pay_rate.equal?(UNCHANGED)
     changes = requested.reject { |key, value| self.class.comparable(current[key]) == self.class.comparable(value) }
-    edits = desired_wage_rate_edits(before_rates)
+    edits = desired_wage_rate_edits(effective_on, before_rates)
     changing = changes.any? || edits.any? || @historical_correction
     validate_revision! if changing || @require_revision
     validate_effective_on!(effective_on) if changing
@@ -452,13 +452,12 @@ class EmployeeCompensationChangeService
     compensation_change = if changes.any?
       apply_version!(employee.employee_compensation_changes, effective_on, current.merge(changes), restore: current)
     end
-    wage_rate_versions = edits.map do |id, values|
+    wage_rate_versions = edits.map do |id, values, date, prior|
       row = id ? employee.employee_wage_rates.find(id) : employee.employee_wage_rates.create!(company_id: employee.company_id, label: self.class.reserved_label, active: false)
-      prior = before_rates[id]
       desired = (prior || { "active" => true, "is_primary" => false }).merge(values)
       restore = prior || desired.merge("active" => false, "is_primary" => false)
       owners = { "employee_id" => employee.id }
-      apply_version!(row.employee_wage_rate_versions, effective_on, desired.merge(owners), restore: restore.merge(owners))
+      apply_version!(row.employee_wage_rate_versions, date, desired.merge(owners), restore: restore.merge(owners))
     end
 
     if compensation_change || wage_rate_versions.any?
@@ -626,8 +625,9 @@ class EmployeeCompensationChangeService
     end
   end
 
-  def desired_wage_rate_edits(before_rates)
+  def desired_wage_rate_edits(effective_on, before_rates)
     edits = wage_rate_edits.map { |edit| edit.to_h.symbolize_keys }
+    rates_by_date = { effective_on => before_rates }
     unless wage_rates.nil?
       primary_id = before_rates.find { |_, row| row["active"] && row["is_primary"] }&.first
       edits += EmployeeWageRateSyncService.normalize_payload(wage_rates, primary_id: primary_id)
@@ -638,7 +638,15 @@ class EmployeeCompensationChangeService
     end
     edits.filter_map do |edit|
       id = edit[:id].presence&.to_i
-      raise Error, "Unknown wage rate on this date" if id && !before_rates.key?(id)
+      date = edit.delete(:starts_on) || effective_on
+      if date != effective_on && (source != "client_approved" || !id || date < effective_on || @historical_correction)
+        raise Error, "Choose a valid start date for this job's raise"
+      end
+      rates = rates_by_date[date] ||= wage_rate_snapshots(date)
+      raise Error, "Unknown wage rate on this date" if id && !rates.key?(id)
+      if date != effective_on && !rates.fetch(id).fetch("active")
+        raise Error, "This job isn't active on its raise date"
+      end
 
       values = if edit[:remove]
         { "active" => false, "is_primary" => false }
@@ -649,10 +657,10 @@ class EmployeeCompensationChangeService
         id = before_rates.find { |_, row| !row["active"] && row["label"].casecmp?(values["label"].to_s) }&.first
         values["active"] = true unless values.key?("active")
       end
-      if (prior = before_rates[id])
+      if (prior = rates[id])
         values = values.reject { |key, value| self.class.comparable(prior[key]) == self.class.comparable(value) }
       end
-      [ id, values ] if values.any?
+      [ id, values, date, prior ] if values.any?
     end
   rescue ArgumentError
     raise Error, "Wage rates must be numbers"

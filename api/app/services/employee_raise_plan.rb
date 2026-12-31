@@ -1,16 +1,17 @@
 # frozen_string_literal: true
 
-# An approval preview and the edits to pass to the compensation writer.
+# An approval preview and the dated edits to pass to the compensation writer.
 class EmployeeRaisePlan
   class JobConflict < EmployeeCompensationChangeService::ConflictError; end
 
   attr_reader :employee, :effective_on, :today
 
-  def initialize(employee:, pay_rate:, effective_on:, today: PayrollBusinessClock.today)
+  def initialize(employee:, pay_rate:, effective_on:, today: PayrollBusinessClock.today, original_main: nil)
     @employee = employee
     @pay_rate = pay_rate
     @effective_on = effective_on
     @today = today
+    @original_main = original_main
   end
 
   def main
@@ -20,13 +21,16 @@ class EmployeeRaisePlan
       from_cents: cents(employee.default_payroll_rate_on(effective_on)),
       current_cents: cents(employee.default_payroll_rate_on(today)),
       to_cents: cents(@pay_rate),
-      start_id: main_at_start&.id
+      start_id: primary_on(effective_on)&.id,
+      refusal: main_identity_refusal || main_pay_conflict ||
+        ("#{employee.first_name}'s main rate didn't exist yet on #{day(effective_on)}. Choose a later date in Raise starts." if main_today && !primary_on(effective_on))
     }
   end
 
   def jobs
-    @jobs ||= if main_today
-      employee.wage_rates_on(today).reject { |rate| rate.id == main_today.id }.map { |rate| job(rate) }
+    @jobs ||= if hourly?
+      job_dates.flat_map { |date| rates_on(date).values }.uniq(&:id)
+        .reject { |rate| rate.id == main_today&.id }.map { |rate| job(rate) }.sort_by { |row| row[:label] }
     else
       []
     end
@@ -36,30 +40,76 @@ class EmployeeRaisePlan
     EmployeeCompensationChangeService.locking_periods(employee).where("pay_periods.end_date >= ?", effective_on)
   end
 
+  def open_periods
+    @open_periods ||= PayrollCompensationImpact.open_periods(employee).select { |period| period.end_date >= effective_on }
+  end
+
   def revision
     Digest::SHA256.hexdigest([ employee.id, effective_on, main, jobs ].to_json)
   end
 
   def review_payload
-    { revision: revision, main: main.slice(:label, :from_cents, :to_cents), jobs: jobs.map { |job| job.except(:current_cents) } }
+    { revision: revision, main: main.except(:id, :start_id), jobs: jobs }
   end
 
   def valid_selection?(ids)
-    ids.nil? || (ids.is_a?(Array) && ids.all? { |id| selectable_jobs.any? { |job| job[:id].to_s == id.to_s } })
+    ids.nil? || (ids.is_a?(Array) && (ids.map(&:to_s) - selectable_jobs.pluck(:id).map(&:to_s)).empty?)
   end
 
   def wage_rate_edits(selected_ids: nil)
-    moving = if selected_ids.nil?
-      jobs.select { |job| job[:moves] }
-    else
-      ids = selected_ids.map(&:to_s)
-      selectable_jobs.select { |job| ids.include?(job[:id].to_s) }
-    end
+    moving = selected_jobs(selected_ids)
     if (blocked = moving.find { |job| job[:refusal] })
       raise JobConflict, blocked.fetch(:refusal)
     end
 
-    [ main[:id], *moving.pluck(:id) ].compact.map { |id| { id: id, rate: @pay_rate } }
+    rows = moving.map { |job| { id: job[:id], rate: @pay_rate, starts_on: Date.iso8601(job[:starts_on]) } }
+    rows.unshift({ id: main[:id], rate: @pay_rate }) if main[:id]
+    rows
+  end
+
+  def applied_jobs(selected_ids:)
+    [ (main.merge(starts_on: effective_on.iso8601) if main[:id]), *selected_jobs(selected_ids) ].compact.filter_map do |job|
+      next if job[:from_cents] == main[:to_cents]
+
+      job.slice(:id, :label, :from_cents, :starts_on).merge(to_cents: main[:to_cents])
+    end
+  end
+
+  # Uses the same conditions for review and approval as the request's original
+  # main-rate check, including raises made before any wage rates were set up.
+  def main_identity_refusal
+    return unless hourly?
+
+    asked = @original_main ? @original_main[:id] : main_today&.id
+    name = employee.full_name
+    if @original_main && (main_today&.id != asked || (asked && main_today&.rate.to_d != @original_main[:rate]))
+      return "#{name}'s main pay rate was added or changed after the client asked for this raise, " \
+        "so approving it might not change what payroll pays them. " \
+        "Refuse this request with a note and ask the client to send a new one."
+    end
+
+    other = other_main_rate_on(asked)
+    return unless other
+
+    if other > today
+      "#{name}'s main pay rate is already set to change on #{day(other)}, " \
+        "so payroll would stop paying this raise that day. Review or cancel that change on their pay history first, " \
+        "then approve this request, or refuse it with a note."
+    else
+      "On #{day(other)}, #{name}'s main pay rate was a different one from the rate " \
+        "the client asked to raise, so payroll wouldn't pay the raise from that day. " \
+        "Choose a later date in Raise starts, or refuse this request with a note."
+    end
+  end
+
+  def main_pay_conflict
+    dates = main_conflict_dates
+    if (scheduled = dates.select { |date| date > today }.min)
+      "#{employee.full_name} already has a pay change scheduled for #{day(scheduled)}. " \
+        "Review or cancel that one on their pay history first, then approve this request. A later Raise starts date won't help."
+    elsif (later = dates.max)
+      "#{employee.full_name} already has a pay change on #{day(later)}. Choose a Raise starts date after it, or refuse this request."
+    end
   end
 
   private
@@ -68,52 +118,98 @@ class EmployeeRaisePlan
 
   def hourly? = employee.payroll_compensation_on(today).hourly_pay_basis?
 
-  def main_today
-    return @main_today if defined?(@main_today)
+  def main_today = primary_on(today)
 
-    @main_today = employee.primary_wage_rate_on(today) if hourly?
+  def primary_on(date)
+    @primary_by_date ||= {}
+    return @primary_by_date[date] if @primary_by_date.key?(date)
+
+    @primary_by_date[date] = employee.payroll_compensation_on(date).hourly_pay_basis? ? rates_on(date).values.first : nil
   end
 
-  def main_at_start
-    return @main_at_start if defined?(@main_at_start)
-
-    @main_at_start = employee.primary_wage_rate_on(effective_on) if employee.payroll_compensation_on(effective_on).hourly_pay_basis?
+  def rates_on(date)
+    @rates_by_date ||= {}
+    @rates_by_date[date] ||= employee.wage_rates_on(date).index_by(&:id)
   end
 
-  def rates_at_start
-    @rates_at_start ||= employee.wage_rates_on(effective_on).index_by(&:id)
+  def job_timelines
+    @job_timelines ||= employee.employee_wage_rate_versions.to_a.sort_by(&:effective_on).group_by(&:employee_wage_rate_id)
   end
 
-  def conflict_dates
-    @conflict_dates ||= EmployeeCompensationChangeService.scheduled_wage_rate_conflicts(employee, effective_on, today: today)
-      .group(:employee_wage_rate_id).maximum(:effective_on)
+  def boundaries
+    @boundaries ||= job_timelines.values.flatten.flat_map { |version| [ version.effective_on, version.ends_on&.next_day ] }.compact.uniq.sort
+  end
+
+  def job_dates
+    covered = boundaries.select do |date|
+      date >= effective_on || open_periods.any? { |period| date.between?(period.start_date, period.end_date) }
+    end
+    [ today, effective_on, *open_periods.map(&:start_date), *covered ].uniq.sort
+  end
+
+  def other_main_rate_on(asked)
+    different = ->(date) { primary_on(date)&.id != asked }
+    if different.call(effective_on) && (effective_on > today || primary_on(effective_on))
+      return boundaries.select { |date| date > today && date <= effective_on }.reverse.take_while(&different).last || effective_on
+    end
+    boundaries.find { |date| date > effective_on && different.call(date) }
+  end
+
+  def main_conflict_dates
+    @main_conflict_dates ||= begin
+      compensation = employee.employee_compensation_changes.to_a.reject { |row| row.source.in?(%w[backfill employee_creation client_portal]) }
+      rate = job_timelines.fetch(main_today&.id, []).reject { |row| row.source.in?(%w[backfill wage_rate_created]) }
+      (compensation + rate).map(&:effective_on).select { |date| date >= effective_on || date > today }
+    end
   end
 
   def selectable_jobs = jobs.select { |job| job[:selectable] }
 
+  def selected_jobs(ids)
+    return jobs.select { |job| job[:moves] } if ids.nil?
+
+    requested = ids.map(&:to_s)
+    selectable_jobs.select { |job| requested.include?(job[:id].to_s) }
+  end
+
   def job(rate)
-    at_start = rates_at_start[rate.id]
-    selectable = at_start.present? && main_at_start.present? && at_start.id != main_at_start.id
-    current_cents = cents(rate.rate)
-    from_cents = cents((at_start || rate).rate)
-    moves = selectable && current_cents == main[:current_cents] && from_cents == main[:from_cents]
+    starts_on = job_dates.find { |date| date >= effective_on && rates_on(date).key?(rate.id) }
+    at_start = rates_on(starts_on)[rate.id] if starts_on
+    current = rates_on(today)[rate.id]
+    selectable = !!(at_start && primary_on(starts_on) && primary_on(starts_on).id != rate.id)
+    from_cents = cents((at_start || current || rate).rate)
+    current_cents = cents(current.rate) if current
+    matching_now = current.nil? || current_cents == main[:current_cents]
+    moves = selectable && matching_now && from_cents == cents(primary_on(starts_on).rate)
     {
-      id: rate.id, label: rate.label, from_cents: from_cents, current_cents: current_cents,
-      moves: moves, selectable: selectable,
-      note: unavailable_note(at_start, selectable),
-      refusal: (conflict_message(rate, conflict_dates[rate.id]) if selectable && conflict_dates[rate.id])
+      id: rate.id, label: (at_start || current || rate).label, from_cents: from_cents, current_cents: current_cents,
+      starts_on: starts_on&.iso8601, moves: moves, selectable: selectable,
+      note: job_note(rate, starts_on, selectable),
+      refusal: (job_conflict(rate, starts_on) if selectable)
     }
   end
 
-  def unavailable_note(at_start, selectable)
-    return if selectable
-    return "This job wasn't active on #{day(effective_on)}." unless at_start
-    return "Their pay wasn't based on jobs on #{day(effective_on)}." unless main_at_start
+  def job_note(rate, starts_on, selectable)
+    return "This job was already closed when the raise starts. Check its pay on any open payroll." unless starts_on
+    return "This job can't be changed here because it was the main rate or pay wasn't based on jobs on #{day(starts_on)}." unless selectable
 
-    "This was the main rate on #{day(effective_on)}."
+    if starts_on > effective_on || job_timelines.fetch(rate.id, []).first&.effective_on == starts_on
+      "This job was added on #{day(starts_on)}. Its raise starts that day."
+    end
   end
 
-  def conflict_message(rate, date)
+  def job_conflict(rate, starts_on)
+    # A first active version is a job's setup. An inactive version ends the
+    # job and stays in place. Later active versions may carry another pay change.
+    versions = job_timelines.fetch(rate.id, [])
+    versions = versions.drop(1) unless versions.first&.source == "client_approved"
+    conflict = versions.select do |version|
+      version.active? && !version.source.in?(%w[backfill wage_rate_created]) &&
+        (version.effective_on >= starts_on || version.effective_on > today)
+    end.last
+    return unless conflict
+
+    date = conflict.effective_on
     if date > today
       "#{rate.label} already has a pay change scheduled for #{day(date)}. Review or cancel it, or leave this job's rate as it is."
     else

@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 
 interface Gate0Fixture {
   schema_version: number;
-  raise_jobs: { company_id: number; client_email: string; worker_id: number; joint_id: number; period_id: number };
+  raise_jobs: { company_id: number; client_email: string; worker_id: number; joint_id: number; vacation_id: number; period_id: number };
   delivery_company_id: number;
   delivery_pay_period_id: number;
   delivery_zero_item_id: number;
@@ -124,8 +124,9 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await clientApi.dispose();
   });
 
-  test('an approved client raise pays hours worked on the Joint job at the new rate', async ({ browser }) => {
-    const { company_id: companyId, client_email: clientEmail, worker_id: workerId, joint_id: jointId, period_id: periodId } = fixture.raise_jobs;
+  test('changing the raise date keeps the unticked job at its old rate on the paycheck', async ({ browser }) => {
+    const { company_id: companyId, client_email: clientEmail, worker_id: workerId, joint_id: jointId,
+      vacation_id: vacationId, period_id: periodId } = fixture.raise_jobs;
     const client = await browser.newContext({ extraHTTPHeaders: { 'X-E2E-User-Email': clientEmail, 'X-Company-Id': String(companyId) } });
     const staff = await browser.newContext({ extraHTTPHeaders: { 'X-E2E-User-Email': fixture.admin_email, 'X-Company-Id': String(companyId) } });
     try {
@@ -147,22 +148,29 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       await expect(jobs.getByRole('checkbox', { name: 'Joint $15.00 → $18.00' })).toBeChecked();
       await expect(jobs.getByRole('checkbox', { name: 'Vacation $15.00 → $18.00' })).toBeChecked();
       await expect(jobs.getByRole('checkbox', { name: 'Stays the same: Delivery $20.00' })).not.toBeChecked();
+      await jobs.getByRole('checkbox', { name: 'Joint $15.00 → $18.00' }).uncheck();
+      await staffPage.getByLabel(/Raise starts/).fill('2026-12-27');
+      await expect(staffPage.getByText(/The raise starts partway through/)).toBeVisible();
       await staffPage.getByRole('button', { name: 'Approve', exact: true }).click();
-      await expect(staffPage.getByText("Rowan Fixture's raise is saved.")).toBeVisible();
+      await expect(staffPage.getByText(/Rowan Fixture's raise is saved/)).toBeVisible();
 
       const payrollUrl = `${apiBaseUrl}admin/pay_periods/${periodId}`;
       const calculated = await staff.request.post(`${payrollUrl}/run_payroll`, { data: {
-        employee_ids: [workerId], hours: { [workerId]: { wage_rates: [{ employee_wage_rate_id: jointId, regular_hours: 8 }] } },
+        employee_ids: [workerId], hours: { [workerId]: { wage_rates: [
+          { employee_wage_rate_id: jointId, regular_hours: 8 }, { employee_wage_rate_id: vacationId, regular_hours: 8 },
+        ] } },
       } });
       expect(calculated.ok(), await calculated.text()).toBe(true);
       expect((await calculated.json()).results.errors).toEqual([]);
       const paycheckResponse = await staff.request.get(`${payrollUrl}/payroll_items`);
       expect(paycheckResponse.ok(), await paycheckResponse.text()).toBe(true);
       const { payroll_items: [paycheck] } = await paycheckResponse.json();
-      expect(Number(paycheck.gross_pay)).toBe(144);
-      expect(paycheck.wage_rate_hours).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'Joint', rate: 18 })]));
+      expect(Number(paycheck.gross_pay)).toBe(264);
+      expect(paycheck.wage_rate_hours).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: 'Joint', rate: 15 }), expect.objectContaining({ label: 'Vacation', rate: 18 }),
+      ]));
       await staffPage.goto(`/companies/${companyId}/pay-runs/${periodId}/payroll-items/${paycheck.id}`);
-      await expect(staffPage.getByText('$144.00', { exact: true }).first()).toBeVisible();
+      await expect(staffPage.getByText('$264.00', { exact: true }).first()).toBeVisible();
     } finally {
       await client.close();
       await staff.close();

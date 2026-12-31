@@ -334,6 +334,24 @@ it('shows current job rates after a stale approval and sends the newly reviewed 
   await waitFor(() => expect(apiMocks.approve).toHaveBeenLastCalledWith(raise.id, '', '2026-12-15', [], { revision: 'current-plan', jobIds: [] }));
 });
 
+it('explains when the new start date can no longer include a previously checked job', async () => {
+  vi.clearAllMocks();
+  const job = { id: 14, label: 'Joint', from_cents: 1500, moves: true, selectable: true };
+  const plan = { revision: 'original', main: { label: 'Hourly rate', from_cents: 1500, to_cents: 1800 }, jobs: [job] };
+  const raise = raiseRequest({ raise_plan: plan });
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockImplementation((_id: number, date?: string) => Promise.resolve({
+    data: date ? raiseRequest({ approval_warnings_for: date, raise_plan: {
+      ...plan, revision: 'after-joint-closed', jobs: [{ ...job, moves: false, selectable: false }],
+    } }) : raise,
+  }));
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Joint $15.00 → $18.00' })).checked).toBe(true);
+  fireEvent.change(screen.getByLabelText(/Raise starts/), { target: { value: '2026-12-20' } });
+  expect(await screen.findByText('You can no longer include Joint for this start date.')).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Stays the same: Joint $15.00' }).disabled).toBe(true);
+});
+
 it('keeps the request, its date and the list as they are while an approval is being saved', async () => {
   vi.clearAllMocks();
   const raise = raiseRequest();
