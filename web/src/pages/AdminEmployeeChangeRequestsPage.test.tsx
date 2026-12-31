@@ -311,6 +311,29 @@ it('shows what changed when the server says a warning appeared that staff did no
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
 });
 
+it('shows current job rates after a stale approval and sends the newly reviewed list', async () => {
+  vi.clearAllMocks();
+  const plan = {
+    revision: 'original-plan', main: { label: 'Hourly rate', from_cents: 1500, to_cents: 1800 },
+    jobs: [{ id: 14, label: 'Joint', from_cents: 1500, moves: true, selectable: true }],
+  };
+  const raise = raiseRequest({ raise_plan: plan });
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockResolvedValue({ data: raise });
+  apiMocks.approve.mockRejectedValueOnce(Object.assign(new Error('The job rates changed. Check the list and approve again.'), {
+    data: { code: 'raise_plan_changed', approval_warnings: [], approval_warnings_for: '2026-12-15',
+      raise_plan: { ...plan, revision: 'current-plan', jobs: [{ ...plan.jobs[0], from_cents: 1600, moves: false }] } },
+  })).mockResolvedValueOnce({ data: { ...raise, status: 'approved' } });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect(await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Joint $15.00 → $18.00' })).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Stays the same: Joint $16.00' })).toHaveProperty('checked', false);
+  expect(screen.getByText(/The job rates changed/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(apiMocks.approve).toHaveBeenLastCalledWith(raise.id, '', '2026-12-15', [], { revision: 'current-plan', jobIds: [] }));
+});
+
 it('keeps the request, its date and the list as they are while an approval is being saved', async () => {
   vi.clearAllMocks();
   const raise = raiseRequest();

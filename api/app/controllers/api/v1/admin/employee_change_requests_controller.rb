@@ -38,7 +38,7 @@ module Api
             # that staff didn't see (seen_warnings: the keys of the ones on their screen).
             seen = people_request?(@change_request) ? Array(params[:seen_warnings]).map(&:to_s) : nil
             @change_request.apply!(actor: current_user, review_notes: params[:review_notes], effective_on: params[:effective_on],
-              seen_warnings: seen)
+              seen_warnings: seen, raise_plan_revision: params[:raise_plan_revision], raise_job_ids: params[:raise_job_ids])
 
             AuditLog.record!(
               user: current_user,
@@ -58,6 +58,9 @@ module Api
           result = serialize_change_request(@change_request.reload, include_payloads: true)
           result[:message] = approved_message(@change_request) if people_request?(@change_request)
           render json: { data: result }
+        rescue EmployeeChangeRequest::RaisePlanChanged => e
+          render json: { error: "Nothing was changed. #{e.message}", code: "raise_plan_changed", raise_plan: e.plan,
+                         approval_warnings: e.warnings, approval_warnings_for: warnings_date(@change_request) }, status: :conflict
         rescue EmployeeChangeRequest::WarningsChanged => e
           render json: { error: "Nothing was changed. #{e.message}", code: "warnings_changed",
                          approval_warnings: e.warnings, approval_warnings_for: warnings_date(@change_request) }, status: :conflict
@@ -182,7 +185,10 @@ module Api
             payload[:proposed_changes] = sanitize_payload(change_request.proposed_changes)
             payload[:original_values] = sanitize_payload(change_request.visible_original_values)
             payload[:direct_changes_applied] = sanitize_payload(change_request.direct_changes_applied)
-            payload[:approval_warnings] = EmployeeChangeRequestApprovalCheck.new(change_request, effective_on: params[:effective_on]).warnings
+            approval = EmployeeChangeRequestApprovalCheck.new(change_request, effective_on: params[:effective_on])
+            payload[:approval_warnings] = approval.warnings
+            plan = approval.raise_plan
+            payload[:raise_plan] = plan.review_payload if plan&.main&.fetch(:id)
             payload[:approval_warnings_for] = warnings_date(change_request) if people_request?(change_request)
             payload[:applied_effective_on] = change_request.applied_effective_on if change_request.raise_request?
           end

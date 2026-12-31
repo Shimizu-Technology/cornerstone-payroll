@@ -22,7 +22,19 @@ async function shot(page: Page, name: string, width: number): Promise<void> {
   await page.evaluate(() => Promise.all(document.getAnimations()
     .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
     .map((animation) => animation.finished.catch(() => undefined))));
-  await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png` });
+  const demoLabel = name === 'staff-raise-jobs' ? await page.evaluateHandle(() => {
+    const label = document.createElement('span');
+    label.textContent = 'Demo data';
+    label.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:10000;background:#172033;color:white;padding:3px 8px;border-radius:4px;font:12px system-ui;pointer-events:none';
+    document.body.append(label);
+    return label;
+  }) : null;
+  try {
+    await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png` });
+  } finally {
+    await demoLabel?.evaluate(label => label.remove());
+    await demoLabel?.dispose();
+  }
 }
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
@@ -110,6 +122,14 @@ const raise = {
   request_notes: 'Asked for a raise starting Dec 18, 2026.', review_notes: null, created_at: '2026-12-28T01:00:00Z', reviewed_at: null,
   requested_effective_on: '2026-12-18', finish_on: null, can_review: true, proposed_compensation_effective_on: '2026-12-18',
   proposed_changes: { pay_rate: 18 }, original_values: { pay_rate: 15 }, approval_warnings_for: '2026-12-18',
+  raise_plan: {
+    revision: 'fixture-reviewed-jobs', main: { label: 'Hourly rate', from_cents: 1500, to_cents: 1800 },
+    jobs: [
+      { id: 4, label: 'Joint', from_cents: 1500, moves: true, selectable: true },
+      { id: 5, label: 'Vacation', from_cents: 1500, moves: true, selectable: true },
+      { id: 6, label: 'Delivery', from_cents: 2000, moves: false, selectable: true },
+    ],
+  },
   approval_warnings: [
     { code: 'finished_covers_part', key: 'finished_covers_part:7-committed:2026-12-18', message: 'The Dec 15–28, 2026 payroll is finished, so this raise can\'t start Dec 18, 2026. That payroll keeps the old pay. Approve it from Dec 29, 2026 instead (change Raise starts), and pay any back pay for Dec 18–28, 2026 as a separate line on the next payroll.' },
   ],
@@ -166,7 +186,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Ask for a raise' }).click();
       const dialog = page.getByRole('dialog', { name: 'Ask for a raise for Rowan Fixture' });
       await expect(dialog.getByText(`This goes to ${FIRM}. ${FIRM} has it next.`)).toBeVisible();
-      await expect(dialog.getByText("This changes Rowan's main rate (Kitchen). Their other rate stays the same.")).toBeVisible();
+      await expect(dialog.getByText(`Jobs paid the same as Rowan's main rate move with it. ${FIRM} checks the other jobs.`)).toBeVisible();
       const pay = dialog.getByLabel('New pay (per hour)');
       await pay.fill('18.50');
       // Phones get 16px fields so iOS doesn't zoom in when someone taps one.
@@ -229,6 +249,12 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('heading', { name: 'Change requests' })).toBeVisible();
       if (!after) {
         await shot(page, 'staff-leaving', viewport.width);
+        await page.getByRole(viewport.width < 640 ? 'button' : 'row', { name: /Rowan Fixture/ }).first().click();
+        await expect(page.getByText('Raise starting Dec 18, 2026', { exact: true })).toBeVisible();
+        await page.getByLabel(/Raise starts/).fill('2026-12-29');
+        await expect(page.getByText(/That payroll keeps the old pay/)).toBeHidden();
+        await page.getByText('Request #60').evaluate(element => element.scrollIntoView({ block: 'start' }));
+        await shot(page, 'staff-raise-jobs', viewport.width);
         return;
       }
 
@@ -251,9 +277,31 @@ for (const viewport of VIEWPORTS) {
       await page.getByLabel(/Raise starts/).fill('2026-12-29');
       await expect(page.getByText(/That payroll keeps the old pay/)).toBeHidden();
       await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
+      const jobs = page.getByRole('group', { name: 'Job rates' });
+      await expect(jobs.getByText('Hourly rate $15.00 → $18.00')).toBeVisible();
+      await expect(jobs.getByRole('checkbox', { name: 'Joint $15.00 → $18.00' })).toBeChecked();
+      await expect(jobs.getByRole('checkbox', { name: 'Vacation $15.00 → $18.00' })).toBeChecked();
+      await expect(jobs.getByRole('checkbox', { name: 'Stays the same: Delivery $20.00' })).not.toBeChecked();
+      await page.getByText('Request #60').evaluate(element => element.scrollIntoView({ block: 'start' }));
+      await noSidewaysScroll(page);
+      if (process.env.CAPTURE_EVIDENCE === '1') {
+        const approve = page.getByRole('button', { name: 'Approve', exact: true });
+        const measurements = await approve.evaluate(element => ({
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          approveTop: Math.round(element.getBoundingClientRect().top),
+          height: window.innerHeight,
+        }));
+        const navToggles = await page.getByRole('button', { name: /^Open navigation/ }).count();
+        console.log(`Raise review at ${viewport.width}px`, { ...measurements, navToggles });
+      }
+      await shot(page, 'staff-raise-jobs', viewport.width);
+      await jobs.getByRole('checkbox', { name: 'Vacation $15.00 → $18.00' }).focus();
+      await page.keyboard.press('Space');
+      await expect(jobs.getByRole('checkbox', { name: 'Stays the same: Vacation $15.00' })).not.toBeChecked();
       await page.getByRole('button', { name: 'Approve', exact: true }).click();
       await expect(page.getByText("Rowan Fixture's raise is saved.")).toBeVisible();
-      expect(state.approvals).toEqual([{ effective_on: '2026-12-29', review_notes: '', seen_warnings: [] }]);
+      expect(state.approvals).toEqual([{ effective_on: '2026-12-29', review_notes: '', seen_warnings: [],
+        raise_plan_revision: 'fixture-reviewed-jobs', raise_job_ids: [4] }]);
 
       // An approved raise shows the date it really started.
       await page.getByRole(viewport.width < 640 ? 'button' : 'row', { name: /Rowan Fixture/ }).last().click();

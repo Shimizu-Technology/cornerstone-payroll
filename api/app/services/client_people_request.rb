@@ -181,8 +181,8 @@ class ClientPeopleRequest
                  "pay_basis" => snapshot.slice(*EmployeeChangeRequest::PAY_BASIS_KEYS) }
     primary = compensation.hourly_pay_basis? && @employee.primary_wage_rate_on(PayrollBusinessClock.today)
     if primary
-      # Only the main rate: other rates stay as they are, and a backdated
-      # raise doesn't trip over a rate added after its start date.
+      # Capture the main rate the client is asking to change. Staff check the
+      # other jobs and choose their rates when they approve.
       rate = { "id" => primary.id, "label" => primary.label, "rate" => primary.rate.to_f,
                "is_primary" => primary.is_primary, "active" => primary.active }
       original["wage_rates"] = [ rate ]
