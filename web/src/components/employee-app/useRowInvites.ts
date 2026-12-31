@@ -60,18 +60,23 @@ export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, 
   // Blocks a second tap that lands before React re-renders the busy button.
   const inFlight = useRef(new Set<number>());
   const callbacks = useRef({ onStarted, onRead, onGone, onFinished });
+  useEffect(() => { callbacks.current = { onStarted, onRead, onGone, onFinished }; });
+  // Every change goes through write, so an answer that lands before React draws the last one still sees it.
   const latestSteps = useRef(steps);
-  useEffect(() => { callbacks.current = { onStarted, onRead, onGone, onFinished }; latestSteps.current = steps; });
+  const write = useCallback((next: ReadonlyMap<number, RowInviteStep>) => {
+    latestSteps.current = next;
+    setSteps(next);
+  }, []);
 
   useEffect(() => {
-    setSteps(new Map());
+    write(new Map());
     keys.current.clear();
     inFlight.current.clear();
-  }, [companyId, audience]);
+  }, [companyId, audience, write]);
 
   const put = useCallback((personId: number, next: RowInviteStep) => {
-    setSteps((previous) => new Map(previous).set(personId, next));
-  }, []);
+    write(new Map(latestSteps.current).set(personId, next));
+  }, [write]);
 
   // The person's result once the group has one, or false while it's still going out.
   const settle = useCallback((personId: number, batch: InviteBatch): boolean => {
@@ -154,20 +159,14 @@ export function useRowInvites({ companyId, audience, onStarted, onRead, onGone, 
     if (oldestRead === null) return;
     const timer = setTimeout(() => {
       const now = Date.now();
-      setSteps((previous) => {
-        let changed = false;
-        const next = new Map(previous);
-        for (const [personId, value] of previous) {
-          if (value.kind === 'queued' && now - value.readAt >= UNCONFIRMED_AFTER_MS) {
-            next.set(personId, { kind: 'unconfirmed', batchId: value.batchId, checking: false });
-            changed = true;
-          }
+      for (const [personId, value] of latestSteps.current) {
+        if (value.kind === 'queued' && now - value.readAt >= UNCONFIRMED_AFTER_MS) {
+          put(personId, { kind: 'unconfirmed', batchId: value.batchId, checking: false });
         }
-        return changed ? next : previous;
-      });
+      }
     }, Math.max(0, oldestRead + UNCONFIRMED_AFTER_MS - Date.now()));
     return () => clearTimeout(timer);
-  }, [oldestRead]);
+  }, [oldestRead, put]);
 
   const checkAgain = useCallback(async (personId: number) => {
     const current = steps.get(personId);
