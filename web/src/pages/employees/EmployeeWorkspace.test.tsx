@@ -126,6 +126,14 @@ describe('EmployeeWorkspace imported setup certification', () => {
     });
   });
 
+  it.each([['2026-12-31', 'Last paid Dec 31, 2026'], [null, 'Not paid yet']])('shows when they were last paid beside their status (%s)', async (lastPaidOn, words) => {
+    apiMocks.get.mockResolvedValue({ data: { ...employee, last_paid_on: lastPaidOn } });
+    render(<MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+      <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+    </MemoryRouter>);
+    expect(within(await screen.findByRole('region', { name: 'Employee identity' })).getByText(words)).toBeTruthy();
+  });
+
   it('requires authoritative source evidence and sends it with the certification', async () => {
     render(
       <MemoryRouter initialEntries={['/companies/1/employees/2/pay-setup']}>

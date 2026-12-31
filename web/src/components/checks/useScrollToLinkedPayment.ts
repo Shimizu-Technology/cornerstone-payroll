@@ -17,7 +17,8 @@ function stickyCover() {
 
 /**
  * Brings a linked payment into view once it has loaded, so a link from
- * another page lands on the payment and not at the top of the page.
+ * another page lands on the payment and not at the top of the page. The
+ * employee form uses it the same way for its Mark inactive and Terminate step.
  *
  * It lands once per payment id. Until the panels above settle (SETTLE_MS
  * after landing), a change in the page's height brings it back into view,

@@ -7,6 +7,7 @@ module Api
         include Auditable
         include RecurringPayItemSetupMutation
         include EmployeeContactLoginRejectionGuard
+        include EmployeeLastPaidList
         audit_actions :terminate, :reactivate, :deactivate
         before_action :set_employee, only: [
           :show, :update, :cancel_scheduled_compensation, :destroy, :terminate, :reactivate, :deactivate, :transition_tax_classification,
@@ -35,7 +36,8 @@ module Api
 
             @rates_on = parsed
           end
-          employees = apply_filters(employees)
+          not_paid = not_paid_recently(employees) if last_paid_requested?
+          employees = not_paid && not_paid_recently_filter? ? not_paid : apply_filters(employees)
           needs_contact_details_count = employees.needs_contact_details(flagged_emails: contact_context[:flagged_emails]).count
           if needs_contact_details_filter_active?
             employees = employees.needs_contact_details(flagged_emails: contact_context[:flagged_emails])
@@ -46,6 +48,7 @@ module Api
           employees = employees.page(params[:page]).per(params[:per_page] || 25)
           @listing = true
           @new_hire_states = NewHireApprovalState.for(employees.to_a) unless EmployeeContactProjection.requested?(params)
+          load_last_paid_dates(employees.to_a) if last_paid_requested?
 
           render json: {
             data: employees.map do |e|
@@ -53,7 +56,8 @@ module Api
 
               serialize_employee(e, include_department: true, contact_context: contact_context)
             end,
-            meta: pagination_meta(employees).merge(needs_contact_details_count: needs_contact_details_count)
+            meta: pagination_meta(employees).merge(needs_contact_details_count: needs_contact_details_count,
+              **(not_paid ? { not_paid_recently_count: not_paid.count } : {}))
           }
         end
 
@@ -699,17 +703,17 @@ module Api
           employee.ssn_confirmation = params.require(:employee).permit(:ssn_confirmation)[:ssn_confirmation]
         end
 
-        def apply_filters(scope)
+        def apply_filters(scope, any_status: false)
           scope = scope.intake_incomplete if params[:intake_status] == "incomplete"
           # Pre-engagement contractors (onboarding spec v5 §3.1) are hidden unless
           # asked for: w9_intake=include shows them too, w9_intake=only shows just them.
-          scope = case params[:w9_intake].to_s
+          scope = case any_status ? "include" : params[:w9_intake].to_s
           when "only" then scope.w9_intake
           when "include" then scope
           else scope.not_w9_intake
           end
           scope = scope.where(department_id: params[:department_id]) if params[:department_id].present?
-          scope = scope.where(status: params[:status]) if params[:status].present?
+          scope = scope.where(status: params[:status]) if params[:status].present? && !any_status
           scope = scope.where(employment_type: params[:employment_type]) if params[:employment_type].present?
           if params[:configuration_review_status].present?
             allowed_status = params[:configuration_review_status].presence_in(Employee::CONFIGURATION_REVIEW_STATUSES)
@@ -731,7 +735,7 @@ module Api
         end
 
         def apply_sort(scope)
-          sort_by = params[:sort_by].presence_in(%w[name department rate status]) || "name"
+          sort_by = params[:sort_by].presence_in(%w[name department rate status last_paid]) || "name"
           sort_direction = params[:sort_direction].to_s.downcase == "desc" ? :desc : :asc
 
           if params[:group_by] == "employment_type"
@@ -749,6 +753,8 @@ module Api
             scope.order(pay_rate: sort_direction, last_name: :asc, first_name: :asc)
           when "status"
             scope.order(status: sort_direction, last_name: :asc, first_name: :asc)
+          when "last_paid"
+            EmployeeLastPaid.order(scope, sort_direction, company_id: current_company_id).order(employee_name_sort_clauses(:asc))
           else
             scope.order(employee_name_sort_clauses(sort_direction))
           end
@@ -817,6 +823,7 @@ module Api
           data["new_hire_approval_state"] = @new_hire_states ? @new_hire_states[employee.id] : NewHireApprovalState.of(employee)
           # One person's page (show, and every action that returns the person); not lists.
           data["last_worked_on"] = employee.separation_last_worked_on&.iso8601 unless @listing
+          data.merge!(last_paid_field(employee))
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: can_review_employee_intake?)

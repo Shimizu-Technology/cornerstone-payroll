@@ -24,6 +24,7 @@ import { useFirmName } from '@/hooks/useFirmName';
 import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
+import { lastPaidText } from '@/lib/last-paid';
 import { employeeStatusBadge, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
 import { differingOpenPayroll, openPayrollRateText, payrollDateRange } from '@/lib/pay-change';
 import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
@@ -192,9 +193,10 @@ export function ClientEmployeeOverview() {
             onReadinessChange={handleDocumentReadinessChange} />
         ) : (
           <>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant={status.variant}>{status.label}</Badge>
               <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
+              {lastPaidText(employee) && <span className="text-sm text-neutral-700">{lastPaidText(employee)}</span>}
             </div>
             <EmploymentEndedDates employee={employee} />
             {lastDay && (!peopleRequests?.available || peopleRequests.own_record) &&

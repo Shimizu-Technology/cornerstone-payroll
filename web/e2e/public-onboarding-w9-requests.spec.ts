@@ -140,7 +140,7 @@ for (const width of [390, 1280]) {
 
     await page.goto(`/companies/${companyId}/employees`);
     await expect(page.getByRole('button', { name: 'Add contractor (W-9 first)' })).toBeVisible();
-    const chips = page.getByRole('group', { name: 'W-9 requests' });
+    const chips = page.getByRole('group', { name: 'People to show' });
     await expect(chips).toBeVisible();
     await chips.getByRole('button', { name: 'W-9 requested' }).click();
     await expect(page.getByText('Riley Fictional').locator('visible=true').first()).toBeVisible();

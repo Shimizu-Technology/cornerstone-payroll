@@ -33,11 +33,11 @@ it('offers W-9-first contractors from the onboarding permissions alone, with dig
   vi.mocked(loadOnboardingPermissions).mockResolvedValueOnce({ ...NO_ONBOARDING_PERMISSIONS, add_contractor: true });
   render(<MemoryRouter><EmployeeList /></MemoryRouter>);
   expect(await screen.findByRole('button', { name: 'Add contractor (W-9 first)' })).toBeTruthy();
-  expect(screen.getByRole('group', { name: 'W-9 requests' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'W-9 requested' })).toBeTruthy();
 
   cleanup();
   vi.mocked(loadOnboardingPermissions).mockResolvedValueOnce(null);
   render(<MemoryRouter><EmployeeList /></MemoryRouter>);
   await waitFor(() => expect(loadOnboardingPermissions).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole('group', { name: 'W-9 requests' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'W-9 requested' })).toBeNull();
 });
