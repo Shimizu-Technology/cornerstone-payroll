@@ -77,11 +77,19 @@ function formFromRequest(request: TaxPortalShareRequest): InviteForm {
   };
 }
 
-function InviteDialog({ open, client, request, onClose, onInvited }: {
+/** What the invited person will see, from the consent that allows it. The server holds them to the same. */
+function consentReach({ tax_return_id: returnId, tax_year: year }: { tax_return_id?: number | null; tax_year: number | null }, client: TaxClientDetail): string {
+  if (returnId) return 'Only the one return this consent names';
+  return year ? `Only the ${year} return` : `All of ${client.display_name}’s returns`;
+}
+
+function InviteDialog({ open, client, request, requests, onClose, onInvited }: {
   open: boolean;
   client: TaxClientDetail;
   /** Start from this signed request; without one the form starts empty. */
   request: TaxPortalShareRequest | null;
+  /** The client's open requests. A consent one of them signed goes only to the address it names. */
+  requests: TaxPortalShareRequest[];
   onClose: () => void;
   onInvited: (invitation: StaffPortalInvitation) => void;
 }): ReactElement {
@@ -108,13 +116,17 @@ function InviteDialog({ open, client, request, onClose, onInvited }: {
   const choices = basisChoices(form.relationship, client);
   const needsDocument = form.basis !== '' && DOCUMENT_BASES.has(form.basis);
   const needsConsent = form.basis === 'sec_7216_disclosure_consent';
+  const consent = needsConsent ? consents?.find((item) => String(item.id) === form.consentId) : undefined;
+  const asked = needsConsent ? requests.find((item) => item.email && String(item.tax_return_consent_id) === form.consentId) : undefined;
+  const reach = consent ?? asked;
+  const email = asked?.email ?? form.email.trim();
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm((current) => ({ ...current, [key]: value }));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
     const nextErrors: Partial<Record<keyof InviteForm, string>> = {};
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) nextErrors.email = 'Enter the email address the invitation goes to.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) nextErrors.email = 'Enter the email address the invitation goes to.';
     if (form.relationship !== 'self' && !form.basis) nextErrors.basis = 'Choose why this person is allowed access.';
     if (needsDocument && !form.documentId) nextErrors.documentId = 'Choose the signed authority document.';
     if (needsConsent && !form.consentId) nextErrors.consentId = 'Choose the client’s signed consent to share access.';
@@ -123,7 +135,7 @@ function InviteDialog({ open, client, request, onClose, onInvited }: {
 
     const input: StaffPortalInvitationInput = {
       relationship: form.relationship,
-      invited_email: form.email.trim(),
+      invited_email: email,
       ...(form.relationship !== 'self' && form.basis ? { authorization_basis: form.basis } : {}),
       ...(form.documentId ? { authority_document_id: Number(form.documentId) } : {}),
       ...(needsConsent && form.consentId ? { tax_return_consent_id: Number(form.consentId) } : {}),
@@ -167,7 +179,15 @@ function InviteDialog({ open, client, request, onClose, onInvited }: {
         >
           {RELATIONSHIPS.map((value) => <option key={value} value={value}>{STAFF_RELATIONSHIP_LABELS[value]}</option>)}
         </Select>
-        <Input label="Their email" type="email" autoComplete="off" value={form.email} error={errors.email} onChange={(event) => set('email', event.target.value)} />
+        {asked ? (
+          <div className="space-y-1">
+            <p className={FIELD_LABEL}>Their email</p>
+            <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{asked.email}</p>
+            <p className="text-sm text-neutral-600">{client.display_name} gave this address. To invite a different one, choose “Don’t invite” on this request first.</p>
+          </div>
+        ) : (
+          <Input label="Their email" type="email" autoComplete="off" value={form.email} error={errors.email} onChange={(event) => set('email', event.target.value)} />
+        )}
         {form.relationship !== 'self' && (
           <>
             <Select label="Why are they allowed access?" value={form.basis} error={errors.basis} onChange={(event) => setForm((current) => ({ ...current, basis: event.target.value as TaxPortalAuthorizationBasis, documentId: '', consentId: '' }))}>
@@ -204,6 +224,12 @@ function InviteDialog({ open, client, request, onClose, onInvited }: {
                 </option>
               ))}
             </Select>
+            {reach && (
+              <div className="text-sm">
+                <p className={FIELD_LABEL}>They will see</p>
+                <p className="mt-1 text-neutral-900">{consentReach(reach, client)}</p>
+              </div>
+            )}
             {consents?.length === 0 && (
               <p className="text-sm text-neutral-600">
                 The taxpayer signs this in the portal, or you record a signed paper copy under <Link className="font-semibold text-primary-700 underline" to={taxClientPath(client.id, 'consents')}>Client consents</Link>.
@@ -484,6 +510,7 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
         open={inviting}
         client={client}
         request={answering}
+        requests={requests}
         onClose={() => setInviting(false)}
         onInvited={(result) => {
           setInviting(false);

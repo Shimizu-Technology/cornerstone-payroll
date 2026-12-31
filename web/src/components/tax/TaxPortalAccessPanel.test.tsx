@@ -125,7 +125,8 @@ describe('Staff Portal Access', () => {
     renderPanel();
     await userEvent.click(await screen.findByRole('button', { name: 'Invite Sample' }));
     const dialog = await screen.findByRole('dialog');
-    expect((within(dialog).getByLabelText('Their email') as HTMLInputElement).value).toBe('sample.son@example.test');
+    expect(within(dialog).getByText('sample.son@example.test')).toBeTruthy();
+    expect(within(dialog).getByText('All of Sample Taxpayer’s returns')).toBeTruthy();
     expect(within(dialog).getByText(/Filled in from the form Sample Taxpayer signed/)).toBeTruthy();
     await waitFor(() => expect(mocks.practice.listConsents).toHaveBeenCalled());
     expect(mocks.access.invite).not.toHaveBeenCalled();
@@ -142,6 +143,45 @@ describe('Staff Portal Access', () => {
     await waitFor(() => expect(mocks.access.dismissShareRequest).toHaveBeenCalledWith(81));
     expect(await screen.findByText(/Sample Son won’t be invited/)).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Waiting for you to invite' })).toBeNull();
+  });
+
+  it('invites only the address the client named, and says what the person will see', async () => {
+    const consents = [
+      { id: 44, consent_kind: 'disclosure', purpose_key: 'portal_third_party_access', recipient_name: 'Tomas Sample', tax_year: 2026, tax_return_id: null, status: 'active', granted_at: '2026-12-10T00:00:00Z' },
+      { id: 45, consent_kind: 'disclosure', purpose_key: 'portal_third_party_access', recipient_name: 'Ana Sample', tax_year: null, tax_return_id: null, status: 'active', granted_at: '2026-12-10T00:00:00Z' },
+      { id: 46, consent_kind: 'disclosure', purpose_key: 'portal_third_party_access', recipient_name: 'Luz Sample', tax_year: null, tax_return_id: 71, status: 'active', granted_at: '2026-12-10T00:00:00Z' },
+    ];
+    mocks.practice.listConsents.mockResolvedValue(consents);
+    mocks.access.shareRequests.mockResolvedValue({ can_invite: true, share_requests: [{
+      id: 81, tax_client_id: 5, client_name: 'Sample Taxpayer', person_name: 'Tomas Sample', email: 'tomas@example.test', relationship: 'child',
+      link_relationship: 'authorized_representative', tax_return_consent_id: 44, tax_year: 2026, consent_expires_at: '2027-12-10T00:00:00Z', requested_at: '2026-12-10T00:00:00Z',
+    }] });
+    renderPanel();
+    // Even from "Invite someone", choosing the consent brings the address the client gave.
+    await screen.findByText('Waiting for you to invite');
+    await userEvent.click(screen.getByRole('button', { name: 'Invite someone' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.selectOptions(within(dialog).getByLabelText('Who is this?'), 'authorized_representative');
+    await userEvent.type(within(dialog).getByLabelText('Their email'), 'someone.else@example.test');
+    await userEvent.selectOptions(within(dialog).getByLabelText('Why are they allowed access?'), 'sec_7216_disclosure_consent');
+    const consent = within(dialog).getByLabelText('Client’s signed consent to share access');
+    await within(dialog).findByRole('option', { name: /Tomas Sample/ });
+
+    await userEvent.selectOptions(consent, '46');
+    expect(within(dialog).getByText('Only the one return this consent names')).toBeTruthy();
+    await userEvent.selectOptions(consent, '45');
+    expect(within(dialog).getByText('All of Sample Taxpayer’s returns')).toBeTruthy();
+    expect(within(dialog).getByLabelText('Their email')).toBeTruthy();
+    await userEvent.selectOptions(consent, '44');
+    expect(within(dialog).getByText('Only the 2026 return')).toBeTruthy();
+    expect(within(dialog).queryByLabelText('Their email')).toBeNull();
+    expect(within(dialog).getByText('tomas@example.test')).toBeTruthy();
+
+    const refusal = 'Sample asked you to invite tomas@example.test. To invite a different address, dismiss this request first.';
+    mocks.access.invite.mockRejectedValue(new ApiError(refusal, 422, undefined, { code: 'share_request_email_mismatch' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    await waitFor(() => expect(mocks.access.invite).toHaveBeenCalledWith(5, expect.objectContaining({ invited_email: 'tomas@example.test', tax_return_consent_id: 44 })));
+    expect(await within(dialog).findByText(`${refusal} Nothing was sent.`)).toBeTruthy();
   });
 
   it('explains a refusal in plain words', async () => {

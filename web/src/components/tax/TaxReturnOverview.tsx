@@ -8,7 +8,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import {
-  centsToDollarsInput, errorCode, FILED_STATUSES, formatCents, guamDueLabel, isInReviewStage, JURISDICTION_LABELS, OUTCOME_LABELS,
+  billOf, centsToDollarsInput, errorCode, FILED_STATUSES, formatCents, guamDueLabel, isInReviewStage, JURISDICTION_LABELS, OUTCOME_LABELS,
   parseDollarsToCents, RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
@@ -532,7 +532,7 @@ export function TaxReturnFacts({ taxReturn, people = [], onSaved }: {
         <DetailItem label="Outcome" value={taxReturn.tax_outcome_status && taxReturn.tax_outcome_status !== 'unknown'
           ? `${OUTCOME_LABELS[taxReturn.tax_outcome_status]}${taxReturn.tax_outcome_amount_cents ? ` · ${formatCents(taxReturn.tax_outcome_amount_cents)}` : ''}`
           : 'Not known yet'} />
-        <DetailItem label="Balance due" value={formatCents(taxReturn.balance_due_cents)} />
+        <DetailItem label="Balance due" value={formatCents(billOf(taxReturn).balance_cents)} />
       </dl>
 
       <div className="mt-5 border-t border-neutral-200 pt-4">

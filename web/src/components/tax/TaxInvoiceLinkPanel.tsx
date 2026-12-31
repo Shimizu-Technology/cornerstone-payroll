@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { useAuth } from '@/contexts/AuthContext';
 import {
-  errorCode, formatCents, guamToday, invoiceBookKey, readTaxSession, taxReturnPath, validationMessage, writeTaxSession,
+  errorCode, formatCents, guamToday, INVOICE_VOIDED, invoiceBookKey, readTaxSession, taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import { formatCurrency } from '@/lib/utils';
 import { ApiError, financeBooksApi, invoiceRecipientsApi, type FinanceBook, type InvoiceRecipient } from '@/services/api';
@@ -133,7 +133,8 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
 
   const linkedBookId = state?.kind === 'ready' ? state.link.finance_book_id : undefined;
   const linkedDraft = state?.kind === 'ready' && state.link.status === 'draft';
-  const behind = state?.kind === 'ready' && state.link.linked && state.link.amount_paid !== undefined
+  const linkedVoided = state?.kind === 'ready' && ['void', 'voided'].includes(state.link.status ?? '');
+  const behind = state?.kind === 'ready' && state.link.linked && !linkedVoided && state.link.amount_paid !== undefined
     && Math.round(Number(state.link.amount_paid) * 100) !== (taxReturn.amount_paid_cents ?? 0);
   const customerBookId = bookId ?? linkedBookId ?? soleBookId;
 
@@ -323,14 +324,14 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             <div><dt className="text-xs font-semibold text-neutral-600">Paid</dt><dd className="font-semibold tabular-nums text-neutral-950">{dollars(state.link.amount_paid)}</dd></div>
             <div><dt className="text-xs font-semibold text-neutral-600">Balance due</dt><dd className="font-semibold tabular-nums text-neutral-950">{dollars(state.link.balance_due)}</dd></div>
           </dl>
-          <p className="text-sm text-neutral-600">
+          {linkedVoided ? <Alert tone="warning">{INVOICE_VOIDED} Once it’s unlinked, you can make a new one here.</Alert> : <p className="text-sm text-neutral-600">
             {state.link.recipient_tax_practice_origin === false ? 'Billed to an existing Invoice Center customer under the taxpayer’s consent. ' : 'Billed to the tax client. '}
             {linkedDraft
               ? 'It hasn’t been sent. Open it to check it and send it.'
               : 'Record payments on the invoice. They’re copied to this return.'}
-          </p>
+          </p>}
           {behind && (
-            <Alert tone="warning">The invoice shows {dollars(state.link.amount_paid)} paid, but this return shows {formatCents(taxReturn.amount_paid_cents)}. Update the return to match.</Alert>
+            <Alert tone="warning">The invoice shows {dollars(state.link.amount_paid)} paid, but the returns list still shows {formatCents(taxReturn.amount_paid_cents)}. Update the paid amount to match.</Alert>
           )}
           <div className="flex flex-col gap-2 sm:flex-row">
             {state.link.invoice_id && state.link.finance_book_id && (
@@ -342,8 +343,8 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
                 {linkedDraft ? 'Open the bill to send it' : 'Open the bill'}
               </ButtonLink>
             )}
-            <Button type="button" variant={behind ? 'default' : 'outline'} loading={busy} onClick={sync}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Update paid amount</Button>
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => { setProblem(undefined); setUnlinking(true); }}>
+            {!linkedVoided && <Button type="button" variant={behind ? 'default' : 'outline'} loading={busy} onClick={sync}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Update paid amount</Button>}
+            <Button type="button" variant={linkedVoided ? 'outline' : 'ghost'} disabled={busy} onClick={() => { setProblem(undefined); setUnlinking(true); }}>
               <Link2Off aria-hidden="true" className="mr-2 h-4 w-4" />Unlink invoice
             </Button>
           </div>

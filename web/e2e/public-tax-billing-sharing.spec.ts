@@ -70,6 +70,17 @@ async function mockStaff(page: Page) {
     const balance = Number(record.final_fee_cents) - cents;
     Object.assign(record, { amount_paid_cents: cents, balance_due_cents: Math.max(balance, 0), payment_status: cents === 0 ? 'unpaid' : balance > 0 ? 'partially_paid' : 'paid' });
   };
+  // An issued invoice is the bill; a draft isn't yet, so the return's own amounts are.
+  const billed = (): Json => {
+    const invoice = state.invoice;
+    const issued = invoice && invoice.status !== 'draft';
+    const paid = issued ? Number(invoice.amount_paid) * 100 : Number(record.amount_paid_cents);
+    return {
+      source: issued ? 'invoice' : 'return', fee_cents: record.final_fee_cents, paid_cents: paid, credit_cents: 0, overpaid_cents: 0,
+      balance_cents: Number(record.final_fee_cents) - paid, due_on: issued ? invoice.due_date : record.bill_due_on,
+    };
+  };
+  const shown = (): Json => ({ ...record, bill: billed() });
   const link = () => (state.invoice ? {
     tax_return_id: 71, linked: true, invoice_id: 401, invoice_number: state.invoice.invoice_number, status: state.invoice.status, total: '400.0',
     amount_paid: String(state.invoice.amount_paid), balance_due: String(state.invoice.balance_due), paid: state.invoice.balance_due === 0, invoice_recipient_id: 501,
@@ -79,7 +90,7 @@ async function mockStaff(page: Page) {
     const recorded = state.payments.reduce((sum, item) => sum + (item.removed_at ? 0 : Number(item.amount_cents)), 0);
     return {
       payments: state.payments, recorded_cents: recorded, paid_before_cents: Number(record.amount_paid_cents) - recorded, amount_paid_cents: record.amount_paid_cents,
-      final_fee_cents: record.final_fee_cents, balance_due_cents: record.balance_due_cents, credit_cents: 0, payment_status: record.payment_status, payment_notes: null,
+      final_fee_cents: record.final_fee_cents, balance_due_cents: record.balance_due_cents, credit_cents: 0, payment_status: record.payment_status, payment_notes: null, bill: billed(),
       recorded_on: state.invoice ? 'invoice' : 'return', payment_instructions_set: Boolean(state.settings.payment_instructions),
     };
   };
@@ -121,7 +132,7 @@ async function mockStaff(page: Page) {
         (state.invoice.payments as Json[]).push({ id: 1, amount, received_on: '2026-12-10', payment_method: 'cash', created_at: '2026-12-10T00:00:00Z', reversed_at: null });
         Object.assign(state.invoice, { amount_paid: paid, balance_due: 400 - paid, status: paid >= 400 ? 'paid' : 'partially_paid' });
       }
-      return json({ invoice: state.invoice });
+      return json({ invoice: state.invoice, payment_id: 1, repeated: false });
     }
 
     if (path === '/admin/agency_notices') {
@@ -151,7 +162,7 @@ async function mockStaff(page: Page) {
     if (path === '/tax_practice/returns') return json({ returns: [record], meta: { page: 1, per_page: 100, total: 1 } });
     if (path === '/tax_practice/returns/71') {
       if (method === 'PATCH') Object.assign(record, body().tax_return as Json);
-      return json({ return: record });
+      return json({ return: shown() });
     }
     if (path === '/tax_practice/returns/71/transition') {
       if (record.signature_status !== 'signed') return json({ error: 'The return needs a signed or waived signature', code: 'signature_required_before_filing' }, 422);
@@ -163,7 +174,7 @@ async function mockStaff(page: Page) {
         const input = body().payment as Json;
         state.payments.push({ ...input, id: 300 + state.payments.length + 1, recorded_by: 'Lani Example', recorded_at: '2026-12-10T02:00:00Z', removed_at: null, removed_by: null, removal_reason: null });
         pay(Number(record.amount_paid_cents) + Number(input.amount_cents));
-        return json(paymentsPayload(), 201);
+        return json({ ...paymentsPayload(), payment: state.payments.at(-1) }, 201);
       }
       return json(paymentsPayload());
     }
@@ -208,7 +219,10 @@ async function mockStaff(page: Page) {
       const signed = { id: 44, tax_client_id: 11, tax_return_id: null, tax_year: null, consent_kind: 'disclosure', purpose_key: 'portal_third_party_access', recipient_name: 'Tomas Sample', signature_method: 'portal_esign', signer_name: 'Rosa Sample', granted_at: '2026-12-10T00:00:00Z', expires_at: '2027-12-10T00:00:00Z', status: 'active', active: true, revoked_at: null, revocation_reason: null };
       return json({
         consents: [...state.consents, ...(state.requests.length || state.invitations.length ? [signed] : [])], meta: { per_page: 100, next_after_id: null },
-        firm_forms: [{ purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent to use tax information for bookkeeping', expiry_days: 365, in_use_from: '2026-01-01T00:00:00Z', in_use_until: null, builtin: false }],
+        firm_forms: [
+          { id: '31', purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent to use tax information for bookkeeping', expiry_days: 365, in_use_from: '2026-06-01T00:00:00Z', in_use_until: null, builtin: false },
+          { id: 'builtin', purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent to use tax information for bookkeeping', expiry_days: 365, in_use_from: null, in_use_until: '2026-06-01T00:00:00Z', builtin: true },
+        ],
       });
     }
     if (path === '/tax_practice/portal_share_requests') return json({ share_requests: state.requests, can_invite: true });
@@ -300,6 +314,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await bill.getByLabel('Channel').selectOption('hand_delivery');
       await bill.locator('form').getByRole('button', { name: 'Mark as sent (by my own email)' }).click();
       await expect(bill.getByText('This bill is sent')).toBeVisible();
+      await expect(bill.getByRole('button', { name: 'Mark as sent (by my own email)' })).toHaveCount(0);
+      await expect(bill.getByRole('button', { name: 'Record another send' })).toBeVisible();
       // Sending is when showing it in the portal is offered; nothing shows until someone chooses it.
       expect(state.record.bill_shared).toBe(false);
       await expect(bill.getByRole('button', { name: 'Show this bill to the client' })).toBeVisible();
@@ -308,15 +324,18 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await bill.getByLabel('Amount', { exact: true }).fill('150');
       await bill.getByLabel('Method').selectOption('cash');
       await bill.getByRole('button', { name: 'Save payment' }).click();
-      await expect(page.getByText('Payment recorded. The tax return is updated too.').first()).toBeVisible();
+      await expect(page.getByText('$150.00 recorded. The tax return is updated too.').first()).toBeVisible();
       await expect(page.getByRole('button', { name: 'Dismiss notification' })).toHaveCount(0, { timeout: 15_000 });
       await shot(page, 'bill-sent-and-part-paid', width, bill.getByText('This bill is sent'));
 
       await bill.getByRole('link', { name: 'Back to Rosa Sample’s 2026 return' }).click();
       await expect(page).toHaveURL(/\/tax\/returns\/71\/fees$/);
-      await expect(page.getByText(/\$150.00 has reached this return so far/)).toBeVisible();
+      await expect(page.getByText(/The invoice shows \$150.00 paid and \$250.00 still owed/)).toBeVisible();
       await expect(page.getByRole('region', { name: 'Invoice', exact: true }).getByText('$250.00')).toBeVisible();
       await expect(page.getByRole('region', { name: 'Invoice', exact: true }).getByText('$150.00')).toBeVisible();
+      // The invoice's own amounts are the bill everywhere on the return.
+      await expect(page.getByTestId('client-bill-preview')).toContainText('Fee $400.00, paid $150.00, still owed $250.00, due Jan 15, 2027.');
+      await expect(page.getByRole('region', { name: 'Fee', exact: true }).getByText(/Changing the fee here doesn’t change that invoice/)).toBeVisible();
       expect(state.payments).toHaveLength(0);
       await noSidewaysScroll(page);
     });
@@ -379,7 +398,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByRole('heading', { name: '2026 Individual return (Form 1040)' })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Your bill' })).toHaveCount(0);
 
-      state.bill = { status: 'partially_paid', fee_cents: 40000, paid_cents: 25000, credit_cents: 0, balance_cents: 15000, due_on: '2027-01-31', how_to_pay: PAY_AT_OFFICE };
+      state.bill = { status: 'partially_paid', fee_cents: 40000, paid_cents: 25000, credit_cents: 0, overpaid_cents: 0, balance_cents: 15000, due_on: '2027-01-31', how_to_pay: PAY_AT_OFFICE };
       await page.goto('/returns?profile=11');
       await expect(page.getByText('You owe $150.00')).toBeVisible();
       await shot(page, 'client-returns', width);
@@ -392,6 +411,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(bill.getByText(/Make checks payable to Sample Tax Firm/)).toBeVisible();
       await shot(page, 'client-bill', width, bill.getByRole('heading', { name: 'How to pay' }));
       await noSidewaysScroll(page);
+
+      state.bill = { status: 'partially_paid', fee_cents: 40000, paid_cents: 25000, credit_cents: 5000, overpaid_cents: 0, balance_cents: 10000, due_on: null, how_to_pay: PAY_AT_OFFICE };
+      await page.reload();
+      await expect(bill.getByText('Credit', { exact: true })).toBeVisible();
+      await expect(bill.getByText('You paid extra')).toHaveCount(0);
 
       state.bill = { status: 'waived' };
       await page.reload();
@@ -440,9 +464,12 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await shot(page, 'access-waiting', width);
       await page.getByRole('button', { name: 'Invite Tomas' }).click();
       const dialog = page.getByRole('dialog', { name: 'Invite to the tax portal' });
-      await expect(dialog.getByLabel('Their email')).toHaveValue('tomas.sample@example.test');
+      // The address the client gave is shown, not typed again.
+      await expect(dialog.getByText('tomas.sample@example.test')).toBeVisible();
+      await expect(dialog.getByLabel('Their email')).toHaveCount(0);
+      await expect(dialog.getByText('All of Rosa Sample’s returns')).toBeVisible();
       await expect(dialog.getByLabel('Client’s signed consent to share access')).toHaveValue('44');
-      await shot(page, 'invite-filled-in', width);
+      await shot(page, 'invite-filled-in', width, dialog.getByText('All of Rosa Sample’s returns'));
       expect(state.invitations).toHaveLength(0);
       await dialog.getByRole('button', { name: 'Create invitation' }).click();
       await expect.poll(() => state.invitations).toEqual([{ relationship: 'authorized_representative', invited_email: 'tomas.sample@example.test', authorization_basis: 'sec_7216_disclosure_consent', tax_return_consent_id: 44 }]);
@@ -463,7 +490,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await shot(page, 'paper-consent', width, dialog.getByText(/This is your firm’s own form/));
       await dialog.getByRole('button', { name: 'Record consent' }).click();
       await expect(page.getByText(/consent is recorded/)).toBeVisible();
-      expect(state.consents[0]).toMatchObject({ purpose_key: 'advisory_cross_service', firm_form_version: '2026.1', paper_on_file: true, signer_name: 'Rosa Sample' });
+      expect(state.consents[0]).toMatchObject({ purpose_key: 'advisory_cross_service', firm_form_id: '31', paper_on_file: true, signer_name: 'Rosa Sample' });
       expect(state.consents[0]).not.toHaveProperty('disclosure_text_sha256');
       await noSidewaysScroll(page);
     });

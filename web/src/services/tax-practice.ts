@@ -248,6 +248,8 @@ export interface TaxConsent {
 
 /** A form the firm published, so a signed paper copy needs only its date and signer. The first per purpose is the one in use. */
 export interface TaxConsentFirmForm {
+  /** The firm's template, or 'builtin'. Two forms can carry the same version. */
+  id: string;
   purpose_key: TaxConsentPurpose;
   version: string;
   title: string | null;
@@ -259,7 +261,7 @@ export interface TaxConsentFirmForm {
 
 /**
  * A staff-entered (offline) consent: one kind per record. The wording comes from the firm's own form
- * (firm_form_version) or is given for any other form; the signed copy is a clean document or the firm's paper file.
+ * (firm_form_id) or is given for any other form; the signed copy is a clean document or the firm's paper file.
  */
 export interface TaxConsentInput {
   consent_kind: TaxConsentKind;
@@ -267,7 +269,7 @@ export interface TaxConsentInput {
   tax_year?: number | null;
   tax_return_id?: number | null;
   recipient_name?: string | null;
-  firm_form_version?: string;
+  firm_form_id?: string;
   disclosure_version?: string;
   disclosure_text_sha256?: string;
   signer_name: string;
@@ -432,6 +434,8 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   payment_notes: string | null;
   /** Present once the Invoice Center link (#976) is deployed. */
   linked_invoice_id?: number | null;
+  /** What the client owes, the linked invoice included. Read it with billOf. */
+  bill?: TaxReturnBill;
   /** Whether the client sees "Your bill" on this return in the client portal. */
   bill_shared?: boolean;
   bill_due_on?: string | null;
@@ -444,6 +448,22 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   events: TaxWorkflowEvent[];
   /** Live (not deleted) documents on the return, in any scan state. */
   document_count?: number | null;
+}
+
+/**
+ * What the client owes. An issued linked invoice is the bill, with its own amounts; a draft isn't yet, so the
+ * return's own amounts are; a voided one bills nothing, and the amounts are the return's own to bill again.
+ */
+export interface TaxReturnBill {
+  source: 'return' | 'invoice' | 'voided_invoice';
+  fee_cents: number;
+  paid_cents: number;
+  /** What credit notes on the invoice took off. */
+  credit_cents: number;
+  /** Money the client paid beyond the bill. */
+  overpaid_cents: number;
+  balance_cents: number;
+  due_on: string | null;
 }
 
 /** Editable return fields. The stage changes only through transitionReturn. */
@@ -668,9 +688,13 @@ export interface TaxReturnPayments {
   payment_status: TaxPaymentStatus;
   payment_notes: string | null;
   recorded_on: 'return' | 'invoice';
+  bill?: TaxReturnBill;
   /** Whether Tax settings say how clients pay. */
   payment_instructions_set: boolean;
 }
+
+/** The payment as it was saved, which on a resend may not be what the form says. */
+export type TaxReturnPaymentRecorded = TaxReturnPayments & { payment: TaxReturnPayment };
 
 export interface TaxReturnPaymentInput {
   amount_cents: number;
@@ -919,7 +943,7 @@ export const taxPracticeApi = {
   listPayments: (returnId: number, signal?: AbortSignal) =>
     api.get<TaxReturnPayments>(`${returnPath(returnId)}/payments`, undefined, { signal }),
   recordPayment: (returnId: number, payment: TaxReturnPaymentInput) =>
-    api.post<TaxReturnPayments>(`${returnPath(returnId)}/payments`, { payment }),
+    api.post<TaxReturnPaymentRecorded>(`${returnPath(returnId)}/payments`, { payment }),
   /** Takes a payment entered by mistake out of the total. It stays in the list with the reason. */
   removePayment: (returnId: number, id: number, reason: string) =>
     api.post<TaxReturnPayments>(`${returnPath(returnId)}/payments/${id}/remove`, { reason }),

@@ -233,7 +233,7 @@ async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise
         const paid = Number(record.amount_paid_cents) + Number(input.amount_cents);
         const balance = Math.max(Number(record.final_fee_cents) - paid, 0);
         Object.assign(record, { amount_paid_cents: paid, balance_due_cents: balance, payment_status: balance === 0 ? 'paid' : 'partially_paid' });
-        return json(state.paymentsFor(record), 201);
+        return json({ ...state.paymentsFor(record), payment: state.payments.at(-1) }, 201);
       }
       if (rest === '/events') return json({ events: record.events });
       if (rest === '/documents' && method === 'GET') {
@@ -503,7 +503,7 @@ for (const viewport of VIEWPORTS) {
       if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${phase}-${viewport.width}-invoice-window.png`, animations: 'disabled' });
       if (phase === 'before') return;
 
-      await expect(window.getByText('Native invoice · Draft · Tax billing')).toBeVisible();
+      await expect(window.getByText('Invoice · Draft · Tax billing')).toBeVisible();
       await expect(window.getByRole('button', { name: 'Edit draft' })).toHaveCount(0);
       expect(await page.evaluate(() => localStorage.getItem('finance-book:v1:3:1'))).toBe('8');
       await window.getByRole('link', { name: 'Change the fee on the return' }).click();

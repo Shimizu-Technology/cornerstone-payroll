@@ -5,13 +5,13 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
-import { formatCents, SHARE_BILL, TAX_SETTINGS_PATH, validationMessage } from '@/lib/tax-practice';
+import { billOf, formatCents, INVOICE_VOIDED, SHARE_BILL, TAX_SETTINGS_PATH, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxReturnInput } from '@/services/tax-practice';
 import { useTaxPractice } from './TaxPracticeContext';
 import { useReturnDraft } from './useReturnDraft';
 import { useSingleFlight } from './useSingleFlight';
 
-const RETURN_SHOWS_TOO = 'They don’t see this return in their portal yet. This shows it too: its progress, and any files marked for them.';
+const RETURN_SHOWS_TOO = 'This also shows them the return: its progress and any files marked for them.';
 
 const BILL_SHOWN = 'The client sees this bill when they sign in to their portal.';
 
@@ -66,13 +66,18 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
   const [busy, run] = useSingleFlight();
   const [failure, setFailure] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const waived = taxReturn.payment_status === 'waived';
-  const hasFee = (taxReturn.final_fee_cents ?? 0) > 0;
+  const bill = billOf(taxReturn);
+  const issued = bill.source === 'invoice';
+  const voided = bill.source === 'voided_invoice';
+  // An issued invoice is still owed, whatever the return says.
+  const waived = taxReturn.payment_status === 'waived' && !issued;
+  const hasFee = bill.fee_cents > 0;
   const onInvoice = Boolean(taxReturn.linked_invoice_id);
   const shared = taxReturn.bill_shared === true;
   // A shared bill still needs the return in the client's portal; both are turned on together.
   const showing = shared && taxReturn.portal_visible === true;
-  const owed = taxReturn.balance_due_cents ?? 0;
+  const owed = bill.balance_cents;
+  const dueOn = issued ? bill.due_on : onInvoice ? null : draft.dueOn;
 
   function save(input: TaxReturnInput, message: string): void {
     void run(async () => {
@@ -112,16 +117,18 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
         <form noValidate onSubmit={submit} className="space-y-4">
           <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 text-sm text-neutral-800" data-testid="client-bill-preview">
             <p className="font-semibold text-neutral-950">{showing ? 'They see' : 'They would see'}</p>
-            {waived ? <p className="mt-1">Nothing owed.</p> : (
+            {voided ? <p className="mt-1">No bill, because this return’s invoice was voided.</p> : waived ? <p className="mt-1">Nothing owed.</p> : (
               <p className="mt-1">
-                Fee {formatCents(taxReturn.final_fee_cents)}, paid {formatCents(taxReturn.amount_paid_cents)}, still owed {formatCents(owed)}
-                {!onInvoice && owed > 0 && draft.dueOn ? `, due ${formatDate(draft.dueOn)}` : ''}.
-                {onInvoice ? ' Once the invoice is sent, its own amounts and due date show instead.' : ''}
+                Fee {formatCents(bill.fee_cents)}, paid {formatCents(bill.paid_cents)}
+                {bill.credit_cents > 0 ? `, credit ${formatCents(bill.credit_cents)}` : ''}, still owed {formatCents(owed)}
+                {owed > 0 && dueOn ? `, due ${formatDate(dueOn)}` : ''}.
+                {onInvoice && !issued ? ' Once the invoice is sent, its own amounts and due date show instead.' : ''}
               </p>
             )}
             <p className="mt-1 text-neutral-600">Never shown: fee lines, discounts and their reasons, receipt numbers or your notes.</p>
           </div>
-          {!waived && paymentInstructionsSet === false && (
+          {voided && <Alert tone="warning">{INVOICE_VOIDED}</Alert>}
+          {!waived && !voided && paymentInstructionsSet === false && (
             <Alert tone="warning">
               The bill doesn’t say how to pay yet.{' '}
               {taxRole === 'admin'

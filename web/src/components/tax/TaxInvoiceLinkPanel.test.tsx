@@ -77,6 +77,15 @@ describe('Invoice Center link', () => {
     expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ invoice_recipient_id: 601 }));
   });
 
+  it('says a voided invoice was voided, and offers only to unlink it', async () => {
+    mocks.api.getInvoiceLink.mockResolvedValue({ ...linked, status: 'voided', amount_paid: '0.0', balance_due: '0.0' });
+    renderPanel();
+    expect(await screen.findByText(/This invoice was voided. Unlink it or make a new one./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Update paid amount/ })).toBeNull();
+    expect(screen.queryByText(/Record payments on the invoice/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Unlink invoice/ })).toBeTruthy();
+  });
+
   it('syncs payments in one click and unlinks cleanly', async () => {
     mocks.api.getInvoiceLink.mockResolvedValue(linked);
     mocks.api.syncInvoicePayment.mockResolvedValue({ return: { id: 71, amount_paid_cents: 10000, paid_at: null }, invoice_link: linked });
@@ -105,7 +114,7 @@ describe('Invoice Center link', () => {
         </TaxPracticeContextProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText(/The invoice shows \$100.00 paid, but this return shows \$0.00/)).toBeTruthy();
+    expect(await screen.findByText(/The invoice shows \$100.00 paid, but the returns list still shows \$0.00/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open the bill' })).toBeTruthy();
   });
 

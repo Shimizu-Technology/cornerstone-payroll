@@ -65,7 +65,10 @@ export type TaxPortalBill =
     status: 'due' | 'partially_paid' | 'paid';
     fee_cents: number;
     paid_cents: number;
+    /** What credits took off the bill. */
     credit_cents: number;
+    /** Money paid beyond the bill. */
+    overpaid_cents: number;
     balance_cents: number;
     due_on: string | null;
     how_to_pay: string | null;

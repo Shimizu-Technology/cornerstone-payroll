@@ -301,7 +301,7 @@ describe('returns and documents', () => {
     expect(screen.queryByRole('heading', { name: 'Your bill' })).toBeNull();
     cleanup();
 
-    const bill = { status: 'partially_paid' as const, fee_cents: 40000, paid_cents: 25000, credit_cents: 0, balance_cents: 15000, due_on: '2027-01-31', how_to_pay: 'Make checks payable to Sample Tax Firm.\n100 Example Road' };
+    const bill = { status: 'partially_paid' as const, fee_cents: 40000, paid_cents: 25000, credit_cents: 0, overpaid_cents: 0, balance_cents: 15000, due_on: '2027-01-31', how_to_pay: 'Make checks payable to Sample Tax Firm.\n100 Example Road' };
     mocks.portal.getReturn.mockResolvedValue(taxReturn({ bill }));
     renderPortal('/returns/71?profile=11');
     const section = (await screen.findByRole('heading', { name: 'Your bill' })).closest('section') as HTMLElement;
@@ -311,6 +311,17 @@ describe('returns and documents', () => {
     expect(within(section).getByText('Please pay by Jan 31, 2027')).toBeTruthy();
     expect(within(section).getByText(/Make checks payable to Sample Tax Firm/)).toBeTruthy();
     cleanup();
+
+    const amounts = async (changes: Partial<typeof bill>) => {
+      mocks.portal.getReturn.mockResolvedValue(taxReturn({ bill: { ...bill, ...changes } }));
+      renderPortal('/returns/71?profile=11');
+      const shown = (await screen.findByRole('heading', { name: 'Your bill' })).closest('section') as HTMLElement;
+      const rows = Array.from(shown.querySelectorAll('dl > div')).map((row) => row.textContent);
+      cleanup();
+      return rows;
+    };
+    expect(await amounts({ credit_cents: 5000, balance_cents: 10000 })).toEqual(['Fee$400.00', 'Paid so far$250.00', 'Credit$50.00', 'You owe$100.00']);
+    expect(await amounts({ paid_cents: 45000, overpaid_cents: 5000, balance_cents: 0 })).toEqual(['Fee$400.00', 'Paid so far$450.00', 'You owe$0.00', 'You paid extra$50.00']);
 
     mocks.portal.getReturn.mockResolvedValue(taxReturn({ bill: { status: 'waived' } }));
     renderPortal('/returns/71?profile=11');

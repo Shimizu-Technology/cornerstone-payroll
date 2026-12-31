@@ -325,7 +325,7 @@ describe('Return page', () => {
   });
 
   it('records a payment as its own line, and takes one off with a reason', async () => {
-    const recorded = payments({ payments: [CASH], paid_before_cents: 5000, recorded_cents: 15000, amount_paid_cents: 20000, balance_due_cents: 5000, payment_status: 'partially_paid' });
+    const recorded = { payment: CASH, ...payments({ payments: [CASH], paid_before_cents: 5000, recorded_cents: 15000, amount_paid_cents: 20000, balance_due_cents: 5000, payment_status: 'partially_paid' }) };
     mocks.api.recordPayment.mockResolvedValue(recorded);
     renderDetail('/tax/returns/71/fees');
     await userEvent.click(await screen.findByRole('button', { name: 'Record a payment' }));
@@ -355,6 +355,54 @@ describe('Return page', () => {
     expect(await screen.findByText('The $150.00 payment was removed from the total.')).toBeTruthy();
   });
 
+  it('says what was saved, not what was typed, when a payment had already gone through', async () => {
+    renderDetail('/tax/returns/71/fees');
+    const type = async (amount: string) => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Record a payment' }));
+      const dialog = screen.getByRole('dialog', { name: 'Record a payment' });
+      await userEvent.type(within(dialog).getByLabelText('Amount received ($)'), amount);
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+    };
+    const saved = { ...CASH, amount_cents: 10000 };
+    const after = payments({ payments: [saved], recorded_cents: 10000, amount_paid_cents: 10000, balance_due_cents: 15000, payment_status: 'partially_paid' });
+    mocks.api.recordPayment.mockResolvedValueOnce({ payment: saved, ...after });
+    await type('150');
+    expect(await screen.findByText('$100.00 recorded. $150.00 still owed.')).toBeTruthy();
+
+    mocks.api.recordPayment.mockRejectedValueOnce(new ApiError('$100.00 was already recorded. Remove it to change it.', 409, undefined, { code: 'payment_already_recorded', payment: saved }));
+    mocks.api.listPayments.mockResolvedValue(after);
+    const reads = mocks.api.listPayments.mock.calls.length;
+    await type('200');
+    expect(await screen.findByText('$100.00 was already recorded. Remove it to change it.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(mocks.api.listPayments.mock.calls.length).toBeGreaterThan(reads));
+  });
+
+  it('shows the issued invoice’s own amounts everywhere, and says when it was voided', async () => {
+    const bill = { source: 'invoice' as const, fee_cents: 25000, paid_cents: 10000, credit_cents: 4000, overpaid_cents: 0, balance_cents: 11000, due_on: '2027-02-04' };
+    // The return's own fee moved on and its paid amount is behind: neither is the bill.
+    const behind = { linked_invoice_id: 401, final_fee_cents: 90000, amount_paid_cents: 0, balance_due_cents: 90000 };
+    mocks.api.getReturn.mockResolvedValue(record({ ...behind, bill }));
+    mocks.api.listPayments.mockResolvedValue(payments({ ...behind, bill, recorded_on: 'invoice' }));
+    renderDetail('/tax/returns/71/fees');
+    expect(await screen.findByText('Fee $250.00, paid $100.00, credit $40.00, still owed $110.00, due Feb 4, 2027.')).toBeTruthy();
+    expect(await screen.findByText(/The invoice shows \$100.00 paid and \$110.00 still owed/)).toBeTruthy();
+    const fee = screen.getByRole('region', { name: 'Fee' });
+    expect(within(fee).getByText('$250.00')).toBeTruthy();
+    expect(within(fee).getByText('$110.00')).toBeTruthy();
+    expect(within(fee).getByText('Credit of $40.00.')).toBeTruthy();
+    expect(within(fee).getByText(/Changing the fee here doesn’t change that invoice/)).toBeTruthy();
+    expect(within(fee).queryByText('$900.00')).toBeNull();
+    cleanup();
+
+    const own = { source: 'voided_invoice' as const, fee_cents: 90000, paid_cents: 0, credit_cents: 0, overpaid_cents: 0, balance_cents: 90000, due_on: null };
+    mocks.api.getReturn.mockResolvedValue(record({ ...behind, bill: own, bill_shared: true, portal_visible: true }));
+    mocks.api.listPayments.mockResolvedValue(payments({ ...behind, bill: own, recorded_on: 'invoice' }));
+    renderDetail('/tax/returns/71/fees');
+    expect((await screen.findAllByText(/This invoice was voided. Unlink it or make a new one./)).length).toBeGreaterThan(0);
+    expect(within(screen.getByTestId('client-bill-preview')).getByText('No bill, because this return’s invoice was voided.')).toBeTruthy();
+  });
+
   it('sends payments to the invoice when the return has one, so nothing is counted twice', async () => {
     mocks.api.listPayments.mockResolvedValue(payments({ recorded_on: 'invoice', amount_paid_cents: 10000, balance_due_cents: 15000 }));
     renderDetail('/tax/returns/71/fees');
@@ -366,7 +414,7 @@ describe('Return page', () => {
     mocks.api.updateReturn.mockResolvedValue(record({ bill_shared: true, portal_visible: true }));
     renderDetail('/tax/returns/71/fees');
     expect(await screen.findByText('The client doesn’t see what they owe until you choose to show it.')).toBeTruthy();
-    expect(screen.getByText(/They don’t see this return in their portal yet/)).toBeTruthy();
+    expect(screen.getByText('This also shows them the return: its progress and any files marked for them.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Show this bill to the client' }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { bill_shared: true, portal_visible: true, bill_due_on: null }));
     expect(await screen.findByText('The client sees “Your bill” on this return in their portal.')).toBeTruthy();

@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { ReturnPaymentsState } from '@/hooks/useReturnPayments';
 import {
-  centsToDollarsInput, formatCents, guamToday, parseDollarsToCents, PAYMENT_METHOD_LABELS, requestKey, validationMessage,
+  billOf, centsToDollarsInput, errorCode, formatCents, guamToday, INVOICE_VOIDED, parseDollarsToCents, PAYMENT_METHOD_LABELS, requestKey, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
@@ -41,6 +41,7 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
   const { data, failed: loadFailed } = state;
   const [open, setOpen] = useState<Open>(null);
   const [notice, setNotice] = useState<string>();
+  const [already, setAlready] = useState<string>();
 
   function done(next: Payments, message: string): void {
     state.replace(next);
@@ -49,9 +50,18 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
     onReturnChanged();
   }
 
+  /** The payment had already been saved, with other details: say so, and show the list as it is. */
+  function alreadySaved(message: string): void {
+    setOpen(null);
+    setAlready(message);
+    state.retry();
+    onReturnChanged();
+  }
+
   const onInvoice = data?.recorded_on === 'invoice';
+  const bill = data && billOf(data);
   const waived = data?.payment_status === 'waived';
-  const start = (next: Open) => { setNotice(undefined); setOpen(next); };
+  const start = (next: Open) => { setNotice(undefined); setAlready(undefined); setOpen(next); };
 
   return (
     <section aria-labelledby="tax-payments-title" className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
@@ -68,7 +78,10 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
           <Button type="button" onClick={() => start({ kind: 'record' })}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Record a payment</Button>
         )}
       </div>
-      <div aria-live="polite">{notice && <Alert tone="success">{notice}</Alert>}</div>
+      <div aria-live="polite">
+        {notice && <Alert tone="success">{notice}</Alert>}
+        {already && <Alert tone="warning">{already}</Alert>}
+      </div>
       {loadFailed && (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>The payments couldn’t be loaded.</span>
@@ -76,9 +89,12 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
         </Alert>
       )}
       {!data && !loadFailed && <WorkspaceLoader label="Loading payments" minHeightClassName="min-h-20" />}
-      {onInvoice && (
-        <Alert tone="info" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>This return is billed with an invoice, so its payments are recorded on the invoice, in one place. {formatCents(data.amount_paid_cents)} has reached this return so far.</span>
+      {onInvoice && bill && (
+        <Alert tone={bill.source === 'voided_invoice' ? 'warning' : 'info'} className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>
+            {bill.source === 'voided_invoice' ? INVOICE_VOIDED : 'This return is billed with an invoice, so its payments are recorded on the invoice, in one place.'}
+            {bill.source === 'invoice' && ` The invoice shows ${formatCents(bill.paid_cents)} paid and ${formatCents(bill.balance_cents)} still owed.`}
+          </span>
           <a href="#tax-invoice-title" className="inline-flex min-h-11 shrink-0 items-center gap-1.5 font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0">
             Go to the invoice<ArrowDown aria-hidden="true" className="h-4 w-4" />
           </a>
@@ -108,7 +124,8 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
       <RecordPaymentDialog
         open={open?.kind === 'record'} returnId={returnId} balanceCents={data?.balance_due_cents ?? 0}
         onClose={() => setOpen(null)}
-        onDone={(next, cents) => done(next, `${formatCents(cents)} recorded. ${next.balance_due_cents > 0 ? `${formatCents(next.balance_due_cents)} still owed.` : 'Nothing more is owed.'}`)}
+        onAlreadySaved={alreadySaved}
+        onDone={(next, saved) => done(next, `${saved ? formatCents(saved.amount_cents) : 'The payment is'} recorded. ${next.balance_due_cents > 0 ? `${formatCents(next.balance_due_cents)} still owed.` : 'Nothing more is owed.'}`)}
       />
       <RemovePaymentDialog
         payment={open?.kind === 'remove' ? open.payment : null} returnId={returnId} onClose={() => setOpen(null)}
@@ -154,8 +171,11 @@ function PaymentRow({ payment, onRemove }: { payment: TaxReturnPayment; onRemove
   );
 }
 
-function RecordPaymentDialog({ open, returnId, balanceCents, onClose, onDone }: {
-  open: boolean; returnId: number; balanceCents: number; onClose: () => void; onDone: (next: Payments, cents: number) => void;
+function RecordPaymentDialog({ open, returnId, balanceCents, onClose, onDone, onAlreadySaved }: {
+  open: boolean; returnId: number; balanceCents: number; onClose: () => void;
+  /** With the payment as it was saved, never as it was typed. */
+  onDone: (next: Payments, saved?: TaxReturnPayment) => void;
+  onAlreadySaved: (message: string) => void;
 }): ReactElement {
   const [draft, setDraft] = useState<PaymentDraft>(emptyPayment);
   const [errors, setErrors] = useState<{ amount?: string; date?: string }>({});
@@ -186,8 +206,12 @@ function RecordPaymentDialog({ open, returnId, balanceCents, onClose, onDone }: 
           amount_cents: cents, received_on: draft.receivedOn, payment_method: draft.method,
           reference: draft.reference.trim() || null, note: draft.note.trim() || null, request_key: draft.key,
         });
-        onDone(next, cents);
+        onDone(next, next.payment);
       } catch (error) {
+        if (['payment_already_recorded', 'payment_already_removed'].includes(errorCode(error) ?? '')) {
+          onAlreadySaved(validationMessage(error, 'This payment was already recorded.'));
+          return;
+        }
         setFailure(validationMessage(error, 'We couldn’t tell whether the payment was recorded. Try again: it will be recorded only once.'));
       }
     });

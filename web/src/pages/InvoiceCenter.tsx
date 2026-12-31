@@ -7,7 +7,7 @@ import { financeWriteBlockedMessage } from '@/components/finance/FinanceWriteNot
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
-import { taxReturnPath } from '@/lib/tax-practice';
+import { requestKey, taxReturnPath } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxBill } from '@/services/tax-practice';
 import { TaxBillNextSteps, TaxBillsCard } from '@/components/tax/TaxBills';
 import { useTaxBills } from '@/hooks/useTaxBills';
@@ -724,6 +724,13 @@ export function InvoiceCenter() {
     }
   };
 
+  // One key per opened payment form, so sending it again after a lost answer records the money once.
+  const paymentKey = useRef(requestKey());
+  const openPayment = () => {
+    paymentKey.current = requestKey();
+    setDetailAction('payment');
+  };
+
   const submitPayment = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selected) return;
@@ -735,12 +742,21 @@ export function InvoiceCenter() {
         payment_method: String(form.get('payment_method')),
         reference_number: String(form.get('reference_number') || '') || undefined,
         notes: String(form.get('notes') || '') || undefined,
+        request_key: paymentKey.current,
       });
       applyInvoice(response.invoice);
       setDetailAction(null);
-      if (selectedReturnId) return copyPaymentsToReturn('Payment recorded.');
-    }, 'Payment recorded and the receivable balance updated.');
+      // The saved payment speaks, not the form: after a lost answer the two can differ.
+      const saved = response.invoice.payments?.find((payment) => payment.id === response.payment_id);
+      const amount = saved ? money(saved.amount, response.invoice.currency) : 'The payment';
+      const message = `${amount} ${response.repeated ? 'was already recorded' : saved ? 'recorded' : 'is recorded'}.`;
+      return selectedReturnId ? copyPaymentsToReturn(message) : `${message} The balance is up to date.`;
+    }, 'Payment recorded.');
   };
+
+  // A tax bill that already says it's sent doesn't also ask to be marked as sent.
+  const sentBefore = selected?.manual_delivery_only === true && (selected.deliveries?.length ?? 0) > 0;
+  const sendLabel = sentBefore ? 'Record another send' : 'Mark as sent (by my own email)';
 
   const submitDelivery = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -756,7 +772,7 @@ export function InvoiceCenter() {
       });
       applyInvoice(response.invoice);
       setDetailAction(null);
-    }, 'Marked as sent.');
+    }, sentBefore ? 'Send recorded.' : 'Marked as sent.');
   };
 
   const submitDeliveryCorrection = async (event: React.FormEvent<HTMLFormElement>, deliveryId: number) => {
@@ -1218,7 +1234,7 @@ export function InvoiceCenter() {
         </div>
       </ModalShell>}
 
-      {modal === 'details' && selected && <ModalShell title={`${displayNumber(selected.invoice_number)} · ${selected.recipient_name || 'Customer'}`} subtitle={`${selected.origin === 'imported' ? 'Imported invoice' : 'Native invoice'} · ${statusLabel(selected.status)} · ${activeBook.name}`} onClose={() => { setModal(null); setDetailAction(null); }} wide>
+      {modal === 'details' && selected && <ModalShell title={`${displayNumber(selected.invoice_number)} · ${selected.recipient_name || 'Customer'}`} subtitle={`${selected.origin === 'imported' ? 'Imported invoice' : 'Invoice'} · ${statusLabel(selected.status)} · ${activeBook.name}`} onClose={() => { setModal(null); setDetailAction(null); }} wide>
         <div className={`space-y-6 transition-opacity duration-200 ${busy ? 'opacity-70' : 'opacity-100'}`}>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {[['Invoice total', money(selected.total_amount, selected.currency)], ['Paid', money(selected.amount_paid, selected.currency)], ['Credits', money(selected.credit_total, selected.currency)], ['Balance due', money(selected.balance_due, selected.currency)]].map(([label, value]) => <div key={label} className="rounded-xl border border-neutral-200 p-4"><p className="text-xs font-medium uppercase tracking-wide text-neutral-400">{label}</p><p className="mt-2 text-xl font-semibold">{value}</p></div>)}
@@ -1233,8 +1249,8 @@ export function InvoiceCenter() {
             {selected.status === 'draft' ? <>{!selected.manual_delivery_only && <Button variant="outline" disabled={financeReadOnly} onClick={editSelectedDraft}>Edit draft</Button>}<Button onClick={issueSelected} disabled={busy || financeReadOnly}><CheckCircle2 className="mr-1.5 h-4 w-4" />Issue invoice</Button></> : <Button variant="outline" onClick={downloadSelected} disabled={!selected.has_artifact || busy}><Download className="mr-1.5 h-4 w-4" />Download original</Button>}
             {!selected.manual_delivery_only && selected.origin === 'native' && selected.base_status === 'open' && <Button variant="outline" onClick={openRecurrence} disabled={busy || financeReadOnly}><CalendarClock className="mr-1.5 h-4 w-4" />Make recurring</Button>}
             {!selected.manual_delivery_only && selected.base_status === 'open' && selected.artifacts?.some((artifact) => artifact.content_type === 'application/pdf' && ['issued_pdf', 'imported_original', 'legacy_snapshot'].includes(artifact.kind)) && <><Button onClick={openSendNow} disabled={busy || financeReadOnly}><Send className="mr-1.5 h-4 w-4" />Send now</Button><Button variant="outline" onClick={() => openScheduleEmail()} disabled={busy || financeReadOnly}><CalendarClock className="mr-1.5 h-4 w-4" />Schedule email</Button></>}
-            {!['draft', 'voided'].includes(selected.status) && <Button variant="outline" disabled={financeReadOnly} onClick={() => setDetailAction('delivery')}><MailCheck className="mr-1.5 h-4 w-4" />Mark as sent (by my own email)</Button>}
-            {!['draft', 'voided', 'uncollectible'].includes(selected.status) && <><Button variant="outline" onClick={() => setDetailAction('payment')} disabled={financeReadOnly || selected.balance_due <= 0}><CircleDollarSign className="mr-1.5 h-4 w-4" />Record payment</Button><Button variant="outline" onClick={() => setDetailAction('credit')} disabled={financeReadOnly || selected.balance_due <= 0}><FileText className="mr-1.5 h-4 w-4" />Issue credit</Button></>}
+            {!['draft', 'voided'].includes(selected.status) && <Button variant="outline" disabled={financeReadOnly} onClick={() => setDetailAction('delivery')}><MailCheck className="mr-1.5 h-4 w-4" />{sendLabel}</Button>}
+            {!['draft', 'voided', 'uncollectible'].includes(selected.status) && <><Button variant="outline" onClick={openPayment} disabled={financeReadOnly || selected.balance_due <= 0}><CircleDollarSign className="mr-1.5 h-4 w-4" />Record payment</Button><Button variant="outline" onClick={() => setDetailAction('credit')} disabled={financeReadOnly || selected.balance_due <= 0}><FileText className="mr-1.5 h-4 w-4" />Issue credit</Button></>}
             {selected.archived ? <Button variant="outline" disabled={financeReadOnly} onClick={() => changeLifecycle('restored')}><RotateCcw className="mr-1.5 h-4 w-4" />Restore</Button> : <Button variant="outline" disabled={financeReadOnly} onClick={() => changeLifecycle('archived')}><Archive className="mr-1.5 h-4 w-4" />Archive</Button>}
             {selected.status === 'open' || selected.status === 'overdue' || selected.status === 'partially_paid' ? <Button variant="outline" disabled={financeReadOnly} onClick={() => changeLifecycle('uncollectible')}>Mark uncollectible</Button> : null}
             {!['draft', 'voided', 'paid'].includes(selected.status) && <Button variant="outline" className="text-red-700" disabled={financeReadOnly} onClick={() => changeLifecycle('voided')}>Void invoice</Button>}
@@ -1275,7 +1291,7 @@ export function InvoiceCenter() {
               <p className="text-xs text-neutral-500">Changes here apply to this send and are kept in the delivery history. To change the email this invoice uses every time, edit it under Email message.</p>
               <div className="flex flex-wrap gap-2"><Button type="submit" disabled={busy || financeReadOnly}>{editingSendScheduleId ? 'Save changes' : sendMode === 'now' ? 'Confirm and send' : 'Schedule email'}</Button><Button type="button" variant="ghost" onClick={() => { setDetailAction(null); setEditingSendScheduleId(null); }}>Cancel</Button></div>
             </form>}
-            {detailAction === 'delivery' && <form onSubmit={submitDelivery} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6"><label className="text-sm font-medium">Channel<select name="channel" className={controlClassName('mt-1')}><option value="email">Email</option><option value="mail">Mail</option><option value="hand_delivery">Hand delivery</option><option value="portal">Portal</option><option value="other">Other</option></select></label><label className="text-sm font-medium">Recipient<Input name="recipient" defaultValue={selected.invoice_recipient?.email || ''} className="mt-1" /></label><label className="text-sm font-medium">Delivered at<Input name="delivered_at" type="datetime-local" className="mt-1" /></label><label className="text-sm font-medium">Reference<Input name="provider_reference" className="mt-1" /></label><label className="text-sm font-medium">Notes<Input name="notes" className="mt-1" /></label><div className="flex items-end gap-2"><Button type="submit" disabled={busy || financeReadOnly}>Mark as sent (by my own email)</Button><Button type="button" variant="ghost" onClick={() => setDetailAction(null)}>Cancel</Button></div></form>}
+            {detailAction === 'delivery' && <form onSubmit={submitDelivery} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6"><label className="text-sm font-medium">Channel<select name="channel" className={controlClassName('mt-1')}><option value="email">Email</option><option value="mail">Mail</option><option value="hand_delivery">Hand delivery</option><option value="portal">Portal</option><option value="other">Other</option></select></label><label className="text-sm font-medium">Recipient<Input name="recipient" defaultValue={selected.invoice_recipient?.email || ''} className="mt-1" /></label><label className="text-sm font-medium">Delivered at<Input name="delivered_at" type="datetime-local" className="mt-1" /></label><label className="text-sm font-medium">Reference<Input name="provider_reference" className="mt-1" /></label><label className="text-sm font-medium">Notes<Input name="notes" className="mt-1" /></label><div className="flex items-end gap-2"><Button type="submit" disabled={busy || financeReadOnly}>{sendLabel}</Button><Button type="button" variant="ghost" onClick={() => setDetailAction(null)}>Cancel</Button></div></form>}
             {detailAction === 'credit' && <form onSubmit={submitCredit} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><label className="text-sm font-medium">Amount<Input required name="amount" type="number" min="0.01" max={selected.balance_due} step="0.01" className="mt-1" /></label><label className="text-sm font-medium">Issue date<Input required name="issue_date" type="date" defaultValue={dateOnly()} className="mt-1" /></label><label className="text-sm font-medium">Reason<Input required name="reason" className="mt-1" /></label><div className="flex items-end gap-2"><Button type="submit" disabled={busy || financeReadOnly}>Issue credit</Button><Button type="button" variant="ghost" onClick={() => setDetailAction(null)}>Cancel</Button></div></form>}
           </div>}
 

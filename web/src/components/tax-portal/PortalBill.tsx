@@ -28,8 +28,9 @@ export function PortalBill({ bill, firmName }: { bill: TaxPortalBill; firmName: 
           <dl className="divide-y divide-neutral-200">
             <Amount label="Fee" cents={bill.fee_cents} />
             <Amount label="Paid so far" cents={bill.paid_cents} />
+            {bill.credit_cents > 0 && <Amount label="Credit" cents={bill.credit_cents} />}
             <Amount label="You owe" cents={bill.balance_cents} strong />
-            {bill.credit_cents > 0 && <Amount label="You paid extra" cents={bill.credit_cents} />}
+            {bill.overpaid_cents > 0 && <Amount label="You paid extra" cents={bill.overpaid_cents} />}
           </dl>
           {bill.balance_cents > 0 && (
             <>

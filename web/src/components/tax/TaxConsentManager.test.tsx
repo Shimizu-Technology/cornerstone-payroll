@@ -105,7 +105,9 @@ describe('§7216 consent manager', () => {
     render(<TaxConsentManager clientId={5} />);
     const dialog = await openRecord();
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Scanned here' }));
-    expect(await within(dialog).findByText(/No scan is ready yet/)).toBeTruthy();
+    const waiting = await within(dialog).findByText(/No scan is ready yet/);
+    // The file is for a signed original that's really there, not for a scan still being checked.
+    expect(waiting.textContent).not.toMatch(/paper file/);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
     expect(mocks.api.createConsent).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole('radio', { name: 'In our paper file' }));
@@ -114,7 +116,7 @@ describe('§7216 consent manager', () => {
 
   it('takes the wording and version from the firm’s own form', async () => {
     const firmForm = (version: string, from: string | null, until: string | null) => ({
-      purpose_key: 'advisory_cross_service', version, title: 'Consent for bookkeeping', expiry_days: 365, builtin: false, in_use_from: from, in_use_until: until,
+      id: `${version}0`, purpose_key: 'advisory_cross_service', version, title: 'Consent for bookkeeping', expiry_days: 365, builtin: false, in_use_from: from, in_use_until: until,
     });
     mocks.api.listConsentsWithForms.mockResolvedValue({
       consents: [], firmForms: [firmForm('2', '2026-01-01T00:00:00Z', null), firmForm('1', '2024-01-01T00:00:00Z', '2026-01-01T00:00:00Z')],
@@ -122,7 +124,7 @@ describe('§7216 consent manager', () => {
     mocks.api.createConsent.mockResolvedValue(consent({ id: 66, purpose_key: 'advisory_cross_service', paper_on_file: true }));
     render(<TaxConsentManager clientId={5} />);
     const dialog = await openRecord();
-    expect((within(dialog).getByLabelText('Which form?') as HTMLSelectElement).value).toBe('2');
+    expect((within(dialog).getByLabelText('Which form?') as HTMLSelectElement).value).toBe('20');
     expect(within(dialog).queryByLabelText('The wording they signed')).toBeNull();
     await userEvent.type(within(dialog).getByLabelText('Client who signed'), 'Sample Taxpayer');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
@@ -131,7 +133,7 @@ describe('§7216 consent manager', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
     await waitFor(() => expect(mocks.api.createConsent).toHaveBeenCalledTimes(1));
     const input = mocks.api.createConsent.mock.calls[0][1];
-    expect(input).toMatchObject({ purpose_key: 'advisory_cross_service', firm_form_version: '2', paper_on_file: true, signer_name: 'Sample Taxpayer' });
+    expect(input).toMatchObject({ purpose_key: 'advisory_cross_service', firm_form_id: '20', paper_on_file: true, signer_name: 'Sample Taxpayer' });
     expect(input.disclosure_text_sha256).toBeUndefined();
     expect(input.signature_evidence_document_id).toBeUndefined();
 
@@ -140,9 +142,42 @@ describe('§7216 consent manager', () => {
     const day = within(again).getByLabelText('Day signed');
     await userEvent.clear(day);
     await userEvent.type(day, '2025-06-02');
-    expect((within(again).getByLabelText('Which form?') as HTMLSelectElement).value).toBe('1');
+    expect((within(again).getByLabelText('Which form?') as HTMLSelectElement).value).toBe('10');
+    expect(within(again).queryByRole('option', { name: /version 2/ })).toBeNull();
     await userEvent.selectOptions(within(again).getByLabelText('Which form?'), 'A different form');
     expect(within(again).getByLabelText('The wording they signed')).toBeTruthy();
+  });
+
+  it('tells the built-in form from the firm’s own form with the same version, and offers only forms already in use that day', async () => {
+    const shared = { purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent for bookkeeping', expiry_days: 365 };
+    mocks.api.listConsentsWithForms.mockResolvedValue({
+      consents: [], firmForms: [
+        { ...shared, id: '31', builtin: false, in_use_from: '2026-06-01T01:00:00Z', in_use_until: null },
+        { ...shared, id: 'builtin', builtin: true, in_use_from: null, in_use_until: '2026-06-01T01:00:00Z' },
+      ],
+    });
+    mocks.api.createConsent.mockRejectedValue(new ApiError('Refused', 422, undefined, { code: 'tax_consent_form_too_new' }));
+    render(<TaxConsentManager clientId={5} />);
+    const dialog = await openRecord();
+    const which = () => within(dialog).getByLabelText('Which form?') as HTMLSelectElement;
+    expect(which().value).toBe('31');
+    expect(within(which()).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Consent for bookkeeping (version 2026.1), in use now', 'Consent for bookkeeping (built-in, version 2026.1), used until Jun 1, 2026', 'A different form',
+    ]);
+    // A choice made for one day doesn't stick once it's too new for the day they signed.
+    await userEvent.selectOptions(which(), '31');
+    const day = within(dialog).getByLabelText('Day signed');
+    await userEvent.clear(day);
+    await userEvent.type(day, '2026-05-20');
+    expect(which().value).toBe('builtin');
+    expect(within(which()).queryByRole('option', { name: /in use now/ })).toBeNull();
+
+    await userEvent.type(within(dialog).getByLabelText('Client who signed'), 'Sample Taxpayer');
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'In our paper file' }));
+    expect(within(dialog).getByText(/Choose this only once the signed original is in your file/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
+    await waitFor(() => expect(mocks.api.createConsent.mock.calls[0][1]).toMatchObject({ firm_form_id: 'builtin' }));
+    expect(await within(dialog).findByText(/started using that form after the day they signed/)).toBeTruthy();
   });
 
   it('locks the Payroll link to its client-wide Use purpose and tells the panel at once', async () => {

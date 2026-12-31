@@ -2,7 +2,7 @@ import { ApiError } from '@/services/api';
 import { formatDate } from '@/lib/display-date';
 import type {
   TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
-  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnFilingStatus, TaxReturnInput, TaxReturnType,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnFilingStatus, TaxReturnInput, TaxReturnType,
   TaxScanStatus, TaxSignatureStatus,
 } from '@/services/tax-practice';
 
@@ -324,6 +324,18 @@ export function parseDollarsToCents(value: string): number | null {
   const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
   return Number.isSafeInteger(cents) ? cents : null;
 }
+
+/** What the client owes on a return: the server's one answer, or the return's own amounts from a server that doesn't send it yet. */
+export function billOf(source: {
+  bill?: TaxReturnBill; final_fee_cents?: number | null; amount_paid_cents?: number; balance_due_cents?: number; credit_cents?: number; bill_due_on?: string | null;
+}): TaxReturnBill {
+  return source.bill ?? {
+    source: 'return', fee_cents: source.final_fee_cents ?? 0, paid_cents: source.amount_paid_cents ?? 0, credit_cents: 0,
+    overpaid_cents: source.credit_cents ?? 0, balance_cents: source.balance_due_cents ?? 0, due_on: source.bill_due_on ?? null,
+  };
+}
+
+export const INVOICE_VOIDED = 'This invoice was voided. Unlink it or make a new one.';
 
 /** 32 hex characters naming one attempt, so a retry after a lost answer is recorded once. */
 export function requestKey(): string {

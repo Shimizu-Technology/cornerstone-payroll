@@ -153,7 +153,7 @@ describe('InvoiceCenter', () => {
     api.invoices.get.mockResolvedValue({ invoice: { ...draftInvoice(), manual_delivery_only: true } });
     render(<MemoryRouter initialEntries={[{ pathname: '/tools/invoices', search: '?invoice=9&finance_book_id=1', state: { taxInvoice: { invoiceId: 9, returnId: 71 } } }]}><InvoiceCenter /></MemoryRouter>);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/Draft · Cornerstone/)).toBeTruthy();
+    expect(within(dialog).getByText('Invoice · Draft · Cornerstone')).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'Edit draft' })).toBeNull();
     expect(within(dialog).getByRole('link', { name: 'Change the fee on the return' }).getAttribute('href')).toBe('/tax/returns/71/fees');
   });
@@ -164,7 +164,10 @@ describe('InvoiceCenter', () => {
     render(<MemoryRouter initialEntries={['/tools/invoices?invoice=7&finance_book_id=1']}><InvoiceCenter /></MemoryRouter>);
     const dialog = await screen.findByRole('dialog', { name: /Sample Tax Client/ });
     expect(within(dialog).getByRole('button', { name: 'Download original' })).toBeTruthy();
-    expect(within(dialog).getByRole('button', { name: 'Mark as sent (by my own email)' })).toBeTruthy();
+    // It already has a delivery, so it isn't offered as if it were still waiting to go out.
+    expect(within(dialog).getByText('This bill is sent')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Record another send' })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Mark as sent (by my own email)' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Send now' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Schedule email' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Make recurring' })).toBeNull();
@@ -204,12 +207,28 @@ describe('InvoiceCenter', () => {
       expect(within(dialog).getByRole('link', { name: 'Back to Sample Tax Client’s 2026 return' }).getAttribute('href')).toBe('/tax/returns/71/fees');
       expect(within(dialog).getByRole('button', { name: 'Show this bill to the client' })).toBeTruthy();
 
-      api.invoices.recordPayment.mockResolvedValue({ invoice: { ...issuedInvoice(), manual_delivery_only: true, amount_paid: 100, balance_due: 200 } });
+      // The first answer is lost, so the form is sent again: the message says what was saved.
+      const saved = { id: 5, amount: 100, received_on: '2026-11-21', payment_method: 'check', created_at: '2026-11-21T00:00:00Z' };
+      api.invoices.recordPayment.mockRejectedValueOnce(new Error('Network lost'));
+      api.invoices.recordPayment.mockResolvedValue({ payment_id: 5, repeated: true, invoice: { ...issuedInvoice(), manual_delivery_only: true, amount_paid: 100, balance_due: 200, payments: [saved] } });
       tax.syncInvoicePayment.mockResolvedValue({});
       await user.click(within(dialog).getByRole('button', { name: 'Record payment' }));
-      await user.click(await within(dialog).findByRole('button', { name: 'Save payment' }));
+      const save = await within(dialog).findByRole('button', { name: 'Save payment' });
+      await user.click(save);
+      expect(await screen.findByText('Network lost')).toBeTruthy();
+      await user.click(save);
       await waitFor(() => expect(tax.syncInvoicePayment).toHaveBeenCalledWith(71, 1));
-      expect(await screen.findByText('Payment recorded. The tax return is updated too.')).toBeTruthy();
+      expect(await screen.findByText('$100.00 was already recorded. The tax return is updated too.')).toBeTruthy();
+      const keys = api.invoices.recordPayment.mock.calls.map((call) => call[1].request_key);
+      expect(keys[0]).toMatch(/^[0-9a-f]{32}$/);
+      expect(keys).toEqual([keys[0], keys[0]]);
+
+      // Another payment is another form, so it gets its own key.
+      api.invoices.recordPayment.mockResolvedValue({ payment_id: 6, repeated: false, invoice: { ...issuedInvoice(), manual_delivery_only: true, amount_paid: 150, balance_due: 150, payments: [saved, { ...saved, id: 6, amount: 50 }] } });
+      await user.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await user.click(await within(dialog).findByRole('button', { name: 'Save payment' }));
+      expect(await screen.findByText('$50.00 recorded. The tax return is updated too.')).toBeTruthy();
+      expect(api.invoices.recordPayment.mock.calls[2][1].request_key).not.toBe(keys[0]);
     });
   });
 

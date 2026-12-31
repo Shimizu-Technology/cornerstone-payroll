@@ -69,7 +69,7 @@ interface ConsentForm {
   expiresOn: string;
   copyOn: string;
   copyChannel: TaxCopyDeliveryChannel;
-  /** One of the firm's own versions, 'other', or empty for the one in use on the day it was signed. */
+  /** The id of one of the firm's forms, 'other', or empty for the one in use on the day it was signed. */
   firmForm: string;
   version: string;
   wording: string;
@@ -86,15 +86,26 @@ function emptyForm(purpose: TaxConsentPurpose | undefined, returnId: number | un
   };
 }
 
-/** The firm's form that was in use on the day of signing, or the one in use now. */
+/** The end of the day it was signed, in Guam. */
+function signedDayEnd(signedOn: string): number {
+  const start = signedOn ? guamDayStart(signedOn) : undefined;
+  return start ? Date.parse(start) + 86_399_000 : Date.now();
+}
+
+/** The firm's forms that were already in use the day it was signed. A later one can't be what they signed. */
+function formsBy(forms: TaxConsentFirmForm[], signedOn: string): TaxConsentFirmForm[] {
+  const time = signedDayEnd(signedOn);
+  return forms.filter((item) => !item.in_use_from || Date.parse(item.in_use_from) <= time);
+}
+
+/** Of those, the one in use that day. */
 function formInUse(forms: TaxConsentFirmForm[], signedOn: string): TaxConsentFirmForm | undefined {
-  const signed = signedOn ? guamDayStart(signedOn) : undefined;
-  const time = signed ? Date.parse(signed) + 86_399_000 : Date.now();
-  return forms.find((item) => (!item.in_use_from || Date.parse(item.in_use_from) <= time) && (!item.in_use_until || Date.parse(item.in_use_until) > time)) ?? forms[0];
+  const time = signedDayEnd(signedOn);
+  return forms.find((item) => !item.in_use_until || Date.parse(item.in_use_until) > time) ?? forms[0];
 }
 
 function firmFormLabel(form: TaxConsentFirmForm): string {
-  const name = `${form.title || 'Our form'} (version ${form.version})`;
+  const name = `${form.title || 'Our form'} (${form.builtin ? 'built-in, ' : ''}version ${form.version})`;
   if (form.in_use_until) return `${name}, used until ${formatGuamDate(form.in_use_until)}`;
   return `${name}, in use now`;
 }
@@ -106,6 +117,8 @@ function consentProblem(error: unknown, kind: TaxConsentKind): string {
       return `That signed copy already backs a ${kind === 'use' ? 'Disclosure' : 'Use'} consent. Federal rules keep Use and Disclosure consents on separate signed forms, so choose the signed copy of this ${kind === 'use' ? 'Use' : 'Disclosure'} consent instead.`;
     case 'tax_consent_form_unknown':
       return 'That version of your form isn’t available any more. Close this, open it again and choose the form. Nothing was recorded.';
+    case 'tax_consent_form_too_new':
+      return 'Your firm started using that form after the day they signed. Check the day, or choose the form they signed. Nothing was recorded.';
     case 'tax_consent_signature_evidence_required':
       return 'Say where the signed paper is: choose its scan, or say it’s in your file.';
     case 'tax_consent_signature_evidence_invalid':
@@ -163,9 +176,12 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
   const purposeInfo = CONSENT_PURPOSES[form.purpose];
   // Each purpose is either a Use or a Disclosure consent; the two are never one record.
   const kind = purposeInfo.kind;
-  const forms = firmForms.filter((item) => item.purpose_key === form.purpose);
-  const chosenForm = form.firmForm || formInUse(forms, form.signedOn)?.version || OTHER_FORM;
+  const forms = formsBy(firmForms.filter((item) => item.purpose_key === form.purpose), form.signedOn);
+  // A choice that's too new for a changed signing day gives way to the form in use that day.
+  const picked = form.firmForm === OTHER_FORM || forms.some((item) => item.id === form.firmForm) ? form.firmForm : '';
+  const chosenForm = picked || formInUse(forms, form.signedOn)?.id || OTHER_FORM;
   const otherForm = chosenForm === OTHER_FORM;
+  const builtinForm = forms.find((item) => item.id === chosenForm)?.builtin === true;
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -196,7 +212,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
           recipient_name: kind === 'disclosure' ? form.recipient.trim() : null,
           ...(otherForm
             ? { disclosure_version: form.version.trim(), disclosure_text_sha256: await sha256Hex(form.wording.trim()) }
-            : { firm_form_version: chosenForm }),
+            : { firm_form_id: chosenForm }),
           signer_name: form.signer.trim(),
           ...(form.signedCopy === 'paper' ? { paper_on_file: true } : { signature_evidence_document_id: Number(form.evidenceId) }),
           granted_at: guamDayStart(form.signedOn),
@@ -277,15 +293,14 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
             onChange={(signedCopy) => update({ signedCopy })}
           />
           {errors.signedCopy && <p className="text-sm text-danger-600">{errors.signedCopy}</p>}
-          {form.signedCopy === 'paper' && <p className="text-sm text-neutral-600">Keep the paper. The record says it’s in your file, with your name and today’s date.</p>}
+          {form.signedCopy === 'paper' && <p className="text-sm text-neutral-600">Choose this only once the signed original is in your file. The record says it’s there, with your name and today’s date.</p>}
           {form.signedCopy === 'scan' && (evidenceFailed ? (
-            <Alert tone="error">The client’s documents couldn’t be loaded. Close this and try again, or say the paper is in your file.</Alert>
+            <Alert tone="error">The client’s documents couldn’t be loaded. Close this and try again.</Alert>
           ) : !evidence ? (
             <WorkspaceLoader label="Loading the client’s documents" minHeightClassName="min-h-16" />
           ) : evidence.length === 0 ? (
             <Alert tone="warning">
               No scan is ready yet. Upload it on one of the client’s returns, under Documents. Once the virus check finds it clean, it shows here.
-              If you don’t have a scan, choose “In our paper file”.
             </Alert>
           ) : (
             <Select label="Scan of the signed form" value={form.evidenceId} error={errors.evidenceId} onChange={(event) => update({ evidenceId: event.target.value })}>
@@ -297,12 +312,12 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
         <FieldGroup title="The form they signed">
           {forms.length > 0 && (
             <Select label="Which form?" value={chosenForm} onChange={(event) => update({ firmForm: event.target.value })}>
-              {forms.map((item) => <option key={item.version} value={item.version}>{firmFormLabel(item)}</option>)}
+              {forms.map((item) => <option key={item.id} value={item.id}>{firmFormLabel(item)}</option>)}
               <option value={OTHER_FORM}>A different form</option>
             </Select>
           )}
           {!otherForm ? (
-            <p className="text-sm text-neutral-600">This is your firm’s own form, so its wording is already here. Nothing to type.</p>
+            <p className="text-sm text-neutral-600">{builtinForm ? 'This is the built-in form' : 'This is your firm’s own form'}, so its wording is already here. Nothing to type.</p>
           ) : (
             <>
               <div className="sm:w-60">
