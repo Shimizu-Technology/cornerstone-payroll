@@ -223,7 +223,8 @@ export function PdfDocumentView({ blob, className, onPageRendered, reader }: { b
     const zoomTo = (step: number | undefined) => {
       const scroller = scrollerRef.current;
       if (step === undefined || !scroller) return;
-      holdSpot(scroller.clientWidth / 2, scroller.clientHeight / 2);
+      // The middle across, and the line at the top stays at the top.
+      holdSpot(scroller.clientWidth / 2, 0);
       setZoom(step);
       setDrawnZoom(step);
     };
