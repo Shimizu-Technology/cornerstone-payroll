@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useRef, useState, type ReactElement } from 'react';
 import type { PdfArtifact, PdfReader } from '@/components/documents/PdfPreview';
-import { Download, Eye, FileText, TriangleAlert } from 'lucide-react';
+import { Download, FileText, TriangleAlert } from 'lucide-react';
 import type { TaxForm } from './contracts';
 import { useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
@@ -88,7 +88,7 @@ function TaxFormCard({ form, consents, who }: { form: TaxForm } & PaperProps): R
           <>
             <p className="text-neutral-700">{text.about(form.taxYear)}</p>
             <EmpButton ref={viewButton} block className="emp-narrow-button" onClick={view.start} disabled={view.state === 'working'} aria-busy={view.state === 'working'}>
-              <Eye aria-hidden="true" className="size-6" />
+              <FileText aria-hidden="true" className="size-6" />
               {view.state === 'working' ? 'Opening…' : pdfDownloadLabel(`View ${text.name}`, hidden)}
             </EmpButton>
             <FormProblem state={view.state} verb="open" />
