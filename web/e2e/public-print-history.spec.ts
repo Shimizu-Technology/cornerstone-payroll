@@ -144,17 +144,18 @@ test('stubs go to a window opened on the click, and printing works when recordin
   const stubsList = page.getByRole('listitem', { name: 'Earnings statement for Casey Example' });
 
   // This browser saves a PDF instead of showing it, so the file reaching the new window arrives as a download.
-  let popup = page.waitForEvent('popup');
+  // Listened for as soon as the window opens: it can arrive before the click finishes.
+  const opened = page.waitForEvent('popup').then(async (target) => ({ target, file: await target.waitForEvent('download') }));
   await stubsList.getByRole('button', { name: 'Print', exact: true }).click();
-  const printWindow = await popup;
-  expect(await (await printWindow.waitForEvent('download')).createReadStream()).toBeTruthy();
+  const { target: printWindow, file } = await opened;
+  expect(await file.createReadStream()).toBeTruthy();
   await expect(printWindow.getByText('Open it from your downloads to print it')).toBeVisible();
   await printWindow.close();
 
   await stubsList.getByRole('button', { name: 'View', exact: true }).click();
   const preview = page.getByRole('dialog', { name: /Earnings statement/ });
   await expect(preview.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');
-  popup = page.waitForEvent('popup');
+  const popup = page.waitForEvent('popup');
   await preview.getByRole('button', { name: 'Open to print' }).click();
   await popup;
   await expect.poll(() => seen.follow).toEqual([{ file_record: 900, purpose: 'print' }]);
