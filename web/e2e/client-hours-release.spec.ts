@@ -54,10 +54,10 @@ test('hours for someone not in Revel and vacation reach both checks without staf
   test.setTimeout(150_000);
   const client = await openAs(browser, cafe.client_email);
   await client.goto(`/payroll-files/${cafe.period_ref}`);
-  await expect(client.getByText(/Anything not in the Revel report: hours for someone who isn’t in Revel, vacation, a new hire, a raise/)).toBeVisible({ timeout: 25_000 });
+  await expect(client.getByText(/Only what isn’t in the Revel report or the entries above: a raise, time off, a new hire, a deduction/)).toBeVisible({ timeout: 25_000 });
 
   const download = client.waitForEvent('download');
-  await client.getByRole('button', { name: 'Download Excel template (.xlsx)' }).click();
+  await client.getByRole('button', { name: 'Download a blank tips & loans Excel file' }).click();
   const template = readFileSync(await (await download).path());
   if (process.env.EVIDENCE_DIR) writeFileSync(resolve(process.env.EVIDENCE_DIR, 'template.xlsx'), template);
   const loanWorkbook = await fillCells(template, 'DEDUCTIONS & LOANS', { A2: cafe.not_in_report.id, B2: rowan, G2: 'KEEP', H2: 25 });
