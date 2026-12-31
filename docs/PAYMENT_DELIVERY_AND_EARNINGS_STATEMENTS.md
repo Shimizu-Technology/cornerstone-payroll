@@ -10,7 +10,7 @@ Paper-check packages remain a separate workflow for positive-net payments. Print
 
 ## Changing payment delivery
 
-Use **Change method** on the employee’s statement row, or expand **Review payment methods and amounts**. The dialog checks the current payment history before enabling a save. The default scope is this payroll only. Select **Also use this method as the employee’s future payroll default** to save both scopes in one transaction.
+Use **Change method** on the employee’s statement row, or expand **Review payment methods and amounts**. The dialog checks the current payment history before enabling a save. The default scope is this payroll only. Select **Also pay them this way from now on** to save both scopes in one transaction.
 
 Before commitment, changing an approved run requires review and approval again. Import and calculation paths save the run’s delivery choice; later employee-default edits preserve existing choices. Older inherited choices are explicitly retained, and any approval that must be renewed is identified by pay-run number.
 
@@ -20,9 +20,9 @@ For a prepared, printed, downloaded, or delivered check, the original instrument
 
 Direct deposit is a recorded delivery preference here. Enrollment, transmission, and confirmation occur with the employer/bank outside the application. Saving a preference or printing a statement does not send money or prove a transfer completed.
 
-## Future defaults and client names
+## How someone is paid from now on, and client names
 
-**Employees → Pay setup → Payment method → Change future payment method** updates only the future default. The rest of the employee profile and existing run delivery choices remain intact. Saved changes and refresh failures are reported separately.
+**Employees → Pay setup → Payment method → Change how they’re paid from now on** changes only payrolls not started yet. The rest of the employee profile and existing run delivery choices remain intact. Saved changes and refresh failures are reported separately.
 
 Organization administrators can use **Client Management → Rename** to change the name displayed on newly generated reports and statements. This sends only the name, preserving EIN, bank configuration, and the check-number sequence. Use the employer’s confirmed business spelling; migration/test provenance remains in the existing workspace metadata. Existing downloaded files, retained source evidence, confirmed print packages, and saved filing fields are not rewritten. After an audited name-only rename, a prepared package can retain its original issuer name only when its complete rendered input digest and all existing verification checks still match. Check, payroll, employee, or printer changes can still make it stale; mixed or unaudited name changes do not authorize historical-name fallback. New reports and packages use the current name.
 

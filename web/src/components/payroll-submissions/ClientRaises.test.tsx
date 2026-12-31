@@ -84,6 +84,7 @@ describe('ClientRaises', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Decline the raise for Avery Sample' }));
     const save = screen.getByRole('button', { name: 'Decline this raise' });
     expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Their pay stays as it is. If you agree on it later, change it on their page, or the client can ask again with a different amount or start date.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/The client reads this/), { target: { value: 'Check the amount' } });
     expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
     api.declineRaise.mockRejectedValueOnce(new Error('No connection'));
@@ -115,6 +116,17 @@ describe('ClientRaises', () => {
     expect(await screen.findByText(/Someone who can change employee pay has to decide these/)).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it.each([
+    [{ names: ['Dana Lead'], more: false }, 'Ask Dana Lead to decide these.'],
+    [{ names: ['Dana Lead', 'Eli Lead'], more: false }, 'Ask Dana Lead or Eli Lead to decide these.'],
+    [{ names: ['Dana Lead', 'Eli Lead', 'Fran Lead'], more: true }, 'Ask Dana Lead, Eli Lead, Fran Lead or another admin to decide these.'],
+    [{ names: [], more: false }, 'Someone who can change employee pay has to decide these.'],
+  ])('names who can decide: %o', async (deciders, words) => {
+    api.raises.mockResolvedValue(list([raise(1, 'Avery Sample')], { can_decide: false, deciders }));
+    show();
+    expect(await screen.findByText(`${words} Importing waits until they do.`)).toBeTruthy();
   });
 
   it('leaves an amount the files don’t explain for staff to tick', async () => {

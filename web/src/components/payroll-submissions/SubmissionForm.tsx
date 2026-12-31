@@ -1,27 +1,33 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { flushSync } from 'react-dom';
-import { Download, Paperclip, Plus, Trash2, X } from 'lucide-react';
+import { Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { formatFileSize } from '@/components/client-portal/portalFiles';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextarea';
-import { acceptStringForSlot, DEFAULT_MOSA_DESCRIPTOR, templateFormatsForSlot } from '@/lib/importSources';
+import { acceptStringForSlot, DEFAULT_MOSA_DESCRIPTOR } from '@/lib/importSources';
+import { BlankSheetLinks } from './BlankSheetLinks';
+import { useClientLoans } from '@/hooks/useClientLoans';
 import { ClientLoansList } from './ClientLoansList';
 import { EntryFields } from './EntryFields';
-import { RaisesCard } from './RaisesCard';
+import { RaisesCard, type RaiseJump } from './RaisesCard';
+import { enterNeverSends } from '@/lib/enterKey';
 import { blankRaise, cleanPay, raiseProblem } from '@/lib/raisePay';
-import { hoursMode, incompleteEntry, rateText, rowFields, type HoursMode } from '@/lib/payrollEntryRow';
+import { hoursMode, incompleteEntry, overtimeHint, rateText, rowFields, sameEntry, type HoursMode } from '@/lib/payrollEntryRow';
 import { changeKinds, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionDocument, type SubmissionRevision } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { changeSummary, formatGuam } from '@/lib/payrollSubmissionFormat';
+import { changeSummary, DEDUCTION_ACTIONS, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
 import { employeesPath } from '@/lib/routes';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
 type DraftRow = ChangeRow & { key: string };
+// The height of the Send bar an update keeps at the bottom of the screen (its
+// border, padding and button), and room for it under any box that gets focus.
+const PINNED_FORM = '[--send-bar:calc(57px+max(0.75rem,env(safe-area-inset-bottom)))] [&_:is(input:not([data-new-pay]),select,textarea,button)]:scroll-mb-[calc(var(--send-bar)+1rem)]';
 const blankRow = (kind: ChangeKind): DraftRow => ({ key: crypto.randomUUID(), kind, ...(kind === 'new_hire' || kind === 'wage_change' ? { wage_unit: 'hourly' } : {}) });
 // Everything in a change, as one string to compare: every field the client
 // can set (a field added later included), with blanks left out. Only the
@@ -235,15 +241,20 @@ function ReplacedNote({ id, name, chosen = false }: { id: string; name: string; 
 /** One press of Replace on a sent file. seq grows with every press, so pressing it again on the same file still opens it. */
 export type ReplaceRequest = { role: string; documentId?: number; seq: number };
 
+/** One press of Edit on a sent change: its place in what was sent last. seq grows with every press, as with Replace. */
+export type EditRequest = { index: number; seq: number };
+
 // The hours report whose printed dates the server can read before sending.
 const HOURS_REPORT_ROLE = 'revel_payroll';
 
 // replace: the latest Replace the client pressed. The form stays the same
 // form, so files already chosen, notes and answers are kept; it moves to that
 // file's field and leaves the old file out of what is sent.
-export function SubmissionForm({ period, current, onSent, onCancel, replace, onBusyChange }: {
+// edit: the latest Edit pressed on a sent change; the form moves to that change.
+export function SubmissionForm({ period, current, onSent, onCancel, replace, edit, onBusyChange }: {
   period: PeriodDetail; current?: SubmissionRevision; onSent: (detail: PeriodDetail, outcome: string, notices?: string[]) => void; onCancel?: () => void;
   replace?: ReplaceRequest;
+  edit?: EditRequest;
   /** Told when the form locks and unlocks, so the page can hold its own controls (Replace) too. */
   onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
@@ -285,23 +296,32 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
   const [rows, setRows] = useState<DraftRow[]>(() => {
     const defaults = (period.standing_changes || []).filter(row => !row.availability_error);
     const previous = (current?.changes || []).filter(row => !row.availability_error);
-    return [...defaults.map(row => ({ ...previous.find(item => item.standing_change_id === row.standing_change_id && item.kind === row.kind && item.employee_id === row.employee_id && item.employee_wage_rate_id === row.employee_wage_rate_id), ...row })),
+    return [...defaults.map(row => ({ ...previous.find(item => sameEntry(item, row)), ...row })),
       // Configured answers carry forward only through currently available fields.
       ...previous.filter(row => !row.standing_change_id)]
       .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
   });
   // Each change as it came from the last send, to tell it from one typed now.
   const [carriedRows] = useState(() => new Map(rows.map(row => [row.key, rowContent(row)])));
+  const [oneOffKeys] = useState(() => rows.filter(row => !row.standing_change_id).map(row => row.key));
+  // The row on the form for a change in what was sent, unless it was taken off since.
+  const rowSentAt = (index: number): DraftRow | undefined => {
+    const line = current?.changes[index];
+    if (!line) return undefined;
+    if (line.standing_change_id) return rows.find(row => sameEntry(row, line));
+    const key = oneOffKeys[current!.changes.slice(0, index).filter(row => !row.standing_change_id && !row.availability_error).length];
+    return rows.find(row => row.key === key);
+  };
+  const [raiseJump, setRaiseJump] = useState<RaiseJump>();
+  const loans = useClientLoans();
   const [workbookChoice, setWorkbookChoice] = useState<'attach' | 'link' | 'none' | ''>(
     // A first send starts on Attach, so the file button is there at once.
     current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : current ? '' : 'attach')
   );
   const [link, setLink] = useState(current?.changes_link_url || '');
   const [notes, setNotes] = useState(current?.notes || '');
-  const notesOnlyHint = notes.trim() !== '' && anythingElse !== 'no' && !rows.some(row => !row.skipped && !row.later);
-  const [addKind, setAddKind] = useState<ChangeKind>('extra_hours');
+  const notesOnlyHint = notes.trim() !== '' && anythingElse !== 'no' && !rows.some(row => !row.skipped && !row.later && !blankRaise(row));
   const [busy, setBusy] = useState(false);
-  const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
   const [details, setDetails] = useState<Record<string, string[]>>({});
   // What's wrong with each raise, by its row, shown beside that person.
   const [raiseErrors, setRaiseErrors] = useState<Record<string, string[]>>({});
@@ -318,7 +338,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
   // The form's last error toast, withdrawn once a file it describes is removed.
   const lastError = useRef<string | null>(null);
   // After a blocked send, bring the first problem into view; after a Remove, keep focus nearby.
-  const [focusRequest, setFocusRequest] = useState<{ kind: 'problem' } | { kind: 'input'; label: string; scroll?: boolean } | { kind: 'remove'; label: string } | { kind: 'question' } | { kind: 'notes' } | { kind: 'entry'; key: string } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ kind: 'problem' } | { kind: 'input'; label: string; scroll?: boolean } | { kind: 'remove'; label: string } | { kind: 'question' } | { kind: 'notes' } | { kind: 'entry'; key: string } | { kind: 'row'; key: string } | { kind: 'heading' } | null>(null);
   const reportError = useCallback((message: string): void => {
     lastError.current = message;
     notify({ tone: 'error', message });
@@ -356,6 +376,15 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       const button = form.querySelector<HTMLButtonElement>(`button[data-take-off="${focusRequest.key}"]`);
       button?.scrollIntoView?.({ block: 'center' });
       button?.focus({ preventScroll: true });
+    } else if (focusRequest.kind === 'row') {
+      // The first box of a change just added, or of the one Edit was pressed on.
+      const row = form.querySelector<HTMLElement>(`[data-change-row="${focusRequest.key}"]`);
+      row?.scrollIntoView?.({ block: 'center' });
+      row?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled)')?.focus({ preventScroll: true });
+    } else if (focusRequest.kind === 'heading') {
+      const heading = form.querySelector<HTMLElement>('#send-files-title');
+      heading?.scrollIntoView?.({ block: 'start' });
+      heading?.focus({ preventScroll: true });
     } else if (focusRequest.kind === 'notes') {
       const field = form.querySelector<HTMLTextAreaElement>('textarea[data-firm-notes]');
       field?.scrollIntoView?.({ block: 'center' });
@@ -369,9 +398,10 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       if (problem) {
         const focusable = 'input:not(:disabled), select:not(:disabled), textarea:not(:disabled)';
         // A chosen file's problem goes to its Remove button (the picker is hidden
-        // while a file is chosen); otherwise the field in the same group, or the
+        // while a file is chosen), and a raise's to that person's pay box; otherwise the field in the same group, or the
         // field just before the message (notes, changes).
         const field = problem.closest('[data-chosen-file]')?.querySelector<HTMLElement>('button')
+          ?? problem.closest('[data-raise]')?.querySelector<HTMLElement>(focusable)
           ?? problem.closest(GROUP)?.querySelector<HTMLElement>(focusable)
           ?? problem.previousElementSibling?.querySelector<HTMLElement>(focusable)
           ?? (problem.previousElementSibling?.matches(focusable) ? problem.previousElementSibling as HTMLElement : null);
@@ -427,6 +457,22 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
     // Once per press; the request's other fields come with its seq.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replaceSeq]);
+
+  // Each Edit: the row it's about, with the changes showing.
+  const editSeq = edit?.seq;
+  useEffect(() => {
+    if (!edit) return;
+    const row = rowSentAt(edit.index);
+    if (row && !row.standing_change_id) setAnythingElse('yes');
+    if (row?.kind === 'wage_change') setRaiseJump(last => ({ key: row.key, seq: (last?.seq || 0) + 1 }));
+    else setFocusRequest(row ? { kind: 'row', key: row.key } : { kind: 'heading' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editSeq]);
+  // "Send an update" opens the form below the button: go to it.
+  useEffect(() => {
+    if (current && !replace && !edit) setFocusRequest({ kind: 'heading' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Before sending, the server reads the dates printed in the hours report
   // (not its file name) and the form warns when they aren't this payday's.
@@ -490,24 +536,6 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
     if (local) return [local];
     return (details.attachment || []).filter(message => message.startsWith(`${file.name}:`)).map(plainFileMessage);
   };
-  const downloadTemplate = async (format: 'xlsx' | 'csv'): Promise<void> => {
-    try {
-      setDownloadingFormat(format);
-      const file = await clientPayrollSubmissionsApi.downloadTemplate(period.ref, format);
-      const url = URL.createObjectURL(file.blob);
-      const anchor = window.document.createElement('a');
-      anchor.href = url;
-      anchor.download = file.filename || `cornerstone-workbook.${format}`;
-      window.document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      reportError(err instanceof Error ? err.message : `Could not download the ${format.toUpperCase()} template.`);
-    } finally {
-      setDownloadingFormat(null);
-    }
-  };
   const keptDocumentFor = (portalRole: string) => carryable.find(d => d.role === portalRole && keep.includes(d.document!.id));
   const isPortalSlotRequired = (slot: PayrollIntakeFileSlot & { portal_role: string }): boolean => (
     slot.portal_role === 'revel_payroll' || (slot.required_by_default && !slot.waivable)
@@ -529,6 +557,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
   const update = (key: string, patch: Partial<ChangeRow>): void => setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
   const raises = rows.filter(row => row.kind === 'wage_change');
   // Changing or removing one raise can settle another's "already on the list".
+  const raiseProblemNow = (row: DraftRow): string | null => raiseProblem(row, raises.slice(0, raises.indexOf(row)).filter(other => !blankRaise(other)), employees, carriedRows.get(row.key) === rowContent(row));
   const updateRaise = (key: string, patch: Partial<ChangeRow>): void => { setRaiseErrors({}); update(key, patch); };
   const refuseRaises = (problems: Record<string, string[]>): void => {
     setRaiseErrors(problems);
@@ -564,6 +593,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
   const autoPicked = useRef(new Set<string>());
   // Send couldn't look at the list again: nothing goes until it can.
   const [recheckFailed, setRecheckFailed] = useState<string | null>(null);
+  const recheckRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (recheckFailed) recheckRef.current?.scrollIntoView?.({ block: 'center' }); }, [recheckFailed]);
   const employeeSelect = (row: DraftRow, label: string): ReactElement => (
     <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => {
       const employeeId = e.target.value ? Number(e.target.value) : undefined;
@@ -571,10 +602,19 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       if (Object.keys(pick).length) autoPicked.current.add(row.key); else autoPicked.current.delete(row.key);
       update(row.key, { employee_id: employeeId, employee_wage_rate_id: undefined, rate_source: undefined, wage_rate_label: undefined, ...pick });
     }}>
-      <option value="">Choose employee</option>
+      <option value="">{employeeState === 'loading' && !employees.length ? 'Loading employees…' : 'Choose employee'}</option>
       {employees.filter(employee => row.kind === 'owner_pay' ? employee.variable_salary !== false : row.kind === 'extra_hours' ? employee.hourly !== false : true).map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
     </Select>
   );
+
+  // One press opens the row with its first box ready.
+  const addRow = (kind: ChangeKind): void => {
+    const row = blankRow(kind);
+    setRows(list => [...list, row]);
+    setFocusRequest({ kind: 'row', key: row.key });
+  };
+  // Raises have their own list, and Owner pay is only for someone whose pay is set each payday.
+  const addable = kinds.filter(({ kind }) => kind !== 'wage_change' && (kind !== 'owner_pay' || employeeState !== 'ready' || employees.some(employee => employee.variable_salary !== false)));
 
   // The detail keys the form shows beside a field.
   const rendersInline = (key: string): boolean => {
@@ -679,9 +719,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
     // Changes carried from the last send, untouched, are what No takes back.
     // A row counts as filled once anything in it differs from how it started:
     // a carried row from the last send, a new one from a blank row of its kind.
-    const touched = (row: DraftRow): boolean => row.kind === 'wage_change' && !carriedRows.has(row.key) ? !blankRaise(row) : rowContent(row) !== (carriedRows.get(row.key) ?? rowContent(blankRow(row.kind)));
+    const touched = (row: DraftRow): boolean => blankRaise(row) ? false : rowContent(row) !== (carriedRows.get(row.key) ?? rowContent(blankRow(row.kind)));
     if (noChanges && raises.some(touched)) {
-      block({ changes: ['You answered No to “Anything else changed?”, but the raises list has someone on it. Answer Yes to send it, or remove them'] });
+      block({ changes: ['You answered No to “Anything else changed?”, but there’s a raise on the list. Answer Yes to send it, or remove it'] });
       return;
     }
     const filled = rows.filter(row => !row.standing_change_id && row.kind !== 'wage_change').findIndex(touched);
@@ -823,11 +863,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
 
   // One-off changes from the last send, left as they were: answering No takes them back.
   const takenBack = current && noChanges ? rows.filter(row => !row.standing_change_id && carriedRows.get(row.key) === rowContent(row)) : [];
+  // Not while something beside Send has to be read before it's pressed.
+  const pinned = Boolean(current) && !takenBack.length && !recheckFailed && !hoursWarning;
   const changeErrors = Object.entries(details).filter(([key]) => key.startsWith('changes') && key !== 'changes_link_url').flatMap(([, messages]) => messages);
   return (
-    <form ref={formRef} onSubmit={submit} aria-labelledby="send-files-title" noValidate>
+    <form ref={formRef} onSubmit={submit} onKeyDown={enterNeverSends} aria-labelledby="send-files-title" noValidate className={pinned ? PINNED_FORM : undefined}>
       <fieldset disabled={busy} data-form-lock className="min-w-0 space-y-5">
-      <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
+      <h3 id="send-files-title" tabIndex={-1} className="scroll-mt-28 text-lg font-semibold text-neutral-950 focus:outline-none">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
       {/* "Sent again as it was" only while it's true; otherwise name the files that won't go, on every way in (Replace too). */}
       {current && <p className="text-sm text-neutral-700">What you send now replaces what you sent {sentAt}.{dropped.length === 0 && <> Files you don’t change are sent again as they were.</>}</p>}
       {current && dropped.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm text-neutral-800" aria-label="Sent files that won’t go again">
@@ -845,34 +887,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
         const hint = slot.portal_hint || slot.hint;
         const kept = keptDocumentFor(slot.portal_role);
         const chosen = slotFiles[slot.portal_role] || null;
-        const slotTemplateFormats = templateFormatsForSlot(slot).filter(format => !templateOnly || format === 'xlsx');
-        const templateButtons = slotTemplateFormats.length > 0 && (
-          <div className="flex flex-wrap gap-2 py-1">
-            {slotTemplateFormats.map((format) => (
-              <Button
-                key={format}
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={downloadingFormat !== null}
-                onClick={() => void downloadTemplate(format)}
-              >
-                <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                {downloadingFormat === format
-                  ? `Downloading ${format.toUpperCase()}…`
-                  : format === 'xlsx'
-                    ? 'Download Excel template (.xlsx)'
-                    : 'Download CSV template (.csv)'}
-              </Button>
-            ))}
-          </div>
-        );
+        const blankSheet = <BlankSheetLinks slot={slot} periodRef={period.ref} payday={period.pay_date || period.end_date} excelOnly={templateOnly} />;
         if (slot.portal_role === linkableSlot?.portal_role) {
           return (
             <fieldset key={slot.portal_role} className="min-w-0 space-y-3">
               <legend className="text-sm font-semibold text-neutral-900">{index + 1}. {label}</legend>
               {hint && <p className="text-sm text-neutral-600">{hint}</p>}
-              {templateButtons}
+              {blankSheet}
               {(['attach', 'link', 'none'] as const).map(choice => <label key={choice} className="flex min-h-11 items-center gap-2 text-sm font-medium">
                 <input type="radio" name="workbook-choice" checked={workbookChoice === choice} onChange={() => setWorkbookChoice(choice)} />
                 {{ attach: 'Attach the Excel file', link: 'Send a link instead', none: slot.waivable || 'No tips or loans this period' }[choice]}
@@ -904,7 +925,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
               {!required && <span className="font-normal text-neutral-600">(optional)</span>}
             </legend>
             {hint?.split('\n\n').map((paragraph, at) => <p key={at} className="text-sm text-neutral-600">{paragraph}</p>)}
-            {templateButtons}
+            {blankSheet}
             {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
             {replacedFor(slot.portal_role) && !chosen && <ReplacedNote id={`replaced-${slot.portal_role}`} name={replacedFor(slot.portal_role)!.file_name} />}
             {/* The chosen file takes the picker's line, so nothing below it moves. */}
@@ -919,25 +940,26 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
 
       {rows.some(row => row.standing_change_id) && <fieldset className="min-w-0 space-y-3">
         <legend className="text-sm font-semibold text-neutral-900">Payroll entries this period</legend>
-        <p className="text-sm text-neutral-600">Enter this period’s pay and hours. {Firm} reviews these before payroll. Missing something? Send the rest now and add it later.</p>
+        <p className="text-sm text-neutral-600">The pay and hours you give {firm} every payday.</p>
         {rows.filter(row => row.standing_change_id).map(row => {
           const rowLabel = row.label || row.employee_name || '';
           const extraMode = row.kind === 'extra_hours' ? extraHoursModeForRow(row) : null;
           // Hours need the list for their rate; other rows only once the server has refused something.
-          const listFailed = employeeState === 'error' && ((row.kind === 'extra_hours' && !row.skipped && !row.later) || changeErrors.length > 0);
-          return <div key={row.key} className="min-w-0 space-y-2 rounded-lg border border-neutral-200 p-3">
+          const listFailed = employeeState === 'error' && (row.kind === 'extra_hours' || changeErrors.length > 0);
+          return <div key={row.key} data-change-row={row.key} className="min-w-0 space-y-2 rounded-lg border border-neutral-200 p-3">
             <p className="break-words font-semibold">{rowLabel}{row.required ? ' (required)' : ' (optional)'}</p>
             {row.help_text && <p className="break-words text-sm text-neutral-600">{row.help_text}</p>}
             {unavailable(row) && <div className="space-y-2">
               <p id={`entry-problem-${row.key}`} role="status" className="break-words text-sm text-warning-800">{unavailableText(row, employees, firm)}</p>
               <Button type="button" size="sm" variant="outline" data-take-off={row.key} aria-describedby={`entry-problem-${row.key}`} onClick={() => takeOff(row)} aria-label={`Take this entry off: ${rowLabel}`}>Take this entry off</Button>
             </div>}
-            {row.kind === 'extra_hours' && !row.skipped && !row.later && !listFailed && !unavailable(row) && <StandingRate row={row} rate={employeeState === 'ready' ? shownRate(row, employees) : undefined} before={sentBefore(row)?.wage_rate} />}
+            {/* Stays while "None" or "later" is ticked, and reads the same before the list loads, so the boxes under it never move. */}
+            {row.kind === 'extra_hours' && !listFailed && !unavailable(row) && <StandingRate row={row} rate={employeeState === 'ready' ? shownRate({ ...row, skipped: undefined, later: undefined }, employees) : row.wage_rate} before={sentBefore(row)?.wage_rate} />}
             {listFailed && <div role="alert" className="flex flex-col gap-2 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
-              <span>The employee list did not load, so {row.kind === 'extra_hours' && !row.skipped ? 'this pay rate can’t be shown' : 'this entry can’t be checked'}.</span>
+              <span>The employee list did not load, so {row.kind === 'extra_hours' ? 'this pay rate can’t be shown' : 'this entry can’t be checked'}.</span>
               <Button type="button" size="sm" variant="outline" onClick={() => void loadEmployees()}>Try again</Button>
             </div>}
-            <EntryFields row={row} label={rowLabel} mode={extraMode || 'split'} workweeks={extraHoursConfig.workweeks} disabled={row.skipped || row.later} onChange={patch => update(row.key, patch)} />
+            <EntryFields row={row} label={rowLabel} mode={extraMode || 'split'} config={extraHoursConfig} disabled={row.skipped || row.later} onChange={patch => update(row.key, patch)} />
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:gap-x-6">
               {row.allow_none !== false && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked, later: undefined })} />None this period: {rowLabel}</label>}
               <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.later} onChange={e => update(row.key, { later: e.target.checked || undefined, skipped: undefined })} />I’ll send this later: {rowLabel}</label>
@@ -963,14 +985,14 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       </fieldset>
 
       <fieldset ref={anythingElseRef} aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined}
-        className={`min-w-0 space-y-3 ${askAnythingElse && !anythingElse ? 'rounded-lg border border-warning-300 bg-warning-50 p-3' : ''}`}>
-        {/* Floated so a highlighted box draws its border around the question, not through it. */}
+        // The highlight is drawn around the box, not in it, so answering never moves the answers.
+        className={`min-w-0 space-y-3 ${askAnythingElse && !anythingElse ? 'rounded-sm bg-warning-50 outline outline-1 outline-offset-8 outline-warning-400 ring-8 ring-warning-50' : ''}`}>
+        {/* Floated so the highlight goes around the question, not through it. */}
         <legend className="float-left w-full text-sm font-semibold text-neutral-900">Anything else changed this payday?</legend>
         <p className="clear-left text-sm text-neutral-600">
-          {explicitDescriptor?.key === 'mosa_revel' ? 'Anything not in the Revel report: hours for someone who isn’t in Revel' : 'Anything not in your files: hours for someone who isn’t in them'}, vacation, a new hire, a raise, a deduction, a direct deposit.
-          {rows.some(row => row.standing_change_id) ? ' Your payroll entries above stay as you entered them.' : ''}
+          Only what isn’t in {explicitDescriptor?.key === 'mosa_revel' ? 'the Revel report' : 'your files'}{rows.some(row => row.standing_change_id) ? ' or the entries above' : ''}: a raise, time off, a new hire, a deduction.
         </p>
-        <p id="anything-else-ask" role="status" className="text-sm font-medium text-warning-950 empty:hidden">{askAnythingElse && !anythingElse ? 'Answer this, then press Send again.' : ''}</p>
+        <p id="anything-else-ask" role="status" className={`text-sm font-medium text-warning-950 ${askAnythingElse ? 'min-h-5' : 'empty:hidden'}`}>{askAnythingElse && !anythingElse ? 'Answer this, then press Send again.' : ''}</p>
         <div className="flex flex-col gap-1 sm:flex-row sm:gap-6">
           <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
             <input type="radio" name="anything-else" aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined} className="h-5 w-5" checked={anythingElse === 'no'} onChange={() => setAnythingElse('no')} />
@@ -982,25 +1004,18 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
           </label>
         </div>
         {anythingElse === 'yes' && <>
-          <p className="text-sm text-neutral-600">
-            {explicitDescriptor?.key === 'mosa_revel'
-              ? `Only list what is different from the Revel report. ${Firm} reviews every change before it reaches payroll.`
-              : explicitDescriptor?.key === 'cornerstone_workbook'
-                ? `Only list anything not already included in the payroll workbook. ${Firm} reviews every change before it reaches payroll.`
-                : `Only list anything not already included in your payroll files. ${Firm} reviews every change before it reaches payroll.`}
-          </p>
-          {employeeState === 'loading' && <p role="status" className="text-sm text-neutral-600">Loading employees…</p>}
           {employeeState === 'error' && <div role="alert" className="flex flex-col gap-2 rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
             <span>The employee list did not load, so employees cannot be chosen yet.</span>
             <Button type="button" size="sm" variant="outline" onClick={() => void loadEmployees()}>Try again</Button>
           </div>}
-          <RaisesCard rows={raises} employees={employees} defaultStart={period.start_date || ''} firm={Firm} errors={raiseErrors}
-            onAdd={start => { setRaiseErrors({}); setRows(list => [...list, { ...blankRow('wage_change'), effective_date: start || undefined }]); }}
+          <RaisesCard rows={raises} employees={employees} employeeState={employeeState} defaultStart={period.start_date || ''} firm={Firm} errors={raiseErrors} jump={raiseJump}
+            problemWith={raiseProblemNow}
+            onAdd={raise => { setRaiseErrors({}); setRows(list => [...list, { ...blankRow('wage_change'), ...raise }]); }}
             onUpdate={updateRaise} onRemove={key => { setRaiseErrors({}); setRows(list => list.filter(row => row.key !== key)); }} />
-          <ul className="space-y-3">
+          <ul className="space-y-3 empty:hidden">
             {rows.filter(row => !row.standing_change_id && row.kind !== 'wage_change').map((row, index) => {
               const meta = kinds.find(k => k.kind === row.kind)!;
-              return <li key={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+              return <li key={row.key} data-change-row={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                 <div className="mb-2 flex items-start justify-between gap-2"><p className="font-semibold text-neutral-900">{index + 1}. {meta.label}</p>
                   {!row.standing_change_id && <Button type="button" size="sm" variant="ghost" onClick={() => setRows(list => list.filter(r => r.key !== row.key))} aria-label={`Remove change ${index + 1}, ${meta.label}`}><Trash2 className="h-4 w-4" aria-hidden /></Button>}</div>
                 {row.standing_change_id && <div className="mb-3"><p className="text-xs font-semibold text-neutral-700">Every period · {row.employee_name}</p><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />Not this period</label></div>}
@@ -1010,10 +1025,6 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
                 <fieldset disabled={row.skipped} className="grid min-w-0 gap-3 sm:grid-cols-2">
                   {['owner_pay', 'extra_hours', 'paid_leave', 'deduction', 'direct_deposit_addition'].includes(row.kind) && employeeSelect(row, 'Employee')}
                   {row.kind === 'paid_leave' && <Input label="Hours" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })} />}
-                  {row.kind === 'paid_leave' && (() => {
-                    const note = handledByFirm(employees.find(employee => employee.id === row.employee_id), firm);
-                    return note && <p role="status" className="text-sm text-warning-800 sm:col-span-2">{note}</p>;
-                  })()}
                   {row.kind === 'extra_hours' && (() => {
                     const chosen = employees.find(employee => employee.id === row.employee_id);
                     const jobs = chosen?.wage_rates || [];
@@ -1050,8 +1061,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
                         {row.hours && row.regular_hours === undefined && row.overtime_hours === undefined && (
                           <p className="text-xs text-warning-800 sm:col-span-2">You sent {row.hours} hours last time without saying how many were overtime. Enter regular and/or overtime hours.</p>
                         )}
-                        <Input label="Regular hours" inputMode="decimal" value={row.regular_hours || ''} onChange={e => update(row.key, { regular_hours: e.target.value })} />
-                        <Input label="Overtime hours" inputMode="decimal" value={row.overtime_hours || ''} onChange={e => update(row.key, { overtime_hours: e.target.value })} />
+                        <Input label="Regular hours" inputMode="decimal" aria-describedby={`overtime-hint-${row.key}`} value={row.regular_hours || ''} onChange={e => update(row.key, { regular_hours: e.target.value })} />
+                        <Input label="Overtime hours" inputMode="decimal" aria-describedby={`overtime-hint-${row.key}`} value={row.overtime_hours || ''} onChange={e => update(row.key, { overtime_hours: e.target.value })} />
+                        <p id={`overtime-hint-${row.key}`} className="text-sm text-neutral-600 sm:col-span-2">{overtimeHint(extraHoursConfig)}</p>
                       </>;
                     }
                     if (extraMode === 'workweek') {
@@ -1093,22 +1105,30 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
                       helperText={`${firm} adds these to payroll once they approve the new hire.`} />
                   </>}
                   {row.kind === 'deduction' && <>
-                    <Select label="Action" aria-describedby={row.deduction_action === 'stop' ? `stop-means-${row.key}` : undefined} value={row.deduction_action || ''} onChange={e => update(row.key, { deduction_action: (e.target.value || undefined) as ChangeRow['deduction_action'] })}><option value="">Choose</option><option value="start">Start</option><option value="continue">Continue</option><option value="stop">Stop</option></Select>
-                    {/* Retest: "does Stop mean now, or after Thursday?" */}
-                    {row.deduction_action === 'stop' && <p id={`stop-means-${row.key}`} className="text-sm text-neutral-700 sm:col-span-2">
-                      Stop asks {firm} to take nothing out this payday or after. If it should come out one last time this payday, write “take it this payday, then stop” in the note.
-                    </p>}
+                    <Select label="Start, keep going or stop?" aria-describedby={row.deduction_action === 'stop' ? `stop-means-${row.key}` : undefined} value={row.deduction_action || ''} onChange={e => update(row.key, { deduction_action: (e.target.value || undefined) as ChangeRow['deduction_action'] })}><option value="">Choose</option>{Object.entries(DEDUCTION_ACTIONS).map(([value, words]) => <option key={value} value={value}>{words}</option>)}</Select>
                     <Input label="Deduction" placeholder="e.g. Auto insurance" value={row.description || ''} onChange={e => update(row.key, { description: e.target.value })} />
                     <Input label="Amount per paycheck ($, optional)" inputMode="decimal" value={row.amount || ''} onChange={e => update(row.key, { amount: e.target.value })} />
                   </>}
                   <div className="sm:col-span-2"><Input label="Note (optional)" value={row.note || ''} onChange={e => update(row.key, { note: e.target.value })} /></div>
+                  {/* Last, so what a choice brings up never moves the boxes. */}
+                  {row.kind === 'paid_leave' && (() => {
+                    const note = handledByFirm(employees.find(employee => employee.id === row.employee_id), firm);
+                    return note && <p role="status" className="text-sm text-warning-800 sm:col-span-2">{note}</p>;
+                  })()}
+                  {/* Retest: "does Stop mean now, or after Thursday?" */}
+                  {row.kind === 'deduction' && row.deduction_action === 'stop' && <p id={`stop-means-${row.key}`} className="text-sm text-neutral-700 sm:col-span-2">
+                    Stop asks {firm} to take nothing out this payday or after. If it should come out one last time this payday, write “take it this payday, then stop” in the note.
+                  </p>}
                 </fieldset>
               </li>;
             })}
           </ul>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <div className="sm:w-72"><Select label="Add a change" value={addKind} onChange={e => setAddKind(e.target.value as ChangeKind)}>{kinds.filter(k => k.kind !== 'wage_change').map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</Select></div>
-            <Button type="button" variant="outline" onClick={() => setRows(list => [...list, blankRow(addKind)])}><Plus className="mr-1 h-4 w-4" aria-hidden />Add change</Button>
+          <div role="group" aria-labelledby="add-change-title" className="space-y-2">
+            <p id="add-change-title" className="text-sm font-semibold text-neutral-900">Add something else</p>
+            {/* Two and three to a row, so Owner pay leaving the end of the list never moves what's under it. */}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {addable.map(kind => <Button key={kind.kind} type="button" variant="outline" wrap className="h-full justify-start text-left" onClick={() => addRow(kind.kind)}><Plus className="mr-1.5 h-4 w-4 shrink-0" aria-hidden />{kind.label}</Button>)}
+            </div>
           </div>
           {/* Someone leaving isn't a change here; it's the existing request on the person's page. A new tab keeps this form. */}
           <p data-someone-left className="text-sm text-neutral-700">
@@ -1120,9 +1140,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
             {/* A waiting raise request, or the manager's own record, has no such button. */}
             If you don’t see that button, <a className="font-semibold text-primary-700 underline" href="/messages" target="_blank" rel="noopener noreferrer">send {firm} a message (opens in a new tab)</a>.
           </p>
-          <ClientLoansList />
-
-
+          <ClientLoansList {...loans} />
         </>}
       </fieldset>
 
@@ -1130,12 +1148,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       <LabeledTextarea label={`Notes for ${firm} (optional)`} value={notes} onChange={e => setNotes(e.target.value)} rows={3} data-firm-notes aria-describedby={notesOnlyHint ? 'notes-only-hint' : undefined} />
       {/* The send needs a No, or a Yes with a change added; a note alone is neither (create_revision.rb). */}
       {notesOnlyHint && <p id="notes-only-hint" className="text-sm text-neutral-700">
-        A note alone doesn’t count as a change. If the change is in the Add a change list, choose “Yes, add what changed” above and add it there.
-        If you can’t enter it in the list, write it in Notes and choose “No, nothing else changed”: {firm} still gets your note.
+        A note alone doesn’t count as a change. Choose “Yes, add what changed” above and add it there.
+        If nothing there fits, write it here and choose “No, nothing else changed”: {firm} still gets your note.
       </p>}
       <FieldError messages={details.notes} />
 
-      {!anythingElse && <p className="text-sm text-neutral-600">Before you send, answer “Anything else changed this payday?”</p>}
       {takenBack.length > 0 && <div role="status" aria-labelledby="taken-back-title" className="rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-950">
         <p id="taken-back-title" className="font-semibold">You answered No, so {takenBack.length === 1 ? 'this change you sent last time is' : `these ${takenBack.length} changes you sent last time are`} taken back:</p>
         <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Changes taken back">
@@ -1143,15 +1160,17 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
         </ul>
         <p className="mt-1">To keep {takenBack.length === 1 ? 'it' : 'them'}, answer Yes.</p>
       </div>}
-      {recheckFailed && <div role="alert" className="flex flex-col gap-2 rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
+      {recheckFailed && <div ref={recheckRef} role="alert" className="flex flex-col gap-2 rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
         <p>We couldn’t check {recheckFailed}’s jobs. Try again.</p>
         <Button type="button" variant="outline" disabled={busy} onClick={() => formRef.current?.requestSubmit()}>Try again</Button>
       </div>}
-      <div className="flex flex-col gap-2 sm:flex-row">
+      {/* On an update the change is often far up the form, so Send stays in reach at the bottom of the screen. */}
+      <div data-send-bar={pinned ? '' : undefined} className={pinned ? 'sticky bottom-0 z-10 -mx-4 flex flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3' : 'flex flex-col gap-2 sm:flex-row'}>
         <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
       </div>
-      {/* Below Send, so its arrival moves neither the choices nor Send. */}
+      {/* Below Send, so neither line moves the choices or Send as it comes and goes. */}
+      {!anythingElse && <p className="text-sm text-neutral-600">Before you send, answer “Anything else changed this payday?”</p>}
       {hoursWarning && <p role="status" className="break-words rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
       </fieldset>
       {/* Holds focus while the form is locked, so it never falls to the page. */}

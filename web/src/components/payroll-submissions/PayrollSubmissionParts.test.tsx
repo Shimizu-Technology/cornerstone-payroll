@@ -24,7 +24,7 @@ it('loads every employee page for the picker', async () => {
     data: page === 1 ? [{ id: 1, first_name: 'Ana', last_name: 'One' }] : [{ id: 201, first_name: 'Zed', last_name: 'Later' }],
     meta: { current_page: page, total_pages: 2, total_count: 2, per_page: 200 },
   }));
-  expect(await loadAllEmployees(fetchPage)).toEqual([{ id: 1, name: 'Ana One' }, { id: 201, name: 'Zed Later' }]);
+  expect(await loadAllEmployees(fetchPage)).toEqual([{ id: 1, name: 'Ana One', first_name: 'Ana' }, { id: 201, name: 'Zed Later', first_name: 'Zed' }]);
   expect(fetchPage).toHaveBeenCalledTimes(2);
 });
 
@@ -148,8 +148,8 @@ it('recognizes attached workbooks under a custom descriptor linkable portal role
   } as SubmissionRevision;
 
   render(<RevisionCard revision={attachedRevision} api={{} as PayrollSubmissionsApi} descriptor={customLinkableDescriptor} />);
-  expect(screen.getByText('Tips & loans workbook attached.')).toBeTruthy();
-  expect(screen.getByText('No changes listed; see the workbook or link.')).toBeTruthy();
+  expect(screen.getByText('Payroll workbook attached.')).toBeTruthy();
+  expect(screen.getByText('No changes listed; see the Excel file or link.')).toBeTruthy();
   expect(screen.queryByText(/Legacy revision/)).toBeNull();
 });
 

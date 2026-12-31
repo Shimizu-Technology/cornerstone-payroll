@@ -13,7 +13,7 @@ vi.mock('@/services/api', async original => ({
 }));
 
 const leave = (overrides: Partial<ClientChangePrefillRow> = {}): ClientChangePrefillRow => ({
-  change_index: 0, kind: 'paid_leave', label: 'Vacation or other paid time off', employee_id: 1, employee_name: 'Avery Server', hours: '16', in_files: true,
+  change_index: 0, kind: 'paid_leave', label: 'Vacation or time off', employee_id: 1, employee_name: 'Avery Server', hours: '16', in_files: true,
   wage_rate_options: [{ id: 7, label: 'Server', rate: '10.0' }], selected_wage_rate_id: 7, wage_rate_chosen: true, preview_token: 'abc', ...overrides,
 });
 
@@ -48,7 +48,7 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 it('shows the person, hours and pay, and holds Apply until staff check them', async () => {
   open([leave({ note: 'Family trip' })]);
-  expect(screen.getByRole('heading', { name: 'Vacation or other paid time off: Avery Server' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Vacation or time off: Avery Server' })).toBeTruthy();
   expect(screen.getByText('Client’s note: Family trip')).toBeTruthy();
   const result = screen.getByRole('region', { name: 'Paid time off for Avery Server' });
   expect(result.textContent).toContain('16 hours × $10.00 (Server) = $160.00');

@@ -124,7 +124,7 @@ module PayrollSubmissions
           end_date: entry.end_date,
           pay_period: @catalog.live_pay_period(entry),
           source_type: descriptor&.key
-        ),
+        ).merge(overtime_past_40_only: CompanyWorkweek.only_weekly_forty?(@catalog.company.id, entry.start_date, entry.end_date)),
         standing_changes: StandingChanges.new(company: @catalog.company, before_pay_date: @catalog.pay_date_for(entry), rates_on: entry.end_date).rows.reject { |row| !@staff && row[:availability_error].present? },
         thread_id: record&.client_portal_thread_id,
         file_requests: record ? file_requests(record) : [],

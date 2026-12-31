@@ -95,7 +95,7 @@ export function PaymentMethodDialog({ payPeriod, item, readOnly = false, onClose
       return;
     }
     if (!activeRef.current || scopeRef.current !== savingScope) return;
-    notify({ tone: 'success', message: `${record.employee_name}: ${paymentMethodLabel(method)} for ${formatDate(payPeriod.pay_date)}. ${futureDefault ? 'Future payroll default also updated.' : 'Future payroll default unchanged.'} No bank transfer was sent.${payPeriod.status === 'approved' && saved.pay_period_status === 'calculated' ? ' Review and approve this payroll again.' : ''}` });
+    notify({ tone: 'success', message: `${record.employee_name}: ${paymentMethodLabel(method)} for ${formatDate(payPeriod.pay_date)}. ${futureDefault ? 'They’re paid this way from now on too.' : 'How they’re paid from now on didn’t change.'} No bank transfer was sent.${payPeriod.status === 'approved' && saved.pay_period_status === 'calculated' ? ' Review and approve this payroll again.' : ''}` });
     const reapprovals = saved.payment_method_review?.reapproval_pay_period_ids || [];
     if (reapprovals.length) notify({ tone: 'warning', message: `Review and approve pay runs ${reapprovals.map(id => `#${id}`).join(', ')} again before processing. Their recorded delivery choices were preserved.` });
     setSaving(false);
@@ -115,8 +115,8 @@ export function PaymentMethodDialog({ payPeriod, item, readOnly = false, onClose
         <p className="text-sm text-neutral-600">Current method: <strong>{paymentMethodLabel(currentMethod)}</strong></p>
         {blocked ? <p role="note" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950">{eligibility?.reason || 'This payment cannot be changed until its eligibility has been verified. Refresh and try again.'}</p> : <>
           <Select label="Payment method for this payroll" value={method} onChange={event => setMethod(event.target.value as PaymentDeliveryMethod)}><option value="paper_check">Paper check</option><option value="direct_deposit">Direct deposit</option></Select>
-          <p className="text-sm text-neutral-600">This payroll only, unless you also update the future default below.</p>
-          <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0" checked={futureDefault} onChange={event => setFutureDefault(event.target.checked)} />Also use this method as the employee’s future payroll default</label>
+          <p className="text-sm text-neutral-600">This payroll only, unless you tick the box below.</p>
+          <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0" checked={futureDefault} onChange={event => setFutureDefault(event.target.checked)} />Also pay them this way from now on</label>
           {payPeriod.status === 'approved' && !committed && <p role="note" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">This change returns the run to Calculated. Review and approve it again before processing.</p>}
           {committed && <>
             <Input label="Reason for changing this payment (at least 10 characters)" value={reason} onChange={event => setReason(event.target.value)} />

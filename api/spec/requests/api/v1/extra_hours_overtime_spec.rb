@@ -138,6 +138,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(config).to eq(
         "mode" => "workweek",
         "overtime_mode" => "weekly_split",
+        "overtime_past_40_only" => true,
         "workweeks" => [
           { "index" => 1, "start_date" => "2026-06-14", "end_date" => "2026-06-20", "label" => "Jun 14–20" },
           { "index" => 2, "start_date" => "2026-06-21", "end_date" => "2026-06-27", "label" => "Jun 21–27" }

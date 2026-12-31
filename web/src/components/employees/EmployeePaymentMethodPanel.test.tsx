@@ -16,27 +16,37 @@ describe('employee future payment default', () => {
     const user = userEvent.setup();
     const refresh = vi.fn().mockResolvedValue(undefined);
     render(<FeedbackProvider><EmployeePaymentMethodPanel employee={employee} onEmployeeReload={refresh} /></FeedbackProvider>);
-    await user.click(screen.getByRole('button', { name: 'Change future payment method' }));
-    await user.selectOptions(screen.getByLabelText('Future payroll payment method'), 'direct_deposit');
-    await user.click(screen.getByRole('button', { name: 'Save future default' }));
+    await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
+    await user.selectOptions(screen.getByLabelText('How they’re paid from now on'), 'direct_deposit');
+    await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(19, { payment_delivery_method: 'direct_deposit' }, 6));
     expect(refresh).toHaveBeenCalledOnce();
-    expect(screen.getByText(/future payroll default saved as Direct deposit/)).toBeTruthy();
+    expect(screen.getByText(/paid by direct deposit from now on/)).toBeTruthy();
+  });
+  it('says there are no bank numbers to enter, only for direct deposit', async () => {
+    const user = userEvent.setup();
+    render(<EmployeePaymentMethodPanel employee={employee} onEmployeeReload={vi.fn()} />);
+    expect(screen.queryByText(/bank numbers/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
+    await user.selectOptions(screen.getByLabelText('How they’re paid from now on'), 'direct_deposit');
+    const note = screen.getByText('There are no bank numbers to enter here. The transfer is sent outside this app.');
+    // Under Save, so choosing it never moves the button.
+    expect(screen.getByRole('button', { name: 'Save payment method' }).compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it('disables saving an unchanged reviewed default', async () => {
     const user = userEvent.setup();
     render(<EmployeePaymentMethodPanel employee={employee} onEmployeeReload={vi.fn()} />);
-    await user.click(screen.getByRole('button', { name: 'Change future payment method' }));
-    expect((screen.getByRole('button', { name: 'Save future default' }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
+    expect((screen.getByRole('button', { name: 'Save payment method' }) as HTMLButtonElement).disabled).toBe(true);
     expect(mocks.update).not.toHaveBeenCalled();
   });
   it('reports the saved outcome even when reload fails', async () => {
     const user = userEvent.setup();
     render(<FeedbackProvider><EmployeePaymentMethodPanel employee={employee} onEmployeeReload={vi.fn().mockRejectedValue(new Error('Offline'))} /></FeedbackProvider>);
-    await user.click(screen.getByRole('button', { name: 'Change future payment method' }));
-    await user.selectOptions(screen.getByLabelText('Future payroll payment method'), 'direct_deposit');
-    await user.click(screen.getByRole('button', { name: 'Save future default' }));
-    expect(await screen.findByText(/future payment method was saved, but the employee screen could not refresh/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
+    await user.selectOptions(screen.getByLabelText('How they’re paid from now on'), 'direct_deposit');
+    await user.click(screen.getByRole('button', { name: 'Save payment method' }));
+    expect(await screen.findByText(/payment method was saved, but the employee screen could not refresh/)).toBeTruthy();
     expect(mocks.update).toHaveBeenCalledOnce();
   });
   it('does not reload an old employee after a delayed save completes following navigation', async () => {
@@ -45,9 +55,9 @@ describe('employee future payment default', () => {
     mocks.update.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const reload = vi.fn();
     const view = render(<FeedbackProvider><EmployeePaymentMethodPanel employee={employee} onEmployeeReload={reload} /></FeedbackProvider>);
-    await user.click(screen.getByRole('button', { name: 'Change future payment method' }));
-    await user.selectOptions(screen.getByLabelText('Future payroll payment method'), 'direct_deposit');
-    await user.click(screen.getByRole('button', { name: 'Save future default' }));
+    await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
+    await user.selectOptions(screen.getByLabelText('How they’re paid from now on'), 'direct_deposit');
+    await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
     view.unmount();
     await act(async () => { finish({ data: employee }); });
@@ -57,15 +67,15 @@ describe('employee future payment default', () => {
     const user = userEvent.setup();
     mocks.update.mockResolvedValue({ data: employee, payment_method_review: { reapproval_pay_period_ids: [8] } });
     render(<FeedbackProvider><EmployeePaymentMethodPanel employee={employee} onEmployeeReload={vi.fn().mockResolvedValue(undefined)} /></FeedbackProvider>);
-    await user.click(screen.getByRole('button', { name: 'Change future payment method' }));
-    await user.selectOptions(screen.getByLabelText('Future payroll payment method'), 'direct_deposit');
-    await user.click(screen.getByRole('button', { name: 'Save future default' }));
+    await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
+    await user.selectOptions(screen.getByLabelText('How they’re paid from now on'), 'direct_deposit');
+    await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     expect(await screen.findByText(/Review and approve pay runs #8 again/)).toBeTruthy();
   });
   it('keeps client viewers out of staff payment settings', () => {
     mocks.canChange = false;
     render(<EmployeePaymentMethodPanel employee={employee} onEmployeeReload={vi.fn()} />);
-    expect(screen.queryByRole('button', { name: 'Change future payment method' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change how they’re paid from now on' })).toBeNull();
     expect(screen.getByText(/Ask the payroll team/)).toBeTruthy();
   });
 });

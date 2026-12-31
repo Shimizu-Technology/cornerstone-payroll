@@ -554,7 +554,7 @@ it('keeps the rows mapped from "Create employee" when someone taps outside the i
   const onOpenChange = vi.fn();
   render(<PayrollIntakeImportModal open onOpenChange={onOpenChange} payPeriodId={12} descriptor={universalDescriptor} employees={employees} onImportComplete={vi.fn()} />);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue revision 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue import version 1' }));
   fireEvent.click((await screen.findAllByRole('button', { name: 'New employee' }))[0]);
   const create = await screen.findByRole('dialog', { name: 'Create employee' });
   fireEvent.change(within(create).getByLabelText('Rate'), { target: { value: '15' } });

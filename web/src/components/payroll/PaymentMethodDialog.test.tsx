@@ -28,11 +28,11 @@ describe('scoped payment method changes', () => {
   it('saves the run and future default in one scoped request with original check identity', async () => {
     const { user, refresh } = setup();
     await attest(user);
-    await user.click(screen.getByLabelText(/Also use this method/));
+    await user.click(screen.getByLabelText(/Also pay them this way from now on/));
     await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(12, 31, 'direct_deposit', expect.objectContaining({ confirm_not_paid: true, update_employee_default: true, expected_check_number: '2000' }), 6));
     expect(refresh).toHaveBeenCalledOnce();
-    expect(screen.getByText(/Future payroll default also updated/)).toBeTruthy();
+    expect(screen.getByText(/They’re paid this way from now on too/)).toBeTruthy();
   });
   it('sends an explicit empty check identity before commitment', async () => {
     const { user } = setup({ ...item, check_number: null, payment_method_change: { ...item.payment_method_change!, requires_unpaid_confirmation: false } }, { ...period, status: 'approved' });
@@ -88,7 +88,7 @@ describe('scoped payment method changes', () => {
     await attest(user);
     await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     expect(await screen.findByText(/The payment method was saved, but the screen could not refresh/)).toBeTruthy();
-    expect(screen.getByText(/Future payroll default unchanged/)).toBeTruthy();
+    expect(screen.getByText(/How they’re paid from now on didn’t change/)).toBeTruthy();
     expect(mocks.save).toHaveBeenCalledOnce();
   });
   it('keeps failed saves open and retains evidence for a retry', async () => {

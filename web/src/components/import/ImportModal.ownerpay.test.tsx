@@ -81,7 +81,7 @@ it('saves one person’s pay on their own paycheck row, stays in the review, and
   await waitFor(() => expect(screen.queryByRole('alert', { name: 'Pay needed' })).toBeNull());
   // Saved pay sits on an existing non-import row, so replacing it must be confirmed.
   expect(applyButton().disabled).toBe(true);
-  expect(screen.getByText('Apply is off: replacing saved entries is not confirmed.')).toBeTruthy();
+  expect(screen.getByText('Apply is off: “Replace existing hours, tips and direct loan deductions” isn’t ticked.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
   await waitFor(() => expect(applyButton().disabled).toBe(false));
   expect(screen.queryByText(/^Apply is off/)).toBeNull();
@@ -136,7 +136,7 @@ it('lists what blocks Apply, jumps to each item, and keeps outcomes already chos
   open(preview([ownerMissing], [unmatchedRow]));
   const needs = screen.getByRole('region', { name: 'Needs your action' });
   expect(within(needs).getByRole('heading', { name: 'Needs your action (2)' })).toBeTruthy();
-  expect(screen.getByText('Apply is off: pay is missing for Morgan Owner; 1 source row needs an outcome.')).toBeTruthy();
+  expect(screen.getByText('Apply is off: pay is missing for Morgan Owner, and 1 more to do after that.')).toBeTruthy();
   fireEvent.click(within(needs).getByRole('button', { name: 'Enter pay for Morgan Owner' }));
   expect(scrolled).toHaveBeenCalled();
   expect(document.activeElement).toBe(screen.getByRole('alert', { name: 'Pay needed' }));
@@ -390,7 +390,7 @@ it('asks before the client’s owner pay replaces saved pay even when the owner�
   fireEvent.change(screen.getByLabelText('Pay choice for Morgan Owner'), { target: { value: 'client' } });
   fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(true);
-  expect(screen.getByText('Apply is off: replacing saved entries is not confirmed.')).toBeTruthy();
+  expect(screen.getByText('Apply is off: “Replace existing hours, tips and direct loan deductions” isn’t ticked.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Morgan Owner\./));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
@@ -1007,7 +1007,7 @@ it('asks before replacing a row another import saved and sends only the people i
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
   expect(applyButton().disabled).toBe(true);
-  expect(screen.getByText('Apply is off: replacing saved entries is not confirmed.')).toBeTruthy();
+  expect(screen.getByText('Apply is off: “Replace existing hours, tips and direct loan deductions” isn’t ticked.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Avery Server/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
