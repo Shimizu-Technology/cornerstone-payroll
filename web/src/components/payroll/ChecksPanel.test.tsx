@@ -25,7 +25,10 @@ const apiMocks = vi.hoisted(() => ({
   batchPdf: vi.fn(),
   directDepositStubsPdf: vi.fn(),
   updateCheckNumbers: vi.fn(),
+  releaseCheckNumber: vi.fn(),
 }));
+
+vi.mock('@/services/payroll-approval-api', () => ({ sendPayrollApprovalRequest: apiMocks.releaseCheckNumber }));
 
 vi.mock('@/services/api', () => ({
   checksApi: { reversePaycheck: apiMocks.reversePaycheck, checkPdf: apiMocks.checkPdf, list: apiMocks.list, markDelivered: apiMocks.markDelivered, issueReview: apiMocks.issueReview, markAllDelivered: apiMocks.markAllDelivered, confirmDirectDepositPayment: apiMocks.confirmDirectDepositPayment, updateCheckNumbers: apiMocks.updateCheckNumbers },
@@ -120,6 +123,32 @@ describe('ChecksPanel status changes', () => {
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} searchTerm="  Jordan " />);
     expect(await screen.findByText('No checks match “Jordan”, the search on the Payroll tab.')).toBeTruthy();
     expect(screen.queryByText('No checks match this search.')).toBeNull();
+  });
+
+  it('says the number was released if refreshing payroll totals fails', async () => {
+    vi.clearAllMocks();
+    const retired: CheckItem = { ...check, voided: true, check_status: 'voided', number_release_review: {
+      token: 'synthetic-release-review', saved_files: [], print_history: [],
+    } };
+    apiMocks.list.mockResolvedValueOnce({ checks: [retired], meta }).mockResolvedValue({
+      checks: [{ ...retired, check_number: null, number_release_review: undefined, number_release: { number: '8101', reused_path: null } }], meta,
+    });
+    apiMocks.releaseCheckNumber.mockResolvedValue({ ok: true });
+    const onChecksChanged = vi.fn(async () => {
+      throw new Error('Synthetic totals refresh failure');
+    });
+
+    render(<FeedbackProvider><MemoryRouter><ChecksPanel payPeriod={{ id: 8, company_id: 1, status: 'committed' } as PayPeriod}
+      onChecksChanged={onChecksChanged} /></MemoryRouter></FeedbackProvider>);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Release check number' }))[0]);
+    const dialog = screen.getByRole('dialog', { name: 'Release check number #8101?' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Never printed or handed out' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Release number' }));
+
+    expect(await screen.findByText("Check number released, but payroll totals didn't refresh. Reload the page to see them.")).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Release check number #8101?' })).toBeNull();
+    expect(await screen.findAllByText(/Given up for reuse/)).not.toHaveLength(0);
+    expect(onChecksChanged).toHaveBeenCalledOnce();
   });
 
 });

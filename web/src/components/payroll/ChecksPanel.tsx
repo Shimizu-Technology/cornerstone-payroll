@@ -195,7 +195,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [voidTarget, setVoidTarget] = useState<CheckItem | null>(null);
   const [reprintTarget, setReprintTarget] = useState<CheckItem | null>(null);
   const lostReturnFocus = useRef<HTMLElement | null>(null);
-  // The check to go back to once the list has reloaded after its reissue.
+  // The check to go back to once the list has reloaded after a dialog closes.
   const refocusCheckId = useRef<number | null>(null);
   const [lostTarget, setLostTarget] = useState<CheckItem | null>(null);
   const [depositTarget, setDepositTarget] = useState<DirectDepositItem | null>(null);
@@ -526,6 +526,25 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     setReprintTarget(null);
     setLostTarget(null);
     await Promise.all([load(), onChecksChanged?.()]);
+  };
+
+  const closeReleaseDialog = async () => {
+    if (releaseTarget) refocusCheckId.current = releaseTarget.id;
+    setReleaseTarget(null);
+    await load();
+  };
+
+  const handleReleaseComplete = async () => {
+    if (currentRunScope.current !== runScope) return;
+    await closeReleaseDialog();
+    if (currentRunScope.current !== runScope) return;
+    try {
+      await onChecksChanged?.();
+    } catch {
+      if (currentRunScope.current === runScope) {
+        notify({ tone: 'warning', message: "Check number released, but payroll totals didn't refresh. Reload the page to see them." });
+      }
+    }
   };
 
   if (payPeriod.status !== 'committed') {
@@ -1109,13 +1128,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
 
       {/* Modals */}
       {!readOnly && releaseTarget && payPeriod.company_id && <CheckNumberReleaseDialog item={releaseTarget} companyId={payPeriod.company_id}
-        onClose={() => { setReleaseTarget(null); void load(); }}
-        onComplete={async () => {
-          if (currentRunScope.current !== runScope) return;
-          setReleaseTarget(null);
-          await load();
-          if (currentRunScope.current === runScope) onChecksChanged?.();
-        }} />}
+        onClose={() => { void closeReleaseDialog(); }}
+        onComplete={handleReleaseComplete} />}
       {reverseTarget && <VoidCheckModal operation="reverse" readOnly={readOnly} item={reverseTarget} onClose={() => setReverseTarget(null)} onComplete={handleVoidComplete} />}
       {voidTarget && (
         <VoidCheckModal

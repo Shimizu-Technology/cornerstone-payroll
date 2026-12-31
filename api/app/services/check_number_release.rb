@@ -43,13 +43,16 @@ class CheckNumberRelease
   # Load each kind of evidence once for the run. Locked writers call this
   # again with the rows they just locked.
   class RunEvidence
-    attr_reader :events, :files, :bank_activity, :duplicates, :time_sources
+    attr_reader :events, :files, :file_activity, :bank_activity, :duplicates, :time_sources
 
     def initialize(items, pay_period)
       ids = items.map(&:id)
       company_id = pay_period.company_id
-      @events = CheckEvent.where(company_id:, payroll_item_id: ids).order(:id).to_a.group_by(&:payroll_item_id)
-      @files = saved_files(pay_period, ids.to_set)
+      @events = CheckEvent.where(company_id:, payroll_item_id: ids).includes(:user).order(:id).to_a.group_by(&:payroll_item_id)
+      numbers = items.to_h { |item| [ item.id, item.check_number ] }
+      @files = Hash.new { |hash, key| hash[key] = [] }
+      package_items = load_saved_files(pay_period, numbers)
+      @file_activity = load_file_activity(pay_period, numbers, package_items)
       @bank_activity = CheckReconciliationEvent.where(company_id:, payroll_item_id: ids).distinct.pluck(:payroll_item_id).to_set |
         CheckNonClearingProof.where(company_id:, payroll_item_id: ids).distinct.pluck(:payroll_item_id)
       @duplicates = NonEmployeeCheckSupersession.where(payroll_item_id: ids).distinct.pluck(:payroll_item_id).to_set
@@ -64,15 +67,35 @@ class CheckNumberRelease
 
     private
 
-    def saved_files(pay_period, ids)
-      files = Hash.new { |hash, key| hash[key] = [] }
+    def load_saved_files(pay_period, numbers)
       CheckPrintRun.where(company_id: pay_period.company_id, pay_period_id: pay_period.id).order(:id)
-        .pluck(:id, :generated_at, :status, :manifest).each do |id, at, status, manifest|
-          manifest.filter_map { |source| source["source_id"] if source["source_type"] == "payroll_item" }.uniq.each do |source_id|
-            files[source_id] << { id:, at:, status: } if ids.include?(source_id)
+        .pluck(:id, :generated_at, :status, :manifest).each_with_object({}) do |(id, at, status, manifest), packages|
+          ids = manifest.filter_map do |source|
+            source_id = source["source_id"]
+            if source["source_type"] == "payroll_item" && numbers.key?(source_id) &&
+                CheckNumberRelease.matches_number?(numbers[source_id], source["check_number"])
+              source_id
+            end
+          end.uniq
+          next if ids.empty?
+
+          ids.each { |item_id| files[item_id] << { id:, at:, status: } }
+          packages[id] = ids
+        end
+    end
+
+    def load_file_activity(pay_period, numbers, package_items)
+      history = PrintHistory.new(pay_period:)
+      logs = history.check_release_files(payroll_item_ids: numbers.keys, package_ids: package_items.keys)
+      logs.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |log, entries|
+        ids = log.action == PrintHistory::PACKAGE_ACTION ? package_items.fetch(log.record_id) : [ log.metadata.fetch("payroll_item_id").to_i ]
+        entry = history.entry(log).slice(:at, :who, :purpose).merge(id: "audit-#{log.id}")
+        ids.each do |id|
+          if CheckNumberRelease.matches_number?(numbers.fetch(id), log.metadata["check_number"])
+            entries[id] << entry
           end
         end
-      files
+      end
     end
   end
 
@@ -123,13 +146,19 @@ class CheckNumberRelease
     item.payroll_reversed_at.present? || item.pay_period.voided?
   end
 
-  # #1648 records file views, saves and opened print windows. Connect its
-  # paycheck-scoped reader here when available. The review and stale check
-  # both use this one seam. Existing events already record legacy batch saves.
-  def self.print_history_for(_item, events:)
-    events.select { |event| event.event_type == "batch_downloaded" }.map do |event|
-      { id: event.id, at: event.created_at, description: "Check file downloaded" }
+  def self.matches_number?(current, recorded)
+    recorded.blank? || CheckNumberIdentity.same?(current, recorded)
+  end
+
+  # Share the same activity in the dialog and the token. Legacy batch
+  # downloads are already logged per paycheck, so list them only once.
+  def self.print_history_for(item, events:, file_activity:)
+    batch_downloads = events.filter_map do |event|
+      next unless event.event_type == "batch_downloaded" && matches_number?(item.check_number, event.check_number)
+
+      { id: "event-#{event.id}", at: event.created_at, who: event.user&.name.presence || "System", purpose: "save" }
     end
+    (file_activity + batch_downloads).sort_by { |entry| [ entry.fetch(:at), entry.fetch(:id) ] }
   end
 
   def initialize(item, pay_period: item.pay_period, run_void: false, evidence: nil)
@@ -215,8 +244,9 @@ class CheckNumberRelease
   def review_snapshot
     @review_snapshot ||= {
       company_id: item.company_id, payroll_item_id: item.id, number: item.check_number,
-      row_version: item.updated_at.iso8601(6), latest_event_id: events.last&.id,
-      saved_files: saved_files, print_history: self.class.print_history_for(item, events:)
+      row_version: item.updated_at.iso8601(6),
+      latest_event_id: events.reverse_each.find { |event| event.event_type != "batch_downloaded" || self.class.matches_number?(item.check_number, event.check_number) }&.id,
+      saved_files: saved_files, print_history: self.class.print_history_for(item, events:, file_activity: evidence.file_activity[item.id])
     }
   end
 end

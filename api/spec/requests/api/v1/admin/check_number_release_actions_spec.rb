@@ -72,6 +72,89 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
     queries.size
   end
 
+  def check_file_record(purpose, paycheck: item, client: company, number: paycheck.check_number)
+    AuditLog.record!(user: actor, company_id: client.id, action: "checks#show", record_type: "checks",
+      record_id: paycheck.id, event_category: "document_access",
+      metadata: { pay_period_id: paycheck.pay_period_id, payroll_item_id: paycheck.id, check_number: number, purpose: })
+  end
+
+  def number_release_review
+    review_from("#{base}/checks").fetch("checks").find { |check| check["id"] == item.id }.fetch("number_release_review")
+  end
+
+  it "shows a single check's open, print and save in its release review" do
+    opened = check_file_record("view", number: "1001")
+    %w[print save].each do |purpose|
+      post "/api/v1/admin/print_history", headers: headers, as: :json, params: { file_record: opened.id, purpose: }
+      expect(response).to have_http_status(:no_content), response.body
+    end
+    complete_rollback("void")
+    expect(response).to have_http_status(:ok), response.body
+    history = number_release_review.fetch("print_history")
+    expect(history.pluck("purpose")).to eq(%w[view print save])
+    expect(history).to all(include("who" => actor.name, "id" => /\Aaudit-\d+\z/, "at" => a_kind_of(String)))
+  end
+
+  it "refuses a release review when new file activity was recorded" do
+    complete_rollback("void")
+    expect(response).to have_http_status(:ok), response.body
+    review = number_release_review
+    check_file_record("view")
+
+    post release_path, headers: headers, as: :json, params: reviewed_release(review)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("file history changed")
+    expect(item.reload.check_number).to eq("01001")
+    expect(number_release_review.fetch("token")).not_to eq(review.fetch("token"))
+  end
+
+  it "reviews all file records even when the run history list shows only its newest 100" do
+    complete_rollback("void")
+    expect(response).to have_http_status(:ok), response.body
+    first = check_file_record("print")
+    PrintHistory::LIMIT.times { check_file_record("view") }
+
+    history = number_release_review.fetch("print_history")
+    expect(history.size).to eq(PrintHistory::LIMIT + 1)
+    expect(history.first).to include("id" => "audit-#{first.id}", "purpose" => "print")
+  end
+
+  it "keeps other companies, other checks and former numbers out of the review and its token" do
+    complete_rollback("void")
+    expect(response).to have_http_status(:ok), response.body
+    own = check_file_record("view")
+    baseline = number_release_review
+    other = create(:payroll_item, company:, pay_period: period.reload, employee: create(:employee, company:))
+    check_file_record("save", paycheck: other, number: "01001")
+    check_file_record("save", client: create(:company, organization: company.organization))
+    check_file_record("print", number: "09999")
+
+    expect(baseline.fetch("print_history").pluck("id")).to eq([ "audit-#{own.id}" ])
+    expect(number_release_review).to eq(baseline)
+  end
+
+  it "shows package activity only for the current check on its manifest and lists a legacy batch download once" do
+    complete_rollback("void")
+    expect(response).to have_http_status(:ok), response.body
+    package_logs = [ [ item.id, "1001" ], [ item.id + 100, "1001" ], [ item.id, "9999" ] ].map do |source_id, number|
+      package = CheckPrintRun.create!(company:, pay_period: period, status: "prepared", starting_slot: 1,
+        check_stock_type: company.check_stock_type, selected_count: 1, generated_at: Time.current,
+        storage_key: "synthetic/print-#{source_id}-#{number}", filename: "synthetic.pdf", sha256: "a" * 64, byte_size: 100,
+        manifest: [ { "source_type" => "payroll_item", "source_id" => source_id, "check_number" => number } ])
+      %w[print save].map do |purpose|
+        AuditLog.record!(user: actor, company_id: company.id, action: PrintHistory::PACKAGE_ACTION, record_type: "check_print_runs",
+          record_id: package.id, event_category: "document_access",
+          metadata: { pay_period_id: period.id, payroll_item_ids: [ item.id ], purpose: })
+      end
+    end
+    PayrollItem.record_batch_download!(period, [ item.reload ], user: actor)
+    AuditLog.record!(user: actor, company_id: company.id, action: "checks#batch_pdf", record_type: "checks",
+      record_id: period.id, event_category: "document_access", metadata: { pay_period_id: period.id, purpose: "save" })
+
+    ids = number_release_review.fetch("print_history").pluck("id")
+    expect(ids).to contain_exactly(*package_logs.first.map { |log| "audit-#{log.id}" }, "event-#{item.check_events.find_by!(event_type: "batch_downloaded").id}")
+  end
+
   it "refuses a commit when a number was released after opening the window" do
     correction, recipient = reopen_for_commit
     detail = review_from("/api/v1/admin/pay_periods/#{correction.id}")
@@ -257,10 +340,11 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
       create(:payroll_item, :with_check, company:, pay_period: period,
         employee: create(:employee, company:), check_number: (1800 + index).to_s)
     end
+    items.each { |paycheck| check_file_record("view", paycheck:) }
     count = lambda do |rows|
       read_queries do
         reviews = CheckNumberRelease.previews(rows, pay_period: period, run_void: true)
-        expect(reviews.values).to all(include(:token))
+        expect(reviews.values).to all(include(:token, print_history: [ include(purpose: "view") ]))
       end
     end
     single = count.call(items.first(1))

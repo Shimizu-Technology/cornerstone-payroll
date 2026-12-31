@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { formatGuamDateTimeShort } from '@/lib/utils';
+import { historyAction, historyTime } from '@/components/checks/print-history-text';
 import type { CheckNumberReleaseReview } from '@/types';
 
 export const CHECK_NUMBER_RELEASE_CONFIRMATION = 'This check was never printed or handed out';
@@ -26,10 +27,11 @@ export function CheckNumberReleaseOptions({ number, review, confirmed, onChange,
         </ul>
       )}
       {review.print_history.length > 0 ? (
-        <ul className="list-disc space-y-1 pl-4">
-          {review.print_history.map(entry => <li key={entry.id}>{entry.description} {formatGuamDateTimeShort(entry.at)}</li>)}
+        <ul aria-label="Recorded check file activity" tabIndex={0} className="max-h-40 list-disc space-y-1 overflow-y-auto pl-4">
+          {review.print_history.map(entry => <li key={entry.id}>{historyAction(entry)} by {entry.who} · <time dateTime={entry.at}>{historyTime(entry.at)}</time></li>)}
         </ul>
       ) : <p>There’s no print history for this check. This doesn’t prove it wasn’t printed.</p>}
+      <p>Older print activity may be missing.</p>
       <label className="flex min-h-11 items-center gap-2">
         <input type="radio" name={group} checked={!confirmed} onChange={() => onChange(false)} />
         Printed, or not sure

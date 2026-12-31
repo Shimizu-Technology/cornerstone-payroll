@@ -2882,7 +2882,7 @@ export type CheckNumberReleaseReview =
   | {
     token: string;
     saved_files: Array<{ id: number; at: string; status: string }>;
-    print_history: Array<{ id: number; at: string; description: string }>;
+    print_history: Array<{ id: string; at: string; who: string; purpose: 'view' | 'print' | 'save' | null }>;
   };
 
 export interface CheckItem {

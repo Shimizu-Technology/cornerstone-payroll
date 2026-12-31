@@ -79,7 +79,15 @@ for (const viewport of VIEWPORTS) {
 
     test('reopening records a separate choice for the check number', async ({ page }) => {
       const token = 'synthetic-number-review';
-      const review = { token, saved_files: [{ id: 1, at: '2026-12-15T08:00:00Z', status: 'prepared' }], print_history: [] };
+      const review = {
+        token,
+        saved_files: [{ id: 1, at: '2026-12-15T08:00:00Z', status: 'prepared' }],
+        print_history: [
+          { id: 'audit-1', at: '2026-12-15T08:01:00Z', who: 'Review Admin', purpose: 'view' },
+          { id: 'audit-2', at: '2026-12-15T08:02:00Z', who: 'Review Admin', purpose: 'print' },
+          { id: 'audit-3', at: '2026-12-15T08:03:00Z', who: 'Review Admin', purpose: 'save' },
+        ],
+      };
       const reviewedPreflight = {
         ...preflight,
         employee_checks: preflight.employee_checks.map((payment, index) => {
@@ -114,16 +122,20 @@ for (const viewport of VIEWPORTS) {
       const printed = dialog.getByRole('radio', { name: 'Printed, or not sure' });
       const unprinted = dialog.getByRole('radio', { name: 'Never printed or handed out' });
       await expect(printed).toBeChecked();
-      await expect(dialog.getByText(/This doesn’t prove it wasn’t printed/)).toBeVisible();
+      await expect(dialog.getByText(/File opened by Review Admin/)).toBeVisible();
+      await expect(dialog.getByText(/Print window opened by Review Admin/)).toBeVisible();
+      await expect(dialog.getByText(/File saved by Review Admin/)).toBeVisible();
+      await expect(dialog.getByText('Older print activity may be missing.')).toBeVisible();
+      await expect(dialog.getByText(/There’s no print history/)).toHaveCount(0);
       await expect(dialog.getByText(/Throw away any old saved files/)).toHaveCount(1);
       await expect(dialog.getByText(/Tax and other payment checks keep their numbers/)).toHaveCount(1);
       await expect(dialog.getByText('This check keeps its number: The check was marked printed or issued.')).toHaveCount(1);
+      await dialog.getByText(/File opened by Review Admin/).scrollIntoViewIfNeeded();
+      await shot(page, 'check-number-review', width);
       await printed.focus();
       await page.keyboard.press('ArrowDown');
       await expect(unprinted).toBeChecked();
       await expect(dialog.getByRole('checkbox')).not.toBeChecked();
-      await unprinted.scrollIntoViewIfNeeded();
-      await shot(page, 'check-number-review', width);
 
       await dialog.getByRole('checkbox').check();
       await dialog.getByRole('textbox', { name: 'Reason for reopening' }).fill('Correct the example unpaid payroll');
@@ -208,12 +220,14 @@ for (const viewport of VIEWPORTS) {
       const release = page.getByRole('button', { name: 'Release check number' }).filter({ visible: true }).first();
       await release.click();
       const dialog = page.getByRole('dialog', { name: 'Release check number #2001?' });
+      await expect(dialog.getByText(/There’s no print history/)).toBeVisible();
       await dialog.getByRole('radio', { name: 'Never printed or handed out' }).check();
       await dialog.getByRole('button', { name: 'Release number' }).click();
       await expect(dialog.getByText(changed)).toBeVisible();
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(dialog).toBeHidden();
       await expect(release).toHaveCount(0);
+      await expect(page.locator('[data-check-row="30"]:visible')).toBeFocused();
     });
 
     test('Paychecks names the Payroll tab search that hides its checks', async ({ page }) => {
