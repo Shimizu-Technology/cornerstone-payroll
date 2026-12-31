@@ -111,6 +111,26 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       expect(meta["printed"]).to eq(0)
     end
 
+    it "lists people, here and on the sign-off sheet, in the order their checks are numbered" do
+      employee_a.update!(first_name: "Zoe", last_name: "de la Cruz")
+      employee_b.update!(first_name: "Bob", last_name: "De la Cruz")
+      create(:payroll_item, :with_check, pay_period: pay_period, check_number: nil,
+        employee: create(:employee, company: company, first_name: "Ana", last_name: "Sanchez"))
+      create(:payroll_item, :with_check, pay_period: pay_period, check_number: nil,
+        employee: create(:employee, company: company, first_name: "Ivy", last_name: "Duenas"))
+      items = pay_period.payroll_items.to_a
+      items.each { |item| item.update_columns(check_number: nil) }
+      company.assign_check_numbers!(items)
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/checks"
+      numbers = response.parsed_body["checks"].map { |check| check["check_number"] }
+      expect(numbers).to eq(numbers.sort).and have_attributes(size: 4)
+
+      get "/api/v1/admin/reports/check_signoff_preview", params: { pay_period_id: pay_period.id }
+      expect(response.parsed_body["entries"].map { |entry| entry["check_number"] }).to eq(numbers)
+      expect(response.parsed_body["entries"].map { |entry| entry["name"] }).to eq([ "De la Cruz, Bob", "de la Cruz, Zoe", "Duenas, Ivy", "Sanchez, Ana" ])
+    end
+
     it "lists direct-deposit stubs separately from paper checks" do
       deposit_employee = create(:employee, company: company, first_name: "Dina", last_name: "Deposit", payment_delivery_method: "direct_deposit")
       deposit_item = create(:payroll_item, pay_period: pay_period, employee: deposit_employee,

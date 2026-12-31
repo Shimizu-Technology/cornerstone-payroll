@@ -162,7 +162,7 @@ module MigrationPromotion
       assigned_numbers = payable_items.filter_map do |item|
         item.reload if reload_items
         item.check_number.presence
-      end
+      end.sort_by(&:to_i)
       preview_numbers = assigned_numbers.presence || available_numbers(starting_number, payable_items.length)
       {
         eligible: blockers.empty?,

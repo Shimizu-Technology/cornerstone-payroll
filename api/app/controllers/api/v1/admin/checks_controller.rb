@@ -56,7 +56,7 @@ module Api
           items = CheckNumberReleaseHistory.with_check_history(@pay_period.payroll_items.reportable)
                              .includes(:time_tracking_entry_allocations, :aire_payroll_entry_acknowledgements, :time_tracking_manual_allocations, { check_events: :user }, employee: :department)
                              .left_outer_joins(:employee)
-                             .order("employees.last_name ASC, employees.first_name ASC, payroll_items.id ASC")
+                             .order(Arel.sql("LOWER(employees.last_name), LOWER(employees.first_name), payroll_items.id"))
 
           loaded_items = items.to_a
           histories = CheckNumberReleaseHistory.for_items(loaded_items, company_id: @pay_period.company_id)

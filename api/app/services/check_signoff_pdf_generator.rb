@@ -136,7 +136,7 @@ class CheckSignoffPdfGenerator
       .not_voided
       .joins("INNER JOIN employees ON employees.id = payroll_items.employee_id")
       .select("payroll_items.*, employees.first_name, employees.last_name")
-      .order("employees.last_name ASC, employees.first_name ASC")
+      .order(Arel.sql("LOWER(employees.last_name), LOWER(employees.first_name), payroll_items.id"))
 
     items.map do |item|
       {
