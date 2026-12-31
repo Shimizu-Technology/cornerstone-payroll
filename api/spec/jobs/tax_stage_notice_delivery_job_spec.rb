@@ -72,6 +72,29 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
     described_class.perform_now(organization.id, notice.id)
   end
 
+  def ask!(*labels)
+    notice = nil
+    as_tax_staff(organization) do
+      TaxReturns::DocumentRequests.new(tax_return: TaxReturn.find(tax_return.id), actor: preparer)
+        .ask!(labels.map { |label| { label: label, category: "other", note: "A private note" } }) { |_requests, sent| notice = sent }
+    end
+    notice
+  end
+
+  # An issued $400 invoice linked to the return, with a credit on it.
+  def linked_invoice!(credit: nil)
+    book = organization.finance_books.find_by!(is_default: true)
+    profile = create(:invoice_billing_profile, organization: organization, finance_book: book, is_default: true)
+    recipient = create(:invoice_recipient, company: nil, organization: organization, finance_book: book, tax_practice_origin: true)
+    invoice = create(:invoice, company: nil, organization: organization, finance_book: book, tax_practice_origin: true,
+      invoice_billing_profile: profile, invoice_recipient: recipient,
+      line_items: [ InvoiceLineItem.new(line_kind: "service_fee", item_name: "Tax preparation", description: "Tax preparation",
+        quantity: 1, rate: 400, position: 0) ])
+    invoice.issue!(actor: preparer)
+    InvoiceCreditService.issue!(invoice: invoice, actor: preparer, amount: credit, issue_date: Date.current, reason: "Sample") if credit
+    as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(linked_invoice_id: invoice.id) }
+  end
+
   it "waits out the hold, then sends one email with the office phone and hours and no tax details" do
     notice = move!("documents_pending")
     expect(deliver(notice)).to eq(:waiting)
@@ -166,6 +189,88 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
     end
   end
 
+  # p2.57: a person the client shared with sees part of the portal, and never changes the client's own email.
+  describe "beside somebody the client shared with" do
+    include TaxConsentSpecHelpers
+
+    let(:helper) { create(:user, organization: organization, company: company, role: :client, email: "helper.portal@example.test") }
+
+    before do
+      allow(TaxPortalOriginRegistry).to receive(:portal_origin).with("harbor-example").and_return("https://harbor-example.portal.test")
+      TenantScope.as_system(reason: "Spec client portal") do
+        OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
+          turned_on_at: Time.current)
+      end
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(portal_visible: true) }
+      consent = tax_consent!(client, clean_tax_document!(tax_return), purpose: "portal_third_party_access", recipient_name: "Helper Sample",
+        tax_year: 2026)
+      login!(helper, relationship: "authorized_representative", authorization_basis: "sec_7216_disclosure_consent",
+        tax_return_consent: consent, invited_email: client.email, notification_preference: "none")
+    end
+
+    def login!(user, **attributes)
+      as_tax_staff(organization) do
+        TaxClientAccountLink.create!(organization: organization, tax_client: client, user: user, status: "active",
+          accepted_at: Time.current, **attributes)
+      end
+    end
+
+    def sent(notice)
+      travel_to(6.minutes.from_now) { expect(deliver(notice)).to eq(:sent) }
+      PortalNotifications::Transport.captured.last
+    end
+
+    it "sends document and stage emails to the client only, without counting the other person's login or email choice" do
+      [ ask!("1099-INT"), move!("ready_to_sign") ].each do |notice|
+        email = sent(notice)
+        expect(email[:to]).to eq("avery.sample@example.test")
+        expect(email[:text]).not_to include("portal.test")
+      end
+      expect(PortalNotifications::Transport.captured.size).to eq(2)
+    end
+
+    it "links to the portal only while the shared rule lets the client's own login open that return" do
+      login!(create(:user, organization: organization, company: company, role: :client, email: "avery.portal@example.test"), relationship: "self")
+      expect(sent(ask!("1099-INT"))[:text]).to include("https://harbor-example.portal.test")
+
+      allow(TaxPortal::VisibleReturns).to receive(:for).and_return(TaxReturn.none)
+      expect(sent(ask!("Photo ID"))[:text]).not_to include("portal.test")
+    end
+
+    it "holds the invitation and the document email with one switch, and lets both go with it" do
+      link = as_tax_staff(organization) do
+        TaxClientAccountLink.create!(organization: organization, tax_client: client, relationship: "self", authorization_basis: "self",
+          status: "invited", invited_email: client.email, invite_token_digest: "e" * 64, invite_expires_at: 2.days.from_now)
+      end
+      allow(TaxPortal::StaffPortalAccessService).to receive(:invite_url).and_return("https://harbor-example.portal.test/invite")
+      invite = -> { TaxPortal::InviteEmail.deliver(organization: organization, link: link, raw_token: "sample") }
+
+      ENV["TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS"] = ""
+      expect(invite.call).to eq(:held)
+      expect(reload(ask!("1099-INT"))).to have_attributes(status: "skipped", skip_reason: "email_on_hold")
+      expect(PortalNotifications::Transport.captured).to be_empty
+
+      ENV["TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS"] = organization.id.to_s
+      expect(invite.call).to eq(:captured)
+      sent(ask!("Photo ID"))
+      expect(PortalNotifications::Transport.captured.size).to eq(2)
+    end
+
+    it "follows the client's own opt-outs for document and stage emails alike" do
+      own = login!(create(:user, organization: organization, company: company, role: :client, email: "avery.portal@example.test"),
+        relationship: "self", notification_preference: "none")
+      expect(reload(ask!("1099-INT"))).to have_attributes(status: "skipped", skip_reason: "client_portal_emails_off")
+      expect(reload(move!("ready_to_sign"))).to have_attributes(status: "skipped", skip_reason: "client_portal_emails_off")
+
+      as_tax_staff(organization) do
+        TaxClientAccountLink.find(own.id).update!(notification_preference: "email")
+        TaxClient.find(client.id).update!(notification_preference: "none")
+      end
+      expect(reload(ask!("Photo ID"))).to have_attributes(status: "skipped", skip_reason: "client_emails_off")
+      expect(PortalNotifications::Transport.captured).to be_empty
+    end
+  end
+
   it "names the balance due on the ready email and nothing else about money" do
     as_tax_staff(organization) do
       TaxReturn.find(tax_return.id).update!(base_fee_cents: 125_050, tax_outcome_status: "refund", tax_outcome_amount_cents: 98_700,
@@ -178,6 +283,23 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
     expect(email[:subject]).to eq("Your tax return is ready: balance due")
     expect(email[:text]).to include("A balance of $1,250.50 is due")
     expect(email[:text]).not_to include("987")
+  end
+
+  it "names what the linked invoice still says is owed, credits included" do
+    as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(base_fee_cents: 40_000, signature_status: "signed") }
+    linked_invoice!(credit: 100)
+    notice = move!("ready_for_pickup")
+    travel_to(6.minutes.from_now) { deliver(notice) }
+    expect(PortalNotifications::Transport.captured.sole[:text]).to include("A balance of $300.00 is due")
+
+    PortalNotifications::Transport.clear_captured!
+    invoice = Invoice.find(as_tax_staff(organization) { TaxReturn.find(tax_return.id).linked_invoice_id })
+    InvoiceCreditService.issue!(invoice: invoice, actor: preparer, amount: 300, issue_date: Date.current, reason: "Sample")
+    move!("in_preparation")
+    paid = move!("ready_for_pickup")
+    travel_to(6.minutes.from_now) { deliver(paid) }
+    expect(PortalNotifications::Transport.captured.last).to include(subject: "Your tax return is ready for pickup")
+    expect(PortalNotifications::Transport.captured.last[:text]).not_to include("balance")
   end
 
   it "skips an email whose return moved on, or whose client turned email off, before it went" do
@@ -259,15 +381,6 @@ it "is picked up by the sweep, after its grace, when its delivery job was lost" 
   end
 
   describe "asking for a document" do
-    def ask!(*labels)
-      notice = nil
-      as_tax_staff(organization) do
-        TaxReturns::DocumentRequests.new(tax_return: TaxReturn.find(tax_return.id), actor: preparer)
-          .ask!(labels.map { |label| { label: label, category: "other", note: "A private note" } }) { |_requests, sent| notice = sent }
-      end
-      notice
-    end
-
     def requests
       as_tax_staff(organization) { TaxDocumentRequest.where(tax_return_id: tax_return.id).order(:id).to_a }
     end

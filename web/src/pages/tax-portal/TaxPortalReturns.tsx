@@ -62,6 +62,8 @@ export function TaxPortalReturns(): ReactElement {
         <ul className="space-y-3">
           {returns.map((item) => {
             const bill = billLine(item.bill);
+            // What they owe has its own line, so it isn't said twice.
+            const actions = item.action_items.filter((action) => action.kind !== 'bill_due');
             return (
               <li key={item.id}>
                 <Link
@@ -75,9 +77,9 @@ export function TaxPortalReturns(): ReactElement {
                       {JURISDICTION_LABELS[item.jurisdiction] ?? item.jurisdiction} · {item.current_stage?.name ?? 'Not started'}
                     </span>
                     {bill && <span className="mt-0.5 block text-sm font-semibold text-neutral-900">{bill}</span>}
-                    {item.action_items.length > 0 && (
+                    {actions.length > 0 && (
                       <span className="mt-2 flex flex-wrap gap-1.5">
-                        {item.action_items.map((action) => <Badge key={action.kind} variant={isDoneItem(action) ? 'outline' : 'warning'} wrap>{action.message}</Badge>)}
+                        {actions.map((action) => <Badge key={action.kind} variant={isDoneItem(action) ? 'outline' : 'warning'} wrap>{action.message}</Badge>)}
                       </span>
                     )}
                   </span>

@@ -69,7 +69,7 @@ module TaxReturns
           [ "#{what.capitalize} has been sent for filing. We'll let you know if anything else is needed." ],
           office: office, portal_line: "You can check on it any time in your client portal.")
       when "ready_for_pickup"
-        balance = tax_return&.balance_due_cents.to_i
+        balance = owed_cents(tax_return)
         due = balance.positive? ? "A balance of #{dollars(balance)} is due for our services. You can pay when you pick it up." : nil
         build(template, balance.positive? ? "Your tax return is ready: balance due" : "Your tax return is ready for pickup",
           "Your return is ready", [ "#{what.capitalize} is done and ready for you to pick up.", due ].compact,
@@ -80,6 +80,13 @@ module TaxReturns
           [ "#{what.capitalize} has moved to a new step: #{step}." ],
           office: office, portal_line: "You can check on it any time in your client portal.")
       end
+    end
+
+    # What the portal's "Your bill" and staff see as owed: a linked invoice's
+    # own balance when it is the bill (TaxReturns::Bill). The staff preview's
+    # sample return carries its own.
+    def owed_cents(tax_return)
+      tax_return.is_a?(TaxReturn) ? Bill.for(tax_return).balance_cents : tax_return&.balance_due_cents.to_i
     end
 
     def message(content, office:)

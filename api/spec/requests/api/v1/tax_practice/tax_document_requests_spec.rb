@@ -143,7 +143,18 @@ RSpec.describe "Api::V1::TaxPractice::TaxDocumentRequests", type: :request do
       expect(email_state).to include("document_requests" => [],
         "email" => { "will_email" => true, "subject" => "Please send us something for your 2026 tax return", "skip_reason" => nil,
           "skip_label" => nil, "hold_minutes" => 5 },
-        "portal" => { "portal_on" => false, "return_shown" => true, "uploads_on" => true, "client_has_login" => false })
+        "portal" => { "portal_on" => false, "return_shown" => true, "uploads_on" => true, "client_has_login" => false, "shows_bill" => false })
+    end
+
+    it "says when showing the return would show its bill too" do
+      shows = lambda do |**attributes|
+        as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(attributes) }
+        email_state.dig("portal", "shows_bill")
+      end
+      expect(shows.call(base_fee_cents: 15_000)).to be(false)
+      expect(shows.call(bill_shared: true)).to be(true)
+      expect(shows.call(payment_status: "waived")).to be(true)
+      expect(shows.call(payment_status: "unpaid", base_fee_cents: 0)).to be(false)
     end
 
     it "says how long is left when the ask joins an email already waiting" do

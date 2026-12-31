@@ -126,6 +126,7 @@ export function TaxPortalReturnDetail(): ReactElement {
                   <span>
                     {item.message}
                     {item.kind === 'documents_needed' && item.upload_allowed && <span className="block">Use Send a document below.</span>}
+                    {item.kind === 'bill_due' && <span className="block">See Your bill below.</span>}
                   </span>
                 </li>
               );

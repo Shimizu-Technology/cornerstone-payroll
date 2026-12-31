@@ -169,11 +169,14 @@ module TaxReturns
     # The portal button goes in only when the practice's client portal is
     # on, staff have shown this return in the portal, and the address the
     # email goes to has its own active portal login (the client's own, or an
-    # entity officer's for a business). Otherwise: office phone and hours.
+    # entity officer's for a business) that may open this return, by the same
+    # rule the portal uses (TaxPortal::VisibleReturns). Someone the client
+    # shared with never counts. Otherwise: office phone and hours.
     def portal_url_for(organization, client, tax_return)
       return nil unless tax_return.portal_visible && self.class.client_portal_on?(@organization_id)
 
-      own_login = StageNotice.own_portal_logins(@organization_id, client.id).exists?
+      own_login = StageNotice.own_portal_logins(@organization_id, client.id)
+        .any? { |link| TaxPortal::VisibleReturns.for(link).exists?(id: tax_return.id) }
       own_login ? TaxPortalOriginRegistry.portal_origin(organization.portal_host_label) : nil
     end
 

@@ -10,6 +10,10 @@ module TaxPortal
   # fields never appear; the bill staff chose to show is
   # TaxPortal::BillPresenter's.
   #
+  # A balance on that bill is something left to do too, so the client is never
+  # told that nothing else is needed beside it. Someone who can't see the bill
+  # (BillPresenter gives them nil) isn't told about it here either.
+  #
   # Named requests decide what to say about documents: while one is needed the
   # client is told how many, and once all are in, that nothing else is needed.
   # Without any, a "documents needed" stage says so until an upload comes in.
@@ -46,10 +50,12 @@ module TaxPortal
       none_left: { name: "With your tax preparer", description: "If we need anything from you, it will be listed here." }.freeze
     }.freeze
 
-    def initialize(organization_id:, returns:, can_upload:)
+    # bills: a TaxPortal::BillPresenter for the same returns and link.
+    def initialize(organization_id:, returns:, can_upload:, bills:)
       @organization_id = organization_id
       @returns = returns
       @can_upload = can_upload
+      @bills = bills
     end
 
     def summaries
@@ -66,6 +72,7 @@ module TaxPortal
         TaxReturns::DocumentsIn.state(tax_return, requests: asked, last_upload_at: counts[:last_upload_at])
       end
       settled = SETTLED_STAGE[state]
+      bill = @bills.bill(tax_return)
       {
         id: tax_return.id, tax_year: tax_return.tax_year, return_type: tax_return.return_type,
         form_type: tax_return.form_type, jurisdiction: tax_return.jurisdiction,
@@ -74,10 +81,11 @@ module TaxPortal
         received_at: tax_return.received_at&.iso8601, completed_at: tax_return.completed_at&.iso8601,
         current_stage: (stage_payload(current, settled) if current),
         progress: progress(current, settled),
-        action_items: action_items(tax_return, current, requests, state),
+        action_items: action_items(tax_return, current, requests, state, bill),
         document_requests: requests.map { |request| DocumentRequestPayload.summary(request) },
         documents_waiting_count: requests.count(&:needed?),
-        documents: counts.except(:last_upload_at)
+        documents: counts.except(:last_upload_at),
+        bill: bill
       }
     end
 
@@ -113,10 +121,10 @@ module TaxPortal
     end
 
     # What the client should do next, first thing first.
-    def action_items(tax_return, current, requests, state)
+    def action_items(tax_return, current, requests, state, bill)
       kind = current&.portal_action_kind
       upload_allowed = tax_return.documents_enabled && @can_upload
-      other = other_items(tax_return, kind)
+      other = other_items(tax_return, kind, bill)
       waiting = requests.count(&:needed?)
       return [ waiting_item(waiting, upload_allowed), *other ] if waiting.positive?
 
@@ -138,11 +146,17 @@ module TaxPortal
     end
 
     # What the client has to do besides sending documents.
-    def other_items(tax_return, kind)
+    def other_items(tax_return, kind, bill)
       items = []
       items << { kind: kind, message: ACTION_ITEMS.fetch(kind) } if ACTION_ITEMS.key?(kind) && kind != "documents_needed"
       items << SIGNATURE_NEEDED if tax_return.signature_status == "requested" && kind != "ready_to_sign"
+      items << bill_item(bill) if bill && bill.fetch(:balance_cents, 0).positive?
       items
+    end
+
+    def bill_item(bill)
+      owed = ActiveSupport::NumberHelper.number_to_currency(bill.fetch(:balance_cents) / 100r, precision: 2)
+      { kind: "bill_due", message: "You still owe #{owed} for this return." }
     end
 
     def waiting_item(count, upload_allowed)

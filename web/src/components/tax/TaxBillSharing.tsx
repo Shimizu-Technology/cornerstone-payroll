@@ -1,19 +1,19 @@
 import { useState, type FormEvent, type ReactElement } from 'react';
 import { Link } from 'react-router';
-import { Eye, EyeOff } from 'lucide-react';
+import { EyeOff } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import { billOf, formatCents, INVOICE_VOIDED, SHARE_BILL, TAX_SETTINGS_PATH, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxReturnInput } from '@/services/tax-practice';
+import { ShowToClient } from './ShowToClient';
 import { useTaxPractice } from './TaxPracticeContext';
 import { useReturnDraft } from './useReturnDraft';
 import { useSingleFlight } from './useSingleFlight';
 
-const RETURN_SHOWS_TOO = 'This also shows them the return: its progress and any files marked for them.';
-
-const BILL_SHOWN = 'The client sees this bill when they sign in to their portal.';
+const BILL_SHOWN = 'The client can now see this bill in their portal.';
+const BILL_HIDDEN = 'The client no longer sees this bill. They still see the return.';
 
 /** Offered right after a fee is saved or a bill is sent. The client sees nothing until someone chooses this. */
 export function ShareBillOffer({ returnId, portalVisible, onShared }: {
@@ -24,29 +24,21 @@ export function ShareBillOffer({ returnId, portalVisible, onShared }: {
   const [shared, setShared] = useState(false);
   if (shared) return <Alert tone="success">{BILL_SHOWN}</Alert>;
   return (
-    <Alert tone="info" className="space-y-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p>The client can’t see this bill yet.{portalVisible ? '' : ` ${RETURN_SHOWS_TOO}`}</p>
-        <Button
-          type="button" variant="outline" className="shrink-0" loading={busy}
-          onClick={() => {
-            void run(async () => {
-              setFailure(undefined);
-              try {
-                const saved = await taxPracticeApi.updateReturn(returnId, SHARE_BILL);
-                setShared(true);
-                onShared(saved);
-              } catch (error) {
-                setFailure(`${validationMessage(error, 'The bill couldn’t be shown to the client.')} They still can’t see it.`);
-              }
-            });
-          }}
-        >
-          <Eye aria-hidden="true" className="mr-2 h-4 w-4" />Show this bill to the client
-        </Button>
-      </div>
-      {failure && <p role="alert" className="font-semibold text-danger-800">{failure}</p>}
-    </Alert>
+    <ShowToClient
+      thing="bill" returnShown={portalVisible} busy={busy} failure={failure}
+      onShow={() => {
+        void run(async () => {
+          setFailure(undefined);
+          try {
+            const saved = await taxPracticeApi.updateReturn(returnId, SHARE_BILL);
+            setShared(true);
+            onShared(saved);
+          } catch (error) {
+            setFailure(`${validationMessage(error, 'The bill couldn’t be shown to the client.')} They still can’t see it.`);
+          }
+        });
+      }}
+    />
   );
 }
 
@@ -94,11 +86,12 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
     });
   }
 
+  // The due date typed below goes with the bill when it's shown, so it isn't lost.
+  const dueInput = onInvoice || waived ? {} : { bill_due_on: draft.dueOn || null };
+
   function submit(event: FormEvent): void {
     event.preventDefault();
-    const dueOn = onInvoice || waived ? {} : { bill_due_on: draft.dueOn || null };
-    if (showing) save(dueOn, draft.dueOn ? `The due date is ${formatDate(draft.dueOn)}.` : 'The bill shows no due date.');
-    else save({ ...SHARE_BILL, ...dueOn }, BILL_SHOWN);
+    save(dueInput, draft.dueOn ? `The due date is ${formatDate(draft.dueOn)}.` : 'The bill shows no due date.');
   }
 
   return (
@@ -115,6 +108,12 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
         <p className="text-sm text-neutral-700">Save a fee above, then you can show the bill to the client.</p>
       ) : (
         <form noValidate onSubmit={submit} className="space-y-4">
+          {!showing && (
+            <ShowToClient
+              thing="bill" returnShown={taxReturn.portal_visible === true} busy={busy}
+              onShow={() => save({ ...SHARE_BILL, ...dueInput }, BILL_SHOWN)}
+            />
+          )}
           <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 text-sm text-neutral-800" data-testid="client-bill-preview">
             <p className="font-semibold text-neutral-950">{showing ? 'They see' : 'They would see'}</p>
             {voided ? <p className="mt-1">No bill, because this return’s invoice was voided.</p> : waived ? <p className="mt-1">Nothing owed.</p> : (
@@ -142,13 +141,11 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
               <Input label="Due date (optional)" type="date" value={draft.dueOn} onChange={(event) => { edit({ dueOn: event.target.value }); setNotice(undefined); }} />
             </div>
           )}
-          {!showing && taxReturn.portal_visible !== true && <p className="text-sm text-neutral-700">{RETURN_SHOWS_TOO}</p>}
           {failure && <Alert tone="error">{failure}</Alert>}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            {!showing && <Button type="submit" loading={busy}><Eye aria-hidden="true" className="mr-2 h-4 w-4" />Show this bill to the client</Button>}
-            {showing && !waived && !onInvoice && <Button type="submit" variant="outline" loading={busy}>Save due date</Button>}
+            {!waived && !onInvoice && <Button type="submit" variant="outline" loading={busy}>Save due date</Button>}
             {showing && (
-              <Button type="button" variant="ghost" disabled={busy} onClick={() => save({ bill_shared: false }, 'The client no longer sees this bill.')}>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => save({ bill_shared: false }, BILL_HIDDEN)}>
                 <EyeOff aria-hidden="true" className="mr-2 h-4 w-4" />Stop showing the bill
               </Button>
             )}

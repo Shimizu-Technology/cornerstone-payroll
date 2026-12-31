@@ -265,6 +265,7 @@ export function TaxReturnDetail(): ReactElement {
               onRequests={requestsLoaded}
               receiveId={receiveId}
               onReceiveOpened={receiveOpened}
+              onReturnSaved={saved}
               refreshKey={vaultDeletes}
             />
           </TaxPanelErrorBoundary>

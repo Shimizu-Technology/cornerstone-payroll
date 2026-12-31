@@ -442,5 +442,123 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       expect(response).to have_http_status(:not_found)
       expect(reload(request).status).to eq("needed")
     end
+
+    # What the client owes counts as something left to do, wherever the page would say they're done (p2.57).
+    describe "with a bill the client can see" do
+      def bill!(shared: true, **attributes)
+        staff { TaxReturn.find(published.id).update!({ base_fee_cents: 15_000, bill_shared: shared }.merge(attributes)) }
+      end
+
+      def paid!
+        staff { TaxReturn.find(published.id).update!(amount_paid_cents: 15_000) }
+      end
+
+      it "says what is still owed instead of that nothing else is needed" do
+        request!(status: "received", received_at: Time.current, received_via: "paper")
+        bill!
+        enforce_as_runtime_role!
+        item = portal_return
+        expect(item.fetch("bill")).to include("balance_cents" => 15_000)
+        expect(item.fetch("action_items")).to eq([
+          { "kind" => "bill_due", "message" => "You still owe $150.00 for this return." },
+          { "kind" => "all_documents_received", "message" => "You’ve sent everything we asked for." }
+        ])
+        get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)
+        expect(response.parsed_body.fetch("returns").find { |entry| entry["id"] == published.id }).to include("action_items" => item.fetch("action_items"))
+        expect(response.body).not_to include("Nothing else is needed")
+
+        paid!
+        expect(portal_return.fetch("action_items").sole).to include("message" => "You’ve sent everything we asked for. Nothing else is needed from you right now.")
+      end
+
+      it "never says nothing is needed once the list is empty, until it is paid" do
+        request = request!
+        staff { TaxDocumentRequest.find(request.id).update!(status: "cancelled", cancelled_at: Time.current) }
+        bill!
+        enforce_as_runtime_role!
+        expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[bill_due])
+        paid!
+        expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[nothing_needed])
+      end
+
+      it "puts a waiting document first, then the signature, then the bill" do
+        request!
+        bill!(signature_status: "requested")
+        enforce_as_runtime_role!
+        expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[document_requests signature_needed bill_due])
+      end
+
+      it "gives away nothing about a bill the person can't see" do
+        active_link!(representative, relationship: "authorized_representative", authorization_basis: "form_8821")
+        request!(status: "received", received_at: Time.current, received_via: "paper")
+        bill!
+        enforce_as_runtime_role!
+        item = portal_return(user: representative)
+        expect(item).to include("bill" => nil)
+        expect(item.to_json).not_to match(/owe|bill_due|150/)
+
+        bill!(shared: false)
+        expect(portal_return.to_json).not_to match(/owe|bill_due|150/)
+      end
+    end
+
+    # One rule for what a person the client shared with can reach: TaxPortal::VisibleReturns (p2.57).
+    describe "for a person the client shared with" do
+      let!(:last_year) do
+        staff do
+          TaxReturn.create!(organization: org, tax_client: client, tax_year: 2025, form_type: "1040X", portal_visible: true,
+            stage: stages.fetch("documents_pending"))
+        end
+      end
+      let!(:asked_now) { request!(label: "Rental income letter") }
+      let!(:asked_last_year) { request!(last_year, label: "Property tax bill") }
+
+      def shared!(**scope)
+        consent = tax_consent!(client, clean_tax_document!(published), purpose: "portal_third_party_access", recipient_name: "Synthetic Representative", **scope)
+        active_link!(representative, relationship: "authorized_representative", authorization_basis: "sec_7216_disclosure_consent", consent: consent)
+        consent
+      end
+
+      def listed(user)
+        get "/api/v1/tax_portal/returns", headers: headers_for(user)
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.fetch("returns").to_h do |entry|
+          [ entry.fetch("id"), [ entry.fetch("documents_waiting_count"), entry.fetch("document_requests").pluck("label") ] ]
+        end
+      end
+
+      { "one year" => -> { { tax_year: 2026 } }, "one return" => -> { { tax_return: published } } }.each do |label, scope|
+        it "lists and counts requests only on what a consent for #{label} covers, and answers none" do
+          shared!(**instance_exec(&scope))
+          enforce_as_runtime_role!
+
+          expect(listed(representative)).to eq(published.id => [ 1, [ "Rental income letter" ] ])
+          expect(response.body).not_to include("Property tax bill")
+          expect(listed(taxpayer)).to include(published.id => [ 1, [ "Rental income letter" ] ], last_year.id => [ 1, [ "Property tax bill" ] ])
+
+          get "/api/v1/tax_portal/returns/#{last_year.id}", headers: headers_for(representative)
+          expect(response).to have_http_status(:not_found)
+          send_file(asked_now, user: representative)
+          expect(response).to have_http_status(:forbidden)
+          send_file(asked_last_year, tax_return: last_year, user: representative)
+          expect(response.status).to be_in([ 403, 404 ])
+          # The covered return never opens a way to the other one's request.
+          send_file(asked_last_year, user: representative)
+          expect(response.status).to be_in([ 403, 404 ])
+          expect([ asked_now, asked_last_year ].map { |request| reload(request).status }).to all(eq("needed"))
+          expect(staff { TaxReturnDocument.where(upload_source: "portal").count }).to eq(0)
+        end
+      end
+
+      it "shows every request when the consent covers every return, and none once it is over" do
+        consent = shared!
+        enforce_as_runtime_role!
+        expect(listed(representative)).to include(published.id => [ 1, [ "Rental income letter" ] ], last_year.id => [ 1, [ "Property tax bill" ] ])
+
+        staff { TaxReturnConsent.find(consent.id).revoke!(actor: admin, reason: "Asked to stop") }
+        get "/api/v1/tax_portal/returns", headers: headers_for(representative)
+        expect(response.body).not_to match(/Rental income letter|Property tax bill/)
+      end
+    end
   end
 end

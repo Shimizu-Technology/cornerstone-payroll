@@ -246,10 +246,17 @@ describe('When the client can’t see the list', () => {
     api.listDocumentRequests.mockResolvedValueOnce(hidden).mockResolvedValue(state([request()]));
     api.updateReturn.mockResolvedValue({});
     render(<Panel />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Show this return' }));
+    expect(await screen.findByText('The client can’t see this list yet. Showing this return shows its progress, the documents you ask for and any files marked “Client can see it”. It doesn’t show a bill.')).toBeTruthy();
+    await userEvent.click(await screen.findByRole('button', { name: 'Show this return to the client' }));
     expect(api.updateReturn).toHaveBeenCalledWith(71, { portal_visible: true });
     expect(await screen.findByText('The client can now see this return in their portal.')).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show this return' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show this return to the client' })).toBeNull());
+  });
+
+  it('says so when showing the return brings its bill along', async () => {
+    api.listDocumentRequests.mockResolvedValue(state([request()], { portal: { portal_on: true, return_shown: false, uploads_on: true, client_has_login: true, shows_bill: true } }));
+    render(<Panel />);
+    expect(await screen.findByText(/any files marked “Client can see it”. It also shows their bill.$/)).toBeTruthy();
   });
 
   it('says when they have no login', async () => {

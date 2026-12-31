@@ -14,8 +14,9 @@ import {
 import { cn, formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  taxPracticeApi, type TaxClientEmailPreview, type TaxDocument, type TaxDocumentRequest, type TaxDocumentRequestState,
+  taxPracticeApi, type TaxClientEmailPreview, type TaxDocument, type TaxDocumentRequest, type TaxDocumentRequestState, type TaxReturnDetail,
 } from '@/services/tax-practice';
+import { ShowToClient } from './ShowToClient';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -451,10 +452,7 @@ function PortalNotice({ portal, busy, onTurnOn }: {
   if (!portal.client_has_login) return <Alert tone="info">This client has no portal login yet, so they can’t see this list. A Tax admin can invite them from Portal access on the client’s page. Until then, tell them what you need, and mark each one received when it comes in.</Alert>;
   if (!portal.return_shown) {
     return (
-      <Alert tone="warning" className={box}>
-        <span>The client can’t see this list yet, because this return isn’t shown in their portal. Showing it also shows its stage and any files marked “Client can see it”.</span>
-        <Button type="button" variant="outline" loading={busy} onClick={() => onTurnOn('portal_visible')}>Show this return</Button>
-      </Alert>
+      <ShowToClient thing="return" showsBill={portal.shows_bill === true} busy={busy} onShow={() => onTurnOn('portal_visible')} />
     );
   }
   if (!portal.uploads_on) {
@@ -475,7 +473,7 @@ function PortalNotice({ portal, busy, onTurnOn }: {
  * show the file. receiveId opens "mark received" for that request (staff
  * deleted a duplicate below and kept another copy).
  */
-export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, onRequests, receiveId, onReceiveOpened, refreshKey = 0 }: {
+export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, onRequests, receiveId, onReceiveOpened, onReturnSaved, refreshKey = 0 }: {
   returnId: number;
   asking: boolean;
   onAskingChange: (asking: boolean) => void;
@@ -484,6 +482,8 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   onRequests?: (requests: TaxDocumentRequest[], clientSees: boolean) => void;
   receiveId?: number;
   onReceiveOpened?: () => void;
+  /** The return after it was shown to the client or files were let in, so the rest of the page agrees. */
+  onReturnSaved?: (saved: TaxReturnDetail) => void;
   /** A new value loads the list again (a file below was deleted, which puts what it answered back). */
   refreshKey?: number;
 }): ReactElement {
@@ -606,7 +606,8 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     void run(async () => {
       setNotice(undefined);
       try {
-        await taxPracticeApi.updateReturn(returnId, field === 'portal_visible' ? { portal_visible: true } : { documents_enabled: true });
+        const saved = await taxPracticeApi.updateReturn(returnId, field === 'portal_visible' ? { portal_visible: true } : { documents_enabled: true });
+        onReturnSaved?.(saved);
         setNotice({ tone: 'success', text: field === 'portal_visible' ? 'The client can now see this return in their portal.' : 'The client can now send files on this return.' });
         setAttempt((value) => value + 1);
       } catch (error) {

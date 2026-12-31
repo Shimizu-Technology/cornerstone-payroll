@@ -419,13 +419,16 @@ describe('Return page', () => {
     mocks.api.updateReturn.mockResolvedValue(record({ bill_shared: true, portal_visible: true }));
     renderDetail('/tax/returns/71/fees');
     expect(await screen.findByText('The client doesn’t see what they owe until you choose to show it.')).toBeTruthy();
-    expect(screen.getByText('This also shows them the return: its progress and any files marked for them.')).toBeTruthy();
+    expect(screen.getByText('The client can’t see this bill yet. Showing this bill also shows the return: its progress, the documents you ask for and any files marked “Client can see it”.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Show this bill to the client' }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { bill_shared: true, portal_visible: true, bill_due_on: null }));
     expect(await screen.findByText('The client sees “Your bill” on this return in their portal.')).toBeTruthy();
     mocks.api.updateReturn.mockResolvedValue(record({ bill_shared: false, portal_visible: true }));
     await userEvent.click(screen.getByRole('button', { name: 'Stop showing the bill' }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, { bill_shared: false }));
+    expect(await screen.findByText('The client no longer sees this bill. They still see the return.')).toBeTruthy();
+    // The return stays shown, so showing the bill again says only that.
+    expect(screen.getByText('The client can’t see this bill yet.')).toBeTruthy();
   });
 
   it('offers to mark the return signed when the signed Form 8879 is added, and never does it alone', async () => {

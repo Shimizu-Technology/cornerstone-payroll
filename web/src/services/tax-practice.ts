@@ -671,7 +671,11 @@ export interface TaxDocumentRequestState {
   /** Whether asking now emails the client, or why not. */
   email: TaxClientEmailPreview;
   /** Whether the client can see and answer these in the portal. */
-  portal: { portal_on: boolean; return_shown: boolean; uploads_on: boolean; client_has_login: boolean };
+  portal: {
+    portal_on: boolean; return_shown: boolean; uploads_on: boolean; client_has_login: boolean;
+    /** Whether the return, once shown, brings a bill with it. */
+    shows_bill?: boolean;
+  };
 }
 
 export interface TaxDocumentAsk {

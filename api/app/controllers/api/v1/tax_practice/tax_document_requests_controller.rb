@@ -176,10 +176,14 @@ module Api
         end
 
         # Whether the client can see these in the portal and send files there.
+        # shows_bill: whether showing the return brings its bill along, which
+        # staff may have chosen to show before the return was.
         def portal_readiness
+          bill = TaxReturns::Bill.for(@tax_return)
           { portal_on: TaxReturns::StageNoticeDelivery.client_portal_on?(tax_organization.id),
             return_shown: @tax_return.portal_visible, uploads_on: @tax_return.documents_enabled,
-            client_has_login: TaxReturns::StageNotice.own_portal_logins(tax_organization.id, @tax_return.tax_client_id).exists? }
+            client_has_login: TaxReturns::StageNotice.own_portal_logins(tax_organization.id, @tax_return.tax_client_id).exists?,
+            shows_bill: @tax_return.bill_shared && !bill.voided? && (bill.fee_cents.positive? || @tax_return.payment_status == "waived") }
         end
       end
     end
