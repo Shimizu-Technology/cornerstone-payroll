@@ -8,6 +8,7 @@ import type { CheckItem, EarningsStatementItem, PayPeriod, PaymentCancellationSy
 import { ChecksPanel } from './ChecksPanel';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { MemoryRouter } from 'react-router';
+import { currentFilePurpose } from '@/lib/file-purpose';
 
 const companyContext = vi.hoisted(() => ({ activeCompany: null as CompanyListItem | null }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyContext }));
@@ -347,6 +348,8 @@ const paperStatement = {
   payment_delivery_method: 'paper_check', statement_only: false,
 } satisfies EarningsStatementItem;
 
+const printWindow = () => ({ closed: false, close: vi.fn(), focus: vi.fn(), print: vi.fn(), location: { href: 'about:blank', replace: vi.fn() } }) as unknown as Window;
+
 function renderStatements(statements = [paperStatement, depositStatement, statementOnly], extraProps = {}) {
   apiMocks.list.mockResolvedValue({ checks: statements.some((item) => item.id === check.id) ? [check] : [],
     direct_deposit_items: [], earnings_statement_items: statements, meta });
@@ -364,7 +367,7 @@ describe('ChecksPanel earnings statements', () => {
     apiMocks.batchPdf.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'statements.pdf' });
     apiMocks.directDepositStubsPdf.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'deposits.pdf' });
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    vi.spyOn(window, 'open').mockReturnValue({ addEventListener: vi.fn(), print: vi.fn() } as unknown as Window);
+    vi.spyOn(window, 'open').mockReturnValue(printWindow());
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -445,6 +448,48 @@ describe('ChecksPanel earnings statements', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Print all earnings statements' }));
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledWith(8, undefined));
     expect(apiMocks.directDepositStubsPdf).not.toHaveBeenCalled();
+  });
+
+  it('says why each file is fetched: print, save or only a look', async () => {
+    const purposes: unknown[] = [];
+    apiMocks.batchPdf.mockImplementation(async () => { purposes.push(currentFilePurpose()); return { blob: new Blob(['%PDF']) }; });
+    apiMocks.checkPdf.mockImplementation(async () => { purposes.push(currentFilePurpose()); return new Blob(['%PDF']); });
+    renderStatements();
+    const row = within(await screen.findByRole('listitem', { name: 'Earnings statement for Drew Deposit' }));
+    const buttons = [
+      screen.getByRole('button', { name: 'Print all earnings statements' }), screen.getByRole('button', { name: 'Print non-check statements' }),
+      screen.getByRole('button', { name: 'Download non-check statements' }),
+      row.getByRole('button', { name: 'Print' }), row.getByRole('button', { name: 'Download' }), row.getByRole('button', { name: 'View' }),
+      screen.getAllByRole('button', { name: 'Preview' })[0],
+    ];
+    for (const [index, button] of buttons.entries()) {
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(button);
+      await waitFor(() => expect(purposes).toHaveLength(index + 1));
+    }
+    expect(purposes).toEqual(['print', 'print', 'save', 'print', 'save', 'view', 'view']);
+  });
+
+  it('asks for no file when the browser blocks the print window', async () => {
+    vi.mocked(window.open).mockReturnValue(null);
+    renderStatements();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Print all earnings statements' }));
+
+    expect(await screen.findByText(/Pop-up blocked/)).toBeTruthy();
+    expect(apiMocks.batchPdf).not.toHaveBeenCalled();
+  });
+
+  it('closes the print window when the stubs can’t be made', async () => {
+    const target = printWindow();
+    vi.mocked(window.open).mockReturnValue(target);
+    apiMocks.batchPdf.mockRejectedValue(new Error('Statement could not be generated. Try again.'));
+    renderStatements();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Print all earnings statements' }));
+
+    expect(await screen.findByText('Statement could not be generated. Try again.')).toBeTruthy();
+    expect(target.close).toHaveBeenCalledOnce();
   });
 
   it('defaults to non-check statements, including zero-net rows, for print and download', async () => {

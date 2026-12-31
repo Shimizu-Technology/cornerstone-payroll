@@ -7,6 +7,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckPrintGeneration, CheckPrintQueueResponse, CheckPrintRun } from '@/types';
 import { UnifiedCheckPrintDialog } from './UnifiedCheckPrintDialog';
+import { currentFilePurpose } from '@/lib/file-purpose';
 
 const apiMocks = vi.hoisted(() => ({
   printQueue: vi.fn(),
@@ -667,6 +668,24 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(popup.opener).toBeNull();
     expect(apiMocks.createPrintGeneration).not.toHaveBeenCalled();
     expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it('says why the saved checks are fetched: to look at, to print, to save', async () => {
+    const user = userEvent.setup();
+    const open = vi.spyOn(window, 'open').mockReturnValue({ location: { replace: vi.fn() }, close: vi.fn() } as unknown as Window);
+    const purposes: unknown[] = [];
+    const savedPdf = apiMocks.printRunPdf.getMockImplementation()!;
+    apiMocks.printRunPdf.mockImplementation((...args: unknown[]) => { purposes.push(currentFilePurpose()); return savedPdf(...args); });
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+
+    await user.click(screen.getByRole('button', { name: 'Open saved PDF to print' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Download' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+
+    await waitFor(() => expect(purposes).toEqual(['view', 'print', 'save']));
     open.mockRestore();
   });
 

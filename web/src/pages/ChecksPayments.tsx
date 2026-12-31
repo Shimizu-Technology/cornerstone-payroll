@@ -1,3 +1,4 @@
+import { forPurpose } from '@/lib/file-purpose';
 import { companyModulesPath } from '@/lib/routes';
 import { useSupportSession } from '@/lib/support-session';
 import { PaymentReleaseReasonSelect } from '@/components/checks/PaymentReleaseReasonSelect';
@@ -985,8 +986,8 @@ export function ChecksPayments() {
     const scope = currentPreviewCompany.current;
     setPreviewBusyId(check.id);
     try {
-      const blob = voucher ? await nonEmployeeChecksApi.voucherPdf(check)
-        : await nonEmployeeChecksApi.checkPdf(check, company?.check_stock_type === 'first_hawaiian_4up' ? { startingSlot } : undefined);
+      const blob = await forPurpose('view', () => voucher ? nonEmployeeChecksApi.voucherPdf(check)
+        : nonEmployeeChecksApi.checkPdf(check, company?.check_stock_type === 'first_hawaiian_4up' ? { startingSlot } : undefined));
       if (request !== previewRequest.current || scope !== currentPreviewCompany.current) return;
       setPreview({ blob,
         filename: voucher ? `payment_voucher_${check.id}.pdf` : `ne_check_${check.check_number || check.id}.pdf`,

@@ -49,6 +49,7 @@ import { parsePositiveRouteId } from '@/lib/route-params';
 import { checksApi, payPeriodsApi } from '@/services/api';
 import { forgetPayRunWorksheet, prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
 import { useLinkedCheck } from '@/components/checks/useLinkedCheck';
+import { PrintHistory } from '@/components/checks/PrintHistory';
 import type { PromotedPaymentPreview } from '@/services/api';
 import type { NonEmployeeCheck, PayPeriod, PayrollItem } from '@/types';
 
@@ -611,6 +612,9 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
           <div role="note" className="mx-4 mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 sm:mx-6">
             <strong>Rehearsal only.</strong> {canPreviewMockChecks ? `The PDF marks every check VOID. ${mockPreviewEligible} positive-net paper check${mockPreviewEligible === 1 ? '' : 's'} available; direct-deposit records are excluded.` : 'Calculate this pay run before previewing rehearsal checks.'} Previewing, downloading, and printing do not assign check numbers or mark checks printed.
           </div>
+        )}
+        {payRun.status === 'committed' && !isRehearsal && (
+          <div className="px-4 pt-4 sm:px-6"><PrintHistory payPeriodId={payRun.id} companyId={companyId} refreshToken={effectiveCheckRefreshToken} /></div>
         )}
         <CardContent className="p-0">
           {payRun.status === 'committed' && !isRehearsal ? <details className="border-t border-neutral-100" open={(readOnly && linkedCheck.linkedCheckId !== null) || undefined}>

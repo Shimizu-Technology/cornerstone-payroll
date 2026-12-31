@@ -104,7 +104,8 @@ class RecordActivityQuery
   attr_reader :record_type, :record_id, :company_id, :include_hidden_details
 
   # Everything done inside one pay run. Each arm
-  # can use its own index: new rows carry metadata.pay_period_id, older rows
+  # can use its own index: new rows carry metadata.pay_period_id (or, for a
+  # file of several runs' checks, each run's id), older rows
   # are found through the run's own items, imports, packages and revisions.
   # The UNION stays in the database as a subquery, so a long run never sends
   # a large list of IDs back and forth.
@@ -115,7 +116,12 @@ class RecordActivityQuery
   def pay_run_log_ids_sql
     @pay_run_log_ids_sql ||= begin
       child_arms = RUN_CHILD_RECORDS.map do |table, record_types|
-        excluded = table == "payroll_items" ? "AND audit_logs.action NOT IN (:company_check_actions)" : ""
+        excluded = case table
+        when "payroll_items" then "AND audit_logs.action NOT IN (:company_check_actions)"
+        # A non-employee check can move to another run, but a file of it stays
+        # with the run it was drawn from (metadata.pay_period_id, above).
+        when "non_employee_checks" then "AND audit_logs.action NOT IN (:moved_file_actions)"
+        end
         <<~SQL
           SELECT audit_logs.id FROM audit_logs
           JOIN #{table} ON #{table}.id = audit_logs.record_id AND #{table}.pay_period_id = :record_id
@@ -130,11 +136,15 @@ class RecordActivityQuery
         SELECT id FROM audit_logs WHERE company_id = :company_id AND (metadata ->> 'pay_period_id') = :metadata_record_id
         UNION
         SELECT id FROM audit_logs WHERE company_id = :company_id AND record_type = 'payroll_imports' AND record_id = :record_id
+        UNION
+        SELECT id FROM audit_logs WHERE company_id = :company_id AND action = 'non_employee_checks#batch_pdf'
+          AND jsonb_exists(metadata -> '#{PrintHistory::CHECKS_BY_RUN}', :metadata_record_id)
       SQL
       AuditLog.sanitize_sql_array([
         sql.squish,
         { company_id: company_id, record_aliases: RECORD_TYPES.dig(record_type, :audit_aliases),
-          company_check_actions: COMPANY_CHECK_ACTIONS, record_id: record.id, metadata_record_id: record.id.to_s }
+          company_check_actions: COMPANY_CHECK_ACTIONS, moved_file_actions: PrintHistory::NON_EMPLOYEE_CHECK_ACTIONS,
+          record_id: record.id, metadata_record_id: record.id.to_s }
       ])
     end
   end

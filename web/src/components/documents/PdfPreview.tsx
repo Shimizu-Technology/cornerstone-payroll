@@ -4,6 +4,7 @@ import { Download, Printer, Search, X } from 'lucide-react';
 // Keep the renderer and worker on the same compatibility build for older browsers.
 import { getDocument, GlobalWorkerOptions, type PDFDocumentLoadingTask, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import { recordFileUse } from '@/lib/file-purpose';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
@@ -119,6 +120,7 @@ export function PdfDocumentView({ blob, className, onPageRendered }: { blob: Blo
 export function PdfPreview({ artifact, onClose, actions }: { artifact: PdfArtifact | null; onClose: () => void; actions?: ReactNode }) {
   const [urlState, setUrlState] = useState<{ artifact: PdfArtifact; url: string } | null>(null);
   const url = urlState?.artifact === artifact ? urlState.url : null;
+  const [blockedFor, setBlockedFor] = useState<PdfArtifact | null>(null);
   useEffect(() => {
     if (!artifact) {
       setUrlState(null);
@@ -140,14 +142,29 @@ export function PdfPreview({ artifact, onClose, actions }: { artifact: PdfArtifa
             </div>
             <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:[&>button]:min-h-[40px] max-sm:[&>button]:px-3">
               {actions}
-              <Button variant="outline" disabled={!url} onClick={() => { if (url) window.open(url, '_blank', 'noopener,noreferrer'); }}><Printer className="mr-2 h-4 w-4" />Open to print</Button>
+              <Button variant="outline" disabled={!url} onClick={() => {
+                if (!url || !artifact) return;
+                // Not with "noopener": then the browser never says whether the window opened.
+                const opened = window.open(url, '_blank');
+                setBlockedFor(opened ? null : artifact);
+                if (!opened) return;
+                opened.opener = null;
+                recordFileUse(artifact.blob, 'print');
+              }}><Printer className="mr-2 h-4 w-4" />Open to print</Button>
               <Button variant="outline" disabled={!url || !artifact} onClick={() => {
-                if (url && artifact) downloadPdf(artifact, url);
+                if (!url || !artifact) return;
+                downloadPdf(artifact, url);
+                recordFileUse(artifact.blob, 'save');
               }}><Download className="mr-2 h-4 w-4" />Download</Button>
               <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close PDF preview"><X className="h-4 w-4" /></Button>
             </div>
           </div>
         </DialogHeader>
+        {artifact && blockedFor === artifact && (
+          <p role="alert" className="shrink-0 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+            Your browser blocked the print window. Allow pop-ups for this site and try again, or choose Download and print the file.
+          </p>
+        )}
         <PdfDocumentView blob={artifact?.blob || null} />
       </DialogContent>
     </Dialog>
