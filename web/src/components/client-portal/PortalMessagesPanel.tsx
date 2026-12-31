@@ -19,7 +19,9 @@ import { RequestFileDialog } from './RequestFileDialog';
 import { claimOfferedDraft, hasDraft, messageDraftScope } from './messageDrafts';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
+import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import { useFirmName } from '@/hooks/useFirmName';
+import { PORTALS_MODULE } from '@/lib/coworker-access';
 import { Badge } from '@/components/ui/badge';
 import { subscribeToClientPortalThreads } from '@/services/clientPortalCable';
 import { appScroller } from '@/lib/app-scroll';
@@ -113,7 +115,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   // A Client viewer starts and answers conversations in words; sending files is a manager's.
   const textOnly = audience === 'client' && isClientViewer === true;
   // Staff in View As, or signed in as a viewer, read conversations but can't write in them.
-  const readOnly = audience === 'client' && (Boolean(supportToken) || (textOnly && supportSession));
+  // So does a client whose plan has no messages: the server refuses the send.
+  const { permitsCompanyModule } = useOptionalEntitlements();
+  const readOnly = audience === 'client'
+    && (Boolean(supportToken) || (textOnly && supportSession) || !permitsCompanyModule(PORTALS_MODULE, companyId));
   // Drafts belong to one person and one client.
   const draftScope = messageDraftScope(user?.id, companyId);
   // A question asked on another page ("Ask …") becomes a draft here, before anything below reads drafts.
