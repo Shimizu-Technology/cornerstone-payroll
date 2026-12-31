@@ -15,6 +15,7 @@ export interface CheckNumberConflict {
   description: string;
   message: string;
   link: RecordLink | null;
+  suggestedNumbers: string[];
 }
 
 export interface DuplicatePayment {
@@ -88,6 +89,9 @@ export function paymentSaveQuestionFromError(err: unknown): PaymentSaveQuestion 
         description: String(raw.description ?? ''),
         message: String(raw.message ?? message),
         link: link(raw.link),
+        suggestedNumbers: Array.isArray(data.suggested_check_numbers)
+          ? data.suggested_check_numbers.filter((number): number is string => typeof number === 'string' && /^[1-9]\d{0,6}$/.test(number))
+          : [],
       },
     };
   }
@@ -157,8 +161,8 @@ export function suggestionOption(checkNumber: string, suggested: string | null):
   return suggested && number && number === suggested ? { suggested_check_number: suggested } : {};
 }
 
-/** The message and record link a check-number save refusal carries, or null when it isn't a named conflict. */
-export function checkNumberConflictFromError(err: unknown): { message: string; link: RecordLink | null } | null {
+/** The conflict a check-number save refusal carries, or null for other errors. */
+export function checkNumberConflictFromError(err: unknown): CheckNumberConflict | null {
   const asked = paymentSaveQuestionFromError(err);
-  return asked?.kind === 'conflict' ? { message: asked.conflict.message, link: asked.conflict.link } : null;
+  return asked?.kind === 'conflict' ? asked.conflict : null;
 }

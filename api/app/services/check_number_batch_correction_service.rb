@@ -6,13 +6,14 @@ class CheckNumberBatchCorrectionService
   class ConflictError < Error
     attr_reader :conflict
 
-    def initialize(conflict)
+    def initialize(conflict, suggested_numbers:)
       @conflict = conflict
+      @suggested_numbers = suggested_numbers
       super(conflict.message)
     end
 
     def payload
-      { code: "check_number_conflict", error: message, conflict: conflict.to_h }
+      { code: "check_number_conflict", error: message, conflict: conflict.to_h, suggested_check_numbers: @suggested_numbers }
     end
   end
   # Saving would move the client's next check number forward unconfirmed,
@@ -241,7 +242,9 @@ class CheckNumberBatchCorrectionService
     # batch's renumbered checks excluded.
     conflict = CheckNumberConflict.find(company:, number:, excluding_payroll_item_ids: payroll_ids,
       excluding_non_employee_check_ids: non_employee_ids)
-    raise ConflictError, conflict if conflict
+    if conflict
+      raise ConflictError.new(conflict, suggested_numbers: CheckNumberSuggestion.peek_many(company, final_numbers.size))
+    end
 
     raise Error, "Check number #{number} is already used by another check"
   end

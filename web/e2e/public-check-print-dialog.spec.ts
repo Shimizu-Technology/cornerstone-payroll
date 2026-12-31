@@ -40,6 +40,67 @@ async function routeWorkspace(page: Page): Promise<void> {
   await page.route('**/admin/pay_periods/703/check_print_generations/active', (route) => fulfillJson(route, { check_print_generation: null }));
 }
 
+for (const width of [390, 1280]) {
+  test(`check number conflicts can be fixed in the worksheet at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await routeWorkspace(page);
+    const employee = queueResponse.items[0];
+    const tax = { ...employee, key: 'non_employee_check:902', source_type: 'non_employee_check', source_id: 902,
+      check_number: '1002', payee: 'Example tax office', kind: 'tax_deposit', kind_label: 'Tax deposit' };
+    const queue = { ...queueResponse, items: [employee, tax], meta: { ...queueResponse.meta, total: 2, eligible: 2 } };
+    await page.route(queuePattern, (route) => fulfillJson(route, queue));
+    let saves = 0;
+    await page.route('**/admin/pay_periods/703/check_numbers', (route) => {
+      saves += 1;
+      return fulfillJson(route, {
+        code: 'check_number_conflict',
+        error: 'Check number 0999 belongs to a voided check. Use a new number.',
+        conflict: { kind: 'voided_paycheck', live: false, number: '0999', description: 'voided check #999' },
+        suggested_check_numbers: ['1100', '1102'],
+      }, 422);
+    });
+    await mountHarness(page);
+    const dialog = page.getByRole('dialog', { name: 'Print checks' });
+    const employeeNumber = dialog.getByRole('textbox', { name: 'Check number for Test Employee' });
+    const taxNumber = dialog.getByRole('textbox', { name: 'Check number for Example tax office' });
+    const save = dialog.getByRole('button', { name: 'Save check numbers', exact: true });
+    await employeeNumber.fill('0999');
+    await taxNumber.fill('999');
+    for (const field of [employeeNumber, taxNumber]) {
+      await expect(field).toHaveAccessibleDescription(/Check #999 is also on (Test Employee|Example tax office)'s check/);
+      await expect(field).toHaveAttribute('aria-invalid', 'true');
+    }
+    await expect(save).toBeDisabled();
+    expect(saves).toBe(0);
+
+    await taxNumber.fill('0998');
+    await save.click();
+    await expect(dialog.getByRole('alert')).toContainText("Check #0999 can't be used again. It belongs to voided check #999. Put back the saved numbers, or use the next free numbers.");
+    const putBack = dialog.getByRole('button', { name: 'Put back 1001–1002' });
+    await putBack.scrollIntoViewIfNeeded();
+    if (process.env.EVIDENCE_DIR) await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/after-${width}.png`, animations: 'disabled' });
+    await putBack.focus();
+    await page.keyboard.press('Enter');
+    await expect(employeeNumber).toHaveValue('1001');
+    await expect(taxNumber).toHaveValue('1002');
+    await expect(save).toHaveCount(0);
+    expect(saves).toBe(1);
+
+    await employeeNumber.fill('0999');
+    await taxNumber.fill('0998');
+    await save.click();
+    await dialog.getByRole('button', { name: 'Use 1100, 1102' }).click();
+    await expect(employeeNumber).toHaveValue('1100');
+    await expect(taxNumber).toHaveValue('1102');
+    await expect(save).toBeFocused();
+    expect(saves).toBe(2);
+
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('button', { name: 'Confirm and save check numbers' })).toBeVisible();
+    expect(saves).toBe(2);
+  });
+}
+
 async function holdAndReject(page: Page, pattern: string, method: string, message: string): Promise<HeldRequest> {
   let signalStarted!: () => void;
   let releaseRequest!: () => void;

@@ -29,16 +29,25 @@ class CheckNumberSuggestion
   WINDOW = 100
 
   def self.peek(company)
+    peek_many(company, 1).first
+  end
+
+  # Suggestions are read-only. The number worksheet validates them again on save.
+  def self.peek_many(company, count)
     number = company.next_check_number.to_i
+    free = []
     while number <= NextCheckNumberAdvance::MAX_CHECK_NUMBER
       window_end = [ number + WINDOW - 1, NextCheckNumberAdvance::MAX_CHECK_NUMBER ].min
       taken = company.issued_check_numbers_in_range(number, window_end)
-      free = (number..window_end).find { |candidate| !taken.include?(candidate.to_s) }
-      return free.to_s if free
+      (number..window_end).each do |candidate|
+        candidate = candidate.to_s
+        free << candidate unless taken.include?(candidate)
+        return free if free.size == count
+      end
 
       number = window_end + 1
     end
-    nil
+    []
   end
 
   # Where the client's next check number came from, for Check printing
