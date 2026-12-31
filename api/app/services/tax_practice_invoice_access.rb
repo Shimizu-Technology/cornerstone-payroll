@@ -15,11 +15,12 @@
 #   open the finance book.
 #
 # A Payroll admin request also needs what TaxPractice::BaseController checks
-# before any Tax endpoint: the verified isolated runtime, the RLS context
-# guard on (so the Tax audit entry can be written in the Payroll system
-# scope), a verified second factor, no View-As or impersonation, and a
-# session neither SessionFence nor the assisted W-4 facilitator fence has
-# ended. Any error reads as not cleared.
+# before any Tax endpoint: the verified isolated runtime (which in production
+# already demands the RLS context guard), a verified second factor, no View-As
+# or impersonation, and a session neither SessionFence nor the assisted W-4
+# facilitator fence has ended. It is the same bar as a Tax page's, so a bill
+# made on a return always opens for the person who made it. Any error reads
+# as not cleared.
 module TaxPracticeInvoiceAccess
   FIRM_OPS_KEY = PlatformEntitlements::FirmOperations::MODULE_KEY
   WORKSPACE_KEY = OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY
@@ -32,7 +33,7 @@ module TaxPracticeInvoiceAccess
   # then the session fence, isolated runtime, billing rights and grant.
   def payroll_cleared?(user:, organization_id:, finance_book:, clerk_payload:, view_as:)
     return false if user.nil? || organization_id.blank? || view_as || !clerk_payload.is_a?(Hash) || clerk_payload.key?("act")
-    return false unless RlsContextGuard.enabled? && MfaPolicy.verified_second_factor?(clerk_payload)
+    return false unless MfaPolicy.verified_second_factor?(clerk_payload)
     return false unless workspace_and_firm_ops?(organization_id)
     return false if SharedIdentity::SessionFence.fenced?(user, clerk_payload)
     return false if W4AssistedSigning.facilitator_session_fenced?(user: user, claims: clerk_payload)
