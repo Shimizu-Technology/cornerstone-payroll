@@ -5,7 +5,7 @@ import StandingChangesSettings from './StandingChangesSettings';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), canEdit: true }));
-vi.mock('@/services/api', () => ({ default: { get: mocks.get, post: mocks.post, patch: mocks.patch } }));
+vi.mock('@/services/api', async original => ({ ...await original<typeof import('@/services/api')>(), default: { get: mocks.get, post: mocks.post, patch: mocks.patch } }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 6, activeCompany: { id: 6, name: 'Example Client' } }) }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => mocks.canEdit }));
 vi.mock('@/lib/company-write-access', () => ({ canWriteCompany: () => mocks.canEdit }));
@@ -146,4 +146,15 @@ it('refuses a fractional order and a run count below the threshold', async () =>
   fireEvent.click(screen.getByRole('button', { name: 'Save missing-regular rule' }));
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Use whole numbers'));
   expect(mocks.patch).not.toHaveBeenCalled();
+});
+
+it('names the kinds as the client sees them: by Revel for a Revel client, by files for others', async () => {
+  const row = { id: 9, kind: 'extra_hours', employee_id: 2, employee_wage_rate_id: 7, position: 0, active: true };
+  for (const [source, name] of [['mosa_revel', 'Hours not in the Revel report'], [null, 'Hours not in your files']] as const) {
+    mocks.get.mockResolvedValue({ ...fixture, portal_source_type: source, defaults: [row] });
+    render(<StandingChangesSettings />);
+    expect(await screen.findByText(`${name} · Jordan Worker`)).toBeTruthy();
+    expect(screen.getByRole('option', { name })).toBeTruthy();
+    cleanup();
+  }
 });

@@ -497,3 +497,15 @@ it.each([
   expect(save.mock.calls[1][add ? 1 : 2].auto_calculate).toBe(autoCalculate);
   expect(mocks.recalculate).not.toHaveBeenCalled();
 });
+
+it('edits a paycheck’s only saved job on its own row, where its PTO is paid from', async () => {
+  const user = userEvent.setup();
+  mountSaved({ ...savedItem, pto_hours: 8, custom_deductions: [],
+    wage_rate_hours: [{ employee_wage_rate_id: 1, label: 'Server', rate: 20, regular_hours: 4, overtime_hours: 0, holiday_hours: 0, pto_hours: 8, is_primary: true, active: true }] } as PayrollItem);
+  const pto = screen.getByRole('textbox', { name: 'Server PTO' });
+  await user.clear(pto);
+  await user.type(pto, '0');
+  await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
+  await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+  expect(mocks.update.mock.calls[0][2]).toMatchObject({ pto_hours: 0, wage_rate_hours: [{ employee_wage_rate_id: 1, regular_hours: 4, pto_hours: 0 }] });
+});

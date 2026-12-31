@@ -734,16 +734,25 @@ module PayrollIntake
       end
     end
 
-    # Approved paid time off is never recorded as applied unless a saved
-    # paycheck has it: somebody this import skipped (setup unfinished, saved
-    # hours kept) stops it, so staff fix that or decline the change.
+    # What staff approved is never recorded as applied unless the saved
+    # paychecks have exactly that: each hour at its job and rate, and none left
+    # where they were taken off. Anything else, such as somebody this import
+    # skipped, stops it, so staff fix that or decline the change.
     def refuse_missing_paid_leave!(client_changes, results)
-      approved = client_changes&.approved_paid_leave
-      return if results[:errors].any? || approved.blank?
+      decided = client_changes&.decided_paid_leave
+      return if results[:errors].any? || decided.blank?
 
-      items = pay_period.payroll_items.where(employee_id: approved.keys).index_by(&:employee_id)
-      Employee.where(id: approved.keys, company_id: company.id).find_each do |employee|
-        next if PayrollIntake::ClientPaidLeave.on(items[employee.id])&.dig("hours").to_d == approved[employee.id]
+      items = pay_period.payroll_items.where(employee_id: decided.keys).index_by(&:employee_id)
+      Employee.where(id: decided.keys, company_id: company.id).find_each do |employee|
+        item = items[employee.id]
+        entries = decided[employee.id]
+        next if entries.any? ? PayrollIntake::ClientPaidLeave.paid?(item, entries) : PayrollIntake::ClientPaidLeave.record(item).nil? && PayrollIntake::ClientPaidLeave.typed(item).zero?
+
+        if entries.empty?
+          results[:errors] << { employee_id: employee.id, name: employee.full_name, code: "paid_leave_not_removed",
+            error: "#{employee.full_name}’s earlier paid time off can’t be taken off in this import. #{PayrollIntake::ClientPaidLeave::CLEAR}" }
+          next
+        end
 
         skipped = results[:skipped].find { |row| row[:employee_id].to_i == employee.id }
         results[:errors] << { employee_id: employee.id, name: employee.full_name, code: "paid_leave_not_applied",
@@ -843,7 +852,11 @@ module PayrollIntake
         PayrollIntake::ComponentApplier.new(pay_period: pay_period).apply!(payroll_item, values[:payroll_components])
       end
       apply_reviewed_client_changes!(payroll_item, employee, matched_row) if matched_row.present?
-      put_typed_paid_leave_back!(payroll_item, typed_leave) if typed_leave
+      if typed_leave
+        PayrollIntake::ClientPaidLeave.put_typed_back!(payroll_item, **typed_leave)
+      else
+        PayrollIntake::ClientPaidLeave.record_file_hours!(payroll_item)
+      end
       apply_client_paid_leave!(payroll_item, matched_row, client_leave)
       payroll_item.calculate!
     end
@@ -872,10 +885,6 @@ module PayrollIntake
       end
 
       { hours: typed, jobs: payroll_item.wage_rate_hours.select { |entry| entry["pto_hours"].to_d.positive? } }
-    end
-
-    def put_typed_paid_leave_back!(payroll_item, typed)
-      PayrollIntake::ClientPaidLeave.put_typed_back!(payroll_item, **typed)
     end
 
     def record_reviewed_hours_baseline!(payroll_item, values)
@@ -986,6 +995,7 @@ module PayrollIntake
       matched_rows = Array(matched_data).map { |entry| entry.to_h.deep_symbolize_keys }
       matched_by_employee_id = matched_rows.index_by { |entry| entry[:employee_id].to_i }
       handled_employee_ids = Set.new
+      kept_hours_leave = []
 
       decisions.each do |decision|
         row = decision.row
@@ -1075,6 +1085,11 @@ module PayrollIntake
           disposition_plan.apply!(decision, status: "skipped")
           results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
             reason: HoursSources::Write::KEPT_SAVED_HOURS }
+          # Keeping the worked hours says nothing about the paid time off
+          # staff approved or took off in the same review.
+          if matched_row&.key?(:client_paid_leave)
+            kept_hours_leave << matched_row.slice(:employee_id, :client_paid_leave, :client_paid_leave_submission).merge(client_paid_leave_only: true)
+          end
           next
         end
 
@@ -1124,7 +1139,7 @@ module PayrollIntake
 
       return if results[:errors].any?
 
-      client_only_rows = matched_rows.reject { |entry| handled_employee_ids.include?(entry[:employee_id].to_i) }
+      client_only_rows = matched_rows.reject { |entry| handled_employee_ids.include?(entry[:employee_id].to_i) } + kept_hours_leave
       return if client_only_rows.empty?
 
       # ImportService exempts reviewed-hours rows from its replace check, so a

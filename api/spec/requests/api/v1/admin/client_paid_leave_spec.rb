@@ -467,6 +467,358 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
     end
   end
 
+  # Everything here was reproduced as wrong pay before it was fixed.
+  describe "a paycheck somebody changed" do
+    def edit!(person, status: :ok, confirm: nil, **attributes)
+      patch "#{url}/payroll_items/#{paycheck(person).id}", params: { payroll_item: attributes, auto_calculate: true,
+        **(confirm ? { high_hours_confirmations: { person.id.to_s => confirm } } : {}) }, as: :json
+      expect(response).to have_http_status(status), response.body
+    end
+
+    def job(rate, **hours)
+      { employee_wage_rate_id: rate.id, label: rate.label, rate: rate.rate.to_f, regular_hours: 0, overtime_hours: 0, holiday_hours: 0, pto_hours: 0,
+        is_primary: rate.is_primary, active: true }.merge(hours)
+    end
+
+    def gross(person)
+      paycheck(person).gross_pay.to_f
+    end
+
+    # Hours typed in the worksheet for somebody the files don't have.
+    def type_hours!(person, *jobs)
+      total = ->(field) { jobs.sum { |entry| entry[field] } }
+      post "#{url}/run_payroll", params: { employee_ids: [ person.id ], hours: { person.id.to_s => {
+        regular: total.call(:regular_hours), overtime: total.call(:overtime_hours), holiday: total.call(:holiday_hours), wage_rates: jobs } } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    def recalculate!(*people)
+      post "#{url}/run_payroll", params: { employee_ids: people.map(&:id) }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    def error_for(data)
+      proposals(data).sole["error"]
+    end
+
+    describe "with hours on a job kept for time off" do
+      let!(:server) { create(:employee_wage_rate, employee: blair, label: "Server", rate: 20, is_primary: true) }
+      let!(:vacation) { create(:employee_wage_rate, employee: blair, label: "Vacation", rate: 20) }
+
+      %i[regular_hours overtime_hours holiday_hours].each do |field|
+        it "refuses the client's hours beside #{field.to_s.humanize(capitalize: false)} there" do
+          import!(client_sends)
+          type_hours!(blair, job(server, regular_hours: 40), job(vacation, field => 8))
+          before = gross(blair)
+          expect(before).to eq(field == :overtime_hours ? 1040 : 960)
+          data = open_review(client_sends(leave(blair, 8)))
+          expect(error_for(data)).to include("already has 8 hours of paid time off", "(8 hours on the Vacation job)", "set those hours to 0")
+          apply_review(data)
+          refused("8 hours on the Vacation job")
+          expect(gross(blair)).to eq(before)
+        end
+      end
+
+      it "pays them once after staff set the job's hours to 0" do
+        import!(client_sends(leave(avery, 1), leave(blair, 1)))
+        edit!(blair, pto_hours: 0, wage_rate_hours: [ job(vacation, regular_hours: 8) ])
+        expect(gross(blair)).to eq(160)
+        submission = client_sends(leave(avery, 1), leave(blair, 8))
+        data = open_review(submission)
+        expect(proposals(data).last["error"]).to include("8 hours on the Vacation job")
+        edit!(blair, wage_rate_hours: [ job(server, regular_hours: 10), job(vacation) ])
+        data = open_review(submission)
+        expect(proposals(data).last).not_to have_key("error")
+        apply_review(data)
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(blair)).to eq([ 10, 0, 8, 360 ])
+      end
+
+      it "refuses hours typed after the review was opened" do
+        import!(client_sends(extra_hours(blair, 10, job: server)))
+        edit!(blair, wage_rate_hours: [ job(server, regular_hours: 10), job(vacation) ])
+        data = open_review(client_sends(extra_hours(blair, 10, job: server), leave(blair, 8)))
+        edit!(blair, wage_rate_hours: [ job(server, regular_hours: 10), job(vacation, regular_hours: 8) ])
+        apply_review(data)
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(gross(blair)).to eq(360)
+      end
+
+      it "refuses the client's own extra hours there beside their paid time off" do
+        data = open_review(client_sends(extra_hours(blair, 8, job: vacation), leave(blair, 8)))
+        apply_review(data)
+        refused("The client sent 8 hours on the Vacation job and also paid time off for #{blair.full_name}")
+        expect(run.payroll_items).to be_empty
+        apply_review(data, overrides: { 0 => { decision: "decline", reason: "Same day" } })
+        expect(response).to have_http_status(:ok), response.body
+        expect(gross(blair)).to eq(160)
+      end
+
+      it "replaces the client's own earlier extra hours there without asking staff for anything" do
+        import!(client_sends(extra_hours(blair, 8, job: vacation)))
+        data = open_review(client_sends(leave(blair, 8)))
+        expect(error_for(data)).to be_nil
+        apply_review(data, remove_extra: [ blair ])
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(blair)).to eq([ 0, 0, 8, 160 ])
+      end
+
+      it "asks before staff add hours there beside the client's" do
+        import!(client_sends(leave(blair, 8)))
+        typed = [ job(server, pto_hours: 8), job(vacation, regular_hours: 8) ]
+        patch "#{url}/payroll_items/#{paycheck(blair).id}", params: { payroll_item: { wage_rate_hours: typed }, auto_calculate: true }, as: :json
+        refused("already has 8 hours of paid time off from the client. 8 hours on the Vacation job would be paid too.")
+        expect(gross(blair)).to eq(160)
+        post "#{url}/run_payroll", params: { employee_ids: [ blair.id ], hours: { blair.id.to_s => { regular: 8, overtime: 0, wage_rates: typed } } }, as: :json
+        expect(response.body).to include("8 hours on the Vacation job would be paid too")
+        expect(gross(blair)).to eq(160)
+        # Holiday pay on a Holiday job can be owed as well, so staff may say yes.
+        edit!(blair, wage_rate_hours: typed, confirm: { regular: "8", overtime: "0", holiday: "0", wage_rates: typed })
+        expect(gross(blair)).to eq(320)
+        # Saving the same hours again doesn't ask again.
+        edit!(blair, wage_rate_hours: typed)
+        recalculate!(blair)
+        expect(gross(blair)).to eq(320)
+        # A new client answer never adds to them.
+        expect(error_for(open_review(client_sends(leave(blair, 12))))).to include("8 hours on the Vacation job")
+      end
+
+      it "doesn't ask about more hours on a work job" do
+        import!(client_sends(leave(blair, 8)))
+        edit!(blair, wage_rate_hours: [ job(server, regular_hours: 30, pto_hours: 8) ])
+        expect(pay(blair)).to eq([ 30, 0, 8, 760 ])
+      end
+
+      it "refuses the report's hours on that job, and pays once on a work job" do
+        floor = create(:employee_wage_rate, employee: avery, label: "Floor", rate: 10, is_primary: true)
+        off = create(:employee_wage_rate, employee: avery, label: "Vacation", rate: 10)
+        data = open_review(client_sends(leave(avery, 16)))
+        apply_review(data, wage_rate_choices: { avery.id.to_s => off.id })
+        refused("(42 hours on the Vacation job)")
+        expect(run.payroll_items).to be_empty
+        apply_review(data, wage_rate_choices: { avery.id.to_s => floor.id })
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(avery)).to eq([ 40, 2, 16, 590 ])
+      end
+
+      it "refuses hours an earlier import put on that job, unless the report replaces them" do
+        create(:employee_wage_rate, employee: avery, label: "Floor", rate: 10, is_primary: true)
+        off = create(:employee_wage_rate, employee: avery, label: "Vacation", rate: 10)
+        import!(client_sends, wage_rate_choices: { avery.id.to_s => off.id })
+        expect(gross(avery)).to eq(430)
+        import!(client_sends(leave(avery, 16)))
+        expect(pay(avery)).to eq([ 40, 2, 16, 590 ])
+      end
+    end
+
+    it "never blocks somebody whose only job is for time off, and asks staff to check" do
+      create(:employee_wage_rate, employee: blair, label: "Vacation", rate: 20, is_primary: true)
+      import!(client_sends)
+      post "#{url}/run_payroll", params: { employee_ids: [ blair.id ], hours: { blair.id.to_s => { regular: 30, overtime: 0 } } }, as: :json
+      expect(gross(blair)).to eq(600)
+      data = open_review(client_sends(leave(blair, 8)))
+      expect(proposals(data).sole["notice"]).to include("only job is for time off (Vacation)", "30 worked hours", "aren’t this same time off")
+      apply_review(data)
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(blair)).to eq([ 30, 0, 8, 760 ])
+    end
+
+    describe "at another rate" do
+      let!(:server) { create(:employee_wage_rate, employee: blair, label: "Server", rate: 20, is_primary: true) }
+      let!(:cook) { create(:employee_wage_rate, employee: blair, label: "Cook", rate: 25) }
+      let!(:lead) { create(:employee_wage_rate, employee: blair, label: "Lead", rate: 30) }
+
+      def work_ten_hours!
+        import!(client_sends)
+        type_hours!(blair, job(server, regular_hours: 10))
+        expect(gross(blair)).to eq(200)
+      end
+
+      it "refuses hours the paycheck would pay at a job's old rate, until staff recalculate" do
+        work_ten_hours!
+        change_wage_rate!(server, rate: 25)
+        change_wage_rate!(cook, active: false)
+        change_wage_rate!(lead, active: false)
+        submission = client_sends(leave(blair, 8))
+        data = open_review(submission)
+        expect(error_for(data)).to include("pays the Server job $20.00", "its rate for this payday is $25.00", "Save & Recalculate")
+        apply_review(data)
+        refused("Save & Recalculate")
+        expect(gross(blair)).to eq(200)
+        edit!(blair, bonus: 0)
+        apply_review(open_review(submission))
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(blair)).to eq([ 10, 0, 8, 450 ])
+      end
+
+      it "leaves the pay alone once staff moved the worked hours to another job, and tells them to take the hours off" do
+        work_ten_hours!
+        import!(client_sends(leave(blair, 8)), overrides: { 0 => { employee_wage_rate_id: cook.id } })
+        expect(gross(blair)).to eq(400)
+        edit!(blair, wage_rate_hours: [ job(lead, regular_hours: 10), job(cook, pto_hours: 8) ])
+        expect(gross(blair)).to eq(500)
+        data = open_review(client_sends)
+        expect(data.dig("client_change_prefill", "earlier_paid_leave")).to eq([])
+        expect(data.dig("client_change_prefill", "changed_paid_leave").sole).to include("had_sent" => "8", "sends_now" => "0", "on_paycheck" => "8")
+        apply_review(data, remove: [ blair ])
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        apply_review(data)
+        refused("Confirm that you will check the paid time off for #{blair.full_name}")
+        apply_review(data, confirmed_changed_paid_leave_employee_ids: [ blair.id ])
+        expect(response).to have_http_status(:ok), response.body
+        expect(gross(blair)).to eq(500)
+        edit!(blair, wage_rate_hours: [ job(lead, regular_hours: 10), job(cook) ])
+        expect(pay(blair)).to eq([ 10, 0, 0, 300 ])
+      end
+
+      it "refuses new hours then too, and accepts them once the old ones are 0" do
+        work_ten_hours!
+        import!(client_sends(leave(blair, 8)), overrides: { 0 => { employee_wage_rate_id: cook.id } })
+        edit!(blair, wage_rate_hours: [ job(lead, regular_hours: 10), job(cook, pto_hours: 8) ])
+        submission = client_sends(leave(blair, 12))
+        expect(error_for(open_review(submission))).to include("jobs or rates on #{blair.full_name}’s paycheck changed", "set PTO to 0")
+        edit!(blair, wage_rate_hours: [ job(lead, regular_hours: 10), job(cook) ])
+        apply_review(open_review(submission), overrides: { 0 => { employee_wage_rate_id: cook.id } })
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(blair)).to eq([ 10, 0, 12, 600 ])
+      end
+
+      it "accepts new hours once staff clear PTO on a paycheck with one job" do
+        work_ten_hours!
+        edit!(blair, wage_rate_hours: [ job(server, regular_hours: 10, pto_hours: 4) ])
+        submission = client_sends(leave(blair, 8))
+        expect(error_for(open_review(submission))).to include("already has 4 hours of paid time off")
+        edit!(blair, wage_rate_hours: [ job(server, regular_hours: 10) ])
+        apply_review(open_review(submission), overrides: { 0 => { employee_wage_rate_id: server.id } })
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(blair)).to eq([ 10, 0, 8, 360 ])
+      end
+
+      it "still replaces and removes hours when only the amount worked changed" do
+        work_ten_hours!
+        import!(client_sends(leave(blair, 8)), overrides: { 0 => { employee_wage_rate_id: cook.id } })
+        edit!(blair, wage_rate_hours: [ job(server, regular_hours: 12), job(cook, pto_hours: 8), job(lead) ])
+        expect(gross(blair)).to eq(440)
+        import!(client_sends(leave(blair, 4)), overrides: { 0 => { employee_wage_rate_id: cook.id } })
+        expect(pay(blair)).to eq([ 12, 0, 4, 340 ])
+        import!(client_sends, remove: [ blair ])
+        expect(pay(blair)).to eq([ 12, 0, 0, 240 ])
+      end
+    end
+
+    describe "with paid time off staff changed" do
+      let!(:server) { create(:employee_wage_rate, employee: blair, label: "Server", rate: 20, is_primary: true) }
+      let!(:cook) { create(:employee_wage_rate, employee: blair, label: "Cook", rate: 25) }
+
+      before do
+        import!(client_sends(leave(blair, 8)), overrides: { 0 => { employee_wage_rate_id: server.id } })
+        edit!(blair, wage_rate_hours: [ job(server, pto_hours: 8), job(cook, pto_hours: 2) ])
+      end
+
+      def notices(data)
+        data.dig("client_change_prefill", "changed_paid_leave")
+      end
+
+      it "tells staff when the client takes the hours back, and leaves the pay alone" do
+        expect(gross(blair)).to eq(210)
+        data = open_review(client_sends)
+        expect(data.dig("client_change_prefill", "earlier_paid_leave")).to eq([])
+        expect(notices(data)).to eq([ { "employee_id" => blair.id, "employee_name" => blair.full_name, "had_sent" => "8", "sends_now" => "0", "on_paycheck" => "10" } ])
+        apply_review(data)
+        refused("Confirm that you will check the paid time off for #{blair.full_name}")
+        apply_review(data, confirmed_changed_paid_leave_employee_ids: [ blair.id ])
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(blair)).to eq([ 0, 0, 10, 210 ])
+      end
+
+      it "tells staff when the client changes them, and pays the new hours once staff clear the old" do
+        submission = client_sends(leave(blair, 12))
+        data = open_review(submission)
+        expect(notices(data).sole).to include("had_sent" => "8", "sends_now" => "12", "on_paycheck" => "10")
+        expect(error_for(data)).to include("already has 10 hours of paid time off")
+        apply_review(data, overrides: { 0 => { decision: "decline", reason: "Staff entered them" } })
+        refused("Confirm that you will check the paid time off for #{blair.full_name}")
+        edit!(blair, wage_rate_hours: [ job(server), job(cook) ])
+        data = open_review(submission)
+        expect(notices(data)).to eq([])
+        apply_review(data, overrides: { 0 => { employee_wage_rate_id: server.id } })
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(blair)).to eq([ 0, 0, 12, 240 ])
+      end
+
+      it "says nothing while the client's answer stays the same" do
+        expect(notices(open_review(client_sends(leave(blair, 8), leave(avery, 8))))).to eq([])
+      end
+    end
+
+    describe "when staff keep the saved worked hours" do
+      # Hours another source put on the paycheck, so the import asks which to use.
+      def keep_saved!(data, **options)
+        apply_review(data, **options)
+        expect(response).to have_http_status(:conflict), response.body
+        token = response.parsed_body.dig("hours_source_conflict", "token")
+        apply_review(data, **options, hours_source_choices: { avery.id.to_s => { token: token, choice: "keep" } })
+      end
+
+      before do
+        import!(client_sends(leave(avery, 8)))
+        expect(pay(avery)).to eq([ 40, 2, 8, 510 ])
+        paycheck(avery).update_columns(hours_source_key: "timecard_ocr")
+      end
+
+      it "still takes the paid time off away" do
+        keep_saved!(open_review(client_sends(pdf: revel(regular: 30, overtime: 0))), remove: [ avery ])
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(avery)).to eq([ 40, 2, 0, 430 ])
+      end
+
+      it "still replaces it, at the rate staff approved" do
+        create(:employee_wage_rate, employee: avery, label: "Floor", rate: 10, is_primary: true)
+        cook = create(:employee_wage_rate, employee: avery, label: "Cook", rate: 15)
+        keep_saved!(open_review(client_sends(leave(avery, 8), pdf: revel(regular: 30, overtime: 0))), overrides: { 0 => { employee_wage_rate_id: cook.id } },
+          wage_rate_choices: { avery.id.to_s => cook.id })
+        expect(response).to have_http_status(:ok), response.body
+        expect(pay(avery)).to eq([ 40, 2, 8, 550 ])
+      end
+    end
+
+    it "rolls the import back when the saved paycheck doesn't have what was approved" do
+      data = open_review(client_sends(leave(blair, 8)))
+      allow(PayrollIntake::ClientPaidLeave).to receive(:put_on!).and_wrap_original do |original, item, **options|
+        original.call(item, **options)
+        item.pay_rate = 15
+      end
+      apply_review(data)
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.dig("details", "row_errors").sole["error"]).to include("paid time off can’t be added in this import")
+      expect(run.payroll_items).to be_empty
+    end
+
+    it "treats a job as time off only when its whole name says so" do
+      create(:employee_wage_rate, employee: blair, label: "Vacation Relief Cook", rate: 20, is_primary: true)
+      create(:employee_wage_rate, employee: blair, label: "Cashier", rate: 15)
+      earlier = create(:pay_period, :committed, company: company, start_date: Date.new(run.pay_date.year - 1, 12, 1),
+        end_date: Date.new(run.pay_date.year - 1, 12, 14), pay_date: Date.new(run.pay_date.year - 1, 12, 19))
+      relief = blair.employee_wage_rates.find_by!(label: "Vacation Relief Cook")
+      create(:payroll_item, company: company, employee: blair, pay_period: earlier, hours_worked: 40, overtime_hours: 0,
+        custom_columns_data: { "wage_rate_hours" => [ { employee_wage_rate_id: relief.id, label: relief.label, rate: 20.0, regular_hours: 40 } ] })
+      import!(client_sends(leave(blair, 8)))
+      expect(pay(blair)).to eq([ 0, 0, 8, 160 ])
+    end
+
+    it "lets staff pick the one job whose rate can be used" do
+      server = create(:employee_wage_rate, employee: blair, label: "Server", rate: 20, is_primary: true)
+      server.update_columns(rate: 20.125)
+      EmployeeWageRateVersion.where(employee_wage_rate_id: server.id).update_all(rate: 20.125)
+      off = create(:employee_wage_rate, employee: blair, label: "Vacation", rate: 20)
+      data = open_review(client_sends(leave(blair, 8)))
+      expect(proposals(data).sole).to include("wage_rate_chosen" => false, "wage_rate_options" => [ include("id" => off.id) ])
+      apply_review(data, overrides: { 0 => { employee_wage_rate_id: off.id } })
+      expect(response).to have_http_status(:ok), response.body
+      expect(gross(blair)).to eq(160)
+    end
+  end
+
   describe "who may open it" do
     it "refuses another company's staff, a view-only client and an employee" do
       submission = client_sends(leave(avery, 16))

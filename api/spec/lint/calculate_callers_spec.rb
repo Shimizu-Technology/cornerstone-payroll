@@ -21,7 +21,12 @@ RSpec.describe "PayrollItem#calculate! callers" do
     "app/services/payroll_import/import_service.rb#restore_without_hours!" =>
       [ 1, "inside apply!: Company with_lock then pay period; PayrollFrozenLines.release!" ],
     "app/services/payroll_import/import_service.rb#apply_locked!" =>
-      [ 2, "inside apply!: Company with_lock then pay period; PayrollFrozenLines.release!" ],
+      [ 1, "inside apply!: Company with_lock then pay period; PayrollFrozenLines.release!" ],
+    # Split out of apply_locked!, its only caller: a client's earlier hours or
+    # paid time off change without the paycheck's worked hours being imported.
+    # loan_schedule_release_guards_spec.rb proves the order on an approved run.
+    "app/services/payroll_import/import_service.rb#change_client_hours_only!" =>
+      [ 1, "inside apply!: Company with_lock then pay period; PayrollFrozenLines.release! first in the method" ],
     "app/services/payroll_intake/apply_service.rb#apply_values!" =>
       [ 1, "PayPeriodWorksheetDrafts.with_lock; PayrollFrozenLines.release!" ],
     "app/services/demo_company/seed.rb#calculate_period!" =>

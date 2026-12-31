@@ -15,9 +15,10 @@ module PayrollImport
   class WageRateChoice
     WORKED_FIELDS = %w[regular_hours overtime_hours].freeze
     TIME_OFF_FIELDS = %w[holiday_hours pto_hours].freeze
-    LEAVE_JOB = /\b(?:vacation(?!\s+rentals?\b)|sick|pto|paid\s+(?:leave|time\s+off)|(?:paid\s+)?holidays?(?:\s+(?:pay|hours|rate|leave|time|day|days))?\s*(?:\z|[^\sa-z]))/i
+    LEAVE_JOB = /\A\s*(?:(?:paid\s+)?(?:vacations?|sick|holidays?|pto)(?:\s+(?:pay|leave|time|time\s+off|hours?|days?))?|paid\s+(?:leave|time\s+off))\s*\z/i
 
-    # "Holiday Kitchen" is a job; "Holiday" and "Holiday pay" are time off.
+    # The whole name says time off: "Holiday" and "Holiday pay" do, "Holiday
+    # Kitchen" and "Vacation Relief Cook" are jobs people work.
     def self.leave_job?(label)
       LEAVE_JOB.match?(label.to_s)
     end

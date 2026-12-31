@@ -2507,7 +2507,7 @@ export interface PayrollItem {
   employee?: Employee;
   wage_rate_hours?: PayrollItemWageRateHours[];
   /** The client's approved paid time off on this paycheck, with the jobs whose worked hours would pay time off again. */
-  client_paid_time_off?: { hours: string; jobs: { employee_wage_rate_id?: number | null; label: string }[]; only_kind: boolean } | null;
+  client_paid_time_off?: { hours: string; jobs: { employee_wage_rate_id: number; label: string }[] } | null;
 }
 
 // ----------------

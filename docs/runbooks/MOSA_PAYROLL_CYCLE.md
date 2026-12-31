@@ -79,6 +79,15 @@ People who aren't in Revel, and vacation, are typed by the client on the page wh
 - To leave one out, tick **Don't apply this change for Name** and type why.
 - Salaried people and contractors get nothing added. Handle their time off yourself.
 
+Vacation is paid once. If you pay vacation as hours on a **Vacation** job, or typed it as PTO, the review won't add the client's hours on top. It names the hours already there. Then either:
+
+- choose **Don't apply this change** to keep what is on the check, or
+- choose **Edit** for that person in the payroll worksheet, set those hours to 0, save, and open the review again.
+
+If you type hours on a Vacation or Holiday job after the client's vacation is on the check, payroll asks first. Continue only if both are owed.
+
+**Paychecks to check yourself** lists people whose check was changed after the client's vacation went on it, when the client has changed the hours since. The import leaves those checks alone. Correct them with **Edit** after the import.
+
 Then tick **I checked the pay, hours and vacation from the client's changes, including any edits above.** **Apply Import** stays off until you do.
 
 ### Loans: one-time vs installment

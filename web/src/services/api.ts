@@ -2479,6 +2479,7 @@ export const payPeriodsApi = {
       confirm_client_changes?: boolean;
       confirmed_extra_hours_removal_employee_ids?: number[];
       confirmed_paid_leave_removal_employee_ids?: number[];
+      confirmed_changed_paid_leave_employee_ids?: number[];
       reviewed_changes?: { change_index: number; amount?: string; hours?: string; regular_hours?: string; overtime_hours?: string; workweek?: number; employee_wage_rate_id?: number; baseline_regular_hours?: string; baseline_overtime_hours?: string; preview_token?: string; decision?: string; reason?: string; pay_choice?: string; saved_period_pay?: string; workbook_period_pay?: string }[];
     },
     confirmHighHours?: ConfirmHighHours,
@@ -3202,8 +3203,6 @@ export type ClientChangePrefillRow = {
   selected_wage_rate_id?: number | null;
   wage_rate_chosen?: boolean;
   wage_rate_source?: string;
-  /** paid_leave: jobs whose worked hours are time off already, so they can't be paid beside it. */
-  time_off_job_ids?: number[];
   /** paid_leave: something for staff to check first. It doesn't stop the import. */
   notice?: string;
   note?: string;
@@ -3252,6 +3251,8 @@ export type ClientChangePrefill = {
   manual_review_warnings?: string[];
   earlier_extra_hours?: { employee_id: number; employee_name: string; hours: string; keep_counts: number[] }[];
   earlier_paid_leave?: { employee_id: number; employee_name: string; hours: string }[];
+  /** People whose paycheck was changed after the client's paid time off was added, when the client has changed those hours too. */
+  changed_paid_leave?: { employee_id: number; employee_name: string; had_sent: string; sends_now: string; on_paycheck: string }[];
   rows: ClientChangePrefillRow[];
 };
 

@@ -89,21 +89,28 @@ module PayrollSubmissions
       end
     end
 
-    def earlier_paid_leave(lock_paychecks: false)
-      @paid_leave.earlier(lock_paychecks: lock_paychecks)
+    def earlier_paid_leave(source_rows:, lock_paychecks: false)
+      @paid_leave.earlier(source_rows: source_rows, lock_paychecks: lock_paychecks)
     end
 
-    # Hours of vacation or other paid time off this review approved, by employee.
-    def approved_paid_leave
-      @paid_leave.approved_hours
+    # People whose paycheck was changed after the client's paid time off was
+    # added, when the client has changed those hours too.
+    def changed_paid_leave(source_rows:)
+      @paid_leave.changed_by_staff(source_rows: source_rows)
     end
 
-    def apply_to(rows, reviewed:, confirmed:, confirmed_removal_ids: nil, confirmed_paid_leave_removal_ids: nil, source_rows: rows, source_employee_ids: source_rows.map { |row| row[:employee_id] }, dispositions: [], previewed_baselines: {})
+    # What this review decided for each person's vacation or other paid time
+    # off: the approved hours by job and rate, or none when they come off.
+    def decided_paid_leave
+      @paid_leave.decided
+    end
+
+    def apply_to(rows, reviewed:, confirmed:, confirmed_removal_ids: nil, confirmed_paid_leave_removal_ids: nil, confirmed_changed_paid_leave_ids: nil, source_rows: rows, source_employee_ids: source_rows.map { |row| row[:employee_id] }, dispositions: [], previewed_baselines: {})
       # The controller holds the pay-period write locks until both import
       # writers finish. Lock the items too before checking their saved inputs.
       changes = proposals(source_rows: rows, extra_hours_source_rows: source_rows, lock_paychecks: true)
       earlier_hours = earlier_extra_hours(source_rows: source_rows, changes: changes, lock_paychecks: true)
-      earlier_leave = earlier_paid_leave(lock_paychecks: true)
+      earlier_leave = earlier_paid_leave(source_rows: source_rows, lock_paychecks: true)
       @review_decisions = []
       reviewed = Array(reviewed).map { |row| row.to_h.with_indifferent_access }
       previewed_baselines = previewed_baselines.to_h.stringify_keys
@@ -224,7 +231,8 @@ module PayrollSubmissions
       end
       apply_earlier_extra_hours_review!(rows, earlier_hours, confirmed_removal_ids, dispositions)
       @paid_leave.apply_to!(rows, earlier: earlier_leave, decisions: @review_decisions,
-        confirmed_removal_ids: confirmed_paid_leave_removal_ids, source_employee_ids: source_employee_ids)
+        confirmed_removal_ids: confirmed_paid_leave_removal_ids, confirmed_changed_ids: confirmed_changed_paid_leave_ids,
+        source_rows: source_rows, source_employee_ids: source_employee_ids)
       rows
     end
 

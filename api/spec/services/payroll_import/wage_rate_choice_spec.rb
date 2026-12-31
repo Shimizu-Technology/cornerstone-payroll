@@ -119,8 +119,8 @@ RSpec.describe PayrollImport::WageRateChoice do
   end
 
   it "knows time-off jobs by name" do
-    leave = [ "Vacation", "vacation pay", "Sick", "Sick leave", "PTO", "Kitchen PTO", "Paid leave", "Paid time off", "Holiday", "Holiday Pay", "Holidays - Kitchen" ]
-    work = [ "Kitchen", "Hourly rate", "Holiday Kitchen", "Vacation rental cleaning", "Leave desk", "Optometry", "" ]
+    leave = [ "Vacation", "vacation pay", "Sick", "Sick leave", "PTO", " PTO hours ", "Paid leave", "Paid time off", "PAID  VACATION", "Sick days", "Holiday", "Holiday Pay" ]
+    work = [ "Kitchen", "Hourly rate", "Holiday Kitchen", "Holidays - Kitchen", "Kitchen PTO", "Vacation Relief Cook", "Sick call cover", "Vacation rental cleaning", "Leave desk", "Optometry", "" ]
     expect(leave.reject { |label| described_class.leave_job?(label) }).to eq([])
     expect(work.select { |label| described_class.leave_job?(label) }).to eq([])
   end

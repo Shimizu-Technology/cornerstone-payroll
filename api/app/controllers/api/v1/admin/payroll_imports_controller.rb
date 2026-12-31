@@ -391,6 +391,7 @@ module Api
                 confirmed: params[:confirm_client_changes],
                 confirmed_removal_ids: params.permit(confirmed_extra_hours_removal_employee_ids: [])[:confirmed_extra_hours_removal_employee_ids],
                 confirmed_paid_leave_removal_ids: params.permit(confirmed_paid_leave_removal_employee_ids: [])[:confirmed_paid_leave_removal_employee_ids],
+                confirmed_changed_paid_leave_ids: params.permit(confirmed_changed_paid_leave_employee_ids: [])[:confirmed_changed_paid_leave_employee_ids],
                 dispositions: disposition_plan.decisions,
                 source_rows: source_rows,
                 previewed_baselines: import_record.raw_data.to_h.fetch("previewed_extra_hours_baselines", {})
@@ -737,7 +738,8 @@ module Api
           proposals = changes.proposals(source_rows: source_rows)
           { submission_id: submission.id, revision: submission.revision, rows: proposals,
             earlier_extra_hours: changes.earlier_extra_hours(source_rows: source_rows, changes: proposals),
-            earlier_paid_leave: changes.earlier_paid_leave,
+            earlier_paid_leave: changes.earlier_paid_leave(source_rows: source_rows),
+            changed_paid_leave: changes.changed_paid_leave(source_rows: source_rows),
             manual_review_warnings: changes.manual_review_warnings }
         end
 

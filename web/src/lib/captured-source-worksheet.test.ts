@@ -83,6 +83,17 @@ describe('worksheet hours check (the rule the server refuses with)', () => {
     expect(worksheetHoursCheck({ regular: 81, overtime: 6 }, saved, start, end)).toEqual({ problem: null, warning: null });
   });
 
+  it('asks before hours on a time-off job join the client’s paid time off, and only when they go up', () => {
+    const rates = (vacation: number) => [{ ...job('Kitchen', 40), pto_hours: 8 }, job('Vacation', vacation)];
+    const client = { ...saved, hours_worked: 40, overtime_hours: 0, pto_hours: 8, wage_rate_hours: rates(0),
+      client_paid_time_off: { hours: '8', jobs: [{ employee_wage_rate_id: 'Vacation'.length, label: 'Vacation' }] } };
+    const check = (vacation: number, item: PayrollItem = client) => worksheetHoursCheck({ regular: 40 + vacation, overtime: 0, wage_rates: rates(vacation) }, item, start, end);
+    expect(check(30)).toEqual({ problem: null, warning: 'This paycheck already has 8 hours of paid time off from the client. 30 hours on the Vacation job would be paid too. Only continue if both are owed.' });
+    expect(check(0).warning).toBeNull();
+    expect(check(30, { ...client, wage_rate_hours: rates(30) }).warning).toBeNull();
+    expect(check(30, { ...client, client_paid_time_off: null }).warning).toBeNull();
+  });
+
   it('refuses hours typed as text, never reading them as 0 or as 400', () => {
     const text = { regular: 0, overtime: 0, wage_rates: [{ ...job('Kitchen', 0), regular_hours: '400 hours' as unknown as number }] };
     expect(worksheetHoursCheck(text, saved, start, end)).toEqual({ problem: '\u201C400 hours\u201D isn\'t a number of hours. Type only the number, like 40.', warning: null });

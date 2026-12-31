@@ -69,12 +69,12 @@ RSpec.describe "A client's paid time off with the Cornerstone hours workbook", t
     response.parsed_body
   end
 
-  def apply_review(data, overrides: {}, remove: [])
+  def apply_review(data, overrides: {}, remove: [], **options)
     changes = data.dig("client_change_prefill", "rows").map do |row|
       { change_index: row["change_index"], hours: row["hours"], preview_token: row["preview_token"] }.merge(overrides.fetch(row["change_index"], {}))
     end
     post "/api/v1/admin/pay_periods/#{run.id}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"),
-      confirm_client_changes: true, reviewed_changes: changes, confirmed_paid_leave_removal_employee_ids: remove.map(&:id) }, as: :json
+      confirm_client_changes: true, reviewed_changes: changes, confirmed_paid_leave_removal_employee_ids: remove.map(&:id), **options }, as: :json
   end
 
   def import!(data, **options)
@@ -156,5 +156,43 @@ RSpec.describe "A client's paid time off with the Cornerstone hours workbook", t
       expect(pay(alex)).to eq(expected)
     end
     expect(response.body).to include("already has 8 hours of paid time off")
+  end
+
+  it "keeps the worked hours staff chose to keep, and still takes the paid time off away or replaces it" do
+    create(:employee_wage_rate, employee: alex, label: "Floor", rate: 20, is_primary: true)
+    cook = create(:employee_wage_rate, employee: alex, label: "Cook", rate: 25)
+    keep = lambda do |data, **options|
+      run.payroll_items.find_by!(employee: alex).update_columns(hours_source_key: "timecard_ocr")
+      apply_review(data, **options)
+      expect(response).to have_http_status(:conflict), response.body
+      token = response.parsed_body.dig("hours_source_conflict", "token")
+      apply_review(data, **options, hours_source_choices: { alex.id.to_s => { token: token, choice: "keep" } })
+      expect(response).to have_http_status(:ok), response.body
+    end
+    floor = { 0 => { employee_wage_rate_id: alex.employee_wage_rates.find_by!(label: "Floor").id } }
+    import!(client_sends(leave(alex, 8)), overrides: floor)
+    expect(pay(alex)).to eq([ 80, 0, 8, 1760 ])
+    keep.call(client_sends(leave(alex, 8), week1: 30), overrides: { 0 => { employee_wage_rate_id: cook.id } })
+    expect(pay(alex)).to eq([ 80, 0, 8, 1800 ])
+    keep.call(client_sends(week1: 30), remove: [ alex ])
+    expect(pay(alex)).to eq([ 80, 0, 0, 1600 ])
+  end
+
+  it "never takes hours staff typed for the workbook's own because the totals match" do
+    import!(client_sends(pto: 8))
+    [ 0, 8 ].each { |hours| type_pto!(alex, hours) }
+    data = client_sends(leave(alex, 16))
+    expect(data.dig("client_change_prefill", "rows").sole["error"]).to include("already has 8 hours of paid time off")
+    import!(data, overrides: { 0 => { decision: "decline", reason: "Typed by hand" } })
+    expect(pay(alex)).to eq([ 80, 0, 8, 1760 ])
+  end
+
+  it "keeps hours staff changed when the client takes theirs back, and says so" do
+    import!(client_sends(leave(alex, 8)))
+    type_pto!(alex, 10)
+    data = client_sends
+    expect(data.dig("client_change_prefill", "changed_paid_leave").sole).to include("had_sent" => "8", "sends_now" => "0", "on_paycheck" => "10")
+    import!(data, confirmed_changed_paid_leave_employee_ids: [ alex.id ])
+    expect(pay(alex)).to eq([ 80, 0, 10, 1800 ])
   end
 end

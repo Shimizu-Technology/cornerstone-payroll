@@ -104,25 +104,13 @@ export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | u
 function clientTimeOffMessage(entry: WorksheetHours, item: PayrollItem | undefined, hours: PaidHours): string | null {
   const client = item?.client_paid_time_off;
   if (!client || !(Number(hours.pto_hours) > 0)) return null;
-  const worked = (row: PaidHours) => [row.hours_worked, row.overtime_hours, row.holiday_hours].reduce<number>((sum, value) => sum + (Number(value) || 0), 0);
-  const jobHours = (rates: PayrollItemWageRateHours[] | undefined, total: number) => {
-    const found = new Map<string, number>();
-    if (!rates?.length) {
-      if (client.only_kind && client.jobs[0]) found.set(client.jobs[0].label, total);
-      return found;
-    }
-    rates.forEach(rate => {
-      const job = client.jobs.find(candidate => (rate.employee_wage_rate_id && candidate.employee_wage_rate_id
-        ? String(candidate.employee_wage_rate_id) === String(rate.employee_wage_rate_id) : candidate.label === rate.label));
-      if (job) found.set(job.label, (found.get(job.label) || 0) + worked({ hours_worked: rate.regular_hours, overtime_hours: rate.overtime_hours, holiday_hours: rate.holiday_hours }));
-    });
-    return found;
-  };
-  const before = jobHours(item.wage_rate_hours, worked(item));
-  const more = [...jobHours(entry.wage_rates, worked(hours))].filter(([label, total]) => roundHours(total) > roundHours(before.get(label) || 0));
+  const jobHours = (rates: PayrollItemWageRateHours[] = []) => client.jobs.map(job => rates
+    .filter(rate => String(rate.employee_wage_rate_id) === String(job.employee_wage_rate_id))
+    .reduce((sum, rate) => sum + (Number(rate.regular_hours) || 0) + (Number(rate.overtime_hours) || 0) + (Number(rate.holiday_hours) || 0), 0));
+  const before = jobHours(item.wage_rate_hours);
+  const more = jobHours(entry.wage_rates).flatMap((total, index) => roundHours(total) > roundHours(before[index]) ? [`${roundHours(total)} hours on the ${client.jobs[index].label} job`] : []);
   if (more.length === 0) return null;
-  const added = more.map(([label, total]) => `${roundHours(total)} hours on the ${label} job`).join(' and ');
-  return `This paycheck already has ${client.hours} hours of paid time off from the client. ${added} would be paid too. Only continue if both are owed.`;
+  return `This paycheck already has ${client.hours} hours of paid time off from the client. ${more.join(' and ')} would be paid too. Only continue if both are owed.`;
 }
 
 export function capturedSourceContext(rate: PayrollItemWageRateHours): string | null {

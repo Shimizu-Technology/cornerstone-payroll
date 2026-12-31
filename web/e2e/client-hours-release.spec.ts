@@ -87,6 +87,17 @@ test('hours for someone not in Revel and vacation reach both checks without staf
   await expect(changes.getByRole('heading', { name: `Vacation or other paid time off: ${jamie}` })).toBeVisible();
   await expect(changes.getByRole('region', { name: `Paid time off for ${jamie}` })).toContainText('16 hours × $15.00');
   await expect(changes.getByRole('region', { name: `Paid time off for ${jamie}` })).toContainText('$240.00');
+  // Rowan's row in the review says whose hours it uses, and follows staff's choice.
+  const usesClientHours = review.getByText('Not in the Revel report. Uses the client’s 10 hours above.').filter({ visible: true });
+  const enterHours = review.getByText(/^No Revel hours\. Enter the hours from the client/).filter({ visible: true });
+  await expect(usesClientHours).toHaveCount(1);
+  await expect(enterHours).toHaveCount(0);
+  const decline = changes.getByLabel(`Don’t apply this change for ${rowan}`);
+  await decline.check();
+  await expect(enterHours).toHaveCount(1);
+  await expect(usesClientHours).toHaveCount(0);
+  await decline.uncheck();
+  await expect(usesClientHours).toHaveCount(1);
   const apply = review.getByRole('button', { name: /Apply Import/ });
   await expect(apply).toBeDisabled();
   await review.getByRole('button', { name: 'Hide', exact: true }).click();

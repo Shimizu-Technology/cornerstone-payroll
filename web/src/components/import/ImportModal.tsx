@@ -607,6 +607,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         ...(reviewClientChanges ? { confirm_client_changes: reviewedClientChanges,
           confirmed_extra_hours_removal_employee_ids: extraHoursRemovals.map(entry => entry.employee_id),
           confirmed_paid_leave_removal_employee_ids: paidLeaveRemovals.map(entry => entry.employee_id),
+          confirmed_changed_paid_leave_employee_ids: changedPaidLeave.map(entry => entry.employee_id),
           reviewed_changes: clientChanges.map(row => {
             const base = {
               change_index: row.change_index,
@@ -692,13 +693,15 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     const changes = clientChanges.filter(change => change.employee_id === entry.employee_id);
     return !changes.some(change => isNoPay(change) || (change.kind === 'paid_leave' && !clientDeclines[change.change_index]));
   });
+  // Paychecks somebody changed after the client's paid time off was added, when the client has changed it too. Staff correct them.
+  const changedPaidLeave = (activeChangePrefill?.changed_paid_leave || []).filter(entry => !clientChanges.some(change => change.employee_id === entry.employee_id && isNoPay(change)));
   const removals = extraHoursRemovals.length + paidLeaveRemovals.length;
-  const removalListKey = JSON.stringify([extraHoursRemovals, paidLeaveRemovals]);
+  const removalListKey = JSON.stringify([extraHoursRemovals, paidLeaveRemovals, changedPaidLeave]);
   const reviewedClientChanges = confirmedClientChangeList === removalListKey;
   useEffect(() => {
     setConfirmedClientChangeList(null);
   }, [removalListKey]);
-  const reviewClientChanges = clientChanges.length > 0 || removals > 0;
+  const reviewClientChanges = clientChanges.length > 0 || removals > 0 || changedPaidLeave.length > 0;
   const noPayReason = (change: (typeof clientChanges)[number]) => sourceRows.find(row => row.employee_id === change.employee_id && row.disposition === 'excluded')?.disposition_reason || clientDeclineReasons[change.change_index] || '';
   const hasPayConflict = (row: (typeof clientChanges)[number]) => row.kind === 'owner_pay' && [row.saved_period_pay, row.workbook_period_pay].some(amount => amount !== undefined && Number(amount) !== Number(clientChangeDrafts[row.change_index] ?? row.amount));
   type ExtraHoursReviewEntry = {
@@ -845,12 +848,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   })();
   const extraHoursReviewState = (row: (typeof clientChanges)[number]): ExtraHoursReviewEntry => extraHoursReviewMap.get(row.change_index)!;
   const clientChangeCounts = (row: (typeof clientChanges)[number]) => !clientDeclines[row.change_index] && !isNoPay(row) && !row.error;
-  const includedRowIds = new Set(sourceRows.filter(row => row.disposition === 'included').map(row => row.id));
-  const fileJobHours = (previewData?.preview.matched || []).filter(row => !row.workbook_only && includedRowIds.has(row.source_row_id)).map(row => {
-    const jobId = rateChoices[row.employee_id] ?? row.selected_wage_rate_id;
-    return { employeeId: row.employee_id, hours: Number(row.regular_hours || 0) + Number(row.overtime_hours || 0), jobId, jobLabel: row.wage_rate_options?.find(option => option.id === jobId)?.label };
-  });
-  const paidLeaveReview = paidLeaveStates(clientChanges, { hours: clientChangeDrafts, jobs: clientLeaveJobs }, clientChangeCounts, fileJobHours);
+  const paidLeaveReview = paidLeaveStates(clientChanges, { hours: clientChangeDrafts, jobs: clientLeaveJobs }, clientChangeCounts);
   // The client's hours for one person as staff have them now, for the row that says they aren't in Revel.
   const clientHoursInReview = (employeeId: number): { worked: number; timeOff: number } => clientChanges.reduce((sum, change) => {
     if (change.employee_id !== employeeId || !clientChangeCounts(change)) return sum;
@@ -1452,6 +1450,12 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {paidLeaveRemovals.map(entry => <li key={`leave-${entry.employee_id}`}>{entry.employee_name}: remove the {entry.hours} hours of vacation or other paid time off previously sent for this payroll.</li>)}
                 </ul>
               </div>}
+              {changedPaidLeave.length > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
+                <p className="font-medium">Paychecks to check yourself</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  {changedPaidLeave.map(entry => <li key={entry.employee_id}>{entry.employee_name}: the client had sent {entry.had_sent} hours and now {entry.sends_now === '0' ? 'sends none' : `sends ${entry.sends_now}`}. Somebody changed the paycheck since, and it has {entry.on_paycheck} hours of paid time off now. This import leaves that as it is. If it’s wrong, choose Edit for them in the payroll worksheet after this import.</li>)}
+                </ul>
+              </div>}
               {clientChanges.map(change => {
                 const extraState = change.kind === 'extra_hours' ? extraHoursReviewState(change) : null;
                 const leaveState = change.kind === 'paid_leave' ? paidLeaveReview.get(change.change_index)! : null;
@@ -1582,18 +1586,18 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                     <div className="space-y-2">
                       {change.note && <p className="break-words text-sm text-neutral-700">Client’s note: {change.note}</p>}
                       {change.notice && !clientDeclines[change.change_index] && <p className="break-words text-sm font-medium text-warning-900">{change.notice}</p>}
-                      {leaveState.conflict && <p role="alert" className="break-words text-sm text-danger-700">{leaveState.conflict}</p>}
                       <div className="grid gap-2 sm:grid-cols-2">
                         <Input label={`Paid time off hours for ${change.employee_name || 'employee'}`} inputMode="decimal" value={leaveState.hoursDraft} disabled={rowDisabled}
                           onChange={event => { setClientChangeDrafts(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />
-                        {(change.wage_rate_options?.length || 0) > 1 && <Select label={`Job that pays it for ${change.employee_name || 'employee'}`} value={leaveState.job?.id ? String(leaveState.job.id) : ''} disabled={rowDisabled}
+                        {((change.wage_rate_options?.length || 0) > 1 || leaveState.needsJob) && <Select label={`Job that pays it for ${change.employee_name || 'employee'}`} value={leaveState.job?.id ? String(leaveState.job.id) : ''} disabled={rowDisabled}
                           onChange={event => { const id = Number(event.target.value); setClientLeaveJobs(current => ({ ...current, [change.change_index]: id })); setConfirmedClientChangeList(null); }}>
                           <option value="" disabled>Choose a job</option>
                           {change.wage_rate_options!.map(option => <option key={option.id} value={String(option.id)}>{option.label} · {formatCurrency(option.rate)}/hr</option>)}
                         </Select>}
                       </div>
                       {!clientDeclines[change.change_index] && !fileRowLeftOut(change) && (
-                        leaveState.needsJob ? <p className="text-sm font-medium text-warning-900">Their jobs pay different rates. Choose which job’s rate pays this time off.</p>
+                        leaveState.needsJob ? <p className="text-sm font-medium text-warning-900">{change.wage_rate_options!.length > 1 ? 'Their jobs pay different rates. Choose which job’s rate pays this time off.'
+                          : `Only the ${change.wage_rate_options![0].label} job’s rate can be used here. Choose it if that rate is right, or choose “Don’t apply this change” and enter these hours in the payroll worksheet.`}</p>
                           : leaveState.error ? <p className="text-sm text-warning-900">{leaveState.error}</p>
                             : leaveState.job && leaveState.pay !== null && <div role="region" aria-label={`Paid time off for ${change.employee_name || 'employee'}`} className="space-y-0.5 rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-800">
                               <p>{leaveState.hoursDraft} hours × {formatCurrency(leaveState.job.rate)} ({leaveState.job.label}) = <span className="font-semibold">{formatCurrency(leaveState.pay)}</span></p>
@@ -1617,7 +1621,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {change.kind !== 'paid_leave' && <p className="text-xs text-neutral-600">{change.kind === 'owner_pay' ? 'This person only · from the client’s changes' : `${change.wage_rate_label || 'Missing job'} · $${change.wage_rate || '?'} /hr · ${extraState?.mode === 'workweek' ? 'recomputed with 40-hour workweek overtime' : extraState?.mode === 'straight_time' ? 'added as straight-time hours' : 'added to matching regular and overtime buckets'}`}</p>}
                 </div>;
               })}
-              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}{removals > 0 ? ' Remove these hours from this payroll.' : ''}</span></label>
+              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}{removals > 0 ? ' Remove these hours from this payroll.' : ''}{changedPaidLeave.length > 0 ? ' I’ll check the paychecks that were changed since.' : ''}</span></label>
             </section>}
             {missingPeriodPay.length > 0 && (
               <section role="alert" aria-label="Pay needed" data-attention="missing-pay" tabIndex={-1} className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">

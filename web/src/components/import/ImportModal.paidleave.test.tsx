@@ -17,7 +17,7 @@ const leave = (overrides: Partial<ClientChangePrefillRow> = {}): ClientChangePre
   wage_rate_options: [{ id: 7, label: 'Server', rate: '10.0' }], selected_wage_rate_id: 7, wage_rate_chosen: true, preview_token: 'abc', ...overrides,
 });
 
-function open(rows: ClientChangePrefillRow[], extra: Partial<ClientChangePrefill> = {}) {
+function open(rows: ClientChangePrefillRow[], extra: Partial<ClientChangePrefill> = {}, notInRevel = false) {
   const data: ImportPreviewResponse = {
     import_id: 30,
     source_package: { id: 1, package_id: 'abcdef123456', package_revision: 1, package_schema_version: '1', current: true, verified_source_count: 1, source_count: 1, disposition_targets: [] },
@@ -25,7 +25,8 @@ function open(rows: ClientChangePrefillRow[], extra: Partial<ClientChangePrefill
     client_change_prefill: { submission_id: 20, revision: 2, rows, ...extra },
     preview: {
       matched: [{ source_row_id: 1, employee_id: 1, employee_name: 'Avery Server', employment_type: 'hourly', pay_rate: 10, confidence: 1, matched_name: 'Avery Server', regular_hours: 40, overtime_hours: 0,
-        total_hours: 40, pdf_employee_name: 'Server, Avery', total_tips: 0, tip_pool: null, loan_deduction: 0 }],
+        total_hours: 40, pdf_employee_name: 'Server, Avery', total_tips: 0, tip_pool: null, loan_deduction: 0,
+        ...(notInRevel ? { regular_hours: 0, total_hours: 0, workbook_only: true, missing_revel_hours_with_deductions: true, loan_deduction: 25 } : {}) }],
       unmatched_pdf_names: [], unmatched_excel_names: [], duplicate_employee_matches: [], low_confidence_matches: [],
       pdf_count: 1, excel_count: 0, matched_count: 1, can_apply: true, tips_paid_out_from_tips: false,
       source_rows: [{ id: 1, position: 1, source_employee_name: 'Server, Avery', employee_id: 1, row_kind: 'matched', disposition: 'pending', errors: [], warnings: [] }],
@@ -111,4 +112,61 @@ it('names earlier paid time off that comes off, whether the client dropped it or
   expect(screen.getByText(line('Avery Server', '16'))).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Reason for declining Avery Server'), { target: { value: 'Worked instead' } });
   expect((await applied()).confirmed_paid_leave_removal_employee_ids).toEqual([1, 2]);
+});
+
+it('shows the selector when only one job’s rate can be used and staff still have to choose it', async () => {
+  open([leave({ wage_rate_options: [{ id: 8, label: 'Vacation', rate: '20.0' }], selected_wage_rate_id: undefined, wage_rate_chosen: false })]);
+  expect(screen.getByText(/^Only the Vacation job’s rate can be used here\./)).toBeTruthy();
+  expect(confirmation().disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Job that pays it for Avery Server'), { target: { value: '8' } });
+  expect((await applied()).reviewed_changes[0].employee_wage_rate_id).toBe(8);
+});
+
+it('asks staff to check somebody whose only job is for time off, without stopping them', async () => {
+  open([leave({ notice: 'Avery Server’s only job is for time off (Vacation), and this payroll has 30 worked hours for them.' })]);
+  expect(screen.getByText(/only job is for time off/)).toBeTruthy();
+  await applied();
+});
+
+it('names paychecks changed since the client’s hours were added, and holds Apply until staff confirm', async () => {
+  open([], { changed_paid_leave: [{ employee_id: 2, employee_name: 'Sam Cook', had_sent: '8', sends_now: '0', on_paycheck: '10' }] });
+  expect(screen.getByText('Paychecks to check yourself')).toBeTruthy();
+  expect(screen.getByText(/^Sam Cook: the client had sent 8 hours and now sends none\. Somebody changed the paycheck since, and it has 10 hours of paid time off now\. This import leaves that as it is\./)).toBeTruthy();
+  expect(applyButton().disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText(/I’ll check the paychecks that were changed since\./));
+  fireEvent.click(applyButton());
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalled());
+  expect(mocks.applyImport.mock.calls[0][1]).toMatchObject({ confirm_client_changes: true, confirmed_changed_paid_leave_employee_ids: [2], confirmed_paid_leave_removal_employee_ids: [] });
+});
+
+const oldNote = 'No Revel hours. Enter the hours from the client before calculating. Hours already in the worksheet will be kept.';
+const extraHours = (overrides: Partial<ClientChangePrefillRow> = {}): ClientChangePrefillRow => ({
+  change_index: 1, kind: 'extra_hours', label: 'Hours not in the Revel report', employee_id: 1, employee_name: 'Avery Server', hours: '10', employee_wage_rate_id: 7,
+  wage_rate_label: 'Server', wage_rate: '10.0', extra_hours_mode: 'split', regular_hours: '10', overtime_hours: '0', baseline_regular_hours: '0.0', baseline_overtime_hours: '0.0', ...overrides,
+} as ClientChangePrefillRow);
+
+it('says a person outside Revel uses the client’s hours, and follows staff’s choice', () => {
+  open([extraHours()], {}, true);
+  const note = 'Not in the Revel report. Uses the client’s 10 hours above.';
+  expect(screen.getAllByText(note).length).toBeGreaterThan(0);
+  expect(screen.queryByText(oldNote)).toBeNull();
+  const decline = screen.getByLabelText('Don’t apply this change for Avery Server');
+  fireEvent.click(decline);
+  expect(screen.queryByText(note)).toBeNull();
+  expect(screen.getAllByText(oldNote).length).toBeGreaterThan(0);
+  fireEvent.click(decline);
+  expect(screen.getAllByText(note).length).toBeGreaterThan(0);
+});
+
+it('names the paid time off in that note, and says typed worked hours stay when only that was sent', () => {
+  open([leave({ in_files: false }), extraHours()], {}, true);
+  expect(screen.getAllByText('Not in the Revel report. Uses the client’s 10 hours and 16 hours of paid time off above.').length).toBeGreaterThan(0);
+  cleanup();
+  open([leave({ in_files: false })], {}, true);
+  expect(screen.getAllByText('Not in the Revel report. Uses the client’s 16 hours of paid time off above. Worked hours already in the worksheet will be kept.').length).toBeGreaterThan(0);
+});
+
+it('keeps the old note when the client’s hours can’t be used', () => {
+  open([extraHours({ error: 'Enter the extra hours on the payroll worksheet.' })], {}, true);
+  expect(screen.getAllByText(oldNote).length).toBeGreaterThan(0);
 });
