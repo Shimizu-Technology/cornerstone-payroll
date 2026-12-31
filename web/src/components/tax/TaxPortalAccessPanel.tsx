@@ -183,7 +183,7 @@ function InviteDialog({ open, client, request, requests, onClose, onInvited }: {
           <div className="space-y-1">
             <p className={FIELD_LABEL}>Their email</p>
             <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{asked.email}</p>
-            <p className="text-sm text-neutral-600">{client.display_name} gave this address. To invite a different one, choose “Don’t invite” on this request first.</p>
+            <p className="text-sm text-neutral-600">{client.display_name} gave this address. To invite a different one, revoke their consent under Client consents, then ask them to sign the form again with the new address.</p>
           </div>
         ) : (
           <Input label="Their email" type="email" autoComplete="off" value={form.email} error={errors.email} onChange={(event) => set('email', event.target.value)} />
@@ -525,7 +525,7 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
       <ConfirmDialog
         open={dismissing !== null}
         title={`Don’t invite ${dismissing?.person_name ?? 'this person'}?`}
-        description="The request goes away here, and the client sees that you haven’t invited them. Their signed form stays on file, so you can still invite this person later."
+        description="The request goes away here, and the client sees that you haven’t invited them. Their signed form stays on file, so you can still invite this person at the same address later."
         confirmLabel="Don’t invite"
         busy={busy}
         error={dismissing ? endError : undefined}

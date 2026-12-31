@@ -5,8 +5,10 @@ module Api
     module TaxPortal
       # IRS §7216 consents on the acting link's taxpayer profile (#985, p3.04).
       #
-      # - Every active link views and downloads the profile's consents; the
-      #   response says per consent and per form what this link may do.
+      # - Every active link views and downloads the profile's consents, except
+      #   that somebody whose access rests on a consent sees only what it
+      #   covers (TaxPortal::ConsentService.consents_for). The response says
+      #   per consent and per form what this link may do.
       # - Signing and revoking follow TaxPortal::ActingLinkAuthority; a refusal
       #   is a logged 403 (portal_view_only_link or portal_authority_insufficient).
       # - Signing records a new portal_esign consent from a consent form (see

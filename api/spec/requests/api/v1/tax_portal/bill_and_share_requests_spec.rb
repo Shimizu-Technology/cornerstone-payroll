@@ -277,13 +277,14 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
       expect(response.parsed_body.fetch("links").pluck("status")).to contain_exactly("active", "invited")
     end
 
-    it "invites only the address the client named, until the request is dismissed" do
+    it "invites only the address the client named, whatever has become of their request" do
       sign!
       request = staff_requests.fetch("share_requests").sole
       invite!(request, email: "someone.else@example.test")
       expect(response).to have_http_status(:unprocessable_content), response.body
       expect(response.parsed_body).to eq("code" => "share_request_email_mismatch", "error" => "Rosa asked you to invite " \
-        "tomas@example.test. To invite a different address, dismiss this request first.")
+        "tomas@example.test. To invite a different address, revoke this consent under Client consents, then ask them to sign " \
+        "the form again in their portal with the new address.")
       expect(staff_requests.fetch("share_requests").pluck("id")).to eq([ request.fetch("id") ])
       expect(as_tax_staff(org) { TaxClientAccountLink.invited.count }).to eq(0)
       refusal = tax_audit_entries.select { |entry| entry.metadata["code"] == "share_request_email_mismatch" }.sole
@@ -297,8 +298,38 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
       second = staff_requests.fetch("share_requests").sole
       post "/api/v1/tax_practice/portal_share_requests/#{second.fetch("id")}/dismiss", headers: tax_sign_in(admin), as: :json
       invite!(second, email: "ana.new@example.test")
-      expect(response).to have_http_status(:created), response.body
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "share_request_email_mismatch")
       expect(as_tax_staff(org) { TaxPortalShareRequest.find(second.fetch("id")).status }).to eq("dismissed")
+      # Staff may still change their mind about the person the client named.
+      invite!(second)
+      expect(response).to have_http_status(:created), response.body
+
+      # The steps it names: revoke the consent, and the same person can be shared with again at the new address.
+      sign!(recipient_name: "Ana Demo", recipient_email: "ana.new@example.test")
+      expect(response).to have_http_status(:conflict), response.body
+      post "/api/v1/tax_practice/clients/#{rosa.id}/consents/#{second.fetch("tax_return_consent_id")}/revoke",
+        headers: tax_sign_in(admin), as: :json, params: { reason: "Sample new address" }
+      expect(response).to have_http_status(:ok), response.body
+      sign!(recipient_name: "Ana Demo", recipient_email: "ana.new@example.test")
+      expect(response).to have_http_status(:created), response.body
+      invite!(staff_requests.fetch("share_requests").sole)
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    it "keeps to that address when an expired invitation is sent again" do
+      sign!
+      request = staff_requests.fetch("share_requests").sole
+      invite!(request)
+      link_id = response.parsed_body.dig("link", "id")
+      as_tax_staff(org) { TaxClientAccountLink.where(id: link_id).update_all(invite_expires_at: 1.minute.ago) }
+
+      invite!(request, email: "someone.else@example.test")
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "share_request_email_mismatch")
+      expect(as_tax_staff(org) { TaxClientAccountLink.where(invited_email: "someone.else@example.test").count }).to eq(0)
+      invite!(request)
+      expect(response).to have_http_status(:created), response.body
     end
 
     it "lets a Tax admin say no once; the client sees it, and a revoked consent stops waiting" do
@@ -400,7 +431,7 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
 
     it "never opens another year's file through a consent's signed copy" do
       shared!(tax_year: 2026)
-      other = tax_consent!(rosa, file!(last_year), purpose: "advisory_cross_service")
+      other = tax_consent!(rosa, file!(last_year), purpose: "third_party_disclosure", recipient_name: "Sample Bank", tax_year: 2026)
       enforce_as_runtime_role!
       get "/api/v1/tax_portal/consents/#{other.id}/download", headers: portal(helper)
       expect(response).to have_http_status(:not_found)
@@ -408,6 +439,62 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
       expect(response.parsed_body.fetch("consent")).to include("signed_document_id" => nil)
       get "/api/v1/tax_portal/consents/#{other.id}/download", headers: portal(taxpayer)
       expect(response).to have_http_status(:ok), response.body
+    end
+
+    describe "of the client's consents" do
+      let!(:other_year) { tax_consent!(rosa, clean_tax_document!(last_year), purpose: "third_party_disclosure", recipient_name: "Sample Bank", tax_year: 2025) }
+      let!(:other_return) { tax_consent!(rosa, clean_tax_document!(last_year), purpose: "third_party_disclosure", recipient_name: "Sample Lender", tax_return: last_year) }
+      let!(:whole_client) { tax_consent!(rosa, clean_tax_document!(tax_return), purpose: "third_party_disclosure", recipient_name: "Sample Trust") }
+      let!(:this_return) { tax_consent!(rosa, clean_tax_document!(tax_return), purpose: "third_party_disclosure", recipient_name: "Sample Insurer", tax_return: tax_return) }
+
+      # A consent signed in the portal downloads its text, with no document behind it.
+      def portal_signed!(**scope)
+        sign!(recipient_name: "Ana Demo", recipient_email: "ana@example.test", **scope)
+        expect(response).to have_http_status(:created), response.body
+        response.parsed_body.dig("consent", "id")
+      end
+
+      def listed(user)
+        get "/api/v1/tax_portal/consents", headers: portal(user)
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.fetch("consents").pluck("id")
+      end
+
+      { "one year" => -> { { tax_year: 2026 } }, "one return" => -> { { tax_return: tax_return } } }.each do |label, scope|
+        it "is only what a consent for #{label} covers: list, detail and download" do
+          signed = portal_signed!(tax_year: 2025)
+          own = shared!(**instance_exec(&scope))
+          enforce_as_runtime_role!
+
+          expect(listed(helper)).to contain_exactly(own.id, this_return.id)
+          [ signed, other_year.id, other_return.id, whole_client.id ].each do |id|
+            [ "", "/download" ].each do |action|
+              get "/api/v1/tax_portal/consents/#{id}#{action}", headers: portal(helper)
+              expect(response).to have_http_status(:not_found), "#{id}#{action}: #{response.body}"
+              expect(response.body).not_to match(/Ana Demo|Sample Bank|Sample Lender|Sample Trust/)
+            end
+          end
+          get "/api/v1/tax_portal/consents/#{own.id}", headers: portal(helper)
+          expect(response).to have_http_status(:ok), response.body
+
+          expect(listed(taxpayer)).to contain_exactly(signed, own.id, this_return.id, other_year.id, other_return.id, whole_client.id)
+          get "/api/v1/tax_portal/consents/#{signed}/download", headers: portal(taxpayer)
+          expect(response).to have_http_status(:ok)
+          expect(response.body).to include("Ana Demo")
+        end
+      end
+
+      it "is all of them when the consent covers every return" do
+        own = shared!
+        enforce_as_runtime_role!
+        expect(listed(helper)).to contain_exactly(own.id, this_return.id, other_year.id, other_return.id, whole_client.id)
+      end
+
+      it "is none when the consent behind the link can't be read" do
+        shared!(tax_year: 2026)
+        allow(TaxPortal::VisibleReturns).to receive(:consent_for).and_return(nil)
+        expect(listed(helper)).to eq([])
+      end
     end
 
     it "is nothing when the consent behind the link can't be read" do

@@ -18,7 +18,8 @@ module TaxPortal
   # - form_2848_poa, form_8821: the signed form as the authority document.
   # - sec_7216_disclosure_consent: the client's active portal_third_party_access
   #   Disclosure consent. When the client named whom to share with as they
-  #   signed it (an open TaxPortalShareRequest), only that address is invited.
+  #   signed it (a TaxPortalShareRequest, whatever its status), only that
+  #   address is invited.
   #
   # An authority document is a clean, undeleted file in the client's Tax
   # Documents Vault.
@@ -277,20 +278,23 @@ module TaxPortal
       consent
     end
 
-    # The client signed for one person at one address. The request stays
-    # locked until the invitation commits and closes it.
+    # The client signed for one person at one address, so that is the only one
+    # the consent ever invites: while their request waits, after it is answered
+    # or dismissed, and when an expired invitation is sent again. The request
+    # stays locked until the invitation commits.
     def share_request_refusal(consent, email)
       request = TaxPortalShareRequest.uncached do
         TaxPortalShareRequest.for_organization(@organization)
-          .where(tax_client_id: @tax_client.id, tax_return_consent_id: consent.id, status: "open").lock.first
+          .where(tax_client_id: @tax_client.id, tax_return_consent_id: consent.id).order(:id).lock.first
       end
       return if request.nil? || request.email == email
 
       asker = (@tax_client.first_name unless @tax_client.business?).presence || @tax_client.display_name.presence || "Your client"
       Refusal.new(status: :unprocessable_content, code: "share_request_email_mismatch", fields: %w[invited_email],
         error: "#{asker} asked you to invite #{request.email}. " \
-          "To invite a different address, dismiss this request first.",
-        log_reason: "The invited address isn't the one in the client's open share request")
+          "To invite a different address, revoke this consent under Client consents, then ask them to sign the form " \
+          "again in their portal with the new address.",
+        log_reason: "The invited address isn't the one in the client's share request")
     end
 
     def record_id(value)

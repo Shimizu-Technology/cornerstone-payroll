@@ -176,8 +176,10 @@ describe('Staff Portal Access', () => {
     expect(within(dialog).getByText('Only the 2026 return')).toBeTruthy();
     expect(within(dialog).queryByLabelText('Their email')).toBeNull();
     expect(within(dialog).getByText('tomas@example.test')).toBeTruthy();
+    // Dismissing the request would not free the address, so it isn't offered as the way.
+    expect(within(dialog).getByText(/To invite a different one, revoke their consent under Client consents/)).toBeTruthy();
 
-    const refusal = 'Sample asked you to invite tomas@example.test. To invite a different address, dismiss this request first.';
+    const refusal = 'Sample asked you to invite tomas@example.test. To invite a different address, revoke this consent under Client consents, then ask them to sign the form again in their portal with the new address.';
     mocks.access.invite.mockRejectedValue(new ApiError(refusal, 422, undefined, { code: 'share_request_email_mismatch' }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
     await waitFor(() => expect(mocks.access.invite).toHaveBeenCalledWith(5, expect.objectContaining({ invited_email: 'tomas@example.test', tax_return_consent_id: 44 })));

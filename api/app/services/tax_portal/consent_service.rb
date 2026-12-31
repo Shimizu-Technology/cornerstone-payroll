@@ -35,9 +35,30 @@ module TaxPortal
 
     module_function
 
-    # The client's consents. Row level security already limits a portal
-    # session to its own client; the pins keep the query honest anywhere.
+    # The consents the acting link may list, open and download. The client's
+    # own login, and anyone acting on their authority, sees all of them.
+    # Somebody whose access rests on a consent sees that consent, and those
+    # that reach no further than it does, by the rule for their returns
+    # (TaxPortal::VisibleReturns): on a return they can open, or for the year
+    # it names, or every one when it names neither. When it can't be read or
+    # is no longer active, the answer is none.
     def consents_for(link)
+      consents = client_consents(link)
+      return consents unless VisibleReturns.consent_limited?(link)
+
+      access = VisibleReturns.consent_for(link)
+      return consents.none unless access
+
+      visible = consents.where(id: access.id).or(consents.where(tax_return_id: VisibleReturns.for(link).select(:id)))
+      return visible if access.tax_return_id
+
+      beyond_returns = consents.where(tax_return_id: nil)
+      visible.or(access.tax_year ? beyond_returns.where(tax_year: access.tax_year) : beyond_returns)
+    end
+
+    # Every consent of the client. Row level security already limits a portal
+    # session to its own client; the pins keep the query honest anywhere.
+    def client_consents(link)
       TaxReturnConsent.where(organization_id: link.organization_id, tax_client_id: link.tax_client_id)
     end
 
@@ -136,7 +157,7 @@ module TaxPortal
     # An unrevoked, unexpired consent with the same terms: signing again would
     # only duplicate it.
     def duplicate_active?(link, purpose_key:, tax_year:, recipient_name:, at: Time.current)
-      scope = consents_for(link).active_at(at).where(purpose_key: purpose_key, tax_year: tax_year, tax_return_id: nil)
+      scope = client_consents(link).active_at(at).where(purpose_key: purpose_key, tax_year: tax_year, tax_return_id: nil)
       scope = scope.where("lower(recipient_name) = ?", recipient_name.downcase) if recipient_name
       TaxReturnConsent.uncached { scope.exists? }
     end
