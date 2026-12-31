@@ -7,6 +7,8 @@ require "rails_helper"
 # in the Tax Documents Vault, read and revoke them, and every request lands
 # in tax_audit_logs (never Payroll's audit_logs).
 RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:organization) { create(:organization) }
   let(:other_org) { create(:organization) }
   let(:preparer) { create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_consent_preparer") }
@@ -237,10 +239,12 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
       end
     end
 
-    # The consent helpers sign "2 hours ago"; a form counts from the day it was first used.
+    # The start of a Guam day, as the page sends the day signed. "2 hours ago" is yesterday just after midnight.
     def day(offset) = (PayrollBusinessClock.today + offset).in_time_zone("Pacific/Guam")
 
-    let(:own_form_consent) { valid_consent.except(:disclosure_version, :disclosure_text_sha256) }
+    let(:own_form_consent) do
+      valid_consent.except(:disclosure_version, :disclosure_text_sha256).merge(granted_at: day(0).iso8601, copy_delivered_at: day(0).iso8601)
+    end
 
     it "takes the version and wording from the firm's own form, never from the request" do
       form = firm_form(version: "2027.1")
@@ -336,6 +340,37 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
       # Saying nothing at all on such a day gets the same question.
       record!(paper.merge(on.call(-5)))
       expect(response.parsed_body).to include("code" => "tax_consent_form_not_chosen")
+    end
+
+    # 13:55 and 14:05 UTC on December 31 are one UTC day, and two Guam days and years.
+    { "just before" => [ Time.utc(2026, 12, 31, 13, 55), Date.new(2026, 12, 31) ],
+      "just after" => [ Time.utc(2026, 12, 31, 14, 5), Date.new(2027, 1, 1) ] }.each do |label, (now, today)|
+      it "counts the form's first day, the day signed and today in Guam, #{label} midnight there" do
+        travel_to(now) do
+          expect(PayrollBusinessClock.today).to eq(today)
+          paper = own_form_consent.except(:signature_evidence_document_id).merge(paper_on_file: true)
+          on = ->(date) { { granted_at: date.in_time_zone("Pacific/Guam").iso8601, copy_delivered_at: date.in_time_zone("Pacific/Guam").iso8601 } }
+          form = firm_form(version: "midnight", effective_at: now)
+
+          # First used today, so a paper signed today can be it, whatever day it still is in UTC.
+          record!(paper.merge(on.call(today), firm_form_id: form.id, firm_form_chosen: true))
+          expect(response).to have_http_status(:created), response.body
+          # The built-in wording was used today too, so nothing is assumed.
+          record!(paper.merge(on.call(today), firm_form_id: form.id))
+          expect(response.parsed_body).to include("code" => "tax_consent_form_not_chosen")
+
+          # Yesterday in Guam only the built-in wording was in use.
+          record!(paper.merge(on.call(today - 1), firm_form_id: form.id, firm_form_chosen: true))
+          expect(response.parsed_body).to include("code" => "tax_consent_form_too_new")
+          record!(paper.merge(on.call(today - 1), firm_form_id: "builtin"))
+          expect(response).to have_http_status(:created), response.body
+
+          # Tomorrow hasn't come. (Its first minutes count, for a computer whose clock runs a little fast.)
+          tomorrow = (day(1) + 12.hours).iso8601
+          record!(paper.merge(granted_at: tomorrow, copy_delivered_at: tomorrow, firm_form_id: form.id))
+          expect(response).to have_http_status(:unprocessable_content), response.body
+        end
+      end
     end
 
     it "still asks for the wording of a different form" do

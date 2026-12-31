@@ -91,7 +91,7 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
       line_items: [ InvoiceLineItem.new(line_kind: "service_fee", item_name: "Tax preparation", description: "Tax preparation",
         quantity: 1, rate: 400, position: 0) ])
     invoice.issue!(actor: preparer)
-    InvoiceCreditService.issue!(invoice: invoice, actor: preparer, amount: credit, issue_date: Date.current, reason: "Sample") if credit
+    InvoiceCreditService.issue!(invoice: invoice, actor: preparer, amount: credit, issue_date: PayrollBusinessClock.today, reason: "Sample") if credit
     as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(linked_invoice_id: invoice.id) }
   end
 
@@ -294,7 +294,7 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
 
     PortalNotifications::Transport.clear_captured!
     invoice = Invoice.find(as_tax_staff(organization) { TaxReturn.find(tax_return.id).linked_invoice_id })
-    InvoiceCreditService.issue!(invoice: invoice, actor: preparer, amount: 300, issue_date: Date.current, reason: "Sample")
+    InvoiceCreditService.issue!(invoice: invoice, actor: preparer, amount: 300, issue_date: PayrollBusinessClock.today, reason: "Sample")
     move!("in_preparation")
     paid = move!("ready_for_pickup")
     travel_to(6.minutes.from_now) { deliver(paid) }

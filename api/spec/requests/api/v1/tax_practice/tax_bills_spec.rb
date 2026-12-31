@@ -87,7 +87,7 @@ RSpec.describe "Tax bills from return to payment", type: :request do
       end
 
       # Anything really changed is refused, so nobody thinks the change was saved.
-      { amount: "50.00", received_on: 1.day.ago.to_date.iso8601, payment_method: "cash", reference_number: "1042" }.each do |field, value|
+      { amount: "50.00", received_on: (PayrollBusinessClock.today - 1).iso8601, payment_method: "cash", reference_number: "1042" }.each do |field, value|
         post "#{invoice_path}/payments", headers: headers, as: :json, params: payment.merge(field => value)
         expect(response).to have_http_status(:conflict), "#{field}: #{response.body}"
         expect(response.parsed_body).to include("code" => "payment_already_recorded", "payment_id" => payment_id,
