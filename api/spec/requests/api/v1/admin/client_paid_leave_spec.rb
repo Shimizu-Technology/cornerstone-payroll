@@ -429,7 +429,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
       expect(response).to have_http_status(:ok), response.body
       expect(pay(blair)).to eq([ 40, 0, 16, 1280 ])
       item = paycheck(blair)
-      expect(item.custom_columns_data.dig("client_change_evidence", "applied_hours", "pto_hours")).to eq("0.0")
+      expect(item.custom_columns_data.dig("client_change_evidence", "applied_hours")).not_to have_key("pto_hours")
     end
 
     it "leaves typed hours alone in an import with no client changes" do
@@ -470,6 +470,111 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
       expect(items.to_h { |item| [ item.employee_id, item.pto_hours.to_f ] }).to eq(avery.id => 16.0, blair.id => 10.0)
       expect(items.to_h { |item| [ item.employee_id, PayrollIntake::ClientPaidLeave.record(item) ] }).to eq(records)
     end
+  end
+
+  # The client's extra hours come off exactly as they went on, whatever paid
+  # time off staff put beside them.
+  describe "earlier extra hours beside staff's paid time off" do
+    let!(:avery) { create(:employee, company: company, first_name: "Avery", last_name: "Example", pay_rate: 20) }
+
+    def edit_pto!(hours, rows: nil)
+      patch "#{url}/payroll_items/#{paycheck(avery).id}", params: { payroll_item: rows ? { wage_rate_hours: rows } : { pto_hours: hours }, auto_calculate: true }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    # The payroll worksheet's Calculate Payroll.
+    def worksheet!(**hours)
+      send_it = ->(**more) { post "#{url}/run_payroll", params: { employee_ids: [ avery.id ], hours: { avery.id.to_s => { regular: 40, overtime: 0, holiday: 0, **hours } }, **more }, as: :json }
+      send_it.call
+      token = response.parsed_body.dig("hours_source_conflict", "token")
+      send_it.call(hours_source_choices: { avery.id.to_s => { token: token, choice: "replace" } }) if token
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("results", "errors")).to eq([])
+    end
+
+    # 38 hours in the file, 4 of paid time off typed, then 2 more from the client.
+    def add_extra_hours!(job: nil, rows: nil)
+      choose = job ? { wage_rate_choices: { avery.id.to_s => job.id } } : {}
+      import!(client_sends(pdf: revel(regular: 38, overtime: 0)), **choose)
+      edit_pto!(4, rows: rows)
+      import!(client_sends(extra_hours(avery, 2, job: job), pdf: revel(regular: 38, overtime: 0)), **choose)
+    end
+
+    # The next file has only Blair, and the client's extra hours are gone.
+    def withdraw!
+      only_blair = File.binread(build_revel_pdf([ { name: "Sample, Blair", regular_hours: 10, overtime_hours: 0, regular_pay: 9999 } ],
+        period_start: run.start_date, period_end: run.end_date))
+      apply_review(open_review(client_sends(pdf: only_blair)), remove_extra: [ avery ])
+    end
+
+    def withdrawn!(expected)
+      withdraw!
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(avery)).to eq(expected)
+      expect(PayrollIntake::ClientPaidLeave.owner(paycheck(avery))).to eq("staff")
+    end
+
+    it "takes them off and keeps the paid time off" do
+      add_extra_hours!
+      expect(pay(avery)).to eq([ 40, 0, 4, 880 ])
+      withdrawn!([ 38, 0, 4, 840 ])
+    end
+
+    # Records from before this release hold the 4 hours too.
+    { 4 => [ 38, 0, 4, 840 ], 6 => [ 38, 0, 6, 880 ] }.each do |pto, expected|
+      it "does the same when the saved record of them still holds the paid time off, now #{pto} hours" do
+        add_extra_hours!
+        item = paycheck(avery)
+        evidence = item.custom_columns_data["client_change_evidence"]
+        expect(evidence.to_json).not_to match(/"pto_hours":"?[1-9]/)
+        older = evidence.merge("applied_hours" => evidence["applied_hours"].merge("pto_hours" => "4.0"),
+          "applied_allocations" => evidence["applied_allocations"].map { |entry| entry.merge("pto_hours" => 4.0) })
+        item.update_columns(custom_columns_data: item.custom_columns_data.merge("client_change_evidence" => older))
+        worksheet!(pto: pto) unless pto == 4
+        withdrawn!(expected)
+      end
+    end
+
+    it "keeps the paid time off on its own job, at that job's rate" do
+      floor = create(:employee_wage_rate, employee: avery, label: "Floor", rate: 20, is_primary: true)
+      cook = create(:employee_wage_rate, employee: avery, label: "Cook", rate: 25)
+      row = ->(rate, **hours) { { employee_wage_rate_id: rate.id, label: rate.label, rate: rate.rate.to_f, regular_hours: 0, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, is_primary: rate.is_primary, active: true, **hours } }
+      add_extra_hours!(job: floor, rows: [ row.call(floor, regular_hours: 38), row.call(cook, pto_hours: 4) ])
+      expect(pay(avery)).to eq([ 40, 0, 4, 900 ])
+      withdrawn!([ 38, 0, 4, 860 ])
+      expect(paycheck(avery).wage_rate_hours.to_h { |entry| [ entry["label"], entry.values_at("regular_hours", "pto_hours") ] }).to eq("Floor" => [ 38.0, 0.0 ], "Cook" => [ 0.0, 4.0 ])
+    end
+
+    { "Edit paycheck" => :edit_pto!, "the payroll worksheet" => :worksheet! }.each do |place, change|
+      it "keeps the new amount when staff change the paid time off in between, from #{place}" do
+        add_extra_hours!
+        change == :edit_pto! ? edit_pto!(6) : worksheet!(pto: 6)
+        expect(pay(avery)).to eq([ 40, 0, 6, 920 ])
+        withdrawn!([ 38, 0, 6, 880 ])
+      end
+    end
+
+    it "still refuses once staff changed the worked hours" do
+      add_extra_hours!
+      worksheet!(regular: 41, pto: 4)
+      expect(pay(avery)).to eq([ 41, 0, 4, 900 ])
+      withdraw!
+      refused("Saved hours changed after the client's hours were imported")
+      expect(pay(avery)).to eq([ 41, 0, 4, 900 ])
+    end
+  end
+
+  it "refuses an answer the client withdrew while staff were reviewing it, and records only what staff then reviewed" do
+    import!(client_sends(leave(avery, 4)))
+    reviewed = open_review(client_sends(leave(avery, 8)))
+    withdrawn = client_sends
+    apply_review(reviewed)
+    refused("A newer portal revision arrived. Reopen the submission in import review before applying.")
+    expect(pay(avery)).to eq([ 40, 2, 4, 470 ])
+    expect(PayrollIntake::ClientPaidLeave.sent(paycheck(avery))).to eq(4)
+    import!(withdrawn, remove: [ avery ])
+    expect(pay(avery)).to eq([ 40, 2, 0, 430 ])
+    expect(PayrollIntake::ClientPaidLeave.record(paycheck(avery))).to eq("sent" => "0.0")
   end
 
   # Everything here was reproduced as wrong pay before it was fixed.

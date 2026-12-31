@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { ImportModal } from './ImportModal';
-import type { ClientChangePrefill, ClientChangePrefillRow, ImportPreviewResponse } from '@/services/api';
+import type { ClientChangePrefill, ClientChangePrefillRow, ImportPreviewResponse, ImportPreviewRow } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({ applyImport: vi.fn() }));
 vi.mock('@/services/api', async original => ({
@@ -17,7 +17,7 @@ const leave = (overrides: Partial<ClientChangePrefillRow> = {}): ClientChangePre
   wage_rate_options: [{ id: 7, label: 'Server', rate: '10.0' }], selected_wage_rate_id: 7, wage_rate_chosen: true, preview_token: 'abc', ...overrides,
 });
 
-function open(rows: ClientChangePrefillRow[], extra: Partial<ClientChangePrefill> = {}, notInRevel = false) {
+function open(rows: ClientChangePrefillRow[], extra: Partial<ClientChangePrefill> = {}, notInRevel = false, row: Partial<ImportPreviewRow> = {}) {
   const data: ImportPreviewResponse = {
     import_id: 30,
     source_package: { id: 1, package_id: 'abcdef123456', package_revision: 1, package_schema_version: '1', current: true, verified_source_count: 1, source_count: 1, disposition_targets: [] },
@@ -26,7 +26,7 @@ function open(rows: ClientChangePrefillRow[], extra: Partial<ClientChangePrefill
     preview: {
       matched: [{ source_row_id: 1, employee_id: 1, employee_name: 'Avery Server', employment_type: 'hourly', pay_rate: 10, confidence: 1, matched_name: 'Avery Server', regular_hours: 40, overtime_hours: 0,
         total_hours: 40, pdf_employee_name: 'Server, Avery', total_tips: 0, tip_pool: null, loan_deduction: 0,
-        ...(notInRevel ? { regular_hours: 0, total_hours: 0, workbook_only: true, missing_revel_hours_with_deductions: true, loan_deduction: 25 } : {}) }],
+        ...(notInRevel ? { regular_hours: 0, total_hours: 0, workbook_only: true, missing_revel_hours_with_deductions: true, loan_deduction: 25 } : {}), ...row }],
       unmatched_pdf_names: [], unmatched_excel_names: [], duplicate_employee_matches: [], low_confidence_matches: [],
       pdf_count: 1, excel_count: 0, matched_count: 1, can_apply: true, tips_paid_out_from_tips: false,
       source_rows: [{ id: 1, position: 1, source_employee_name: 'Server, Avery', employee_id: 1, row_kind: 'matched', disposition: 'pending', errors: [], warnings: [] }],
@@ -148,6 +148,15 @@ it('names paychecks whose hours staff set, and holds Apply until staff confirm',
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalled());
   expect(mocks.applyImport.mock.calls[0][1]).toMatchObject({ confirm_client_changes: true, confirmed_changed_paid_leave_employee_ids: [2], confirmed_paid_leave_removal_employee_ids: [] });
+});
+
+it.each([
+  ['its own hours', '5.0', 'The payroll file has 5, which replaces it only if you confirm replacing their saved entries.'],
+  ['the same hours', '10.0', 'This import leaves that as it is.'],
+  ['none', '0.0', 'This import leaves that as it is.'],
+])('says what happens to staff’s hours when the file has %s', (_file, pto_hours, note) => {
+  open([], { changed_paid_leave: [{ employee_id: 1, employee_name: 'Avery Server', had_sent: '8', sends_now: '0', on_paycheck: '10' }] }, false, { pto_hours });
+  expect(screen.getByText(/^Avery Server: the client had sent 8 hours/).textContent).toContain(`that staff set. ${note} If it’s wrong`);
 });
 
 const oldNote = 'No Revel hours. Enter the hours from the client before calculating. Hours already in the worksheet will be kept.';

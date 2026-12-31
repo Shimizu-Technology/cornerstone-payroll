@@ -898,6 +898,13 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   // Equal-rate jobs with no single job in history default to the primary job. Pay is
   // the same, so this never blocks; staff can move the hours to a department job.
   const primaryJobDefaults = included.filter((row) => row.wage_rate_needs_review && rateChoices[row.employee_id] == null);
+  // Staff's paid time off stays unless the person's file row has its own.
+  const filePaidLeaveNote = (entry: { employee_id: number; on_paycheck: string }) => {
+    const fileHours = Number(included.find(row => row.employee_id === entry.employee_id)?.pto_hours || 0);
+    return fileHours > 0 && fileHours !== Number(entry.on_paycheck)
+      ? `The payroll file has ${fileHours}, which replaces it only if you confirm replacing their saved entries.`
+      : 'This import leaves that as it is.';
+  };
   // A client change can need the overwrite even when that person's source row does not:
   // a variable-salary owner has no saved period pay at preview, but the owner-pay change
   // writes it. Skip a change only when an included row already names the same person.
@@ -1453,7 +1460,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               {changedPaidLeave.length > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
                 <p className="font-medium">Paychecks to check yourself</p>
                 <ul className="mt-1 list-disc space-y-1 pl-5">
-                  {changedPaidLeave.map(entry => <li key={entry.employee_id}>{entry.employee_name}: the client had sent {entry.had_sent === '0' ? 'none' : `${entry.had_sent} hours`} and now {entry.sends_now === '0' ? 'sends none' : `sends ${entry.sends_now}`}. The paycheck has {entry.on_paycheck} hours of paid time off that staff set. This import leaves that as it is. If it’s wrong, choose Edit for them in the payroll worksheet after this import.</li>)}
+                  {changedPaidLeave.map(entry => <li key={entry.employee_id}>{entry.employee_name}: the client had sent {entry.had_sent === '0' ? 'none' : `${entry.had_sent} hours`} and now {entry.sends_now === '0' ? 'sends none' : `sends ${entry.sends_now}`}. The paycheck has {entry.on_paycheck} hours of paid time off that staff set. {filePaidLeaveNote(entry)} If it’s wrong, choose Edit for them in the payroll worksheet after this import.</li>)}
                 </ul>
               </div>}
               {clientChanges.map(change => {

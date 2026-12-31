@@ -94,7 +94,7 @@ Vacation on a check belongs to whoever put it there last:
 - **Staff**, once somebody types it, changes it, moves the worked hours beside it to another job, or chooses **Keep saved hours**. From then on imports and timecards leave it alone, until staff set PTO to 0.
 - **A payroll file** that has a PTO column. The next file replaces it. If a file has different PTO than staff entered, the import asks before replacing it.
 
-**Paychecks to check yourself** lists people whose vacation is staff's, when what the client sends now isn't what they last sent. The import leaves those checks alone. Correct them with **Edit** after the import. It asks once for each new answer from the client.
+**Paychecks to check yourself** lists people whose vacation is staff's, when what the client sends now isn't what they last sent. The import leaves that vacation alone, unless the payroll file has different PTO for them and you confirm replacing the saved entries. Correct them with **Edit** after the import. It asks once for each new answer from the client.
 
 Then tick **I checked the pay, hours and vacation from the client's changes, including any edits above.** **Apply Import** stays off until you do.
 

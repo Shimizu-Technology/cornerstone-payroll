@@ -5,12 +5,13 @@
 # steps through the app and compares the two after every one.
 #
 # One person with two jobs, Floor at $20 and Cook at $25. `foreign` means the
-# last import or timecard isn't this client's own kind of file.
-PaidTimeOffModel = Struct.new(:pto, :job, :owner, :sent, :worked, :source, :foreign, keyword_init: true) do
+# last import or timecard isn't this client's own kind of file. `extra` is the
+# client's own hours in the worked hours, all of them on Floor.
+PaidTimeOffModel = Struct.new(:pto, :job, :owner, :sent, :worked, :source, :foreign, :extra, keyword_init: true) do
   self::RATES = { floor: 20, cook: 25 }.freeze
 
   def self.start(hours, source)
-    new(pto: 0, job: nil, owner: nil, sent: nil, worked: { floor: hours }, source: source, foreign: false)
+    new(pto: 0, job: nil, owner: nil, sent: nil, worked: { floor: hours }, source: source, foreign: false, extra: 0)
   end
 
   def gross
@@ -65,6 +66,21 @@ PaidTimeOffModel = Struct.new(:pto, :job, :owner, :sent, :worked, :source, :fore
       after = after.change(sent: answer) unless sent.nil? && answer.zero?
     end
     after
+  end
+
+  # The next answer, when the file leaves this person out: only what the client
+  # added comes off.
+  def left_out(answer:, approve: nil)
+    after = change(worked: { floor: worked.fetch(:floor) - extra }, extra: 0)
+    after = after.put(0, nil, nil) if owner == :client
+    after = after.put(approve[:hours], approve[:job], :client) if approve
+    sent.nil? && answer.zero? ? after : after.change(sent: answer)
+  end
+
+  # The client's extra hours beside this file's.
+  def with_extra(hours)
+    added = hours.zero? ? worked : { floor: worked.fetch(:floor) + hours }
+    change(worked: added, extra: hours)
   end
 
   # Staff's own upload never adds paid time off beside the client's.
