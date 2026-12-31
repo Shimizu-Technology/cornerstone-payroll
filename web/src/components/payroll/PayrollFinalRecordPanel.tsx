@@ -1,3 +1,4 @@
+import { ReleasedCheckNumber } from '@/components/checks/ReleasedCheckNumber';
 import { forPurpose } from '@/lib/file-purpose';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import { formatDate, formatDateRange } from '@/lib/display-date';
@@ -230,6 +231,20 @@ export function PayrollFinalRecordPanel({ companyId, payPeriodId, refreshToken =
                 <section aria-labelledby="checks-heading"><h4 id="checks-heading" className="font-semibold text-slate-950">Employee payments</h4><div className="mt-3 space-y-2">{record.employee_payments.rows.map(row => <div key={row.payroll_item_id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"><div className="min-w-0"><p className="truncate text-sm font-medium text-slate-900">{row.employee_name}</p><p className="text-xs text-slate-500">{row.payment_delivery_method === 'direct_deposit' ? 'Direct deposit · earnings stub ready' : `Check ${row.check_number || 'not assigned'} · ${humanize(row.issuance_status)}`}</p></div><div className="text-right"><p className="font-mono text-sm font-semibold">{money(row.amount)}</p><p className="text-xs text-slate-500">{row.payment_delivery_method === 'direct_deposit' ? 'Bank transfer not tracked here' : humanize(row.reconciliation_status)}</p></div></div>)}</div></section>
                 <section aria-labelledby="liabilities-heading"><h4 id="liabilities-heading" className="font-semibold text-slate-950">Payroll liabilities</h4><div className="mt-3 space-y-2">{record.liabilities.obligations.length === 0 ? <p className="rounded-lg border border-dashed border-slate-300 p-4 text-sm text-slate-500">No active liability obligations are posted for this payroll.</p> : record.liabilities.obligations.map(row => <div key={row.key} className="rounded-lg border border-slate-200 p-3"><div className="flex justify-between gap-3"><p className="text-sm font-medium text-slate-900">{row.authority}</p><p className="font-mono text-sm font-semibold">{money(row.outstanding_amount)} open</p></div><p className="mt-1 text-xs text-slate-500">{money(row.paid_amount)} of {money(row.calculated_amount)} paid · {humanize(row.status)}</p></div>)}</div></section>
               </div>
+
+              {!!record.released_check_history?.length && (
+                <section aria-labelledby="released-check-history">
+                  <h4 id="released-check-history" className="font-semibold text-slate-950">Released check numbers</h4>
+                  <ul className="mt-2 space-y-2">
+                    {record.released_check_history.map(row => (
+                      <li key={row.payroll_item_id} className="text-sm">
+                        <span className="mr-2 font-medium">{row.employee_name}</span>
+                        <ReleasedCheckNumber history={row} />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
 
               <section className="rounded-xl border border-slate-200 bg-slate-50 p-4" aria-labelledby="continuity-heading">
                 <div className="flex flex-wrap items-center justify-between gap-2"><h4 id="continuity-heading" className="font-semibold text-slate-950">YTD continuity through {record.ytd_reconciliation.through_pay_date}</h4><StatusMark good={record.ytd_reconciliation.status === 'reconciled'} label={humanize(record.ytd_reconciliation.status)} /></div>

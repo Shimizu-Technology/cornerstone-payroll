@@ -10,6 +10,15 @@ module CheckExposureHistory
     CheckPrintRun.where(company_id:)
       .joins("CROSS JOIN LATERAL jsonb_array_elements(check_print_runs.manifest) AS entry")
       .where("entry ->> 'check_number' IN (?)", numbers)
+      .where(<<~SQL.squish, company_id)
+        NOT EXISTS (
+          SELECT 1 FROM check_events AS release
+          WHERE release.company_id = ? AND release.event_type = 'number_released'
+            AND entry ->> 'source_type' = 'payroll_item'
+            AND entry ->> 'source_id' = release.payroll_item_id::text
+            AND entry ->> 'check_number' = release.check_number
+        )
+      SQL
       .distinct.pluck(Arel.sql("entry ->> 'check_number'")).to_set
   end
 
