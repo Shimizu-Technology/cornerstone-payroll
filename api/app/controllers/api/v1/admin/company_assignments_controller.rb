@@ -137,6 +137,7 @@ module Api
           user = scoped_users.find_by(id: params[:user_id])
           return render json: { error: "User not found" }, status: :not_found unless user
 
+          @audited_user = user
           company_ids = normalize_company_ids(params[:company_ids])
           unauthorized_ids = company_ids - assignable_company_ids
           if unauthorized_ids.any?
@@ -194,6 +195,10 @@ module Api
         end
 
         private
+
+        # Saving the same list again changes nothing, but it's still about this
+        # person's firm, not the firm of whoever pressed Save.
+        def audit_owner_organization_id = super || @audited_user&.organization_id
 
         # Canonical lock order matching OrganizationCompanyTransfer, ModuleSwitch,
         # UsersController, and AgencyNotices::NoticeService:

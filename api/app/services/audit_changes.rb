@@ -121,7 +121,9 @@ class AuditChanges
     slots = @slots
     record.class.current_transaction.after_rollback do
       entry.dropped = true
-      slots.each_value { |keys| keys.delete(entry.key) }
+      # An earlier change to the same record still needs its place.
+      kept = @entries.any? { |other| other.waiting? && other.before && other.key == entry.key }
+      slots.each_value { |keys| keys.delete(entry.key) } unless kept
     end
   end
 
@@ -258,13 +260,13 @@ class AuditChanges
     return {} if entries.empty?
 
     records, results = entries.partition(&:detail)
-    counts = results.uniq(&:key).group_by(&:model).transform_values(&:size)
     records = merge(records)
     new_paychecks = records.select { |entry| entry.model == PAYCHECK && entry.event == "created" }
     if new_paychecks.size > NEW_PAYCHECK_LIMIT
       records -= new_paychecks
-      counts[PAYCHECK] = counts.fetch(PAYCHECK, 0) + new_paychecks.size
+      results += new_paychecks
     end
+    counts = results.uniq(&:key).group_by(&:model).transform_values(&:size)
     records = records.partition { |entry| entry.model != PAYCHECK }.flatten
     listed = fit(records.select(&:before).first(RECORD_LIMIT).map { |entry| payload(tax ? without_values(entry) : entry) })
     { "record_changes" => listed.presence, "record_changes_left_out" => (records.size - listed.size).nonzero?,

@@ -85,9 +85,12 @@ RSpec.describe AuditChangeList do
   end
 
   it "says who started background work and when an operator ran it" do
-    starter = create(:user, name: "Robin Sample")
+    starter = create(:user, organization: company.organization, company: company, name: "Robin Sample")
     expect(list({ started_by: { type: "staff_user", id: starter.id.to_s } }).written_from).to eq("Background work started by Robin Sample")
     expect(list({ started_by: { type: "kiosk", id: starter.id.to_s } }).written_from).to eq("Background work started by a shared tablet")
+    elsewhere = create(:user, name: "Other Firm Person")
+    expect(elsewhere.organization_id).not_to eq(company.organization_id)
+    expect(list({ started_by: { type: "staff_user", id: elsewhere.id.to_s } }).written_from).to eq("Background work started by a person")
     expect(list({ written_from: "operator" }).written_from).to eq("Run by an operator, not from the app")
     expect(described_class.new(build(:audit_log, metadata: {})).written_from).to be_nil
   end

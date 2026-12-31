@@ -8,7 +8,7 @@
 # An entry's own "reason", which an action asks for and stores beside its
 # before and after values, is not touched.
 class AuditPrivateText
-  NAME = /(?:\A|_)(?:notes?|reasons?|memo|comments?|explanation)\z/
+  NAME = /(?:\A|_)(?:notes?|reasons?|memos?|comments?|explanations?)\z/i
   SIDES = [ %w[before_values after_values], %w[before after] ].freeze
 
   class << self

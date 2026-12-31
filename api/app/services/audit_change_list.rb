@@ -138,8 +138,8 @@ class AuditChangeList
   # Where the entry came from, in words, when there's more to say than an address.
   def written_from
     if (starter = starter_details)
-      login = @names.dig("User", starter["id"].to_i) if LOGIN_STARTERS.include?(starter["type"])
-      "Background work started by #{login&.name.presence || OTHER_STARTERS.fetch(starter['type'], 'a person')}"
+      login = lookup(User, starter["id"]) if LOGIN_STARTERS.include?(starter["type"])
+      "Background work started by #{login.presence || OTHER_STARTERS.fetch(starter['type'], 'a person')}"
     elsif @metadata[AuditLog::WRITTEN_FROM_KEY] == "operator"
       "Run by an operator, not from the app"
     elsif @metadata[AuditLog::WRITTEN_FROM_KEY] == "background_job"
@@ -297,9 +297,11 @@ class AuditChangeList
     (Time.utc(2000) + minutes.minutes).strftime("%-l:%M %p")
   end
 
-  # Only a name from the entry's own client or firm.
+  # Only a name from the entry's own client or firm, and never a taxpayer's.
   def lookup(model, id)
     record = @names.dig(model.name, id.to_i) or return
+    return if model == User && record.tax_client?
+
     if record.has_attribute?(:company_id) && model != User
       return if record.company_id != @log.company_id
     else

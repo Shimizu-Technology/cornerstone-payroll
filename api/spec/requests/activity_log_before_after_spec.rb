@@ -267,6 +267,27 @@ RSpec.describe "Activity log before and after values", type: :request do
       expect(activity_changes("spec#saved", id: record!.id)).to eq([ "Check memo changed" ])
     end
 
+    it "counts a new paycheck once when its totals were also written straight to it", :in_request do
+      period = create(:pay_period, company: company)
+      record!("spec#setup")
+      people = create_list(:employee, AuditChanges::NEW_PAYCHECK_LIMIT + 2, company: company, department: department)
+      items = people.map { |person| create(:payroll_item, company: company, pay_period: period, employee: person) }
+      items.each { |item| item.update_columns(ytd_gross: 1000) }
+      expect(record!.metadata["recalculated"]).to include("PayrollItem" => items.size)
+    end
+
+    it "keeps a record's place when only its second change is rolled back", :in_request do
+      record!("spec#setup")
+      departments = create_list(:department, AuditChanges::RECORD_LIMIT, company: company)
+      Department.transaction(requires_new: true) do
+        departments.first.update!(name: "Undone")
+        raise ActiveRecord::Rollback
+      end
+      slots = Current.audit_changes.instance_variable_get(:@slots)[:other]
+      expect(slots.size).to eq(AuditChanges::RECORD_LIMIT)
+      expect(slots).to include([ "Department", departments.first.id ])
+    end
+
     it "keeps room for what stayed when more than a list of records was rolled back", :in_request do
       record!("spec#setup")
       Department.transaction(requires_new: true) do

@@ -57,6 +57,15 @@ RSpec.describe "Activity log ownership", type: :request do
     expect(AuditLog.where(organization_id: firm_b.id)).to all(have_attributes(actor_name: "Alex Platform", ip_address: "127.0.0.1"))
   end
 
+  it "files saving the same client access again under that person's firm too" do
+    create(:company_assignment, user: staff_b, company: client_b)
+    staff_b.update_columns(explicit_company_assignments: true)
+    send_json(:put, "company_assignments/bulk_update", user_id: staff_b.id, company_ids: [ client_b.id ])
+
+    expect(history(admin_a)[:text]).not_to match(/Bravo|company_assignments/)
+    expect(AuditLog.where(action: "company_assignments#bulk_update").pluck(:organization_id)).to eq([ firm_b.id ])
+  end
+
   it "files a platform admin's edit of another firm in that firm's history only" do
     send_json(:patch, "organizations/#{firm_b.id}", organization: { name: "Firm Bravo Renamed" })
 
