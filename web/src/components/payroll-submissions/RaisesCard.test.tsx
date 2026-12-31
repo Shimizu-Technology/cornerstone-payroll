@@ -136,9 +136,10 @@ const otherBasis = 'This raise is a yearly amount, and Jordan Sample is now paid
 it('never turns a yearly amount into one each payday when it is edited', async () => {
   mocks.employees.mockResolvedValue([...people, nowPerPayday]);
   render(<SubmissionForm period={period} current={sent([yearly])} onSent={vi.fn()} />);
-  await waitFor(() => expect(line(0).getByRole('status').textContent).toBe(otherBasis));
+  await waitFor(() => expect(line(0).getByText('$1,900.00 each payday')).toBeTruthy());
   fireEvent.change(line(0).getByLabelText('New yearly pay ($)'), { target: { value: '51000' } });
-  expect(line(0).getByLabelText('New yearly pay ($)')).toHaveProperty('value', '51000');
+  expect(line(0).getByLabelText(/^New /).closest('div')?.textContent).toContain('New yearly pay ($)');
+  expect(line(0).getByRole('status').textContent).toBe(otherBasis);
   send();
   expect(line(0).getByRole('alert').textContent).toBe(otherBasis);
   expect(mocks.submit).not.toHaveBeenCalled();
