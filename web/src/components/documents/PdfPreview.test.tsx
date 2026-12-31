@@ -260,6 +260,24 @@ it('reading mode opens at a size that can be read, zooms by steps and drops the 
   expect(revoke).toHaveBeenCalledWith('blob:form');
 });
 
+it('reading mode gives back a stopped drawing\'s memory', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:form');
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const drawn: HTMLCanvasElement[] = [];
+  // Never finishes on its own; stopping it rejects, as pdf.js does.
+  const slowRender = ({ canvas }: { canvas: HTMLCanvasElement }) => {
+    drawn.push(canvas);
+    let stop!: (error: Error) => void;
+    return { promise: new Promise<void>((_, reject) => { stop = reject; }), cancel: () => stop(new Error('Rendering cancelled')) };
+  };
+  pdfMocks.getPage.mockResolvedValue({ getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }), render: slowRender });
+  const view = render(<PdfPreview artifact={{ blob: new Blob(['%PDF-form']), filename: 'form.pdf' }} onClose={vi.fn()} reader={{ startLeft: 0.5 }} />);
+  await waitFor(() => expect(drawn).toHaveLength(1));
+  expect(drawn[0].width).toBeGreaterThan(0);
+  view.unmount();
+  await waitFor(() => expect([drawn[0].width, drawn[0].height]).toEqual([0, 0]));
+});
+
 it('reading mode says plainly when a PDF can\'t be drawn and still offers Download', async () => {
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:form');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});

@@ -728,6 +728,40 @@ describe('employee app shell', () => {
     expect(document.activeElement).toBe(view);
   });
 
+  it('opens only the form last asked for when an earlier one is still on its way', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/taxes');
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:form');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const pdf = () => new Response('not a real PDF', { headers: { 'Content-Type': 'application/pdf' } });
+    let serveFirst!: (response: Response) => void;
+    let first: Promise<Response> | Response = new Promise<Response>((resolve) => { serveFirst = resolve; });
+    const posted = { kind: 'w2gu', status: 'posted', corrected: false, posted_at: '2026-01-20T00:00:00Z', pdf_available: true, available_through: '2026-10-15' };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json([{ id: 3 }]),
+      '/employee/context': () => Response.json({ features: { tax_forms: true } }),
+      '/employee/tax_forms': () => Response.json({ tax_forms: [{ ...posted, id: '12', tax_year: 2026 }, { ...posted, id: '9', tax_year: 2025 }] }),
+      '/employee/tax_forms/12/pdf': () => first as unknown as Response,
+      '/employee/tax_forms/9/pdf': pdf,
+    }));
+    render(<EmployeeApp />);
+
+    const [newer, older] = await screen.findAllByRole('button', { name: /^View W-2GU/ });
+    await userEvent.click(newer);
+    await userEvent.click(older);
+    const dialog = await screen.findByRole('dialog', { name: '2025 W-2GU' });
+    serveFirst(pdf());
+    await waitFor(() => expect(newer.textContent).toMatch(/^View W-2GU/));
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // The first form opens as usual when it's asked for again.
+    first = pdf();
+    await userEvent.click(newer);
+    expect(await screen.findByRole('dialog', { name: '2026 W-2GU' })).toBeTruthy();
+  });
+
   it('asks once for the Help contacts and paperless answers, however many forms are listed', async () => {
     signedIn();
     window.history.pushState({}, '', '/taxes');

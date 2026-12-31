@@ -129,15 +129,21 @@ export function PdfDocumentView({ blob, className, onPageRendered, reader }: { b
       const target = reader ? document.createElement('canvas') : canvas;
       target.width = Math.ceil(viewport.width);
       target.height = Math.ceil(viewport.height);
-      task = page.render({ canvas: target, viewport });
-      await task.promise;
-      if (!cancelled && target !== canvas) {
-        canvas.width = target.width;
-        canvas.height = target.height;
-        canvas.getContext('2d')?.drawImage(target, 0, 0);
+      try {
+        task = page.render({ canvas: target, viewport });
+        await task.promise;
+        if (!cancelled && target !== canvas) {
+          canvas.width = target.width;
+          canvas.height = target.height;
+          canvas.getContext('2d')?.drawImage(target, 0, 0);
+        }
+      } finally {
+        // Gives the memory back now, a stopped drawing's too; iPhones hold on to a canvas's pixels otherwise.
+        if (target !== canvas) {
+          target.width = 0;
+          target.height = 0;
+        }
       }
-      // Gives the memory back now; iPhones hold on to a canvas's pixels otherwise.
-      if (target !== canvas) target.width = 0;
       return true;
     }).then((drawn) => {
       if (!cancelled && drawn) {
@@ -178,7 +184,8 @@ export function PdfDocumentView({ blob, className, onPageRendered, reader }: { b
   /** Holds the spot now at (left, top) in the scroll box while the size changes. */
   const holdSpot = useCallback((left: number, top: number) => {
     const [scroller, canvas] = [scrollerRef.current, canvasRef.current];
-    if (!scroller || !canvas?.clientWidth || !canvas.clientHeight) return;
+    // Until the page is drawn there is no spot to hold: it still opens at its starting one.
+    if (!paintedRef.current || !scroller || !canvas?.clientWidth || !canvas.clientHeight) return;
     anchorRef.current = { x: (scroller.scrollLeft + left) / canvas.clientWidth, y: (scroller.scrollTop + top) / canvas.clientHeight, left, top };
   }, []);
 
@@ -254,7 +261,7 @@ export function PdfDocumentView({ blob, className, onPageRendered, reader }: { b
           : !pagePainted && <p role="status" className="px-4 py-8 text-center text-base text-slate-700">Opening the PDF…</p>}
         {/* Focusable, so arrow keys move around the page. */}
         <div ref={scrollerRef} data-testid="pdf-scroller" tabIndex={ready ? 0 : undefined} role="region" aria-label="PDF page. Scroll to move around it."
-          className="min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-700">
+          className="min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-700">
           {pdfDocument && <canvas ref={canvasRef} role="img" aria-label={`Page ${pageNumber}`} aria-hidden={!pagePainted || Boolean(error)}
             style={{ visibility: pagePainted && !error ? 'visible' : 'hidden', width: `${(zoom ?? 1) * 100}%` }} className="block h-auto max-w-none bg-white" />}
         </div>
@@ -308,10 +315,11 @@ export function PdfPreview({ artifact, onClose, actions, reader, returnFocusRef 
   if (reader) {
     return (
       <Dialog open={Boolean(artifact)} onOpenChange={(open) => { if (!open) onClose(); }} returnFocusRef={returnFocusRef}>
-        <DialogContent className="dialog-wide flex h-[min(88dvh,1000px)] w-full flex-col overflow-hidden p-0! max-sm:fixed max-sm:inset-0 max-sm:h-dvh max-sm:max-h-none max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top)]! max-sm:pb-[env(safe-area-inset-bottom)]!">
+        {/* Closed, it stays mounted for a moment with nothing in it: hidden, so "Opening the PDF…" doesn't flash. */}
+        <DialogContent className={`dialog-wide flex h-[min(88dvh,1000px)] w-full flex-col overflow-hidden p-0! max-sm:fixed max-sm:inset-0 max-sm:h-dvh max-sm:max-h-none max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top)]! max-sm:pb-[env(safe-area-inset-bottom)]! ${artifact ? '' : 'invisible'}`}>
           <DialogHeader className="shrink-0 border-b px-3 py-2 text-left sm:px-4">
             <div className="flex items-center justify-between gap-2">
-              <DialogTitle className="min-w-0 whitespace-nowrap max-sm:text-base">{artifact?.title || 'PDF'}</DialogTitle>
+              <DialogTitle className="min-w-0 truncate max-sm:text-base">{artifact?.title || 'PDF'}</DialogTitle>
               <div className="flex shrink-0 gap-2">
                 <Button variant="outline" className="min-h-[44px]" disabled={!url} onClick={download}><Download aria-hidden="true" className="mr-2 h-5 w-5 max-sm:hidden" />Download</Button>
                 <Button variant="outline" className="min-h-[44px]" onClick={onClose}><X aria-hidden="true" className="mr-1 h-5 w-5" />Close</Button>
