@@ -16,7 +16,7 @@ bin/rails db:encryption:init
 # Paste the generated keys into .env
 ```
 
-Every checkout on a computer shares `cornerstone_payroll_development` and `cornerstone_payroll_test`. Commands that empty a database (`db:reset`, `db:drop`, `db:schema:load`) stop unless you name it: `WIPE_DATABASE=cornerstone_payroll_development bin/rails db:reset`.
+Every checkout on a computer shares `cornerstone_payroll_development` and `cornerstone_payroll_test`. Commands that empty a database (`db:reset`, `db:drop`, `db:schema:load`) stop unless you name each one: `WIPE_DATABASE=cornerstone_payroll_development,cornerstone_payroll_test bin/rails db:reset`.
 
 ## Run
 ```bash

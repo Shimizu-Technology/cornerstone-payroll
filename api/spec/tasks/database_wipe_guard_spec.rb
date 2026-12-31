@@ -5,90 +5,86 @@ require "rake"
 require Rails.root.join("lib/database_wipe_guard")
 
 RSpec.describe DatabaseWipeGuard do
-  before { Rails.application.load_tasks unless Rake::Task.task_defined?("db:check_protected_environments") }
+  let(:tables) { true }
+  let(:connection) { double(select_value: tables, disconnect!: nil) }
 
-  let(:configurations) do
-    ActiveRecord::DatabaseConfigurations.new(
-      "development" => { "adapter" => "postgresql", "database" => development },
-      "test" => { "adapter" => "postgresql", "database" => test }
-    )
+  def config(name)
+    instance_double(ActiveRecord::DatabaseConfigurations::HashConfig, database: name, new_connection: connection)
   end
-  let(:development) { "cornerstone_payroll_development" }
-  let(:test) { "cornerstone_payroll_test" }
-  let(:filled) { [ development, test ] }
 
-  # No real database is opened: which ones hold tables is given.
-  def check(rails_env, env = {})
-    allow(ActiveRecord::Base).to receive(:configurations).and_return(configurations)
-    allow(ActiveRecord::Tasks::DatabaseTasks).to receive(:with_temporary_connection) do |config, &block|
-      raise ActiveRecord::NoDatabaseError if filled.nil?
+  def check(name, env: {}, commands: [ "db:schema:load" ])
+    described_class.check!(config(name), env: env, commands: commands)
+  end
 
-      block.call(double(tables: filled.include?(config.database) ? [ "companies" ] : []))
+  it "refuses to empty either shared database and says how to name it" do
+    [ described_class::DEVELOPMENT, described_class::TEST ].each do |name|
+      expect { check(name) }.to raise_error(SystemExit)
+        .and output(/Stopped before emptying #{name}\..*WIPE_DATABASE=#{name} /m).to_stderr
     end
-    described_class.new(env: env, rails_env: rails_env).check!
+    expect(connection).to have_received(:disconnect!).twice
   end
 
-  it "refuses a command with no settings, which would empty both shared databases" do
-    expect { check("development") }.to raise_error(SystemExit).and output(
-      /would empty cornerstone_payroll_development and cornerstone_payroll_test.*WIPE_DATABASE=cornerstone_payroll_development,cornerstone_payroll_test/m
-    ).to_stderr
+  it "allows only the databases the command names" do
+    named = { "WIPE_DATABASE" => "other, #{described_class::DEVELOPMENT}" }
+    expect { check(described_class::DEVELOPMENT, env: named) }.not_to raise_error
+    expect { check(described_class::TEST, env: named) }.to raise_error(SystemExit).and output.to_stderr
   end
 
-  it "refuses the shared test database on its own" do
-    expect { check("test") }.to raise_error(SystemExit).and output(/would empty cornerstone_payroll_test on/).to_stderr
+  it "lets specs refresh the test database, and only that one" do
+    expect { check(described_class::TEST, commands: [ "db:test:prepare" ]) }.not_to raise_error
+    expect { check(described_class::DEVELOPMENT, commands: [ "db:test:prepare" ]) }.to raise_error(SystemExit).and output.to_stderr
+    expect { check(described_class::TEST, commands: [ "db:test:prepare", "db:drop" ]) }.to raise_error(SystemExit).and output.to_stderr
+    expect { check(described_class::TEST, commands: []) }.to raise_error(SystemExit).and output.to_stderr
   end
 
-  it "needs every database it would empty to be named" do
-    expect { check("development", "WIPE_DATABASE" => development) }.to raise_error(SystemExit).and output(/would empty #{test} on/).to_stderr
-    expect { check("development", "WIPE_DATABASE" => "#{development}, #{test}") }.not_to raise_error
+  it "asks nothing on GitHub or for a database of your own" do
+    expect { check(described_class::TEST, env: { "GITHUB_ACTIONS" => "true" }) }.not_to raise_error
+    expect { check("my_payroll_test") }.not_to raise_error
+    expect(connection).not_to have_received(:select_value)
   end
 
-  it "checks development only when Rails would leave the test database alone" do
-    expect { check("development", "DATABASE_URL" => "postgres:///x", "WIPE_DATABASE" => development) }.not_to raise_error
-    expect { check("development", "SKIP_TEST_DATABASE" => "1", "WIPE_DATABASE" => development) }.not_to raise_error
-  end
+  context "with a shared database that has no tables" do
+    let(:tables) { false }
 
-  it "keeps GitHub's throwaway databases and other environments as they were" do
-    expect { check("development", "GITHUB_ACTIONS" => "true") }.not_to raise_error
-    expect { check("production") }.not_to raise_error
-  end
-
-  context "with databases of your own" do
-    let(:development) { "my_payroll" }
-    let(:test) { "my_payroll_test" }
-
-    it "asks for nothing" do
-      expect { check("development") }.not_to raise_error
-      expect { check("test") }.not_to raise_error
+    it "lets it be set up" do
+      expect { check(described_class::DEVELOPMENT) }.not_to raise_error
     end
   end
 
-  context "when the shared databases are new" do
-    it "lets an empty one be set up" do
-      filled.clear
-      expect { check("development") }.not_to raise_error
+  it "lets a database that doesn't exist be created" do
+    missing = config(described_class::DEVELOPMENT)
+    allow(missing).to receive(:new_connection).and_raise(ActiveRecord::NoDatabaseError)
+    expect { described_class.check!(missing, env: {}, commands: [ "db:setup" ]) }.not_to raise_error
+  end
+
+  it "sees a table outside the search path on a real connection" do
+    real = ActiveRecord::Base.connection_db_config
+    allow(real).to receive(:database).and_return(described_class::DEVELOPMENT)
+    expect { described_class.check!(real, env: {}, commands: [ "db:drop" ]) }.to raise_error(SystemExit).and output.to_stderr
+  end
+
+  it "stops each way Rails empties a database before it starts" do
+    base = Class.new do
+      def drop(*) = raise("emptied")
+      def purge(*) = raise("emptied")
+      def load_schema(*) = raise("emptied")
+      def resolve_configuration(value) = value
+      def truncate(config) = truncate_tables(config)
+
+      private
+
+      def truncate_tables(*) = raise("emptied")
+    end
+    base.prepend(described_class::DatabaseTasks)
+    %i[drop purge load_schema truncate].each do |method|
+      expect { base.new.public_send(method, config(described_class::DEVELOPMENT)) }.to raise_error(SystemExit).and output.to_stderr
     end
   end
 
-  context "when they don't exist yet" do
-    let(:filled) { nil }
-
-    it "lets them be created" do
-      expect { check("development") }.not_to raise_error
-    end
-  end
-
-  it "runs before every Rails command that empties a database" do
-    prerequisites = ->(name) { Rake::Task[name].all_prerequisite_tasks.map(&:name) }
-    %w[db:drop db:drop:all db:purge db:purge:all db:truncate_all db:schema:load db:setup db:reset db:migrate:reset db:seed:replant].each do |name|
-      expect(prerequisites.call(name)).to include("db:check_protected_environments"), name
-    end
-    guard = instance_double(described_class, check!: nil)
-    allow(described_class).to receive(:new).and_return(guard)
-    task = Rake::Task["db:check_protected_environments"]
-    task.reenable
-    allow(ActiveRecord::Tasks::DatabaseTasks).to receive(:check_protected_environments!)
-    task.invoke
-    expect(guard).to have_received(:check!)
+  it "is in place for every Rails command, and Rails still has the methods it wraps" do
+    Rails.application.load_tasks unless Rake::Task.task_defined?("db:clear_advisory_locks")
+    tasks = ActiveRecord::Tasks::DatabaseTasks
+    expect(tasks.singleton_class.ancestors).to include(described_class::DatabaseTasks)
+    %i[drop purge load_schema truncate_tables].each { |name| expect(tasks.method(name).super_method).to be_present, name.to_s }
   end
 end
