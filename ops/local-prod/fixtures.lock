@@ -225,6 +225,7 @@ code - api/app/services/certified_payroll/paycheck_calculation.rb
 code - api/app/services/certified_payroll/retained_employee.rb
 code - api/app/services/check_catch_ups/fit_links.rb
 code - api/app/services/check_number_identity.rb
+code - api/app/services/check_number_release_history.rb
 code - api/app/services/check_write_lock.rb
 code - api/app/services/client_document_file_validator.rb
 code - api/app/services/client_document_scanner.rb
