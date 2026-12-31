@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(), uploadDocument: vi.fn(), deleteDocument: vi.fn(), downloadPreparerPacket: vi.fn(),
     listConsents: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(),
     listClientEmails: vi.fn(), previewClientEmail: vi.fn(), skipClientEmail: vi.fn(), setClientEmailsOff: vi.fn(),
+    listDocumentRequests: vi.fn(),
   },
   user: { id: 3, role: 'org_admin', organization_modules: [] as string[], capabilities: [] as string[] },
 }));
@@ -81,6 +82,10 @@ beforeEach(() => {
   mocks.api.getReturn.mockResolvedValue(record());
   mocks.api.listWorkflowStages.mockResolvedValue(STAGES);
   mocks.api.listClientEmails.mockResolvedValue(emailState());
+  mocks.api.listDocumentRequests.mockResolvedValue({
+    document_requests: [], email: { will_email: true, subject: null, skip_reason: null, skip_label: null, hold_minutes: 5 },
+    portal: { portal_on: true, return_shown: true, uploads_on: true, client_has_login: true },
+  });
   mocks.api.listReturns.mockResolvedValue({
     items: [
       { id: 99, tax_client_id: 5, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', due_on: null, stage: null, filed_at: null, assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 9, name: 'Sample Checker' } },
@@ -579,4 +584,15 @@ describe('Preparer packet button', () => {
     expect(packetButton().disabled).toBe(false);
   });
 
+});
+
+describe('Asking from another page', () => {
+  it('opens “Ask for a document” from its link, and closing it leaves the Documents tab', async () => {
+    mocks.api.listDocuments.mockResolvedValue({ documents: [], nextAfterId: null });
+    renderDetail('/tax/returns/71/documents?ask=1');
+    const dialog = await screen.findByRole('dialog', { name: 'Ask for a document' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('heading', { name: 'Asked of the client' })).toBeTruthy();
+  });
 });

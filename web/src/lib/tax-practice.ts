@@ -28,6 +28,8 @@ export function newTransmittalPath(clientId: number, returnId?: number): string 
   return `${TAX_TRANSMITTALS_PATH}?${params.toString()}`;
 }
 export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
+/** The return's Documents tab with "Ask for a document" open. */
+export const askForDocumentPath = (id: number) => `${taxReturnPath(id, 'documents')}?ask=1`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
 export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
   `${TAX_RETURNS_PATH}?client=${clientId}${create ? `&new=${create}` : ''}`;
@@ -159,10 +161,43 @@ export const INCOME_SOURCE_LABELS: Record<string, string> = {
 };
 
 export const DOCUMENT_CATEGORY_LABELS: Record<TaxDocumentCategory, string> = {
-  w2: 'W-2', '1099': '1099', id: 'Photo ID', prior_return: 'Prior-year return', draft_return: 'Draft return',
+  w2: 'W-2', '1099_int': '1099-INT (interest)', '1099_div': '1099-DIV (dividends)', '1099': 'Other 1099', id: 'Photo ID', prior_return: 'Prior-year return', draft_return: 'Draft return',
   final_return: 'Final return', tax_notice: 'Tax notice', organizer: 'Organizer', supporting_statement: 'Supporting statement',
   other: 'Other',
 };
+
+/** In the order staff pick from ('1099' would otherwise jump to the front of an object's keys). */
+export const DOCUMENT_CATEGORIES: readonly TaxDocumentCategory[] = [
+  'w2', '1099_int', '1099_div', '1099', 'id', 'prior_return', 'draft_return', 'final_return', 'tax_notice', 'organizer',
+  'supporting_statement', 'other',
+];
+
+/** What kind of document a name or file name most likely is, so most need no change. */
+export function guessDocumentCategory(name: string): TaxDocumentCategory {
+  const lower = name.toLowerCase();
+  if (/(^|[^a-z0-9])w-?2([^0-9]|$)/.test(lower)) return 'w2';
+  if (/1099[-_ ]?int(?![a-z])/.test(lower)) return '1099_int';
+  if (/1099[-_ ]?div(?![a-z])/.test(lower)) return '1099_div';
+  if (lower.includes('1099')) return '1099';
+  return 'other';
+}
+
+/** Common things to ask a client for, in the words the client reads. */
+export const DOCUMENT_ASK_SUGGESTIONS: readonly { label: string; category: TaxDocumentCategory }[] = [
+  { label: 'W-2', category: 'w2' },
+  { label: '1099-INT', category: '1099_int' },
+  { label: '1099-DIV', category: '1099_div' },
+  { label: 'Photo ID', category: 'id' },
+  { label: 'Last year’s return', category: 'prior_return' },
+  { label: 'Letter from a tax agency', category: 'tax_notice' },
+  { label: 'Tax organizer', category: 'organizer' },
+];
+
+/** The document type for something staff typed: a suggestion's own, or a guess from the name. */
+export function askCategory(label: string): TaxDocumentCategory {
+  const typed = label.trim().toLowerCase();
+  return DOCUMENT_ASK_SUGGESTIONS.find((item) => item.label.toLowerCase() === typed)?.category ?? guessDocumentCategory(typed);
+}
 
 export const SCAN_STATUS_LABELS: Record<TaxScanStatus, { label: string; detail: string; variant: 'success' | 'warning' | 'danger' | 'default' }> = {
   clean: { label: 'Safe to open', detail: 'The virus check found it clean.', variant: 'success' },

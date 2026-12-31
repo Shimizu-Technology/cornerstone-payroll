@@ -62,6 +62,15 @@ const DESCRIPTIONS: Record<string, ActionWords> = {
     download_url: 'Downloaded document',
     rescan: 'Asked for a new virus check',
   },
+  tax_document_requests: {
+    index: 'Viewed documents asked for',
+    create: 'Asked the client for a document',
+    receive: 'Marked a document received',
+    cancel: 'Marked a document no longer needed',
+    ask_again: 'Asked the client again for a document',
+    file_refused: 'A client’s file didn’t pass the virus check, so it’s needed again',
+  },
+  document_requests: { received: 'Client sent a document they were asked for' },
   tax_return_invoice_links: {
     show: 'Viewed an invoice link', create: 'Linked an invoice', destroy: 'Unlinked an invoice', sync_payment: 'Updated payment from the invoice',
   },
@@ -126,6 +135,7 @@ export const TAX_AUDIT_AREAS: { label: string; prefix: string }[] = [
   { label: 'Clients', prefix: 'api/v1/tax_practice/clients' },
   { label: 'Returns and notices', prefix: 'api/v1/tax_practice/tax_returns' },
   { label: 'Documents', prefix: 'api/v1/tax_practice/tax_return_documents' },
+  { label: 'Documents asked for', prefix: 'api/v1/tax_practice/tax_document_requests' },
   { label: 'Client consents', prefix: 'api/v1/tax_practice/tax_return_consents' },
   { label: 'Daily tasks', prefix: 'api/v1/tax_practice/daily_tasks' },
   { label: 'Recurring work', prefix: 'api/v1/tax_practice/operation_' },

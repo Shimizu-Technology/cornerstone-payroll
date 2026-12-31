@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import {
-  DOCUMENT_CATEGORY_LABELS, errorCode, formatFileSize, SCAN_STATUS_LABELS, TAX_DOCUMENT_MAX_BYTES, validationMessage,
+  DOCUMENT_CATEGORIES, DOCUMENT_CATEGORY_LABELS, errorCode, formatFileSize, guessDocumentCategory, SCAN_STATUS_LABELS, TAX_DOCUMENT_MAX_BYTES, validationMessage,
 } from '@/lib/tax-practice';
 import { cn, formatGuamDate } from '@/lib/utils';
 import { trackedFetch } from '@/lib/tracked-fetch';
@@ -16,7 +16,7 @@ import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory } from '@/se
 import { CheckboxRow, ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
-const CATEGORIES = Object.keys(DOCUMENT_CATEGORY_LABELS) as TaxDocumentCategory[];
+const CATEGORIES = DOCUMENT_CATEGORIES;
 
 /** Adds documents not already listed, so an upload followed by "Show more documents" never lists a file twice. */
 function mergeDocuments(current: TaxDocument[] | undefined, added: TaxDocument[]): TaxDocument[] {
@@ -43,14 +43,6 @@ interface QueuedFile { key: string; file: File; category: TaxDocumentCategory; s
 const QUEUE_STATUS_LABELS: Record<QueueStatus, string> = {
   queued: 'Ready to upload', uploading: 'Uploading…', done: 'Uploaded', failed: 'Not uploaded',
 };
-
-/** A best guess at the category from the file name, so most files need no change. */
-function guessCategory(name: string): TaxDocumentCategory {
-  const lower = name.toLowerCase();
-  if (/(^|[^a-z0-9])w-?2([^0-9]|$)/.test(lower)) return 'w2';
-  if (lower.includes('1099')) return '1099';
-  return 'other';
-}
 
 interface UploadFormProps {
   returnId: number;
@@ -79,7 +71,7 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
         refused.push(`${file.name} is empty. Choose the file again.`);
       } else {
         keySeed.current += 1;
-        accepted.push({ key: `f${keySeed.current}`, file, category: guessCategory(file.name), status: 'queued' });
+        accepted.push({ key: `f${keySeed.current}`, file, category: guessDocumentCategory(file.name), status: 'queued' });
       }
     }
     const waitingNow = queue.filter((item) => item.status !== 'done');
@@ -476,7 +468,12 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
  * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
  * return header (the Preparer packet button) can keep its document count current without reloading the page.
  */
-export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: number; onDocumentsChanged?: (delta: number) => void }): ReactElement {
+export function TaxDocumentVault({ returnId, onDocumentsChanged, refreshKey = 0 }: {
+  returnId: number;
+  onDocumentsChanged?: (delta: number) => void;
+  /** A new value loads the list again (the client just sent a file). */
+  refreshKey?: number;
+}): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -525,7 +522,7 @@ export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: n
       })
       .catch(() => { if (!controller.signal.aborted) setLoadError(true); });
     return () => controller.abort();
-  }, [returnId, attempt]);
+  }, [returnId, attempt, refreshKey]);
 
   const replace = useCallback((document: TaxDocument) => {
     setDocuments((current) => current?.map((item) => (item.id === document.id ? document : item)));

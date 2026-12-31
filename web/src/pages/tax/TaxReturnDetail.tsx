@@ -8,6 +8,7 @@ import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { HandOverDocumentsLink } from '@/components/tax/HandOverDocumentsLink';
 import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
+import { TaxDocumentRequests } from '@/components/tax/TaxDocumentRequests';
 import { TaxDocumentVault } from '@/components/tax/TaxDocumentVault';
 import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
@@ -91,6 +92,11 @@ export function TaxReturnDetail(): ReactElement {
     });
   }, []);
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
+  // The Documents tab's two lists keep each other current: a file the client sent shows in the vault, and a file
+  // deleted there shows on the request it answered.
+  const [clientFiles, setClientFiles] = useState(0);
+  const [vaultDeletes, setVaultDeletes] = useState(0);
+  const clientSentFile = useCallback(() => { setClientFiles((value) => value + 1); reload(); }, [reload]);
 
   if (!valid) return <Navigate to="/tax/returns" replace />;
   const tab: Tab = (TABS as readonly string[]).includes(rawTab ?? '') ? rawTab as Tab : 'overview';
@@ -226,12 +232,25 @@ export function TaxReturnDetail(): ReactElement {
         </div>
       )}
       {tab === 'documents' && (
-        <div className="space-y-4" key={taxReturn.id}>
+        <div className="space-y-8" key={taxReturn.id}>
+          <TaxPanelErrorBoundary resetKey={`${taxReturn.id}:requests`} title="What you asked the client for couldn’t be shown. Nothing was lost.">
+            <TaxDocumentRequests
+              returnId={taxReturn.id}
+              asking={params.get('ask') === '1'}
+              onAskingChange={(asking) => setParams(asking ? { ask: '1' } : {}, { replace: true })}
+              onClientFile={clientSentFile}
+              refreshKey={vaultDeletes}
+            />
+          </TaxPanelErrorBoundary>
           <TaxDocumentVault
             returnId={taxReturn.id}
-            onDocumentsChanged={(delta) => setLoaded((current) => (current?.id === taxReturn.id
-              ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
-              : current))}
+            refreshKey={clientFiles}
+            onDocumentsChanged={(delta) => {
+              if (delta < 0) setVaultDeletes((value) => value + 1);
+              setLoaded((current) => (current?.id === taxReturn.id
+                ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
+                : current));
+            }}
           />
           {isNotice && (
             <div className="flex flex-col gap-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">

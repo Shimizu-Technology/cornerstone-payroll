@@ -1,5 +1,7 @@
+import { ApiError } from '@/services/api';
 import type {
-  TaxPortalAccountLink, TaxPortalConsent, TaxPortalAuthorizationBasis, TaxPortalLink, TaxPortalRelationship, TaxPortalScanStatus,
+  TaxPortalAccountLink, TaxPortalActionItem, TaxPortalAuthorizationBasis, TaxPortalConsent, TaxPortalLink, TaxPortalRelationship,
+  TaxPortalRequestOutcome, TaxPortalScanStatus, TaxPortalUploadResult,
 } from '@/services/tax-portal';
 
 // Plain-word labels and paths for the Tax Client Portal (#990). The acting
@@ -60,7 +62,7 @@ export const PORTAL_SCAN_LABELS: Record<TaxPortalScanStatus, { label: string; de
 };
 
 export const PORTAL_CATEGORY_LABELS: Record<string, string> = {
-  w2: 'W-2', '1099': '1099', id: 'Photo ID', prior_return: 'Last year’s return', draft_return: 'Draft return',
+  w2: 'W-2', '1099_int': '1099-INT (interest)', '1099_div': '1099-DIV (dividends)', '1099': 'Other 1099', id: 'Photo ID', prior_return: 'Last year’s return', draft_return: 'Draft return',
   final_return: 'Final return', tax_notice: 'Letter from a tax agency', organizer: 'Tax organizer',
   supporting_statement: 'Supporting statement', other: 'Other',
 };
@@ -149,4 +151,31 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The server's code for a refused portal request, if it gave one. */
+export function portalApiCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || !error.data || typeof error.data !== 'object') return undefined;
+  const code = (error.data as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** Action items that only say something is in: nothing for the client to do. */
+export function isDoneItem(item: Pick<TaxPortalActionItem, 'kind'>): boolean {
+  return item.kind === 'documents_received' || item.kind === 'all_documents_received';
+}
+
+/** What the file did for the request it was sent for, when that isn't simply "we got it". */
+const OUTCOME_TEXT: Record<Exclude<TaxPortalRequestOutcome, 'received'>, (label: string) => string> = {
+  already_received: (label) => `Your file was sent. We already had “${label}”, so your tax preparer now has both.`,
+  asked_again: (label) => `Your file was sent, but your tax preparer asked for “${label}” again while you were sending it. Check what they need now.`,
+  not_needed: (label) => `Your file was sent. Your tax preparer no longer needs “${label}”, so there’s nothing more to do for it.`,
+};
+
+/** What to tell the client once a file is in, and whether it answered the request it was for. */
+export function sentMessage(result: TaxPortalUploadResult): { answered: boolean; text: string } {
+  const answer = result.document_request;
+  if (!answer) return { answered: false, text: `${result.document.filename} was sent. We’re checking it for viruses now.` };
+  if (answer.outcome === 'received') return { answered: true, text: `Thanks, we got “${answer.request.label}”. We’re checking the file for viruses now.` };
+  return { answered: false, text: OUTCOME_TEXT[answer.outcome](answer.request.label) };
 }

@@ -11,7 +11,8 @@ export type TaxPortalAuthorizationBasis =
   | 'self' | 'joint_return_spouse' | 'form_2848_poa' | 'form_8821' | 'entity_officer' | 'sec_7216_disclosure_consent';
 export type TaxPortalScanStatus = 'pending' | 'not_scanned' | 'clean' | 'infected' | 'error';
 export type TaxPortalActionKind = 'none' | 'documents_needed' | 'ready_to_sign' | 'ready_for_pickup';
-export type TaxPortalNotificationPreference = 'email' | 'none';
+/** action_needed: only when there's something to do or the return is ready. */
+export type TaxPortalNotificationPreference = 'email' | 'action_needed' | 'none';
 
 /** View and download only: these links never upload, sign, revoke or change settings (TaxPortal::LinkPermissions). */
 export const VIEW_ONLY_BASES: ReadonlySet<TaxPortalAuthorizationBasis> = new Set(['form_8821', 'sec_7216_disclosure_consent']);
@@ -53,9 +54,37 @@ export interface TaxPortalStep {
 }
 
 export interface TaxPortalActionItem {
-  kind: Exclude<TaxPortalActionKind, 'none'> | 'documents_received';
+  kind: Exclude<TaxPortalActionKind, 'none'> | 'documents_received' | 'document_requests' | 'all_documents_received';
   message: string;
+  /** document_requests only: how many are still to send. */
+  count?: number;
   upload_allowed?: boolean;
+}
+
+/** Something the tax preparer asked for by name on a return. */
+export interface TaxPortalDocumentRequest {
+  id: number;
+  label: string;
+  category: string;
+  note: string | null;
+  needed_by: string | null;
+  status: 'needed' | 'received';
+  /** Sent back with the file, so one started before staff asked again can't answer the new ask. */
+  ask_round: number;
+  asked_at: string;
+  ask_again_reason: string | null;
+  /** The last file sent for it couldn't be used. */
+  file_problem: 'infected' | 'error' | null;
+  received_at: string | null;
+  on_paper: boolean;
+}
+
+/** What a sent file did for the request it named. */
+export type TaxPortalRequestOutcome = 'received' | 'already_received' | 'asked_again' | 'not_needed';
+
+export interface TaxPortalUploadResult {
+  document: TaxPortalDocument;
+  document_request?: { outcome: TaxPortalRequestOutcome; request: TaxPortalDocumentRequest };
 }
 
 export interface TaxPortalReturn {
@@ -74,6 +103,8 @@ export interface TaxPortalReturn {
   } | null;
   progress: TaxPortalStep[];
   action_items: TaxPortalActionItem[];
+  document_requests?: TaxPortalDocumentRequest[];
+  documents_waiting_count?: number;
   documents: { available_count: number; processing_count: number; blocked_count: number };
 }
 
@@ -178,7 +209,7 @@ export interface TaxPortalDownloadLink {
 export const TAX_PORTAL_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 
 /** Categories a client may choose (the server refuses draft and final returns from the portal). */
-export const TAX_PORTAL_UPLOAD_CATEGORIES = ['w2', '1099', 'id', 'prior_return', 'tax_notice', 'organizer', 'supporting_statement', 'other'] as const;
+export const TAX_PORTAL_UPLOAD_CATEGORIES = ['w2', '1099_int', '1099_div', '1099', 'id', 'prior_return', 'tax_notice', 'organizer', 'supporting_statement', 'other'] as const;
 
 const link = (linkId: number | null | undefined) => (linkId ? { link_id: linkId } : undefined);
 
@@ -193,14 +224,19 @@ export const taxPortalApi = {
     api.get<{ return: TaxPortalReturn }>(`/tax_portal/returns/${id}`, link(linkId), { signal }).then((response) => response.return),
   documents: (linkId: number, returnId: number, signal?: AbortSignal) =>
     api.get<{ documents: TaxPortalDocument[]; meta: { truncated: boolean } }>(`/tax_portal/returns/${returnId}/documents`, link(linkId), { signal }),
-  upload: (linkId: number, returnId: number, input: { file: File; category: string; description?: string }) => {
+  upload: (linkId: number, returnId: number, input: {
+    file: File; category: string; description?: string; request?: Pick<TaxPortalDocumentRequest, 'id' | 'ask_round'>;
+  }) => {
     const form = new FormData();
     form.append('link_id', String(linkId));
     form.append('file', input.file);
     form.append('category', input.category);
     if (input.description) form.append('description', input.description);
-    return api.postForm<{ document: TaxPortalDocument }>(`/tax_portal/returns/${returnId}/documents`, form, { companyId: null })
-      .then((response) => response.document);
+    if (input.request) {
+      form.append('document_request_id', String(input.request.id));
+      form.append('ask_round', String(input.request.ask_round));
+    }
+    return api.postForm<TaxPortalUploadResult>(`/tax_portal/returns/${returnId}/documents`, form, { companyId: null });
   },
   downloadLink: (linkId: number, returnId: number, id: number, disposition: 'attachment' | 'inline' = 'attachment') =>
     api.get<TaxPortalDownloadLink>(`/tax_portal/returns/${returnId}/documents/${id}/download`, { link_id: linkId, disposition }),
