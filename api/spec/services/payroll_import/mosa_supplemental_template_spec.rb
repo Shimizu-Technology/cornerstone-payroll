@@ -342,3 +342,100 @@ RSpec.describe PayrollImport::LoanTipExcelParser, "generated MoSa template" do
     file&.unlink
   end
 end
+
+# Fills in a downloaded template the way a person would, leaving every other
+# cell as it was generated.
+RSpec.describe PayrollImport::MosaSupplementalTemplate, "filled in and sent back" do
+  # Downloaded before START HERE put the instructions first.
+  let(:earlier_template) { Rails.root.join("spec/fixtures/files/mosa_supplemental_template_metadata_first.xlsx") }
+  let(:company) { create(:company, name: "Harbor Example Cafe", payroll_intake_source_types: [ "mosa_revel" ]) }
+  let(:pay_period) { create(:pay_period, company: company, start_date: Date.new(2026, 9, 13), end_date: Date.new(2026, 9, 26), pay_date: Date.new(2026, 10, 2)) }
+  let!(:employee) { create(:employee, company: company, id: 990_101, first_name: "Avery", last_name: "Example") }
+  let!(:loan) do
+    EmployeeLoan.create!(company: company, employee: employee, name: "Tool loan", original_amount: 300, current_balance: 300, payment_amount: 50,
+      deduction_type: DeductionType.create!(company: company, name: "Employee loan", category: "post_tax", sub_category: "loan"))
+  end
+  let(:filled) do
+    {
+      described_class::EMPLOYEE_CHANGES_SHEET => { "D2" => 10, "E2" => 25.5, "F2" => "YES" },
+      described_class::ONE_TIME_COMPONENTS_SHEET => { "C2" => "BONUS", "D2" => "Thank you bonus", "E2" => 100, "F2" => "other", "I2" => "Approved by email" },
+      described_class::DEDUCTIONS_LOANS_SHEET => { "H2" => 50 }
+    }
+  end
+
+  def fill(source, sheets)
+    names = Roo::Excelx.new(source).sheets
+    file = Tempfile.new([ "filled-template", ".xlsx" ])
+    Zip::OutputStream.open(file.path) do |out|
+      Zip::File.open(source).each do |entry|
+        body = entry.get_input_stream.read
+        cells = entry.name =~ %r{worksheets/sheet(\d+)\.xml} && sheets[names[Regexp.last_match(1).to_i - 1]]
+        out.put_next_entry(entry.name)
+        out.write(cells ? fill_sheet(body, cells) : body)
+      end
+    end
+    file
+  end
+
+  def fill_sheet(xml, cells)
+    document = Nokogiri::XML(xml)
+    cells.each do |address, value|
+      cell = document.at_xpath("//*[local-name()='c'][@r='#{address}']") || raise("no cell #{address}")
+      cell.children.remove
+      cell["t"] = value.is_a?(String) ? "inlineStr" : "n"
+      cell.inner_html = value.is_a?(String) ? "<is><t>#{value}</t></is>" : "<v>#{value}</v>"
+    end
+    document.to_xml
+  end
+
+  def generated
+    file = Tempfile.new([ "template", ".xlsx" ])
+    file.binmode
+    file.write(described_class.new(pay_period).generate)
+    file.close
+    file
+  end
+
+  def parse(file) = PayrollImport::LoanTipExcelParser.parse_with_metadata(file.path)
+
+  def start_rows(path) = Roo::Excelx.new(path).sheet("START HERE").to_a
+
+  it "tells people what to do first and keeps Cornerstone's own facts at the bottom" do
+    rows = start_rows(generated.path)
+    text = rows.flatten.compact.join("\n")
+
+    expect(rows.first.first).to eq("Harbor Example Cafe: tips and loans for payroll Sep 13–26, 2026")
+    expect(rows.index { |row| row.first == "What to do" }).to be < rows.index { |row| row.first == "Cornerstone use only. Please don't change these." }
+    below = rows.drop(rows.index { |row| row.first == "Cornerstone use only. Please don't change these." })
+    expect(below.map(&:first)).to include("Schema version", "Company ID", "Pay period start", "Submitter", "Attestation")
+    expect(text).to include("If someone isn't in the Revel report, or took vacation or other paid time off, type their hours on the page where you send this file.")
+    expect(text).not_to match(/schema version.*What to do/mi)
+    expect(Roo::Excelx.new(generated.path).sheets.grep(/hour/i)).to be_empty
+  end
+
+  it "reads a filled-in template and one downloaded before the new layout the same way" do
+    expect(start_rows(earlier_template.to_s)[3].first).to eq("Schema version")
+    now = parse(fill(generated.path, filled))
+    before = parse(fill(earlier_template.to_s, filled))
+
+    expect(now[:rows]).to contain_exactly(include(employee_id: 990_101, total_tips: 35.5, tips_boh: 10, tips_foh: 25.5, tips_already_paid: true,
+      loan_deduction: 50, payroll_components: contain_exactly(include(label: "Thank you bonus", amount: 100))))
+    # Only the loan's own record number differs between the two files.
+    expect(before[:rows].map { |row| row.except(:component_reference) }).to eq(now[:rows].map { |row| row.except(:component_reference) })
+    expect(now[:metadata]).to include(schema_version: described_class::SCHEMA_VERSION, company_id: company.id, period_start: Date.new(2026, 9, 13),
+      period_end: Date.new(2026, 9, 26), pay_date: Date.new(2026, 10, 2), template_revision: 1, no_changes: false,
+      attestation: "I confirm these payroll changes are complete and accurate.")
+    expect(before[:metadata].except(:company_id)).to eq(now[:metadata].except(:company_id))
+  end
+
+  it "honors YES for nothing to report in either layout" do
+    {
+      generated.path => described_class::NOTHING_TO_REPORT_LABEL,
+      earlier_template.to_s => described_class::EARLIER_NOTHING_TO_REPORT_LABEL
+    }.each do |path, label|
+      answer = { "START HERE" => { "B#{start_rows(path).index { |row| row.first == label } + 1}" => "YES" } }
+      expect(parse(fill(path, answer))).to include(rows: [], metadata: include(no_changes: true))
+      expect { parse(fill(path, filled.merge(answer))) }.to raise_error(ArgumentError, /says there are no supplemental changes/)
+    end
+  end
+end

@@ -13,6 +13,9 @@ module PayrollImport
     DEDUCTIONS_LOANS_SHEET = "DEDUCTIONS & LOANS"
     HOUR_CORRECTIONS_SHEET = "HOUR CORRECTIONS"
     ONE_TIME_ROWS_PER_EMPLOYEE = 2
+    NOTHING_TO_REPORT_LABEL = "Nothing to report? (YES/NO)"
+    # The same question in workbooks downloaded before NOTHING_TO_REPORT_LABEL.
+    EARLIER_NOTHING_TO_REPORT_LABEL = "No supplemental changes? (YES/NO)"
 
     def initialize(pay_period = nil, company: pay_period&.company, start_date: pay_period&.start_date,
       end_date: pay_period&.end_date, pay_date: pay_period&.pay_date)
@@ -56,20 +59,37 @@ module PayrollImport
         section: workbook.styles.add_style(bg_color: "DCEAF3", fg_color: "17324D", b: true),
         header: workbook.styles.add_style(bg_color: "17324D", fg_color: "FFFFFF", b: true, alignment: { wrap_text: true }),
         note: workbook.styles.add_style(fg_color: "52606D", italic: true, alignment: { wrap_text: true }),
+        step: workbook.styles.add_style(alignment: { horizontal: :right, vertical: :top }),
+        wrap: workbook.styles.add_style(alignment: { wrap_text: true, vertical: :top }),
+        date_note: workbook.styles.add_style(num_fmt: 14, fg_color: "52606D", alignment: { horizontal: :left }),
         input: workbook.styles.add_style(bg_color: "FFF7D6"),
         money: workbook.styles.add_style(num_fmt: 4, bg_color: "FFF7D6"),
         date: workbook.styles.add_style(num_fmt: 14, bg_color: "FFF7D6")
       }
     end
 
+    # What to do comes first. The facts Cornerstone reads back stay at the
+    # bottom; the parser finds each one by its label, not its row.
     def add_start_sheet(workbook, styles)
       workbook.add_worksheet(name: "START HERE") do |sheet|
-        sheet.add_row([ "Cornerstone payroll change-only workbook" ], style: styles[:title])
-        sheet.merge_cells("A1:D1")
-        sheet.add_row([ "Keep sending the Revel PDF for hours. Enter only facts that changed for this payroll in the yellow cells below." ], style: styles[:note])
-        sheet.merge_cells("A2:D2")
+        sheet.add_row([ "#{company.name}: tips and loans for payroll #{PayrollSubmissions::PeriodLabel.call(start_date, end_date)}" ], style: styles[:title], escape_formulas: true)
+        sheet.merge_cells("A1:B1")
+        sheet.add_row([ pay_date ? "Pay date: #{pay_date.strftime('%b %-d, %Y')}" : "Cornerstone will confirm the pay date." ], style: styles[:note])
+        sheet.merge_cells("A2:B2")
         sheet.add_row([])
-        metadata = [
+
+        sheet.add_row([ "What to do", nil ], style: styles[:section])
+        instructions.each_with_index do |line, index|
+          sheet.add_row([ index + 1, line ], style: [ styles[:step], styles[:wrap] ], escape_formulas: true)
+        end
+
+        sheet.add_row([])
+        sheet.add_row([ NOTHING_TO_REPORT_LABEL, "NO" ], style: [ styles[:section], styles[:input] ])
+        add_list_validation(sheet, "B#{sheet.rows.size}", %w[YES NO], prompt: "Choose YES only when there are no tips, loans, or one-time items to report.")
+
+        sheet.add_row([])
+        sheet.add_row([ "Cornerstone use only. Please don't change these.", nil ], style: styles[:section])
+        [
           [ "Schema version", SCHEMA_VERSION ],
           [ "Company ID", company.id ],
           [ "Company", company.name ],
@@ -81,23 +101,25 @@ module PayrollImport
           [ "Submitter", "" ],
           [ "Submitted at", "" ],
           [ "Revel filename", "" ],
-          [ "No supplemental changes? (YES/NO)", "NO" ],
           [ "Attestation", "I confirm these payroll changes are complete and accurate." ]
-        ]
-        metadata.each_with_index do |(label, value), index|
-          value_style = index.in?([ 3, 4, 5 ]) ? styles[:date] : (index >= 7 ? styles[:input] : nil)
-          sheet.add_row([ label, value ], style: [ styles[:section], value_style ], escape_formulas: true)
+        ].each do |label, value|
+          sheet.add_row([ label, value ], style: [ styles[:note], value.is_a?(Date) ? styles[:date_note] : styles[:note] ], escape_formulas: true)
         end
-        add_list_validation(sheet, "B15", %w[YES NO], prompt: "Choose YES only when there are no tips, loans, or one-time items to report.")
-        sheet.add_row([])
-        sheet.add_row([ "How to use this workbook" ], style: styles[:section])
-        sheet.add_row([ "1", "Do not re-enter Revel hours. Upload the original Revel PDF with this workbook." ])
-        sheet.add_row([ "2", "Use the stable Employee ID already filled in. Leave unchanged employees blank." ])
-        sheet.add_row([ "3", "Enter a separate amount for each person on OWNER PERIOD PAY." ])
-        sheet.add_row([ "4", "Use ONE-TIME COMPONENTS for period-only pay or deductions. Every row needs a type, source, and effective pay date." ])
-        sheet.add_row([ "5", "For recurring setup, loan advances, retirement changes, or hour corrections, contact Cornerstone before payroll is imported." ])
-        sheet.column_widths(34, 68, 16, 16)
+        sheet.column_widths(34, 90)
       end
+    end
+
+    def instructions
+      [
+        "Tips: on the #{EMPLOYEE_CHANGES_SHEET} sheet, type each person's tips under BOH tips (kitchen) or FOH tips (front). In the column Tips already paid, choose YES if they already have the money, or NO to pay it in this check.",
+        "Bonuses, reimbursements and one-time deductions: use the #{ONE_TIME_COMPONENTS_SHEET} sheet. Choose the type and say where the amount came from (Source / reason).",
+        "Loans: the #{DEDUCTIONS_LOANS_SHEET} sheet lists what Cornerstone already takes out, so you can check it. Don't type an amount beside a listed loan or deduction. If one is wrong, say so on the page where you send this file.",
+        "Owners whose pay changes each payday: type each person's own amount on the #{OWNER_PERIOD_PAY_SHEET} sheet, not one amount for everyone.",
+        "Hours don't go in this file. If someone isn't in the Revel report, or took vacation or other paid time off, type their hours on the page where you send this file.",
+        "New hires, raises, new loans, and deductions to start, stop or change also go on that page.",
+        "Fill in the yellow cells only, and don't change the Employee IDs. Leave a person blank if nothing changed for them. If nobody has anything, choose YES below.",
+        "Save the file, then send it with your Revel report on the same page."
+      ]
     end
 
     def add_employee_changes_sheet(workbook, styles)

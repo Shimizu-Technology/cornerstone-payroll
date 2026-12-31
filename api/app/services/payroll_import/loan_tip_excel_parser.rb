@@ -225,7 +225,8 @@ module PayrollImport
           submitter: values["submitter"].to_s.strip.presence,
           submitted_at: values["submitted at"].to_s.strip.presence,
           revel_filename: values["revel filename"].to_s.strip.presence,
-          no_changes: yes?(values["no supplemental changes? (yes/no)"]),
+          no_changes: yes?(values[PayrollImport::MosaSupplementalTemplate::NOTHING_TO_REPORT_LABEL.downcase] ||
+            values[PayrollImport::MosaSupplementalTemplate::EARLIER_NOTHING_TO_REPORT_LABEL.downcase]),
           attestation: values["attestation"].to_s.strip.presence
         }
       else

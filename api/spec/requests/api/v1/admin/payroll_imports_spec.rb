@@ -633,12 +633,12 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
         sheet.add_row([ "Cornerstone payroll change-only workbook" ])
         sheet.add_row([ "Synthetic intake fixture" ])
         sheet.add_row([])
-        layout.fetch("merged_ranges").each { |range| sheet.merge_cells(range) }
+        layout.dig("earlier_start_here", "merged_ranges").each { |range| sheet.merge_cells(range) }
         values = [
           "cornerstone-mosa-supplemental/v2", company.id, company.name, pay_period.start_date, pay_period.end_date, pay_period.pay_date,
           1, nil, nil, nil, nil, "NO", "I confirm these payroll changes are complete and accurate."
         ]
-        layout.fetch("metadata_labels").zip(values).each { |row| sheet.add_row(row) }
+        layout.dig("earlier_start_here", "metadata_labels").zip(values).each { |row| sheet.add_row(row) }
       end
       layout.fetch("sheets").each do |name, definition|
         package.workbook.add_worksheet(name: name) do |sheet|
