@@ -84,7 +84,8 @@ export type TaxPortalRequestOutcome = 'received' | 'already_received' | 'asked_a
 
 export interface TaxPortalUploadResult {
   document: TaxPortalDocument;
-  document_request?: { outcome: TaxPortalRequestOutcome; request: TaxPortalDocumentRequest };
+  /** What happened to the request the file was for; its details are left out once staff no longer need it. */
+  document_request?: { outcome: TaxPortalRequestOutcome; request: TaxPortalDocumentRequest | null };
 }
 
 export interface TaxPortalReturn {

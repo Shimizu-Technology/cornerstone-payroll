@@ -71,7 +71,7 @@ export class SampleFirm {
 
   /** TaxPortal::ReturnPresenter's answer for this return. */
   portalReturn(): Json {
-    const listed = this.asked.filter((item) => item.status !== 'cancelled');
+    const listed = this.asked.filter((item) => item.status !== 'cancelled').sort((a, b) => Number(a.status !== 'needed') - Number(b.status !== 'needed') || a.id - b.id);
     const waiting = this.open().length;
     const nothingLeft = listed.length > 0 ? waiting === 0 : this.documents.length > 0;
     const stage = nothingLeft ? LOOKING_STAGE : NEEDED_STAGE;
@@ -157,7 +157,7 @@ export class SampleFirm {
     const current = item.status === 'needed' && item.ask_round === Number(field('ask_round'));
     if (current) Object.assign(item, { status: 'received', via: 'portal', file: filename, problem: null });
     const outcome = current ? 'received' : { needed: 'asked_again', received: 'already_received', cancelled: 'not_needed' }[item.status];
-    return { document, document_request: { outcome, request: this.portalRequest(item) } };
+    return { document, document_request: { outcome, request: item.status === 'cancelled' ? null : this.portalRequest(item) } };
   }
 
   /** The check ends after the list has been asked for once; a refused file puts its request back to needed. */

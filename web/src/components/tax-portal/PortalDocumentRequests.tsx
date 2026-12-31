@@ -104,7 +104,7 @@ export function PortalDocumentRequests({ link, taxReturn, requests, status, onUp
             onOpen={() => { setSaid(undefined); setOpenId(request.id); }}
             onClose={() => { setOpenId(null); setFocusId(request.id); }}
             onUploaded={(result) => {
-              const { answered, text } = sentMessage(result);
+              const { answered, text } = sentMessage(result, request.label);
               setOpenId(null);
               setFocusId(request.id);
               setSaid({ requestId: request.id, answered, text });

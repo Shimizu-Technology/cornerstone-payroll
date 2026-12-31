@@ -88,7 +88,7 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
         file, category: chosenRequest?.category ?? choice, description: description.trim() || undefined,
         ...(chosenRequest ? { request: { id: chosenRequest.id, ask_round: chosenRequest.ask_round } } : {}),
       });
-      setDone(sentMessage(result).text);
+      setDone(sentMessage(result, chosenRequest?.label).text);
       setFile(null);
       setWhat('');
       setDescription('');

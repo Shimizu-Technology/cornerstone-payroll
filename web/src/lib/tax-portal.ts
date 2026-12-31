@@ -172,10 +172,10 @@ const OUTCOME_TEXT: Record<Exclude<TaxPortalRequestOutcome, 'received'>, (label:
   not_needed: (label) => `Your file was sent. Your tax preparer no longer needs “${label}”, so there’s nothing more to do for it.`,
 };
 
-/** What to tell the client once a file is in, and whether it answered the request it was for. */
-export function sentMessage(result: TaxPortalUploadResult): { answered: boolean; text: string } {
-  const answer = result.document_request;
-  if (!answer) return { answered: false, text: `${result.document.filename} was sent. We’re checking it for viruses now.` };
-  if (answer.outcome === 'received') return { answered: true, text: `Thanks, we got “${answer.request.label}”. We’re checking the file for viruses now.` };
-  return { answered: false, text: OUTCOME_TEXT[answer.outcome](answer.request.label) };
+/** What to tell the client once a file is in, and whether it answered the request (called `label`) it was for. */
+export function sentMessage(result: TaxPortalUploadResult, label = ''): { answered: boolean; text: string } {
+  const outcome = result.document_request?.outcome;
+  if (!outcome) return { answered: false, text: `${result.document.filename} was sent. We’re checking it for viruses now.` };
+  if (outcome === 'received') return { answered: true, text: `Thanks, we got “${label}”. We’re checking the file for viruses now.` };
+  return { answered: false, text: OUTCOME_TEXT[outcome](label) };
 }

@@ -446,7 +446,7 @@ describe('documents asked for by name', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Send this: 1099-INT' }));
     const form = screen.getByRole('form', { name: 'Send “1099-INT”' });
     await userEvent.upload(within(form).getByLabelText('Choose a file'), new File(['%PDF'], 'interest.pdf', { type: 'application/pdf' }));
-    mocks.portal.upload.mockResolvedValue({ document: document({ id: 511, filename: 'interest.pdf' }), document_request: { outcome, request: asked({ ask_round: 2 }) } });
+    mocks.portal.upload.mockResolvedValue({ document: document({ id: 511, filename: 'interest.pdf' }), document_request: { outcome, request: outcome === 'not_needed' ? null : asked({ ask_round: 2 }) } });
     await userEvent.click(within(form).getByRole('button', { name: 'Send document' }));
     expect(await screen.findByText(words)).toBeTruthy();
     expect(screen.queryByText(/Thanks, we got “/)).toBeNull();

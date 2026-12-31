@@ -18,7 +18,7 @@ async function checkPage(page: Page, name?: string, fullPage = true): Promise<vo
   const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
   expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
   const dir = process.env.E2E_EVIDENCE_DIR;
-  if (dir && name) await page.screenshot({ path: `${dir}/${widths.inner}-${name}.png`, fullPage });
+  if (dir && name) await page.screenshot({ path: `${dir}/${widths.inner}-${name}.png`, fullPage, animations: 'disabled' });
 }
 
 async function expectTouchTarget(locator: Locator): Promise<void> {

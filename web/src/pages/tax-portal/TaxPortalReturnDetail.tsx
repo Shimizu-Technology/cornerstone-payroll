@@ -18,8 +18,9 @@ function isRequestItem(item: TaxPortalActionItem): boolean {
 
 /** The return with the request the file was for as the server now has it. */
 function withAnswer(taxReturn: TaxPortalReturn, { document_request: answer }: TaxPortalUploadResult): TaxPortalReturn {
-  if (!answer || answer.outcome === 'not_needed') return taxReturn;
-  return { ...taxReturn, document_requests: taxReturn.document_requests?.map((item) => (item.id === answer.request.id ? answer.request : item)) };
+  const answered = answer?.request;
+  if (!answered) return taxReturn;
+  return { ...taxReturn, document_requests: taxReturn.document_requests?.map((item) => (item.id === answered.id ? answered : item)) };
 }
 
 export function TaxPortalReturnDetail(): ReactElement {
