@@ -129,15 +129,42 @@ it('sends an earlier raise again as it was, even once that is what they are paid
   expect(sentChanges()).toEqual([{ kind: 'wage_change', employee_id: 1, new_wage: '15.00', wage_unit: 'hourly' }]);
 });
 
-it('says what the amount was for, and uses how they are paid now once it is typed again', async () => {
-  const raise: ChangeRow = { kind: 'wage_change', employee_id: 3, employee_name: 'Casey Salary', label: 'Raise', new_wage: '1900.00', wage_unit: 'salary', wage_per: 'payday', effective_date: '2026-12-14' };
-  render(<SubmissionForm period={period} current={sent([raise])} onSent={vi.fn()} />);
-  await waitFor(() => expect(line(0).getByText('$50,000.00 a year')).toBeTruthy());
-  fireEvent.change(line(0).getByLabelText('New pay each payday ($)'), { target: { value: '52000' } });
-  expect(line(0).getByLabelText('New yearly pay ($)')).toBeTruthy();
+const yearly: ChangeRow = { kind: 'wage_change', employee_id: 5, employee_name: 'Jordan Sample', label: 'Raise', new_wage: '50000.00', wage_unit: 'salary', wage_per: 'year', effective_date: '2026-12-14' };
+const nowPerPayday: PickerEmployee = { id: 5, name: 'Jordan Sample', hourly: false, pay_now: { amount: '1900.00', unit: 'salary', per: 'payday' } };
+const otherBasis = 'This raise is a yearly amount, and Jordan Sample is now paid a set amount each payday. To change it, remove this line and add Jordan Sample again with the new pay.';
+
+it('never turns a yearly amount into one each payday when it is edited', async () => {
+  mocks.employees.mockResolvedValue([...people, nowPerPayday]);
+  render(<SubmissionForm period={period} current={sent([yearly])} onSent={vi.fn()} />);
+  await waitFor(() => expect(line(0).getByRole('status').textContent).toBe(otherBasis));
+  fireEvent.change(line(0).getByLabelText('New yearly pay ($)'), { target: { value: '51000' } });
+  expect(line(0).getByLabelText('New yearly pay ($)')).toHaveProperty('value', '51000');
+  send();
+  expect(line(0).getByRole('alert').textContent).toBe(otherBasis);
+  expect(mocks.submit).not.toHaveBeenCalled();
+
+  // Choosing somebody else and coming back doesn't keep the amount either.
+  fireEvent.change(line(0).getByLabelText('Person'), { target: { value: '1' } });
+  expect(line(0).getByLabelText('New hourly pay ($)')).toHaveProperty('value', '');
+
+  // Taken off and added again, the new pay is entered for a payday.
+  fireEvent.click(line(0).getByRole('button', { name: /^Remove the raise/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add a raise' }));
+  pick(0, 5, '2000');
+  expect(line(0).getByLabelText('New pay each payday ($)')).toBeTruthy();
+  expect(line(0).queryByRole('status')).toBeNull();
   send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
-  expect(sentChanges()).toEqual([{ kind: 'wage_change', employee_id: 3, new_wage: '52000', wage_unit: 'salary', wage_per: 'year', effective_date: '2026-12-14' }]);
+  expect(sentChanges()).toEqual([{ kind: 'wage_change', employee_id: 5, new_wage: '2000', wage_unit: 'salary', wage_per: 'payday', effective_date: '2026-12-14' }]);
+});
+
+it('still sends a raise nobody touched as it was, for staff to look at', async () => {
+  mocks.employees.mockResolvedValue([...people, nowPerPayday]);
+  render(<SubmissionForm period={period} current={sent([yearly])} onSent={vi.fn()} />);
+  await waitFor(() => expect(line(0).getByRole('status').textContent).toBe(otherBasis));
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect(sentChanges()).toEqual([expect.objectContaining({ employee_id: 5, new_wage: '50000.00', wage_unit: 'salary', wage_per: 'year' })]);
 });
 
 it('will not drop a filled-in raise when the answer is No', async () => {

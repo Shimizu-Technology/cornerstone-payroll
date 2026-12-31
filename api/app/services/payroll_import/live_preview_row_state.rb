@@ -77,7 +77,8 @@ module PayrollImport
       return true if row["pay_rate"].to_d != employee.payroll_rate_on(@pay_period.end_date).to_d
 
       saved = Array(row["wage_rate_options"])
-      return false if saved.empty?
+      # No job to choose when the files were opened; there may be one now.
+      return WageRateChoice.new(employee: employee, pay_period: @pay_period).preview.present? if saved.empty?
 
       saved.to_h { |option| [ option["id"], option["rate"].to_d ] } != employee.wage_rates_on(@pay_period.end_date).to_h { |rate| [ rate.id, rate.rate ] }
     end

@@ -235,6 +235,20 @@ RSpec.describe "From a client's raise to the paycheck", type: :request do
     end
   end
 
+  describe "a review opened before a second job was added" do
+    it "asks which job the hours are for when it's opened again, and pays that job's rate" do
+      create(:employee_wage_rate, employee: avery, label: "Kitchen", rate: 15, is_primary: true)
+      submission = send_files!
+      expect(open_review(submission).dig("preview", "matched", 0)).not_to have_key("wage_rate_options")
+      counter = create(:employee_wage_rate, employee: avery, label: "Counter", rate: 20, is_primary: false)
+
+      review = open_review(submission)
+      expect(review.dig("preview", "matched", 0, "wage_rate_options")).to contain_exactly(a_hash_including("label" => "Kitchen", "rate" => 15.0), a_hash_including("label" => "Counter", "rate" => 20.0))
+      import!(review, wage_rate_choices: { avery.id.to_s => counter.id })
+      expect(gross).to eq(860)
+    end
+  end
+
   describe "a review open in two tabs" do
     it "doesn't import at a rate the first tab never showed" do
       submission = send_files!(raise_row(avery, "18.00"))
@@ -286,6 +300,48 @@ RSpec.describe "From a client's raise to the paycheck", type: :request do
       expect(row(blake)["state"]).to eq("waiting")
     end
 
+    it "isn't done when another job went to some other pay after the client asked" do
+      kitchen = create(:employee_wage_rate, employee: avery, label: "Kitchen", rate: 15, is_primary: true)
+      counter = create(:employee_wage_rate, employee: avery, label: "Counter", rate: 15, is_primary: false)
+      travel 1.hour
+      send_files!(raise_row(avery, "18.00"))
+      travel 1.hour
+      change_pay!(avery, 18, wage_rates: [ { id: kitchen.id, label: "Kitchen", rate: 18, is_primary: true }, { id: counter.id, label: "Counter", rate: 16, is_primary: false } ])
+      expect(row).to include("state" => "waiting", "can_mark_set_up" => true)
+      import(open_review, wage_rate_choices: { avery.id.to_s => counter.id })
+      refused("Still to decide: Avery Sample.")
+
+      change_pay!(avery, 18, wage_rates: [ { id: kitchen.id, label: "Kitchen", rate: 18, is_primary: true }, { id: counter.id, label: "Counter", rate: 18, is_primary: false } ])
+      expect(row["state"]).to eq("already_paid")
+      import!(open_review, wage_rate_choices: { avery.id.to_s => counter.id })
+      expect(gross).to eq(774)
+    end
+
+    it "is still done when a job with its own pay was left alone" do
+      kitchen = create(:employee_wage_rate, employee: avery, label: "Kitchen", rate: 15, is_primary: true)
+      create(:employee_wage_rate, employee: avery, label: "Events", rate: 25, is_primary: false)
+      travel 1.hour
+      send_files!(raise_row(avery, "18.00"))
+      travel 1.hour
+      change_pay!(avery, 18, wage_rates: [ { id: kitchen.id, label: "Kitchen", rate: 18, is_primary: true } ])
+      expect(row["state"]).to eq("already_paid")
+    end
+
+    it "can be marked as set up when staff changed a saved pay record in place" do
+      # Their first pay is on record from the day the raise is for.
+      blake = person("Blake", 15, hire_date: Date.new(2026, 11, 2))
+      travel 1.hour
+      send_files!(raise_row(blake, "18.00"))
+      travel 1.hour
+      expect { change_pay!(blake, 17) }.not_to change { [ blake.employee_compensation_changes.count, blake.employee_wage_rate_versions.count ] }
+
+      entry = row(blake)
+      expect(entry).to include("state" => "waiting", "refusal" => be_present, "can_mark_set_up" => true)
+      set_up(entry)
+      expect(response).to have_http_status(:ok), response.body
+      expect(row(blake)["state"]).to eq("set_up")
+    end
+
     it "can be marked as set up on their page, by whom and when, and taken back" do
       send_files!(raise_row(avery, "18.00"))
       set_up(row)
@@ -332,6 +388,53 @@ RSpec.describe "From a client's raise to the paycheck", type: :request do
       expect(response).to have_http_status(:not_found)
       as_staff
       expect(row["state"]).to eq("waiting")
+    end
+  end
+
+  describe "a raise taken off, then asked for again" do
+    it "doesn't keep the old no: staff can approve it, and the paycheck has the new pay" do
+      send_files!(raise_row(avery, "18.00"))
+      decline(reason: "Starts in January")
+      # An update that still has it is the same ask.
+      send_files!(raise_row(avery, "18.00"), notes: "Sending these again")
+      expect(row).to include("state" => "declined", "reason" => "Starts in January")
+
+      send_files!
+      send_files!(raise_row(avery, "18.00"))
+      expect(row["state"]).to eq("waiting")
+      import(open_review)
+      refused("Still to decide: Avery Sample.")
+      get "/api/v1/client/payroll_submission_periods/#{ref}"
+      expect(response.parsed_body.dig("data", "submissions", 0, "changes", 0)).not_to have_key("answer")
+
+      approve!
+      import!(open_review)
+      expect(gross).to eq(774)
+    end
+
+    it "doesn't keep the old Set up on their page tick" do
+      send_files!(raise_row(avery, "18.00"))
+      change_pay!(avery, 17)
+      set_up(row)
+      send_files!(raise_row(avery, "18.00"), notes: "Sending these again")
+      expect(row["state"]).to eq("set_up")
+
+      send_files!
+      send_files!(raise_row(avery, "18.00", note: "Eighteen, not seventeen"))
+      expect(row["state"]).to eq("waiting")
+      import(open_review)
+      refused("Still to decide: Avery Sample.")
+    end
+
+    it "keeps an approval, so nobody is raised twice" do
+      later = raise_row(avery, "18.00", effective_date: "2026-11-30")
+      send_files!(later)
+      approve!
+      send_files!
+      send_files!(later)
+      expect(row["state"]).to eq("approved")
+      expect(approve(row)).to include("ok" => true, "message" => a_string_including("already approved"))
+      expect(EmployeeChangeRequest.count).to eq(1)
     end
   end
 

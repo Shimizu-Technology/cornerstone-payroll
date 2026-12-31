@@ -150,7 +150,7 @@ module PayrollSubmissions
 
         pay = RaisePay.now(employee, [ @period.end_date, Date.iso8601(raises.requested_on(row)) ].max)
         HandChanges.tick!(@period, key: choice[:key].to_s, done: done, actor: @actor, change: ChangeRows::LABELS["wage_change"], request_context: @request_context,
-          employee: { id: employee.id, name: employee.full_name }, asked_for: row["new_wage"], paid: pay && RaisePay.words(pay[:amount], pay[:per]))
+          employee: { id: employee.id, name: employee.full_name }, revision: @submission.revision, asked_for: row["new_wage"], paid: pay && RaisePay.words(pay[:amount], pay[:per]))
         done ? "#{employee.full_name}'s raise is marked as set up on their page." : "#{employee.full_name}'s raise is back on the list to decide."
       end
     end
@@ -171,12 +171,9 @@ module PayrollSubmissions
       raise Refused, "Choose the date this raise starts."
     end
 
-    # Whoever first asked for this raise: later versions only carry it along
-    # with another answer. Taking it off and putting it back is asking again.
-    def sender(row)
-      @versions ||= @period.submissions.where(revision: ..@submission.revision).includes(:submitted_by).sort_by { |version| -version.revision }
-      @versions.take_while { |version| version.change_rows.any? { |sent| sent["kind"] == "wage_change" && key(sent) == key(row) } }.last
-    end
+    # The version that first asked for this raise; the ones after it only carry
+    # it along with another answer.
+    def sender(row) = asked_in(row).first
 
     def sender!(row)
       sender(row)&.submitted_by || raise(Refused, "The login that sent this raise has been removed, so nobody can be recorded as asking for it. " \
@@ -247,9 +244,7 @@ module PayrollSubmissions
       now = RaisePay.now(employee)
       return true if now && now[:unit] == row["wage_unit"] && now[:amount].to_d == row["new_wage"].to_d
 
-      sent_at = sender(row)&.submitted_at
-      (employee.employee_compensation_changes.to_a + employee.employee_wage_rate_versions.to_a)
-        .any? { |change| change.source != "backfill" && sent_at && change.created_at >= sent_at }
+      (employee.employee_compensation_changes.to_a + employee.employee_wage_rate_versions.to_a).any? { |change| changed_since_asked?(row, change) }
     end
 
     def save!(request, row)
@@ -310,10 +305,31 @@ module PayrollSubmissions
 
     def link_key(request) = request.original_values.dig(LINK, "key")
 
+    # The versions in a row, oldest first, that ask for this raise, up to the
+    # one shown here. Taking it off and putting it back is asking again.
+    def asked_in(row)
+      @versions ||= @period.submissions.where(revision: ..@submission.revision).includes(:submitted_by).sort_by { |version| -version.revision }
+      (@asked_in ||= {})[key(row)] ||= @versions
+        .take_while { |version| version.change_rows.any? { |sent| sent["kind"] == "wage_change" && key(sent) == key(row) } }.reverse
+    end
+
+    # Whether this is still the same ask staff said no to, or ticked, in this
+    # version. An approval always stands: their pay went up.
+    def same_ask?(row, revision) = revision.present? && sender(row).present? && revision.to_i >= sender(row).revision
+
+    # Staff can also change a saved pay record in place, so when it was last
+    # saved counts, not when it was made.
+    def changed_since_asked?(row, change)
+      asked_at = sender(row)&.submitted_at
+      change.present? && asked_at.present? && change.source != "backfill" && change.updated_at >= asked_at
+    end
+
     # The decision that still answers this row. One for a different amount or
     # date, approved later and no longer asked for, reopens it.
     def decision(row)
-      last = decided.reverse.find { |request| link_key(request) == key(row) }
+      last = decided.reverse.find do |request|
+        link_key(request) == key(row) && (request.approved? || same_ask?(row, request.original_values.dig(LINK, "revision")))
+      end
       last unless last && earlier_approval(row, after: last.id)
     end
 
@@ -332,8 +348,8 @@ module PayrollSubmissions
     end
 
     # They have the new pay on every day it was asked for in this payday (or on
-    # the day it starts, when that's later), and no job was left on the old pay.
-    # Anything less is for staff to look at.
+    # the day it starts, when that's later), no job was left on the old pay, and
+    # no other job went to some other pay. Anything less is for staff to look at.
     def already_paid?(row)
       employee = employees[row["employee_id"]]
       first = [ Date.iso8601(requested_on(row)), @period.start_date ].max
@@ -342,7 +358,8 @@ module PayrollSubmissions
       [ first, *changes.select { |day| day > first && day <= last }, last ].uniq.all? do |day|
         paid = RaisePay.now(employee, day)
         paid && paid[:unit] == row["wage_unit"] && paid[:per] == (ChangeRows.raise_per(row) || paid[:per]) &&
-          paid[:amount].to_d == row["new_wage"].to_d && !job_left_behind?(employee, day, paid[:amount].to_d, changes)
+          paid[:amount].to_d == row["new_wage"].to_d && !job_left_behind?(employee, day, paid[:amount].to_d, changes) &&
+          !job_changed_otherwise?(row, employee, day)
       end
     end
 
@@ -355,6 +372,14 @@ module PayrollSubmissions
       before.present? && employee.wage_rates_on(day).any? { |job| job.id != main.id && job.rate.to_d == before }
     end
 
+    # Another job whose pay changed after the client asked, to something else.
+    def job_changed_otherwise?(row, employee, day)
+      main = employee.primary_wage_rate_on(day)
+      employee.wage_rates_on(day).any? do |job|
+        job.id != main.id && job.rate.to_d != row["new_wage"].to_d && changed_since_asked?(row, employee.wage_rate_version_for(job, day))
+      end
+    end
+
     def pay_change_days(employee)
       (employee.employee_compensation_changes.to_a + employee.employee_wage_rate_versions.to_a)
         .flat_map { |change| [ change.effective_on, change.ends_on&.next_day ] }.compact.uniq
@@ -363,7 +388,7 @@ module PayrollSubmissions
     def set_up_tick(row)
       @ticks ||= HandChanges.ticks(@period)
       tick = @ticks[key(row)]
-      tick if tick&.action == HandChanges::DONE
+      tick if tick&.action == HandChanges::DONE && same_ask?(row, tick.metadata["revision"])
     end
 
     # Each job an approved raise wrote, in cents; id nil is the regular pay
