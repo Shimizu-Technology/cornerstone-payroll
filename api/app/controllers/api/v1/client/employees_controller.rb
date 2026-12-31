@@ -573,8 +573,8 @@ module Api
           }
         end
 
-        # A raise changes only the main rate. When the person has other rates
-        # too, the form says so: { label, other_rates }, or nil.
+        # When there are other job rates, the form explains how staff review them
+        # with the main rate: { label, other_rates }, or nil.
         def people_request_main_rate(employee)
           today = PayrollBusinessClock.today
           return unless employee.payroll_compensation_on(today).hourly_pay_basis?

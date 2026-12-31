@@ -601,6 +601,7 @@ class E2eReleaseFixture
       {
         schema_version: 1,
         **delivery_fixture,
+        raise_jobs: build_raise_jobs_fixture!(organization),
         organization_id: organization.id,
         company_id: company.id,
         other_company_id: other_company.id,
@@ -641,6 +642,25 @@ class E2eReleaseFixture
         original_client_pay_rate: client_employee.pay_rate.to_f,
         original_client_ssn_last_four: client_employee.ssn_last_four
       }
+    end
+
+    def build_raise_jobs_fixture!(organization)
+      company = organization.companies.create!(name: "Synthetic Lantern Kitchen", ein: "00-0000043", pay_frequency: "biweekly")
+      department = company.departments.create!(name: "Kitchen")
+      client = User.create!(organization: organization, company: company, name: "Lantern Manager", email: "gate0-raise@example.test",
+        role: "client", client_access_level: "manager", active: true)
+      CompanyAssignment.create!(user: client, company: company)
+      employee = create_employee!(company: company, department: department, first_name: "Rowan", last_name: "Fixture",
+        email: "gate0-raise-worker@example.test", ssn: "000-00-0043", pay_rate: 15, hire_date: Date.new(2026, 1, 5))
+      employee.employee_wage_rates.create!(label: "Hourly rate", rate: 15, is_primary: true)
+      joint = employee.employee_wage_rates.create!(label: "Joint", rate: 15)
+      vacation = employee.employee_wage_rates.create!(label: "Vacation", rate: 15)
+      employee.employee_wage_rates.create!(label: "Delivery", rate: 20)
+      period = company.pay_periods.create!(start_date: Date.new(2026, 12, 15), end_date: Date.new(2026, 12, 28),
+        pay_date: Date.new(2026, 12, 31), status: "draft", cycle: "regular")
+
+      { company_id: company.id, client_email: client.email, worker_id: employee.id, joint_id: joint.id,
+        vacation_id: vacation.id, period_id: period.id }
     end
 
     def build_payment_delivery_fixture!(organization, admin)

@@ -64,8 +64,9 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
   def approve!(request_id, seen_warnings: :shown, **params)
     if seen_warnings == :shown
       get "/api/v1/admin/employee_change_requests/#{request_id}", params: params.slice(:effective_on)
-      seen_warnings = Array(response.parsed_body.is_a?(Hash) ? response.parsed_body.dig("data", "approval_warnings") : nil)
-        .map { |warning| warning["key"] }
+      review = response.parsed_body["data"] if response.parsed_body.is_a?(Hash)
+      seen_warnings = Array(review&.fetch("approval_warnings", nil)).pluck("key")
+      params[:raise_plan_revision] ||= review&.dig("raise_plan", "revision")
     end
     patch "/api/v1/admin/employee_change_requests/#{request_id}/approve", params: params.merge(seen_warnings: seen_warnings), as: :json
   end
@@ -217,6 +218,302 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       ask!("rehire", date: Date.new(2026, 12, 1))
       expect(response.parsed_body.fetch("error")).to include("Choose a day after Mia's last day, Dec 1, 2026")
       expect(EmployeeChangeRequest.count).to eq(0)
+    end
+  end
+
+  describe "raises across jobs" do
+    let!(:main_rate) { employee.employee_wage_rates.create!(label: "Hourly rate", rate: 15, is_primary: true) }
+    let!(:joint) { employee.employee_wage_rates.create!(label: "Joint", rate: 15) }
+    let!(:vacation) { employee.employee_wage_rates.create!(label: "Vacation", rate: 15) }
+
+    def pending_raise!(date = TODAY)
+      ask!("raise", date: date)
+      expect(response).to have_http_status(:created), response.body
+      response.parsed_body.dig("data", "id")
+    end
+
+    def job_plan(id)
+      get "/api/v1/admin/employee_change_requests/#{id}"
+      expect(response).to have_http_status(:ok), response.body
+      response.parsed_body.dig("data", "raise_plan")
+    end
+
+    def calculate_with_jobs!(*jobs, period: nil)
+      ensure_verified_test_tax_years(2026)
+      period ||= create(:pay_period, company: company, start_date: TODAY - 13, end_date: TODAY, pay_date: TODAY + 3)
+      post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: {
+        employee_ids: [ employee.id ], hours: { employee.id.to_s => { wage_rates: jobs } }
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("results", "errors")).to be_empty
+      period.payroll_items.find_by!(employee: employee)
+    end
+
+    it "raises a same-rate job that starts after today" do
+      start = TODAY + 1
+      held = create(:pay_period, company: company, start_date: TODAY - 13, end_date: TODAY,
+        pay_date: start, status: "approved")
+      create(:payroll_item, employee: employee, company: company, pay_period: held, pay_rate: 15)
+      counter = employee.employee_wage_rates.create!(label: "Counter", rate: 15)
+      period = create(:pay_period, company: company, start_date: start, end_date: start + 1, pay_date: start + 2)
+      id = pending_raise!(start)
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(calculate_with_jobs!({ employee_wage_rate_id: counter.id, regular_hours: 8 }, period: period).gross_pay).to eq(144)
+    end
+
+    it "raises an ended job for the draft that still pays it" do
+      period = create(:pay_period, company: company, start_date: TODAY - 20, end_date: TODAY - 7, pay_date: TODAY)
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY - 6,
+        wage_rate_edits: [ { id: joint.id, remove: true } ]).call!
+      id = pending_raise!(period.start_date)
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(calculate_with_jobs!({ employee_wage_rate_id: joint.id, regular_hours: 8 }, period: period).gross_pay).to eq(144)
+      expect(employee.reload.wage_rates_on(TODAY).map(&:id)).not_to include(joint.id)
+    end
+
+    it "raises a job that reopened at the same rate and pays it at the new rate" do
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY - 7,
+        wage_rate_edits: [ { id: joint.id, remove: true } ]).call!
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY - 1,
+        wage_rate_edits: [ { id: joint.id, active: true } ]).call!
+
+      id = pending_raise!(TODAY - 4)
+      expect(job_plan(id).fetch("jobs")).to include(a_hash_including("id" => joint.id, "moves" => true, "refusal" => nil,
+        "note" => "This job is back from Dec 27, 2026. Its raise starts that day."))
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(calculate_with_jobs!({ employee_wage_rate_id: joint.id, regular_hours: 8 }).gross_pay).to eq(144)
+    end
+
+    it "shows a refusal before an approval could remove earlier imported job pay" do
+      imported_on = TODAY - 4
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "backfill", effective_on: imported_on,
+        wage_rate_edits: [ { label: "Imported job", rate: 15 } ]).call!
+      earlier_dates = [ employee.hire_date, imported_on - 1 ]
+      earlier_rates = -> { earlier_dates.map { |date| employee.wage_rates_on(date).find { |rate| rate.label == "Imported job" }&.rate } }
+      employee.reload
+      expect(earlier_rates.call).to eq([ 15, 15 ])
+
+      id = pending_raise!(imported_on)
+      refusal = "Starting on Dec 24, 2026 would remove earlier imported pay for Imported job. Choose a later Raise starts date or leave this job's rate as it is."
+      expect(job_plan(id).fetch("jobs")).to include(a_hash_including("label" => "Imported job", "moves" => true, "refusal" => refusal))
+      approve!(id)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body.fetch("error")).to include(refusal)
+
+      approve!(id, raise_job_ids: [ joint.id, vacation.id ])
+      expect(response).to have_http_status(:ok), response.body
+      employee.reload
+      expect(earlier_rates.call).to eq([ 15, 15 ])
+      expect(employee.wage_rates_on(TODAY).find { |rate| rate.label == "Imported job" }.rate).to eq(15)
+    end
+
+    it "raises an imported job on the first day of the person's pay history" do
+      start = employee.hire_date
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "backfill", effective_on: start,
+        wage_rate_edits: [ { label: "Imported job", rate: 15 } ]).call!
+
+      id = pending_raise!(start)
+      expect(job_plan(id).fetch("jobs")).to include(a_hash_including("label" => "Imported job", "moves" => true, "refusal" => nil))
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(employee.reload.wage_rates_on(start).find { |rate| rate.label == "Imported job" }.rate).to eq(18)
+    end
+
+    it "pays hours on Joint at the approved rate when all three jobs started at the same rate" do
+      approve!(pending_raise!)
+      expect(response).to have_http_status(:ok), response.body
+
+      item = calculate_with_jobs!({ employee_wage_rate_id: joint.id, regular_hours: 8 })
+      expect(item.gross_pay).to eq(144)
+      expect(employee.reload.wage_rates_on(TODAY).map(&:rate)).to eq([ 18, 18, 18 ])
+    end
+
+    it "pays overtime at the new job rate and the different job at its old rate in the same payroll" do
+      delivery = employee.employee_wage_rates.create!(label: "Delivery", rate: 20)
+      id = pending_raise!
+      plan = job_plan(id)
+      expect(plan.fetch("jobs").map { |job| job.values_at("label", "moves") }).to eq([ [ "Delivery", false ], [ "Joint", true ], [ "Vacation", true ] ])
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+
+      item = calculate_with_jobs!({ employee_wage_rate_id: joint.id, regular_hours: 8, overtime_hours: 2 },
+        { employee_wage_rate_id: delivery.id, regular_hours: 3 })
+      expect(item.gross_pay).to eq(258)
+      expect(item.wage_rate_hours.map { |row| row.values_at("label", "rate") }).to include([ "Joint", 18 ], [ "Delivery", 20 ])
+    end
+
+    it "works out the jobs on an older waiting request and accepts a different selection" do
+      delivery = employee.employee_wage_rates.create!(label: "Delivery", rate: 20)
+      id = pending_raise!
+      expect(EmployeeChangeRequest.find(id).proposed_changes.fetch("wage_rates").pluck("id")).to eq([ main_rate.id ])
+      approve!(id, raise_job_ids: [ vacation.id, delivery.id ])
+      expect(response).to have_http_status(:ok), response.body
+      approved = response.parsed_body.fetch("data")
+      expect(approved.fetch("message")).to include("Vacation $15.00 → $18.00", "Delivery $20.00 → $18.00")
+      expect(approved.fetch("applied_raise_jobs").pluck("label")).to contain_exactly("Hourly rate", "Vacation", "Delivery")
+      audit = AuditLog.find_by!(action: "employee_change_requests#approve", record_id: id)
+      expect(audit.metadata.fetch("wage_rates")).to eq(approved.fetch("applied_raise_jobs"))
+      get "/api/v1/admin/employee_change_requests/#{id}"
+      expect(response.parsed_body.dig("data", "applied_raise_jobs")).to eq(approved.fetch("applied_raise_jobs"))
+      expect(employee.reload.wage_rates_on(TODAY).to_h { |rate| [ rate.label, rate.rate ] })
+        .to eq("Hourly rate" => 18, "Joint" => 15, "Vacation" => 18, "Delivery" => 18)
+    end
+
+    it "starts the raise on the day a same-rate job was added after the requested start" do
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY,
+        wage_rate_edits: [ { label: "Counter", rate: 15 } ]).call!
+      id = pending_raise!(DATES[:past])
+      expect(job_plan(id).fetch("jobs").find { |job| job["label"] == "Counter" })
+        .to include("moves" => true, "selectable" => true, "note" => "This job was added on Dec 28, 2026. Its raise starts that day.")
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(employee.reload.wage_rates_on(TODAY).to_h { |rate| [ rate.label, rate.rate ] })
+        .to eq("Hourly rate" => 18, "Joint" => 18, "Vacation" => 18, "Counter" => 18)
+    end
+
+    it "leaves a job unchecked if it matched the main rate only today" do
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: DATES[:past] - 1,
+        wage_rate_edits: [ { id: joint.id, rate: 14 } ]).call!
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY,
+        wage_rate_edits: [ { id: joint.id, rate: 15 } ]).call!
+
+      id = pending_raise!(DATES[:past])
+      expect(job_plan(id).fetch("jobs").find { |job| job["id"] == joint.id })
+        .to include("moves" => false, "selectable" => true, "from_cents" => 1400, "current_cents" => 1500)
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(employee.reload.wage_rates_on(TODAY).to_h { |rate| [ rate.label, rate.rate ] })
+        .to eq("Hourly rate" => 18, "Joint" => 15, "Vacation" => 18)
+    end
+
+    it "rolls back every rate if the written plan would still pay the old amount on a moved job" do
+      id = pending_raise!
+      allow(EmployeeCompensationChangeService).to receive(:new).and_wrap_original do |writer, **args|
+        if args[:source] == "client_approved"
+          args[:wage_rate_edits] = args.fetch(:wage_rate_edits).reject { |edit| edit[:id] == joint.id }
+        end
+        writer.call(**args)
+      end
+
+      approve!(id)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body.fetch("error")).to include("Payroll wouldn't pay the new rate for Joint")
+      expect(EmployeeChangeRequest.find(id)).to be_pending
+      expect(employee.reload.wage_rates_on(TODAY).map(&:rate)).to eq([ 15, 15, 15 ])
+    end
+
+    [ DATES[:future], TODAY - 2 ].each do |change_on|
+      it "names the job and refuses all the edits for a conflicting change on #{change_on}" do
+        EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: change_on,
+          wage_rate_edits: [ { id: joint.id, label: "Joint counter" } ]).call!
+        id = pending_raise!(DATES[:past])
+        expect(job_plan(id).fetch("jobs").find { |job| job["id"] == joint.id }).to include("moves" => true)
+        approve!(id)
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body["error"]).to include("Joint", "already has a pay change")
+        expect(EmployeeChangeRequest.find(id)).to be_pending
+        expect(employee.reload.wage_rates_on(TODAY).map(&:rate)).to eq([ 15, 15, 15 ])
+        approve!(id, raise_job_ids: [ vacation.id ])
+        expect(response).to have_http_status(:ok), response.body
+      end
+    end
+
+    it "returns the new list without applying when a job is added or its pay changes after review" do
+      id = pending_raise!
+      reviewed = job_plan(id)
+      delivery = employee.employee_wage_rates.create!(label: "Delivery", rate: 20)
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY - 1,
+        wage_rate_edits: [ { id: joint.id, rate: 16 } ]).call!
+      approve!(id, seen_warnings: [], raise_plan_revision: reviewed.fetch("revision"), raise_job_ids: [ joint.id, vacation.id ])
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body.fetch("code")).to eq("raise_plan_changed")
+      updated = response.parsed_body.fetch("raise_plan")
+      expect(updated.fetch("jobs")).to include(a_hash_including("id" => joint.id, "from_cents" => 1600, "moves" => false),
+        a_hash_including("id" => delivery.id, "from_cents" => 2000, "moves" => false))
+      expect(EmployeeChangeRequest.find(id)).to be_pending
+      expect(Employee.find(employee.id).default_payroll_rate_on(TODAY)).to eq(15)
+      approve!(id, seen_warnings: [], raise_plan_revision: updated.fetch("revision"), raise_job_ids: [ vacation.id ])
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    %w[approved finished].each do |state|
+      it "protects the #{state} payroll and all job rates" do
+        period = payroll!(state)
+        id = pending_raise!
+        approve!(id)
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.fetch("code")).to eq("compensation_locked_period")
+        expect(period.payroll_items.sole.pay_rate).to eq(15)
+        expect(employee.reload.wage_rates_on(TODAY).map(&:rate)).to eq([ 15, 15, 15 ])
+      end
+    end
+
+    it "keeps job names and amounts out of the client's request even after approval" do
+      employee.employee_wage_rates.create!(label: "Private job", rate: 42)
+      id = pending_raise!
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      @acting_user = viewer
+      get "/api/v1/client/employee_change_requests/#{id}"
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("data")).not_to have_key("raise_plan")
+      expect(response.parsed_body.dig("data", "proposed_changes")).to eq({})
+      expect(response.parsed_body.dig("data", "original_values")).to eq({})
+      expect(response.parsed_body.dig("data", "direct_changes_applied")).to eq({})
+      expect(response.body).not_to include("Private job")
+    end
+
+    it "shows managers only the raised jobs on the employee page and keeps pay private for viewers" do
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: DATES[:future],
+        wage_rate_edits: [ { label: "Future counter", rate: 15 } ]).call!
+      id = pending_raise!
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "applied_raise_jobs").pluck("label")).to include("Future counter")
+
+      get "/api/v1/client/employees/#{employee.id}"
+      expect(response).to have_http_status(:ok), response.body
+      visible_ids = response.parsed_body.dig("data", "wage_rates").pluck("id")
+      expect(visible_ids).to contain_exactly(main_rate.id, joint.id, vacation.id)
+
+      get "/api/v1/client/employee_change_requests/#{id}"
+      expect(response).to have_http_status(:ok), response.body
+      manager_jobs = response.parsed_body.dig("data", "direct_changes_applied", "wage_rates")
+      expect(manager_jobs.pluck("id")).to match_array(visible_ids)
+
+      @acting_user = viewer
+      get "/api/v1/client/employee_change_requests/#{id}"
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "direct_changes_applied")).to eq({})
+    end
+
+    it "does not expose a job plan or allow approval across company or role boundaries" do
+      id = pending_raise!
+      admin = Api::V1::Admin::BaseController
+      path = "/api/v1/admin/employee_change_requests/#{id}"
+      worker_login = create(:user, company: company, role: "portal_employee", email: "raise-worker@example.test")
+      [ viewer, worker_login ].each do |actor|
+        allow_any_instance_of(admin).to receive(:current_user).and_return(actor)
+        allow_any_instance_of(admin).to receive(:current_user_id).and_return(actor.id)
+        get path
+        expect(response).to have_http_status(:forbidden)
+        patch "#{path}/approve", params: { raise_job_ids: [ joint.id ] }, as: :json
+        expect(response).to have_http_status(:forbidden)
+      end
+
+      CompanyAssignment.create!(user: staff, company: other_company)
+      allow_any_instance_of(admin).to receive(:current_user).and_return(staff)
+      allow_any_instance_of(admin).to receive(:current_user_id).and_return(staff.id)
+      allow_any_instance_of(admin).to receive(:current_company_id).and_return(other_company.id)
+      allow_any_instance_of(admin).to receive(:current_company).and_return(other_company)
+      get path
+      expect(response).to have_http_status(:not_found)
+      patch "#{path}/approve", params: { raise_job_ids: [ joint.id ] }, as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(EmployeeChangeRequest.find(id)).to be_pending
     end
   end
 
@@ -613,7 +910,7 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(rates_on(TODAY)).to eq("Regular" => 18, "Weekend" => 20)
       expect(EmployeeChangeRequest.find(request_id).proposed_changes.fetch("wage_rates").map { |rate| rate["label"] }).to eq([ "Regular" ])
 
-      # The form tells the client the raise is for the main rate.
+      # The form explains how staff review the other job rates.
       get "/api/v1/client/employees/#{employee.id}"
       expect(response.parsed_body.dig("data", "people_requests", "main_rate")).to eq("label" => "Regular", "other_rates" => 1)
     end
@@ -623,7 +920,11 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
         EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "staff",
           reason: "Scheduled raise", effective_on: "2027-01-10", pay_rate: 16).call!
         ask!("raise", date: DATES[:past])
-        approve!(response.parsed_body.dig("data", "id"))
+        id = response.parsed_body.dig("data", "id")
+        get "/api/v1/admin/employee_change_requests/#{id}"
+        expect(response.parsed_body.dig("data", "raise_plan", "main", "refusal"))
+          .to include("already has a pay change scheduled for Jan 10, 2027")
+        approve!(id)
         expect(response).to have_http_status(:unprocessable_entity)
         expect(approve_error).to eq("Nothing was changed. Mia Cruz already has a pay change scheduled for Jan 10, 2027. " \
           "Review or cancel that one on their pay history first, then approve this request. A later Raise starts date won't help.")

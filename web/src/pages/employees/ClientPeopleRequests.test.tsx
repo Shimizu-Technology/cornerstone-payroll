@@ -90,10 +90,10 @@ describe('ClientPeopleRequests', () => {
     expect(screen.getByRole('button', { name: 'Someone left' })).toBeTruthy();
   });
 
-  it('says a raise changes only the main rate when there are others', () => {
+  it('explains how the firm checks other jobs before putting a raise on payroll', () => {
     show(mia, { ...context, main_rate: { label: 'Kitchen', other_rates: 2 } });
     fireEvent.click(screen.getByRole('button', { name: 'Ask for a raise' }));
-    expect(screen.getByText("This changes Mia's main rate (Kitchen). Their other 2 rates stay the same.")).toBeTruthy();
+    expect(screen.getByText("Tasa Practice reviews jobs paid the same as Mia's main rate and chooses which get the raise.")).toBeTruthy();
   });
 
   it('keeps a firm with no name lowercase mid-sentence and capitalized at the start', () => {

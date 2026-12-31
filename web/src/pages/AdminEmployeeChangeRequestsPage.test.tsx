@@ -311,6 +311,105 @@ it('shows what changed when the server says a warning appeared that staff did no
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false);
 });
 
+it('shows current job rates after a stale approval and sends the newly reviewed list', async () => {
+  vi.clearAllMocks();
+  const plan = {
+    revision: 'original-plan', main: { label: 'Hourly rate', from_cents: 1500, to_cents: 1800 },
+    jobs: [{ id: 14, label: 'Joint', from_cents: 1500, moves: true, selectable: true }],
+  };
+  const raise = raiseRequest({ raise_plan: plan });
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockResolvedValue({ data: raise });
+  apiMocks.approve.mockRejectedValueOnce(Object.assign(new Error('The job rates changed. Check the list and approve again.'), {
+    data: { code: 'raise_plan_changed', approval_warnings: [], approval_warnings_for: '2026-12-15',
+      raise_plan: { ...plan, revision: 'current-plan', jobs: [{ ...plan.jobs[0], from_cents: 1600, moves: false }] } },
+  })).mockResolvedValueOnce({ data: { ...raise, status: 'approved' } });
+
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect(await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Joint $15.00 → $18.00' })).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Stays the same: Joint $16.00' })).toHaveProperty('checked', false);
+  expect(screen.getByText(/The job rates changed/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(apiMocks.approve).toHaveBeenLastCalledWith(raise.id, '', '2026-12-15', [], { revision: 'current-plan', jobIds: [] }));
+});
+
+const jointJob = { id: 14, label: 'Joint', from_cents: 1500, moves: true, selectable: true };
+const vacationJob = { ...jointJob, id: 15, label: 'Vacation' };
+function raiseWithJobs(date: string, jobs: (typeof jointJob)[]) {
+  return raiseRequest({ proposed_compensation_effective_on: date, approval_warnings_for: date, raise_plan: {
+    revision: date, main: { label: 'Hourly rate', from_cents: 1500, to_cents: 1800 }, jobs,
+  } });
+}
+
+it('uses the new date’s default for a job staff left alone', async () => {
+  const raise = raiseWithJobs('2026-12-18', [{ ...jointJob, from_cents: 1400, moves: false }]);
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockImplementation((_id: number, date?: string) =>
+    Promise.resolve({ data: date ? raiseWithJobs(date, [jointJob]) : raise }));
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Stays the same: Joint $14.00' })).checked).toBe(false);
+  fireEvent.change(screen.getByLabelText(/Raise starts/), { target: { value: '2026-12-28' } });
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Joint $15.00 → $18.00' })).checked).toBe(true);
+});
+
+it('remembers an unticked job while the job cannot be chosen', async () => {
+  const raise = raiseWithJobs('2026-12-15', [jointJob]);
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockImplementation((_id: number, date?: string) => Promise.resolve({
+    data: date === '2026-12-20' ? raiseWithJobs(date, [{ ...jointJob, selectable: false, moves: false }]) : raise,
+  }));
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Joint $15.00 → $18.00' }));
+  fireEvent.change(screen.getByLabelText(/Raise starts/), { target: { value: '2026-12-20' } });
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox')).toHaveProperty('disabled', true));
+  fireEvent.change(screen.getByLabelText(/Raise starts/), { target: { value: '2026-12-15' } });
+  const choice = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Stays the same: Joint $15.00' });
+  expect(choice.disabled).toBe(false);
+  expect(choice.checked).toBe(false);
+});
+
+it('keeps a staff choice but uses a fresh default for an untouched job on the stale list', async () => {
+  const raise = raiseWithJobs('2026-12-15', [jointJob, { ...vacationJob, moves: false }]);
+  const refreshed = raiseWithJobs('2026-12-15', [jointJob, vacationJob]);
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockResolvedValue({ data: raise });
+  apiMocks.approve.mockRejectedValueOnce(Object.assign(new Error('The job rates changed.'), {
+    data: { code: 'raise_plan_changed', approval_warnings: [], approval_warnings_for: '2026-12-15', raise_plan: refreshed.raise_plan },
+  }));
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Joint $15.00 → $18.00' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Vacation $15.00 → $18.00' })).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Stays the same: Joint $15.00' }).checked).toBe(false);
+});
+
+it('keeps the exclusion notice across dates until the job can be chosen again', async () => {
+  vi.clearAllMocks();
+  const job = { id: 14, label: 'Joint', from_cents: 1500, moves: true, selectable: true };
+  const plan = { revision: 'original', main: { label: 'Hourly rate', from_cents: 1500, to_cents: 1800 }, jobs: [job] };
+  const raise = raiseRequest({ raise_plan: plan });
+  apiMocks.list.mockResolvedValue({ data: [raise] });
+  apiMocks.get.mockImplementation((_id: number, date?: string) => Promise.resolve({
+    data: date && date !== '2026-12-15' ? raiseRequest({ approval_warnings_for: date, raise_plan: date === '2026-12-22' ? undefined : {
+      ...plan, revision: date, jobs: date === '2026-12-20' ? [{ ...job, moves: false, selectable: false }] : [],
+    } }) : raise,
+  }));
+  render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Joint $15.00 → $18.00' })).checked).toBe(true);
+  fireEvent.change(screen.getByLabelText(/Raise starts/), { target: { value: '2026-12-20' } });
+  expect(await screen.findByText('You can no longer include Joint for this start date.')).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Stays the same: Joint $15.00' }).disabled).toBe(true);
+  for (const date of ['2026-12-21', '2026-12-22']) {
+    fireEvent.change(screen.getByLabelText(/Raise starts/), { target: { value: date } });
+    expect(await screen.findByText('You can no longer include Joint for this start date.')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  }
+  fireEvent.change(screen.getByLabelText(/Raise starts/), { target: { value: '2026-12-15' } });
+  expect((await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Joint $15.00 → $18.00' })).checked).toBe(true);
+  expect(screen.queryByText(/You can no longer include Joint/)).toBeNull();
+});
+
 it('keeps the request, its date and the list as they are while an approval is being saved', async () => {
   vi.clearAllMocks();
   const raise = raiseRequest();
