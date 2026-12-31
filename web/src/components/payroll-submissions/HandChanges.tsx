@@ -31,7 +31,7 @@ export function HandChanges({ period, companyId, onChanged }: { period: PeriodDe
       {changes.map(change => {
         const deposit = change.kind === 'direct_deposit_addition';
         const name = change.employee_name || 'This person';
-        const what = deposit ? 'Start direct deposit' : changeSummary({ ...change, employee_name: undefined });
+        const what = deposit ? 'Switch to direct deposit' : changeSummary({ ...change, employee_name: undefined });
         const to = change.employee_id ? (deposit ? employeePaymentMethodPath : employeePayItemsPath)(companyId, change.employee_id, { returnTo }) : null;
         return <li key={change.key} className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <div className="min-w-0">

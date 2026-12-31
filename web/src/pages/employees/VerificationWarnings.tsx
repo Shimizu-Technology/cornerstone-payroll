@@ -38,7 +38,7 @@ export function VerificationWarnings({ item, canStartFinalPay }: { item: Verific
       <p>Review final hours, accrued PTO payout, and whether you need an off-cycle final pay run.</p>
       {canStartFinalPay && <Link className="inline-flex min-h-11 items-center font-semibold underline" to={payRunsPath(item.company_id, 'new_final=1')}>Create a final pay run</Link>}
     </Alert>}
-    {warnings.direct_deposit_missing_bank_details && <Alert><strong>Bank details are missing.</strong> Direct deposit was selected. Confirm the bank details and ACH setup before payday.</Alert>}
+    {warnings.direct_deposit_missing_bank_details && <Alert><strong>Direct deposit was chosen.</strong> There are no bank numbers to enter in this app. Before payday, check that the deposit is set up where the transfer is sent from.</Alert>}
     {impact && <Alert><strong>Review W-2c and Form 941-GU amendments.</strong> This tax ID or legal name changed after reported pay{impactPeriods.length ? ` for ${impactPeriods.join(', ')}` : ''}.</Alert>}
   </div>;
 }

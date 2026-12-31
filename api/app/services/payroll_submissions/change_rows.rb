@@ -21,11 +21,11 @@ module PayrollSubmissions
     LABELS = {
       "extra_hours" => "Hours not in your files",
       "owner_pay" => "Owner pay",
-      "paid_leave" => "Vacation or other paid time off",
+      "paid_leave" => "Vacation or time off",
       "new_hire" => "New hire",
       "wage_change" => "Raise",
-      "deduction" => "Deduction",
-      "direct_deposit_addition" => "Direct deposit addition"
+      "deduction" => "Deduction or insurance",
+      "direct_deposit_addition" => "Switch to direct deposit"
     }.freeze
     REVEL_SOURCE = "mosa_revel"
     REVEL_LABELS = { "extra_hours" => "Hours not in the Revel report" }.freeze

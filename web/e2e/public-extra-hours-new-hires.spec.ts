@@ -82,15 +82,14 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
   test.describe(`at ${size.width} wide`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize(size); });
 
-    test('Add a change: someone with no saved job, hours on a new hire, and who has a loan', async ({ page }) => {
+    test('Changes this payday: someone with no saved job, hours on a new hire, and who has a loan', async ({ page }) => {
       await mockClient(page);
       await page.goto('/payroll-files/9');
       await expect(page.getByRole('heading', { name: 'Send this payday’s files' })).toBeVisible();
       await page.getByLabel('Yes, add what changed').check();
 
       // A fractional-cent rate is missing from the choices. A whole-cent rate is offered as saved.
-      await page.getByRole('combobox', { name: 'Add a change' }).selectOption('extra_hours');
-      await page.getByRole('button', { name: 'Add change' }).click();
+      await page.getByRole('button', { name: 'Hours not in your files' }).click();
       const employee = page.getByRole('combobox', { name: 'Employee', exact: true }).first();
       await employee.selectOption({ label: 'Robin Example' });
       const job = page.getByRole('combobox', { name: 'Which job (and pay rate)' }).first();
@@ -113,8 +112,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await expect(job).toHaveValue('31');
 
       // Someone added today goes on a New hire row with this payday's hours.
-      await page.getByRole('combobox', { name: 'Add a change' }).selectOption('new_hire');
-      await page.getByRole('button', { name: 'Add change' }).click();
+      await page.getByRole('button', { name: 'New hire' }).click();
       await page.getByLabel('Name').last().fill('Paul Sample');
       await page.getByLabel('Starting wage ($)').last().fill('15');
       await page.getByLabel('Hours worked this payday (optional)').fill('12.5');
@@ -127,8 +125,8 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await page.keyboard.press('Enter');
       const list = page.getByRole('list', { name: 'Loans taken out of pay' });
       await expect(list.getByRole('listitem')).toHaveText([
-        /Rosa Delgado-Sample\s*\$50\.00 every payday · \$350\.00 left/,
         /Noel Example\s*\$25\.00 on the second payday of the month · \$75\.00 left/,
+        /Rosa Delgado-Sample\s*\$50\.00 every payday · \$350\.00 left/,
       ]);
       await picture(page, list, 'loans-taken-out', { view: true });
     });
@@ -140,7 +138,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
         acknowledged_at: null, acknowledged_by_name: null, no_changes: false, notes: null, changes_link_url: null, workbook_choice: 'none',
         changes: [
           { kind: 'extra_hours', label: 'Hours not in your files', employee_id: 12, employee_name: 'Mara Example', employee_wage_rate_id: 30, wage_rate_label: 'Cook', wage_rate: '17.0', hours: '4', regular_hours: '4', overtime_hours: '0', hours_mode: 'split' },
-          { kind: 'paid_leave', label: 'Vacation or other paid time off', employee_id: 11, employee_name: 'Ken Sample', hours: '8' },
+          { kind: 'paid_leave', label: 'Vacation or time off', employee_id: 11, employee_name: 'Ken Sample', hours: '8' },
         ],
         documents: [{ role: 'revel_payroll', file_name: 'revel-dec.pdf', file_size: 10, document: {
           id: 501, title: 'revel-dec.pdf', file_name: 'revel-dec.pdf', content_type: 'application/pdf', file_size: 10, category: 'payroll_source',
@@ -168,7 +166,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await page.getByLabel('No, nothing else changed').check();
       const takenBack = page.getByRole('list', { name: 'Changes taken back' });
       await expect(page.getByText('You answered No, so these 2 changes you sent last time are taken back:')).toBeVisible();
-      await expect(takenBack.getByRole('listitem')).toHaveText([/^Hours not in your files: Mara Example/, /^Vacation or other paid time off: Ken Sample/]);
+      await expect(takenBack.getByRole('listitem')).toHaveText([/^Hours not in your files: Mara Example/, /^Vacation or time off: Ken Sample/]);
       // The opening line promises only files, so it can't contradict the list of changes taken back.
       await expect(page.getByText(/anything you don’t change is sent again/i)).toHaveCount(0);
       await picture(page, takenBack, 'no-takes-back', { view: true });

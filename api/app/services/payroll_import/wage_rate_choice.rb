@@ -12,10 +12,16 @@ module PayrollImport
   # Files only carry worked hours, so a job kept for time off (Vacation, Sick)
   # and a paycheck with only time off never decide the suggestion. Staff can
   # still pick any job.
+  #
+  # A row with no hours of its own (tips or a loan) starts from the job the
+  # paycheck's saved hours are on. Hours split over several jobs stay as they
+  # are, so there is no job to choose.
   class WageRateChoice
     WORKED_FIELDS = %w[regular_hours overtime_hours].freeze
     TIME_OFF_FIELDS = %w[holiday_hours pto_hours].freeze
     LEAVE_JOB = /\A\s*(?:(?:paid\s+)?(?:vacations?|sick|holidays?|pto)(?:\s+(?:pay|leave|time|time\s+off|hours?|days?))?|paid\s+(?:leave|time\s+off))\s*\z/i
+
+    SAVED_HOURS_JOB = "The job their saved hours are on"
 
     # The whole name says time off: "Holiday" and "Holiday pay" do, "Holiday
     # Kitchen" and "Vacation Relief Cook" are jobs people work.
@@ -28,7 +34,16 @@ module PayrollImport
       @pay_period = pay_period
     end
 
-    def preview
+    # Whether a row that brings no hours leaves the paycheck's jobs alone.
+    def keeps_split?(paycheck)
+      saved_jobs(paycheck).many?
+    end
+
+    # `paycheck` is the saved one, for a row that brings no hours.
+    def preview(paycheck: nil)
+      recorded = saved_jobs(paycheck)
+      return {} if recorded.many?
+
       # Jobs and the profile rate as they stand on the pay period end date (M3-4).
       rates = @employee.wage_rates_on(@pay_period.end_date)
       return {} unless @employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? && rates.many?
@@ -72,6 +87,7 @@ module PayrollImport
           end
         end
       end
+      selected = recorded.first || selected
       # A legacy single-rate paycheck has an implicit allocation at pay_rate.
       if selected.nil? && previous && previous.wage_rate_hours.empty? && previous.hours_worked.to_d.positive?
         matches = work_rates.select { |rate| rate.rate == previous.pay_rate }
@@ -80,7 +96,9 @@ module PayrollImport
       history_label = previous&.pay_period&.training_baseline? ? "Copied locked payroll" : "Last committed payroll"
       history_label += " with worked hours" if previous && previous != latest
       fallback = same_rate && selected.nil? ? (work_rates.find(&:is_primary) || work_rates.min_by(&:id)) : nil
-      default_source = if selected
+      default_source = if recorded.any?
+        SAVED_HOURS_JOB
+      elsif selected
         "#{history_label}, paid #{previous.pay_period.pay_date.iso8601}"
       elsif fallback
         reason = jobs.many? ? "split hours across jobs" : "doesn't show one job"
@@ -92,10 +110,30 @@ module PayrollImport
         wage_rate_options: rates.map { |rate| { id: rate.id, label: rate.label, rate: rate.rate.to_f } },
         selected_wage_rate_id: (selected || fallback)&.id,
         wage_rate_default_source: default_source,
-        wage_rate_default_pay_period_id: selected ? previous.pay_period_id : nil,
+        wage_rate_default_pay_period_id: selected && recorded.empty? ? previous.pay_period_id : nil,
         # Non-blocking: staff may want the department job instead.
         wage_rate_needs_review: fallback.present?
       }
+    end
+
+    # The jobs a paycheck's hours are recorded on. None when a job listed on it
+    # (even with no hours) is no longer active, the person wasn't paid by the
+    # hour then or isn't now, or some of the hours are the client's, which the
+    # import takes off by itself.
+    def saved_jobs(paycheck)
+      now = @employee.payroll_compensation_on(@pay_period.end_date)
+      return [] unless paycheck && now.hourly_pay_basis? &&
+        PayrollCompensationImpact.saved_rate_unit(paycheck, fallback: now) == PayrollCompensationImpact.compensation_rate_unit(now)
+      return [] if paycheck.custom_columns_data.to_h["client_change_evidence"].to_h["kind"] == "extra_hours"
+
+      active = @employee.wage_rates_on(@pay_period.end_date)
+      active_ids = active.map { |rate| rate.id.to_s }
+      return [] unless paycheck.wage_rate_hours.all? { |job| job["employee_wage_rate_id"].to_s.in?(active_ids) }
+
+      ids = PayrollIntake::ClientPaidLeave.without(paycheck).wage_rate_hours
+        .select { |job| PayrollWageRateInput::HOUR_ATTRIBUTES.any? { |field| job[field].to_d.nonzero? } }
+        .map { |job| job["employee_wage_rate_id"].to_s }.uniq
+      active.select { |rate| rate.id.to_s.in?(ids) }
     end
 
     private

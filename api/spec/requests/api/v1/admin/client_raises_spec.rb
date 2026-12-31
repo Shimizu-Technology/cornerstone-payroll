@@ -246,6 +246,113 @@ RSpec.describe "Raises the client asked for", type: :request do
     expect(EmployeeChangeRequest.count).to eq(0)
   end
 
+  describe "naming who can decide" do
+    let(:accountant) { create(:user, company: company, organization: org, role: "accountant", created_at: 1.year.ago, name: "Ari Accountant") }
+
+    before do
+      create(:company_assignment, user: accountant, company: company)
+      send_files(raise_row(avery, "18.00"))
+      as_staff(accountant)
+    end
+
+    it "gives up to three people who can change pay for this client, those assigned to it first" do
+      expect(list["deciders"]).to eq("names" => [ "Sam Staff" ], "more" => false)
+      %w[Bea Cam Dee].each { |name| create(:user, company: company, organization: org, role: "admin", name: "#{name} Admin") }
+      expect(list["deciders"]).to eq("names" => [ "Sam Staff", "Bea Admin", "Cam Admin" ], "more" => true)
+    end
+
+    it "leaves out people who can't do it, at this firm or another" do
+      elsewhere = create(:company, organization: org)
+      other_manager = create(:user, company: elsewhere, organization: org, role: "manager", name: "Other Client")
+      create(:company_assignment, user: other_manager, company: elsewhere)
+      create(:user, company: company, organization: org, role: "admin", name: "Gone Admin", active: false)
+      create(:user, company: company, organization: org, role: "admin", name: "someone@example.test")
+      expired = create(:user, company: company, organization: org, role: "manager", name: "Past Manager")
+      create(:company_assignment, user: expired, company: company, expires_at: 1.day.ago)
+      other_firm = create(:organization)
+      create(:user, company: create(:company, organization: other_firm), organization: other_firm, role: "admin", name: "Rival Admin")
+      expect(list["deciders"]).to eq("names" => [ "Sam Staff" ], "more" => false)
+    end
+
+    it "includes an accountant given Client management for this client" do
+      helper = create(:user, company: company, organization: org, role: "accountant", name: "Hal Helper")
+      create(:company_assignment, user: helper, company: company, client_management: true, granted_by: create(:user, company: company, organization: org, role: "admin", name: "Zed Admin"))
+      expect(list["deciders"]).to eq("names" => [ "Hal Helper", "Sam Staff", "Zed Admin" ], "more" => false)
+    end
+
+    it "follows a test workspace's own access, for the names and for the buttons" do
+      company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox", migration_rehearsal_status: "ready",
+        migration_source_company_id: create(:company, organization: org).id)
+      CompanyAssignment.where(user_id: [ staff.id, accountant.id ]).update_all(workspace_access_level: "operator")
+      create(:user, company: company, organization: org, role: "admin", name: "Bea Admin")
+      lead = create(:user, company: create(:company, organization: org), organization: org, role: "manager", name: "Wes Lead")
+      CompanyAssignment.new(user: lead, company: company, workspace_access_level: "workspace_admin").save!
+      expect(list).to include("can_decide" => false, "deciders" => { "names" => [ "Wes Lead", "Bea Admin" ], "more" => false })
+
+      as_staff(staff.reload)
+      expect(list).to include("can_decide" => false, "deciders" => { "names" => [ "Wes Lead", "Bea Admin" ], "more" => false })
+      approve(choice(row(avery)))
+      expect(response).to have_http_status(:forbidden)
+      as_staff(lead)
+      expect(list).to include("can_decide" => true)
+    end
+
+    it "takes no more lookups for a bigger firm" do
+      lookups = lambda do
+        count = 0
+        counter = ->(*, payload) { count += 1 unless payload[:name] == "SCHEMA" || payload[:cached] }
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { PayrollSubmissions::RaiseDeciders.for(Company.find(company.id)) }
+        count
+      end
+      few = lookups.call
+      elsewhere = create(:company, organization: org)
+      6.times do |i|
+        other = create(:user, company: elsewhere, organization: org, role: "manager", name: "Al Manager #{i}")
+        create(:company_assignment, user: other, company: elsewhere)
+        plain = create(:user, company: elsewhere, organization: org, role: "accountant", name: "Al Accountant #{i}")
+        create(:company_assignment, user: plain, company: company)
+        create(:user, company: company, organization: org, role: "admin", name: "Al Admin #{i}")
+      end
+      expect(lookups.call).to eq(few)
+      expect(list["deciders"]).to eq("names" => [ "Sam Staff", "Al Admin 0", "Al Admin 1" ], "more" => true)
+    end
+
+    it "says nothing once decided, or to someone who can decide" do
+      as_staff
+      entry = row(avery)
+      expect(list).not_to have_key("deciders")
+      decline(entry, "Not yet")
+      as_staff(accountant)
+      after = list
+      expect(after["waiting"]).to eq(0)
+      expect(after).not_to have_key("deciders")
+    end
+
+    it "never reaches a client, a view-only client, an employee or another firm" do
+      other_org = create(:organization)
+      outsider = create(:user, company: create(:company, organization: other_org), organization: other_org, role: "admin")
+      viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer")
+      worker = create(:user, company: company, organization: org, role: "employee")
+      create(:company_assignment, user: viewer, company: company)
+      [ client, viewer, worker ].each do |user|
+        as_staff(user)
+        get "#{url}/raises"
+        expect(response).to have_http_status(:forbidden)
+        expect(response.body).not_to include("Sam Staff")
+      end
+      as_staff(outsider, outsider.company)
+      get "/api/v1/admin/payroll_submission_periods/#{PayrollSubmissionPeriod.sole.id}/raises"
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("Sam Staff")
+      [ client, viewer ].each do |user|
+        stub_portal_user(Api::V1::Client::PayrollSubmissionPeriodsController, user, company)
+        get "/api/v1/client/payroll_submission_periods/2026-11-02_2026-11-15"
+        expect(response).to have_http_status(:ok)
+        expect(response.body).not_to include("deciders")
+      end
+    end
+  end
+
   it "keeps the list from clients, employees and other companies" do
     send_files(raise_row(avery, "18.00"))
     entry = row(avery)

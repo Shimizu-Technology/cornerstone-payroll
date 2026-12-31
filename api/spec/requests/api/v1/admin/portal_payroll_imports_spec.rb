@@ -2334,13 +2334,17 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
 
     it "waits for every raise, then pays the new rate once the review is opened again" do
       revision_with(raise_to("12.00"))
-      apply(preview(period.submissions.first))
+      review = preview(period.submissions.first)
+      expect(review.dig("portal_source", "changes").sole).not_to have_key("answer")
+      apply(review)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to eq("Approve or decline every raise the client asked for before importing. Still to decide: Avery Example.")
       expect(run.payroll_items).to be_empty
 
       approve_raise!
-      apply(preview(period.submissions.first))
+      review = preview(period.submissions.first)
+      expect(review.dig("portal_source", "changes").sole["answer"]).to include("status" => "approved", "starts_on" => be_present)
+      apply(review)
       expect(response).to have_http_status(:ok), response.body
       expect(run.payroll_items.sole).to have_attributes(pay_rate: 12, hours_worked: 40, overtime_hours: 2, gross_pay: 516)
     end
@@ -2349,7 +2353,9 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       revision_with(raise_to("12.00"))
       row = raises.list[:rows].sole
       expect(raises.decline!(employee_id: row[:employee_id], key: row[:key], reason: "Starts next payday")).to include(ok: true)
-      apply(preview(period.submissions.first))
+      review = preview(period.submissions.first)
+      expect(review.dig("portal_source", "changes").sole["answer"]).to eq("status" => "declined", "reason" => "Starts next payday")
+      apply(review)
       expect(response).to have_http_status(:ok), response.body
       expect(run.payroll_items.sole.pay_rate).to eq(10)
     end

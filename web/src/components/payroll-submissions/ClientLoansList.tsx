@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactElement } from 'react';
-import { clientPayrollSubmissionsApi, type ClientLoanDeduction } from '@/services/payrollSubmissions';
+import type { ReactElement } from 'react';
+import type { ClientLoans } from '@/hooks/useClientLoans';
+import type { ClientLoanDeduction } from '@/services/payrollSubmissions';
 import { formatCurrency } from '@/lib/utils';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 
@@ -10,29 +11,18 @@ function takenText(loan: ClientLoanDeduction): string {
 }
 
 /**
- * Who has a loan taken out of their pay, beside "Add a change", so a client
- * can stop or change one with a Deduction row. It shows each loan's amount per
- * payday and how often, which the Installment Loans report doesn't, so it is
- * for logins that can send payroll changes: a view-only login never asks for
- * it (the server refuses one too). Never what a loan is for or a staff note.
+ * Who has a loan taken out of their pay, beside the changes a client can add,
+ * so they can stop or change one with "Deduction or insurance". It shows each
+ * loan's amount per payday and how often, which the Installment Loans report
+ * doesn't. Never what a loan is for or a staff note.
  */
-export function ClientLoansList(): ReactElement | null {
+export function ClientLoansList({ loans, failed }: ClientLoans): ReactElement | null {
   const viewOnly = useClientViewOnly();
-  const [loans, setLoans] = useState<ClientLoanDeduction[] | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    if (viewOnly) return;
-    let live = true;
-    clientPayrollSubmissionsApi.loans()
-      .then(data => { if (live) setLoans(data); })
-      .catch(() => { if (live) setFailed(true); });
-    return () => { live = false; };
-  }, [viewOnly]);
-
   if (viewOnly) return null;
-  if (failed) return <p className="text-sm text-neutral-600">Couldn’t load who has a loan taken out of pay. Reload the page to try again.</p>;
-  if (!loans || loans.length === 0) return null;
+  // The same height as the closed list, whatever the answer turns out to be.
+  if (failed || !loans?.length) return <p role="status" className="flex min-h-[3.875rem] items-center text-sm text-neutral-600">
+    {failed ? 'Couldn’t load who has a loan taken out of pay. Reload the page to try again.' : loans ? 'No loans are on payroll yet. A new loan you send shows here once it’s added.' : 'Loading who has a loan taken out of pay…'}
+  </p>;
 
   return <details className="rounded-md border border-neutral-200 bg-white px-3 py-2">
     <summary className="flex min-h-11 cursor-pointer items-center font-semibold text-neutral-900">Loans taken out of pay ({loans.length})</summary>
@@ -42,6 +32,6 @@ export function ClientLoansList(): ReactElement | null {
         <span className="text-neutral-700 sm:text-right">{takenText(loan)} · <span className="font-medium text-neutral-900">{formatCurrency(Number(loan.left))} left</span></span>
       </li>)}
     </ul>
-    <p className="pb-1 text-xs text-neutral-600">What’s left counts finished payrolls only, as in the Installment Loans report. To stop or change a loan, add a Deduction change.</p>
+    <p className="pb-1 text-xs text-neutral-600">What’s left counts finished payrolls only, as in the Installment Loans report. To stop or change a loan, add “Deduction or insurance” above.</p>
   </details>;
 }

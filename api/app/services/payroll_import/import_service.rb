@@ -406,6 +406,9 @@ module PayrollImport
               # release. A direct #apply! with row errors still invalidates the
               # run below; apply_reviewed_import! rolls the whole apply back.
               release_frozen_lines!
+              # Tips or a loan say nothing about hours split over several jobs.
+              keep_split = row[:workbook_only] && !row[:client_extra_hours] &&
+                WageRateChoice.new(employee: employee, pay_period: pay_period).keeps_split?(payroll_item)
               apply_employment!(payroll_item, employee)
               apply_period_pay!(payroll_item, employee, row)
 
@@ -422,7 +425,12 @@ module PayrollImport
               retained_hours = row[:workbook_only] && PayrollWageRateInput.source_locked?(payroll_item)
               preserve_split = (row[:client_extra_hours] || restored || retained_hours) &&
                 row[:workbook_only] && payroll_item.wage_rate_hours.present?
-              apply_wage_rate_choice!(payroll_item, employee, row) unless preserve_split
+              if keep_split
+                # The same hours and jobs at the rates Calculate would use.
+                PayrollWageRateInput.reprice_saved!(payroll_item)
+              elsif !preserve_split
+                apply_wage_rate_choice!(payroll_item, employee, row)
+              end
               apply_client_hours!(payroll_item, employee, row) if row[:client_extra_hours]
               missing_hours = row[:missing_revel_hours_with_deductions] == true
               recorded_hours = row[:workbook_only] ? hours_imported_before(payroll_item) : {
@@ -621,7 +629,7 @@ module PayrollImport
       source_bonus = excel_data&.dig(:bonus)
       retained_bonus = existing_item && PayrollBonusInput.manual?(existing_item)
       row = {
-        **WageRateChoice.new(employee: employee, pay_period: pay_period).preview,
+        **WageRateChoice.new(employee: employee, pay_period: pay_period).preview(paycheck: (existing_item if pdf_row.nil?)),
         workbook_only: pdf_row.nil?,
         missing_revel_hours_with_deductions: pdf_row.nil? && (
           loan_reconciliation.fetch(:direct_loan_deduction).positive? ||

@@ -1,0 +1,78 @@
+import { expect, test, type Locator } from '@playwright/test';
+
+// Staff import review at phone and computer widths, every API call mocked with
+// made-up people and pay: Apply is grey, the line beside it says what to tick,
+// the button goes there, and Apply works once each is ticked.
+// EVIDENCE_DIR=<folder> also saves a picture of each step there.
+const names = ['Ana Reyes', 'Ben Cruz', 'Cai Torres', 'Dee Santos', 'Eli Perez', 'Fay Duenas', 'Gio Flores', 'Hana Lujan', 'Ira Blas', 'Jo Camacho', 'Kai Aguon', 'Lea Quinata'];
+const preview = {
+  import_id: 904,
+  source_package: { id: 905, package_id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', package_revision: 3, package_schema_version: '1.0', current: true, verified_source_count: 1, source_count: 1, disposition_targets: [] },
+  portal_source: { selection_id: 5, submission_id: 20, revision: 2, period_id: 90, current: true, no_changes: false, changes: [
+    { kind: 'wage_change', label: 'Raise', employee_id: 1, employee_name: names[0], new_wage: '17', wage_unit: 'hourly', wage_per: 'hour', effective_date: '2026-11-30', answer: { status: 'approved', starts_on: '2026-11-30' } },
+    { kind: 'wage_change', label: 'Raise', employee_id: 2, employee_name: names[1], new_wage: '30', wage_unit: 'hourly', wage_per: 'hour', effective_date: '2026-11-30', answer: { status: 'declined', reason: 'Starts next payday' } },
+    { kind: 'owner_pay', label: 'Owner pay', employee_id: 40, employee_name: 'Morgan Owner', amount: '4000.00' },
+  ] },
+  client_change_prefill: { submission_id: 20, revision: 2, rows: [{ change_index: 2, kind: 'owner_pay', label: 'Owner pay', employee_id: 40, employee_name: 'Morgan Owner', amount: '4000.00' }] },
+  preview: {
+    matched: names.map((name, index) => ({ source_row_id: 100 + index, employee_id: 1 + index, employee_name: name, employment_type: 'hourly', pay_rate: 15, confidence: index === 1 ? 0.85 : 1, matched_name: name,
+      regular_hours: 80, overtime_hours: 0, total_hours: 80, pdf_employee_name: name, total_tips: 0, tip_pool: null, loan_deduction: 0, overwrite_required: index === 0 })),
+    unmatched_pdf_names: [], unmatched_excel_names: [], duplicate_employee_matches: [],
+    low_confidence_matches: [{ source: 'Revel hours', source_name: 'Benny Cruz', employee_id: 2, employee_name: names[1], confidence: 0.85 }],
+    pdf_count: 12, excel_count: 0, matched_count: 12, can_apply: true, tips_paid_out_from_tips: false,
+    source_rows: names.map((name, index) => ({ id: 100 + index, position: index + 1, source_employee_name: name, employee_id: 1 + index, employee_name: name, row_kind: 'matched', disposition: 'pending', disposition_reason: null, target_pay_period_id: null, errors: [], warnings: [] })),
+  },
+};
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+  test(`staff find what keeps Apply grey, tick it and apply at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const respond = (body: unknown) => ({ contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/admin/pay_periods/*/payroll_intake_imports', route => route.fulfill(respond({ imports: [], disposition_targets: [] })));
+    await page.route('**/admin/pay_periods/701/preview_import', route => route.fulfill(respond(preview)));
+    await page.route('**/admin/pay_periods/701/apply_import', route => route.fulfill(respond({ results: { success: names.map((name, index) => ({ employee_id: index + 1, name })), errors: [] }, pay_period: {} })));
+    await page.goto('/');
+    await page.addScriptTag({ type: 'module', content: "import { mountImportModalHarness } from '/e2e/fixtures/import-dialog-harness.tsx'; mountImportModalHarness();" });
+    const dialog = page.getByRole('dialog', { name: 'Import Payroll Data' });
+    const shot = async (name: string, target?: Locator): Promise<void> => {
+      if (!process.env.EVIDENCE_DIR) return;
+      await target?.evaluate(element => element.scrollIntoView({ block: 'center' }));
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/${viewport.width}-${name}.png`, animations: 'disabled' });
+    };
+    await dialog.locator('input[type="file"]').first().setInputFiles({ name: 'hours.pdf', mimeType: 'application/pdf', buffer: Buffer.from('fixture') });
+    await dialog.getByRole('button', { name: 'Preview Import' }).click();
+
+    // Plain words for the client's files, and what was decided about each raise.
+    const files = dialog.getByRole('region', { name: 'Portal change checklist' });
+    await expect(files.getByRole('link', { name: 'Open what the client sent' })).toBeVisible();
+    await expect(files.getByRole('listitem').filter({ hasText: names[0] })).toContainText('Approved, starting Nov 30, 2026');
+    await expect(files.getByRole('listitem').filter({ hasText: names[1] })).toContainText('Declined: Starts next payday');
+    await expect(dialog.getByText('1 file saved and checked')).toBeVisible();
+    await expect(dialog.getByText('Import version 3 · reference aaaaaaaa')).toBeVisible();
+    await shot('import-wording', files);
+
+    const apply = dialog.getByRole('button', { name: /Apply Import/ });
+    const goToIt = dialog.getByRole('button', { name: /^Go to it/ });
+    for (const [index, words] of ['I checked the pay, hours and vacation from the client’s changes, including any edits above.',
+      'I reviewed these suggestions and they point to the correct employees.', 'Replace existing hours, tips and direct loan deductions'].entries()) {
+      await expect(apply).toBeDisabled();
+      await expect(dialog.locator('#apply-blocked-reason')).toContainText(`“${words}” isn’t ticked`);
+      if (!index) await shot('apply-grey');
+      await goToIt.click();
+      const box = dialog.locator('input[type="checkbox"]:focus');
+      await expect(box).toBeInViewport();
+      // Not hidden behind the bar that holds Apply.
+      expect(await box.evaluate(element => { const at = element.getBoundingClientRect(); return document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2) === element; })).toBe(true);
+      expect(await box.evaluate(element => element.closest('label')!.textContent)).toContain(words);
+      if (!index) await shot('apply-jumped');
+      await page.keyboard.press('Space');
+    }
+    await expect(goToIt).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const request = page.waitForRequest(sent => sent.url().endsWith('/apply_import'));
+    await apply.click();
+    expect((await request).postDataJSON()).toMatchObject({ import_id: 904, force_overwrite: true, overwrite_employee_ids: [1] });
+    await expect(dialog.getByText('Successfully imported 12 employees.')).toBeVisible();
+  });
+}

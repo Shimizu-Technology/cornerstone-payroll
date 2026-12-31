@@ -196,7 +196,7 @@ export function PayrollIntakeImportModal({
       setCurrentPackage(response.imports.find((entry) => entry.source_type === sourceType && entry.current) || null);
       setDispositionTargets(response.disposition_targets || []);
     }).catch((err) => {
-      if (active) setError(err instanceof Error ? err.message : 'Could not load retained source history');
+      if (active) setError(err instanceof Error ? err.message : 'Could not load the files already imported');
     });
     return () => { active = false; };
   }, [open, payPeriodId, sourceType, setError]);
@@ -651,7 +651,7 @@ export function PayrollIntakeImportModal({
                 <div className="flex items-start gap-3">
                   <RefreshCw className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
                   <div className="flex-1">
-                    <p className="font-semibold">Revision {currentPackage.package_revision} is the current retained source</p>
+                    <p className="font-semibold">Import version {currentPackage.package_revision} is the one in use now</p>
                     <p className="mt-1 text-sm leading-6 text-warning-800">
                       {['previewed', 'reviewed'].includes(currentPackage.status)
                         ? 'Continue the saved review, or upload a corrected source and document what changed.'
@@ -659,12 +659,12 @@ export function PayrollIntakeImportModal({
                     </p>
                     {['previewed', 'reviewed'].includes(currentPackage.status) && (
                       <Button type="button" variant="outline" size="sm" className="mt-3 border-warning-300 bg-white" onClick={() => reviewPackage(currentPackage)}>
-                        Continue revision {currentPackage.package_revision}
+                        Continue import version {currentPackage.package_revision}
                       </Button>
                     )}
                     <label className="mt-3 flex items-start gap-2 text-sm font-medium">
                       <input type="checkbox" checked={replacementConfirmed} onChange={(event) => setReplacementConfirmed(event.target.checked)} className="mt-0.5 rounded border-warning-300" />
-                      <span>This corrected source replaces revision {currentPackage.package_revision}.</span>
+                      <span>This corrected file replaces import version {currentPackage.package_revision}.</span>
                     </label>
                     {replacementConfirmed && (
                       <Input
@@ -808,7 +808,7 @@ export function PayrollIntakeImportModal({
         {step === 'preview' && importData && (
           <div className="space-y-5">
             <div className={`grid gap-3 sm:grid-cols-2 ${showExtendedWorkbookColumns ? 'xl:grid-cols-5' : 'xl:grid-cols-4'}`}>
-              <SummaryCard label="Source package" value={`Revision ${importData.package_revision}`} />
+              <SummaryCard label="Import version" value={String(importData.package_revision)} />
               <SummaryCard label="Included rows" value={String(includedRows.length)} />
               <SummaryCard label="Hours" value={`${totals.regular.toFixed(2)} regular / ${totals.overtime.toFixed(2)} OT`} />
               {showExtendedWorkbookColumns && (
@@ -820,9 +820,9 @@ export function PayrollIntakeImportModal({
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-success-200 bg-success-50 px-4 py-3 text-sm text-success-900">
               <span className="inline-flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                {importData.documents.filter((document) => document.verification_status === 'verified').length} source{importData.documents.length === 1 ? '' : 's'} retained and verified
+                {importData.documents.filter((document) => document.verification_status === 'verified').length} file{importData.documents.length === 1 ? '' : 's'} saved and checked
               </span>
-              <span className="text-success-800">Package {importData.package_id.slice(0, 8)} · schema {importData.package_schema_version}</span>
+              <span className="text-xs text-success-800">Reference {importData.package_id.slice(0, 8)} · file format {importData.package_schema_version}</span>
             </div>
 
             {(importData.warnings || []).length > 0 && (
