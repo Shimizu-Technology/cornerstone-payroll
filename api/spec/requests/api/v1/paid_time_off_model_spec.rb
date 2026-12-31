@@ -6,7 +6,8 @@ require "csv"
 # Every order of client answers, staff edits, imports and timecards keeps the
 # rules in PaidTimeOffModel: the same hours, owner, notice and gross pay after
 # every step. Orders of up to three steps are all run, and longer ones are a
-# fixed random sample. PTO_MODEL_SAMPLE and PTO_MODEL_SEED run a larger one.
+# fixed random sample. PTO_MODEL_STEPS, PTO_MODEL_SAMPLE and
+# PTO_MODEL_SEED run a larger one.
 RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :request do
   let(:company) { create(:company, payroll_intake_source_types: [ source_type ], payroll_intake_settings: settings) }
   let(:sender) { create(:user, organization: company.organization, company: company, role: "client") }
@@ -287,13 +288,10 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
 
   shared_examples "the rules in every order" do
     it "agrees in every order of up to #{ENV.fetch("PTO_MODEL_STEPS", 3)} steps, and in longer random ones" do
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      time = -> { (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round }
-      explore(ENV.fetch("PTO_MODEL_STEPS", 3).to_i, seen = {})
-      puts "orders: #{@compared} steps compared in every order, #{seen.size} different paychecks, #{time.call}s"
+      explore(ENV.fetch("PTO_MODEL_STEPS", 3).to_i)
       known_orders.each { |order| undone { order.each { |step| take(step) || break } } }
       sample(ENV.fetch("PTO_MODEL_SAMPLE", 5).to_i, ENV.fetch("PTO_MODEL_SEED", 1).to_i)
-      puts "orders: #{@compared} with the random ones, #{time.call}s, #{mismatches.size} wrong"
+      puts "Compared #{@compared} steps, #{mismatches.size} wrong" if ENV["PTO_MODEL_SAMPLE"]
       expect(mismatches.first(5).join("\n")).to eq("")
     end
   end
