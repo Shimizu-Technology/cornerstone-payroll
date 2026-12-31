@@ -11,7 +11,7 @@ const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 800 }];
 
 async function shot(page: Page, name: string, width: number, fullPage = false): Promise<void> {
   if (process.env.CAPTURE_EVIDENCE !== '1') return;
-  await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png`, fullPage });
+  await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png`, fullPage, animations: 'disabled' });
 }
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
@@ -76,6 +76,159 @@ for (const viewport of VIEWPORTS) {
   const { width } = viewport;
   test.describe(`small staff fixes 3 at ${width}px`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize(viewport); });
+
+    test('reopening records a separate choice for the check number', async ({ page }) => {
+      const token = 'synthetic-number-review';
+      const review = {
+        token,
+        saved_files: [{ id: 1, at: '2026-12-15T08:00:00Z', status: 'prepared' }],
+        print_history: [
+          { id: 'audit-1', at: '2026-12-15T08:01:00Z', who: 'Review Admin', purpose: 'view' },
+          { id: 'audit-2', at: '2026-12-15T08:02:00Z', who: 'Review Admin', purpose: 'print' },
+          { id: 'audit-3', at: '2026-12-15T08:03:00Z', who: 'Review Admin', purpose: 'save' },
+        ],
+      };
+      const reviewedPreflight = {
+        ...preflight,
+        employee_checks: preflight.employee_checks.map((payment, index) => {
+          if (index === 0) return { ...payment, number_release_review: review };
+          if (index === 1) return { ...payment, check_number: '2002', number_release_review: { unavailable_reason: 'The check was marked printed or issued' } };
+          return payment;
+        }),
+        other_payments: [...preflight.other_payments, { ...preflight.other_payments[0], id: 6, check_number: '2005' }],
+      };
+      let submitted: unknown;
+      await baseRoutes(page, async (path, route) => {
+        if (path === '/admin/pay_periods/2/correction_preflight') {
+          await json(route, { correction_preflight: reviewedPreflight, void_preflight: reviewedPreflight, confirmation: 'First client / 2026-11-30 to 2026-12-13' });
+          return true;
+        }
+        if (path === '/admin/pay_periods/2/reopen_unpaid') {
+          submitted = route.request().postDataJSON();
+          await json(route, { source_pay_period: { ...committedRun, correction_status: 'voided' }, correction_run: { ...committedRun, id: 3, status: 'draft' } }, 201);
+          return true;
+        }
+        return false;
+      });
+      await page.goto('/companies/1/pay-runs/2/activity');
+      await page.getByRole('button', { name: 'Reopen unpaid payroll' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Reopen unpaid payroll' });
+      await expect(dialog.getByText('Associated payments')).toBeVisible();
+      if (PREFIX === 'before-') {
+        await shot(page, 'check-number-review', width);
+        return;
+      }
+
+      const printed = dialog.getByRole('radio', { name: 'Printed, or not sure' });
+      const unprinted = dialog.getByRole('radio', { name: 'Never printed or handed out' });
+      await expect(printed).toBeChecked();
+      await expect(dialog.getByText(/File opened by Review Admin/)).toBeVisible();
+      await expect(dialog.getByText(/Print window opened by Review Admin/)).toBeVisible();
+      await expect(dialog.getByText(/File saved by Review Admin/)).toBeVisible();
+      await expect(dialog.getByText('Older print activity may be missing.')).toBeVisible();
+      await expect(dialog.getByText(/There’s no print history/)).toHaveCount(0);
+      await expect(dialog.getByText(/Throw away any old saved files/)).toHaveCount(1);
+      await expect(dialog.getByText(/Tax and other payment checks keep their numbers/)).toHaveCount(1);
+      await expect(dialog.getByText('This check keeps its number: The check was marked printed or issued.')).toHaveCount(1);
+      await dialog.getByText(/File opened by Review Admin/).scrollIntoViewIfNeeded();
+      await shot(page, 'check-number-review', width);
+      await printed.focus();
+      await page.keyboard.press('ArrowDown');
+      await expect(unprinted).toBeChecked();
+      await expect(dialog.getByRole('checkbox')).not.toBeChecked();
+
+      await dialog.getByRole('checkbox').check();
+      await dialog.getByRole('textbox', { name: 'Reason for reopening' }).fill('Correct the example unpaid payroll');
+      await dialog.getByRole('textbox', { name: 'Type the client and period exactly as shown' }).fill('First client / 2026-11-30 to 2026-12-13');
+      await dialog.getByRole('button', { name: 'Reopen and create draft' }).click();
+      await expect.poll(() => submitted).toMatchObject({
+        check_number_releases: [{ payroll_item_id: 30, token, confirmation: 'This check was never printed or handed out' }],
+        unpaid_acknowledgement: true,
+      });
+    });
+
+    test('commit reviews a changed reuse plan with the same counter', async ({ page }) => {
+      const reuse = [{ payroll_item_id: 30, check_number: '2001' }];
+      const approvedRun = { ...committedRun, status: 'approved', correction_status: 'correction',
+        payroll_items: items.map(item => ({ ...item, check_number: null })), outstanding_file_requests: [] };
+      const numberSummary = { next_check_number: 2100, last_used_check_number: 2099, can_change: true };
+      const conflict = 'The check numbers this payroll can reuse changed. Review the updated numbers and confirm again.';
+      const submitted: unknown[] = [];
+      await baseRoutes(page, async (path, route) => {
+        if (path === '/admin/pay_periods/2') {
+          await json(route, { pay_period: { ...approvedRun,
+            check_number_summary: { ...numberSummary, reused_check_numbers: submitted.length ? [] : PREFIX === 'before-' ? ['2001'] : reuse } } });
+          return true;
+        }
+        if (path === '/admin/pay_periods/2/commit') {
+          submitted.push(route.request().postDataJSON());
+          if (submitted.length === 1) {
+            await json(route, { error: conflict, code: 'check_number_changed', details: { reused_check_numbers_changed: true } }, 409);
+          } else {
+            await json(route, { pay_period: committedRun });
+          }
+          return true;
+        }
+        return false;
+      });
+      await page.goto('/companies/1/pay-runs/2/work');
+      await page.getByRole('region', { name: 'Payroll processing actions' }).getByRole('button', { name: 'Commit', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: /Commit and finalize payroll/ });
+      if (PREFIX === 'before-') {
+        await expect(dialog.getByText(/#2001/)).toBeVisible();
+        await shot(page, 'check-number-commit', width);
+        return;
+      }
+      await expect(dialog.getByText('This payroll will reuse #2001.')).toBeVisible();
+      await shot(page, 'check-number-commit', width);
+      await dialog.getByRole('button', { name: 'Confirm commit' }).click();
+      await expect(dialog.getByText(conflict)).toBeFocused();
+      await expect(dialog.getByRole('alert')).toHaveText(conflict);
+      await expect(dialog.getByText(/numbered from 2100/)).toBeVisible();
+      await expect(dialog.getByText(/#2001|changed to 2100/)).toHaveCount(0);
+      expect(submitted).toEqual([expect.objectContaining({ expected_next_check_number: 2100, expected_reused_check_numbers: reuse })]);
+      await shot(page, 'check-number-commit-changed', width);
+      await dialog.getByRole('button', { name: 'Confirm commit' }).click();
+      await expect.poll(() => submitted.at(1)).toMatchObject({ expected_next_check_number: 2100, expected_reused_check_numbers: [] });
+    });
+
+    test('Paychecks refreshes a stale release review when the window is closed', async ({ page }) => {
+      const review = { token: 'synthetic-voided-number', saved_files: [], print_history: [] };
+      const retiredRun = { ...committedRun, correction_status: 'voided' };
+      const changed = 'The check or its file history changed. Close this window and open it again.';
+      let submitted = false;
+      await baseRoutes(page, async (path, route) => {
+        if (path === '/admin/pay_periods/2') {
+          await json(route, { pay_period: retiredRun });
+          return true;
+        }
+        if (path === '/admin/pay_periods/2/checks') {
+          const numberReleaseReview = submitted ? { unavailable_reason: 'The check was marked printed or issued' } : review;
+          await json(route, { checks: [{ ...checkRow, voided: true, check_status: 'voided', number_release_review: numberReleaseReview }],
+            direct_deposit_items: [], earnings_statement_items: [], meta: { ...checksMeta, prepared: 0, voided: 1 } });
+          return true;
+        }
+        if (path === '/admin/payroll_items/30/check/release_number') {
+          expect(route.request().postDataJSON()).toMatchObject({ token: review.token });
+          submitted = true;
+          await json(route, { error: changed }, 422);
+          return true;
+        }
+        return false;
+      });
+      await page.goto('/companies/1/pay-runs/2/checks');
+      const release = page.getByRole('button', { name: 'Release check number' }).filter({ visible: true }).first();
+      await release.click();
+      const dialog = page.getByRole('dialog', { name: 'Release check number #2001?' });
+      await expect(dialog.getByText(/There’s no print history/)).toBeVisible();
+      await dialog.getByRole('radio', { name: 'Never printed or handed out' }).check();
+      await dialog.getByRole('button', { name: 'Release number' }).click();
+      await expect(dialog.getByText(changed)).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(release).toHaveCount(0);
+      await expect(page.locator('[data-check-row="30"]:visible')).toBeFocused();
+    });
 
     test('Paychecks names the Payroll tab search that hides its checks', async ({ page }) => {
       await baseRoutes(page);

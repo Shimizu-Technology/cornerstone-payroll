@@ -48,6 +48,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/services/check_number_batch_correction_service.rb#apply_under_lock!" => [ 2, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#record_change!" => [ 1, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_correction_service.rb#call" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
+    "app/services/check_number_release.rb#record!" => [ 2, "spec/requests/api/v1/admin/check_number_release_actions_spec.rb" ],
     "app/services/check_number_release_repair.rb#build_event" =>
       [ 1, "spec/requests/api/v1/admin/check_number_release_history_spec.rb" ],
     "app/services/issue_corrective_paycheck_service.rb#create_supplemental_fit_check!" =>
@@ -55,7 +56,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/services/migration_promotion/prepare_payment_issuance.rb#call" => [ 1, "spec/services/migration_promotion/prepare_payment_issuance_spec.rb" ],
     "app/services/migration_promotion/prepare_payment_issuance.rb#record_assignment_events!" =>
       [ 2, "spec/services/migration_promotion/prepare_payment_issuance_spec.rb" ],
-    "app/services/pay_period_lifecycle_service.rb#assign_check_numbers!" => [ 2, "spec/services/check_write_lock_writers_spec.rb" ],
+    "app/services/pay_period_lifecycle_service.rb#assign_check_numbers!" => [ 3, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/services/pay_period_lifecycle_service.rb#create_fit_tax_deposit_check!" => [ 1, "spec/requests/api/v1/admin/pay_periods_spec.rb" ],
     "app/services/pay_period_pay_date_correction_service.rb#call" => [ 1, "spec/requests/api/v1/admin/pay_periods_spec.rb" ],
     "app/services/payroll_payment_method_service.rb#change_committed!" => [ 4, "spec/services/payroll_payment_method_service_spec.rb" ],

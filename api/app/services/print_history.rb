@@ -100,6 +100,29 @@ class PrintHistory
     }
   end
 
+  # The legacy batch PDF has its own per-paycheck download events. Its audit
+  # row names only the run, so it isn't used for a particular paycheck.
+  def check_release_files(payroll_item_ids:, package_ids:)
+    single_checks = named_logs.where(action: "checks#show")
+      .where("(audit_logs.metadata ->> 'payroll_item_id') IN (?)", payroll_item_ids.map(&:to_s))
+    packages = company_logs.where(action: PACKAGE_ACTION, record_type: "check_print_runs", record_id: package_ids)
+      .where("(#{PURPOSE_SQL}) IN ('print', 'save')")
+    with_file_purpose(single_checks.or(packages)).order(:created_at, :id)
+  end
+
+  def entry(log)
+    {
+      id: log.id,
+      at: log.created_at,
+      who: AuditLogPresenter.new(log, staff_view: true).person,
+      by_client: log.actor_type == "client_user",
+      # made: the check file was prepared. nil: an older record that didn't say why it was opened.
+      purpose: log.file_purpose,
+      group: group(log),
+      file: file_name(log, log.metadata || {})
+    }
+  end
+
   private
 
   attr_reader :pay_period, :logs
@@ -125,8 +148,12 @@ class PrintHistory
         .where("jsonb_exists(audit_logs.metadata -> '#{CHECKS_BY_RUN}', ?)", pay_period.id.to_s))
       .or(company_logs.where(record_type: "check_print_runs", record_id: packages, action: [ MADE_ACTION, PACKAGE_ACTION ]))
       .or(report_logs.where("(audit_logs.metadata ->> '#{RUN_DRAWN}') = 'true'"))
-      .select("audit_logs.*", "#{PURPOSE_SQL} AS file_purpose").offset(0)
-    AuditLog.from(ours, :audit_logs).includes(:user, :organization)
+    with_file_purpose(ours)
+  end
+
+  def with_file_purpose(scope)
+    qualified = scope.select("audit_logs.*", "#{PURPOSE_SQL} AS file_purpose").offset(0)
+    AuditLog.from(qualified, :audit_logs).includes(:user, :organization)
   end
 
   # The file someone last made, saved or printed in this group, with the
@@ -157,19 +184,6 @@ class PrintHistory
 
     opened = (log.metadata || {})["opened_record_id"] || log.id
     group.where("audit_logs.id = :id OR (audit_logs.metadata ->> 'opened_record_id') = :text", id: opened, text: opened.to_s)
-  end
-
-  def entry(log)
-    {
-      id: log.id,
-      at: log.created_at,
-      who: AuditLogPresenter.new(log, staff_view: true).person,
-      by_client: log.actor_type == "client_user",
-      # made: the check file was prepared. nil: an older record that didn't say why it was opened.
-      purpose: log.file_purpose,
-      group: group(log),
-      file: file_name(log, log.metadata || {})
-    }
   end
 
   def group(log)

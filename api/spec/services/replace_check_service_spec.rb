@@ -297,6 +297,26 @@ RSpec.describe ReplaceCheckService, :check_write_guard do
       expect(events.last.reason).to include("Replace (uncashed, printed)")
     end
 
+    it "replaces an instrument carrying a number released by an earlier void" do
+      number = original_item.check_number
+      retired_period = create(:pay_period, :voided, company:, start_date: Date.new(2023, 12, 1),
+        end_date: Date.new(2023, 12, 14), pay_date: Date.new(2023, 12, 19))
+      retired = create(:payroll_item, company:, employee:, pay_period: retired_period, check_number: nil, voided: true)
+      void = create(:check_event, payroll_item: retired, user: actor, event_type: "voided", check_number: number)
+      CheckEvent.transaction do
+        CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ retired_period.id ])
+        retired.check_events.create!(user: actor, event_type: "number_released", check_number: number,
+          details: { void_event_id: void.id, confirmation: CheckNumberReleaseHistory::CONFIRMATION, reviewed: {} })
+      end
+
+      expect(company.retired_check_number?(number)).to be(false)
+      expect(original_item.mark_printed!(user: actor)).to include(already_printed: true)
+      result = described_class.replace!(payroll_item: original_item, corrected_inputs: { hours_worked: 80 },
+        reason: "Fixture check returned for replacement", actor: actor)
+      expect(result.replaced_check_number).to eq(number)
+      expect(company.retired_check_number?(number)).to be(true)
+    end
+
     it "does not report the still-active replacement obligation as payment_voided" do
       allow(AirePayrollEntryAcknowledgement).to receive(:record_for_check_event!).and_call_original
 

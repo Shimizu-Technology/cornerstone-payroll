@@ -25,7 +25,7 @@ class AdminOverrideService
   end
 
   def self.rollback_payroll!(pay_period:, actor:, verified:, impersonated:, reason:, confirmation:,
-    unpaid_acknowledgement:, reopen: false, scope_attributes: {}, acknowledge_later_runs: false)
+    unpaid_acknowledgement:, reopen: false, scope_attributes: {}, acknowledge_later_runs: false, check_number_releases: nil)
     verify_session!(verified: verified, impersonated: impersonated)
 
     reason = reason!(reason)
@@ -66,10 +66,10 @@ class AdminOverrideService
       ) do
         CloseoutChecklists::RunGenerator.cancel_pending!(pay_period: period, actor: actor)
         if reopen
-          PayPeriodCorrectionService.reopen_unpaid!(authorization: ROLLBACK_AUTHORIZATION, pay_period: period, actor: actor, reason: reason, scope_attributes: scope_attributes)
+          PayPeriodCorrectionService.reopen_unpaid!(authorization: ROLLBACK_AUTHORIZATION, pay_period: period, actor: actor, reason: reason, scope_attributes: scope_attributes, check_number_releases: check_number_releases)
         else
           PayPeriodCorrectionService.void!(authorization: ROLLBACK_AUTHORIZATION, pay_period: period, actor: actor, reason: reason,
-            acknowledge_later_runs: acknowledge_later_runs)
+            acknowledge_later_runs: acknowledge_later_runs, check_number_releases: check_number_releases)
         end
       end
     end
