@@ -2,7 +2,8 @@
 
 module TaxReturns
   # What a Tax return's client owes, in whole cents: the one calculation behind
-  # the staff return page and the portal's "Your bill" (p2.57).
+  # the staff return page and the portal's "Your bill" (p2.57). Lists, filters
+  # and counts use the same rule as SQL (TaxReturns::BillSql): change both.
   #
   # - source "invoice": an issued linked invoice is the bill, so its own total,
   #   payments, credits and balance count, and never the return's as well.
@@ -45,6 +46,14 @@ module TaxReturns
 
     def invoice? = source == "invoice"
     def voided? = source == "voided_invoice"
+
+    # The return's own status, or the one the invoice's amounts give.
+    def payment_status(tax_return)
+      return tax_return.payment_status unless invoice?
+
+      balance_cents.zero? ? "paid" : paid_cents.positive? ? "partially_paid" : "unpaid"
+    end
+
     def payload = to_h.merge(due_on: due_on&.iso8601)
   end
 end

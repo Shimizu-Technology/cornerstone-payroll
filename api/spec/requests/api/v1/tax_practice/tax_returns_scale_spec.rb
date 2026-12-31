@@ -132,6 +132,83 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect(entries.first.metadata).to include("summary" => true, "total" => 5)
     end
 
+    describe "with invoices" do
+      # What the bill is made of => what the client owes and the status shown.
+      # The return's own fee is $90.00 with nothing paid; the invoice is $150.00.
+      def self.bills
+        {
+          "an open invoice" => [ {}, 15_000, "unpaid" ],
+          "a part payment" => [ { paid: 50 }, 10_000, "partially_paid" ],
+          "a credit" => [ { credit: 40 }, 11_000, "unpaid" ],
+          "a credit for all of it" => [ { credit: 150 }, 0, "paid" ],
+          "a payment and a credit" => [ { paid: 100, credit: 50 }, 0, "paid" ],
+          "more than it asked" => [ { paid: 200 }, 0, "paid" ],
+          "a reversed payment" => [ { paid: 150, reversed: true }, 15_000, "unpaid" ],
+          "a voided credit" => [ { credit: 150, credit_voided: true }, 15_000, "unpaid" ],
+          "a draft" => [ { status: "draft" }, 9_000, "unpaid" ],
+          "a voided invoice" => [ { status: "voided", paid: 50 }, 9_000, "unpaid" ],
+          "an invoice after an earlier waiver" => [ { waived: true }, 15_000, "unpaid" ],
+          "a voided invoice and a waived fee" => [ { status: "voided", waived: true }, 0, "waived" ]
+        }
+      end
+
+      def billed!(number, status: "open", paid: nil, credit: nil, reversed: false, credit_voided: false, waived: false)
+        tax_return = return!(client_a, tax_year: 2000 + number, due_on: today - 1, base_fee_cents: 9_000,
+          payment_status: waived ? "waived" : "unpaid")
+        recipient = InvoiceRecipient.create!(organization: organization, name: "Sample bill #{number}", tax_practice_origin: true)
+        invoice = create(:invoice, company: company, invoice_recipient: recipient, tax_practice_origin: true)
+        invoice.update_columns(total_amount: 150)
+        InvoicePayment.create!(invoice: invoice, organization: organization, amount: paid, currency: "USD", payment_method: "check",
+          received_on: today) if paid
+        InvoiceCreditNote.create!(invoice: invoice, organization: organization, credit_number: "CN-#{number}", total_amount: credit,
+          issue_date: today, reason: "Sample credit", status: "issued") if credit
+        invoice.payments.update_all(reversed_at: Time.current, reversal_reason: "Sample") if reversed
+        invoice.credit_notes.update_all(status: "voided", voided_at: Time.current, void_reason: "Sample") if credit_voided
+        invoice.update_columns(status: status)
+        as_tax_staff(organization) { TaxReturn.where(id: tax_return.id).update_all(linked_invoice_id: invoice.id) }
+        tax_return
+      end
+
+      it "gives the list, the unpaid filter and the Tax Home count the bill's own balance, credits included" do
+        made = self.class.bills.each_with_index.to_h { |(name, (options, *)), index| [ name, billed!(index, **options) ] }
+        rows = get_json(returns_path, params: { per_page: 100 }).fetch("returns").index_by { |row| row.fetch("id") }
+        shown = made.transform_values { |tax_return| rows.fetch(tax_return.id).values_at("balance_due_cents", "payment_status") }
+        expect(shown).to eq(self.class.bills.transform_values { |(_options, *expected)| expected })
+
+        # The one calculation behind the return page and the portal says the same, for every kind of bill.
+        as_tax_staff(organization) do
+          made.each do |name, tax_return|
+            bill = TaxReturns::Bill.for(tax_return.reload)
+            expect([ bill.balance_cents, bill.payment_status(tax_return) ]).to eq(shown.fetch(name)), name
+          end
+        end
+
+        owing = rows.values.select { |row| row.fetch("balance_due_cents").positive? }.pluck("id")
+        expect(ids_for(balance: "unpaid")).to match_array(owing)
+        expect(get_json("#{returns_path}/summary").dig("counts", "unpaid")).to eq(owing.size)
+        %w[unpaid partially_paid paid waived].each do |status|
+          expect(ids_for(payment_status: status)).to match_array(rows.values.select { |row| row.fetch("payment_status") == status }.pluck("id")), status
+        end
+      end
+
+      it "asks the database the same number of times for one return as for many" do
+        queries = lambda do |path|
+          seen = 0
+          counter = ->(*, payload) { seen += 1 unless payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name]) }
+          headers = tax_sign_in(preparer)
+          ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { get path, headers: headers, params: { per_page: 100 } }
+          expect(response).to have_http_status(:ok), response.body
+          seen
+        end
+        billed!(40, paid: 50, credit: 20)
+        paths = [ returns_path, "#{returns_path}/summary" ]
+        paths.each { |path| queries.call(path) }
+        few = paths.map { |path| queries.call(path) }
+        (41..70).each { |number| billed!(number, paid: 50, credit: 20) }
+        expect(paths.map { |path| queries.call(path) }).to eq(few)
+      end
+    end
+
     it "counts a renamed default in-review stage by its platform key" do
       as_tax_staff(organization) { stages.fetch("in_review").update!(name: "Second look", slug: "second_look") }
       expect(get_json("#{returns_path}/summary").dig("counts", "in_review")).to eq(1)

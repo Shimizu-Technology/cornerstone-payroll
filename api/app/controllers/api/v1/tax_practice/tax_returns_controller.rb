@@ -45,7 +45,7 @@ module Api
           return unless scope
 
           total = scope.count
-          returns = list_query.ordered(scope.includes(:tax_client, :stage, :assigned_to, :reviewed_by), params)
+          returns = list_query.ordered(TaxReturns::BillSql.with_bill(scope).includes(:tax_client, :stage, :assigned_to, :reviewed_by), params)
             .offset((page - 1) * per_page).limit(per_page).to_a
           # The search text may hold a name, so only whether one was sent is logged.
           tax_audit("read", metadata: { result_count: returns.size, total: total, searched: params[:q].present?,
@@ -60,9 +60,9 @@ module Api
         def summary
           query = list_query
           counts = query.counts
-          late = query.late(query.base).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
+          late = TaxReturns::BillSql.with_bill(query.late(query.base)).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
             .order(due_on: :asc, id: :asc).limit(SUMMARY_PREVIEW).to_a
-          waiting = query.waiting_for_my_review(query.base).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
+          waiting = TaxReturns::BillSql.with_bill(query.waiting_for_my_review(query.base)).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
             .order(Arel.sql("tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC")).limit(SUMMARY_PREVIEW).to_a
           tax_audit("read", metadata: { summary: true, total: counts[:total], result_count: late.size + waiting.size })
           render json: {
