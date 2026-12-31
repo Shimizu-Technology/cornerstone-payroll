@@ -84,11 +84,11 @@ RSpec.describe "Tax document requests database guards", :rls do
       "tax_return_document_id = #{document.id}#{set} WHERE id = #{request.id}")
   end
 
-  it "registers the table and its guard as isolated Tax objects, the 29th Tax table, outside every Payroll set" do
+  it "registers the table and its guard as isolated Tax objects, one of 31 Tax tables, outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_document_requests")
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(29)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(31)
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_document_requests")
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(12)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_document_requests" }
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
       "policies" => %w[tax_isolation:*:restrictive tax_portal_select:r:permissive tax_portal_update:w:permissive
