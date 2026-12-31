@@ -6,7 +6,7 @@
 # another shell doesn't carry over. So nothing empties these two unless the
 # command itself names them:
 #
-#   WIPE_DATABASE=cornerstone_payroll_development bin/rails db:schema:load
+#   WIPE_DATABASE=cornerstone_payroll_development,cornerstone_payroll_test bin/rails db:reset
 #
 # This wraps the methods Rails uses to empty a database, not its commands. It
 # sees the exact database about to be emptied, whichever command, environment
@@ -18,7 +18,7 @@
 module DatabaseWipeGuard
   DEVELOPMENT = "cornerstone_payroll_development"
   TEST = "cornerstone_payroll_test"
-  TEST_REFRESH = /\A(db:test:|spec\b|default\z)/
+  TEST_REFRESH = [ "db:test:prepare" ].freeze
 
   module DatabaseTasks
     def drop(configuration, ...)
@@ -54,7 +54,7 @@ module DatabaseWipeGuard
       return unless [ DEVELOPMENT, TEST ].include?(name)
       return if env["GITHUB_ACTIONS"] == "true"
       return if env["WIPE_DATABASE"].to_s.split(",").map(&:strip).include?(name)
-      return if name == TEST && commands.any? && commands.all?(TEST_REFRESH)
+      return if name == TEST && commands == TEST_REFRESH
       return unless tables?(db_config)
 
       abort <<~TEXT

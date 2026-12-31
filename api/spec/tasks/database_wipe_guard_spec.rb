@@ -33,8 +33,9 @@ RSpec.describe DatabaseWipeGuard do
   it "lets specs refresh the test database, and only that one" do
     expect { check(described_class::TEST, commands: [ "db:test:prepare" ]) }.not_to raise_error
     expect { check(described_class::DEVELOPMENT, commands: [ "db:test:prepare" ]) }.to raise_error(SystemExit).and output.to_stderr
-    expect { check(described_class::TEST, commands: [ "db:test:prepare", "db:drop" ]) }.to raise_error(SystemExit).and output.to_stderr
-    expect { check(described_class::TEST, commands: []) }.to raise_error(SystemExit).and output.to_stderr
+    [ %w[db:test:purge], %w[db:test:load_schema], %w[db:test:prepare db:drop], [] ].each do |commands|
+      expect { check(described_class::TEST, commands: commands) }.to raise_error(SystemExit).and output.to_stderr
+    end
   end
 
   it "asks nothing on GitHub or for a database of your own" do
@@ -58,9 +59,13 @@ RSpec.describe DatabaseWipeGuard do
   end
 
   it "sees a table outside the search path on a real connection" do
-    real = ActiveRecord::Base.connection_db_config
-    allow(real).to receive(:database).and_return(described_class::DEVELOPMENT)
-    expect { described_class.check!(real, env: {}, commands: [ "db:drop" ]) }.to raise_error(SystemExit).and output.to_stderr
+    settings = ActiveRecord::Base.connection_db_config.configuration_hash.merge(schema_search_path: "pg_temp")
+    elsewhere = ActiveRecord::DatabaseConfigurations::HashConfig.new("test", "primary", settings)
+    connection = elsewhere.new_connection
+    expect(connection.tables).to be_empty
+    connection.disconnect!
+    allow(elsewhere).to receive(:database).and_return(described_class::DEVELOPMENT)
+    expect { described_class.check!(elsewhere, env: {}, commands: [ "db:drop" ]) }.to raise_error(SystemExit).and output.to_stderr
   end
 
   it "stops each way Rails empties a database before it starts" do
