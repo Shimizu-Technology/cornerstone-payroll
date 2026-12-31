@@ -1517,7 +1517,7 @@ it('never asks for the loans list for a view-only login', async () => {
 it('says so in the list’s place when nobody has a loan, and says so plainly when they can’t be loaded', async () => {
   const view = render(<SubmissionForm period={period} onSent={vi.fn()} />);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  expect(await screen.findByText('No loans are being taken out of anyone’s pay.')).toBeTruthy();
+  expect(await screen.findByText('No loans are on payroll yet. A new loan you send shows here once it’s added.')).toBeTruthy();
   expect(screen.queryByText(/Loans taken out of pay/)).toBeNull();
   view.unmount();
 

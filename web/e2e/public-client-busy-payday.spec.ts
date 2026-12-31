@@ -249,6 +249,23 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await shot('edit-a-raise');
     });
 
+    test('Enter in a dropdown or a box never sends the payday', async ({ page }) => {
+      const { lists } = await mockPayday(page);
+      lists.release();
+      await page.goto('/payroll-files/9');
+      await page.getByLabel('Yes, add what changed').check();
+      await page.getByRole('button', { name: 'Vacation or time off' }).click();
+      const line = page.getByRole('listitem').filter({ hasText: 'Vacation or time off' }).first();
+      const person = line.getByLabel('Employee');
+      await person.selectOption({ index: 1 });
+      for (const field of [person, line.getByLabel('Hours', { exact: true }), page.getByLabel('Yes, add what changed')]) {
+        await field.focus();
+        await page.keyboard.press('Enter');
+        await expect(field).toBeFocused();
+        await expect(page.getByRole('alert').filter({ hasText: /not sent|Fix/ })).toHaveCount(0);
+      }
+    });
+
     test('eleven raises from a list of names, by search, with only the keyboard', async ({ page }) => {
       const { lists } = await mockPayday(page);
       lists.release();

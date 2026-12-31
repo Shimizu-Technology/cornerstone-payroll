@@ -21,7 +21,7 @@ export function ClientLoansList({ loans, failed }: ClientLoans): ReactElement | 
   if (viewOnly) return null;
   // The same height as the closed list, whatever the answer turns out to be.
   if (failed || !loans?.length) return <p role="status" className="flex min-h-[3.875rem] items-center text-sm text-neutral-600">
-    {failed ? 'Couldn’t load who has a loan taken out of pay. Reload the page to try again.' : loans ? 'No loans are being taken out of anyone’s pay.' : 'Loading who has a loan taken out of pay…'}
+    {failed ? 'Couldn’t load who has a loan taken out of pay. Reload the page to try again.' : loans ? 'No loans are on payroll yet. A new loan you send shows here once it’s added.' : 'Loading who has a loan taken out of pay…'}
   </p>;
 
   return <details className="rounded-md border border-neutral-200 bg-white px-3 py-2">

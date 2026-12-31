@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { enterNeverSends } from '@/lib/enterKey';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { useFirmName } from '@/hooks/useFirmName';
@@ -88,7 +89,7 @@ function AddEntry({ entry, standing, period, onSent, onBusyChange }: {
     } finally { onBusyChange(false); }
   };
 
-  return <form onSubmit={event => void send(event)} noValidate aria-label={`Add ${entry.text}`} className="rounded-lg border border-neutral-200 bg-white p-3">
+  return <form onSubmit={event => void send(event)} onKeyDown={enterNeverSends} noValidate aria-label={`Add ${entry.text}`} className="rounded-lg border border-neutral-200 bg-white p-3">
     <fieldset disabled={busy} className="min-w-0 space-y-3">
       {standing.help_text && <p className="break-words text-sm text-neutral-600">{standing.help_text}</p>}
       {!pay && rate && <p className="text-sm text-neutral-700">{standing.wage_rate_label ? `${standing.wage_rate_label} · ` : ''}{rateText(rate)}/hr</p>}

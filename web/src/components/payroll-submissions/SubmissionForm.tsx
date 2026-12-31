@@ -13,6 +13,7 @@ import { useClientLoans } from '@/hooks/useClientLoans';
 import { ClientLoansList } from './ClientLoansList';
 import { EntryFields } from './EntryFields';
 import { RaisesCard, type RaiseJump } from './RaisesCard';
+import { enterNeverSends } from '@/lib/enterKey';
 import { blankRaise, cleanPay, raiseProblem } from '@/lib/raisePay';
 import { hoursMode, incompleteEntry, overtimeHint, rateText, rowFields, sameEntry, type HoursMode } from '@/lib/payrollEntryRow';
 import { changeKinds, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionDocument, type SubmissionRevision } from '@/services/payrollSubmissions';
@@ -866,7 +867,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   const pinned = Boolean(current) && !takenBack.length && !recheckFailed && !hoursWarning;
   const changeErrors = Object.entries(details).filter(([key]) => key.startsWith('changes') && key !== 'changes_link_url').flatMap(([, messages]) => messages);
   return (
-    <form ref={formRef} onSubmit={submit} aria-labelledby="send-files-title" noValidate className={pinned ? PINNED_FORM : undefined}>
+    <form ref={formRef} onSubmit={submit} onKeyDown={enterNeverSends} aria-labelledby="send-files-title" noValidate className={pinned ? PINNED_FORM : undefined}>
       <fieldset disabled={busy} data-form-lock className="min-w-0 space-y-5">
       <h3 id="send-files-title" tabIndex={-1} className="scroll-mt-28 text-lg font-semibold text-neutral-950 focus:outline-none">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
       {/* "Sent again as it was" only while it's true; otherwise name the files that won't go, on every way in (Replace too). */}
