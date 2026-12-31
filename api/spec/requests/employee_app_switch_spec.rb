@@ -527,6 +527,7 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(future.employee_portal_enabled).to be(false)
       audit = AuditLog.where(action: EmployeeAppSwitch::AUDIT_ACTION, company_id: company.id).order(:id).last
       expect(audit.metadata["turned_off"]).to eq([ "employee_portal_enabled", "employee_portal.features.stubs" ])
+      expect(activity_changes(EmployeeAppSwitch::AUDIT_ACTION, id: audit.id)).to include("Employee app: On → Off", "Pay stubs: On → Off")
 
       # Only a future row still had stubs on: that alone is something to turn off.
       future.update!(options: future.options.deep_merge("employee_portal" => { "features" => { "stubs" => true } }))

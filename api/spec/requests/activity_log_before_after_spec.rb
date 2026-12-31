@@ -32,7 +32,7 @@ RSpec.describe "Activity log before and after values", type: :request do
       rate = create(:employee_wage_rate, employee: employee, label: "Regular", rate: 15)
       send_json(:patch, "employee_wage_rates/#{rate.id}", employee_wage_rate: { rate: 16, compensation_revision: EmployeeCompensationChangeService.revision(employee.reload) })
 
-      expect(AuditLog.all.flat_map { |log| activity_changes(log.action, id: log.id) }).to include("Rate: 15.00 → 16.00")
+      expect(AuditLog.all.flat_map { |log| activity_changes(log.action, id: log.id) }).to include("Pay rate: 15.00 → 16.00")
       expect(AuditLog.where(company: company)).to all(have_attributes(user_id: admin.id, actor_name: "Robin Sample", ip_address: "127.0.0.1",
         user_agent: "Spec browser", request_id: be_present, created_at: be_within(1.minute).of(Time.current)))
     end
@@ -86,7 +86,7 @@ RSpec.describe "Activity log before and after values", type: :request do
         { id: kept.id, payroll_field_definition_id: rent.id, amount: 30, active: true }, { payroll_field_definition_id: dues.id, amount: 10, active: true }
       ])
 
-      expect(activity_changes("employee_payroll_fields#bulk_update")).to include("Amount: 25.00 → 30.00", "Amount: 10.00", "Payroll field definition: Dues")
+      expect(activity_changes("employee_payroll_fields#bulk_update")).to include("Amount: 25.00 → 30.00", "Amount: 10.00", "Pay item: Dues")
       expect(collected(entry("employee_payroll_fields#bulk_update")).pluck("employee_id").uniq).to eq([ employee.id ])
     end
 
@@ -156,7 +156,7 @@ RSpec.describe "Activity log before and after values", type: :request do
         raise ActiveRecord::Rollback
       end
       employee.reload.update!(zip: "96916")
-      expect(activity_changes("spec#saved", id: record!.id)).to eq([ "Zip: 96910 → 96916" ])
+      expect(activity_changes("spec#saved", id: record!.id)).to eq([ "ZIP: 96910 → 96916" ])
     end
 
     it "drops a savepoint's change when only the savepoint is undone", :in_request do
@@ -174,14 +174,14 @@ RSpec.describe "Activity log before and after values", type: :request do
       employee.update!(zip: "96916")
       AuditLog.transaction(requires_new: true) { record!("spec#undone"); raise ActiveRecord::Rollback }
       expect(AuditLog.where(action: "spec#undone")).to be_empty
-      expect(activity_changes("spec#saved", id: record!.id)).to eq([ "Zip: 96910 → 96916" ])
+      expect(activity_changes("spec#saved", id: record!.id)).to eq([ "ZIP: 96910 → 96916" ])
       expect(collected(record!("spec#later"))).to be_empty
     end
 
     it "reads two saves of one record as one change, and drops one that ends where it began", :in_request do
       employee.update!(zip: "96916", city: "Dededo")
       employee.update!(zip: "96917")
-      expect(activity_changes("spec#saved", id: record!.id)).to include("Zip: 96910 → 96917")
+      expect(activity_changes("spec#saved", id: record!.id)).to include("ZIP: 96910 → 96917")
       employee.update!(zip: "96918")
       employee.update!(zip: "96917")
       expect(collected(record!("spec#nothing"))).to be_empty

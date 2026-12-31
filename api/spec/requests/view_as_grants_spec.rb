@@ -524,7 +524,7 @@ RSpec.describe "View-only support sessions", type: :request do
     get "/api/v1/employee/statements", headers: viewing(token, azp: employee_origin)
     expect(response).to have_http_status(:ok)
     log = AuditLog.find_by!(action: "employee_statement#listed")
-    expect(log).to have_attributes(user_id: staff.id, real_user_id: staff.id, view_as_grant_id: ViewAsGrant.last.id, actor_name: staff.name)
+    expect(log).to have_attributes(user_id: staff.id, real_user_id: staff.id, view_as_grant_id: ViewAsGrant.last.id, actor_name: staff.name, ip_address: "127.0.0.1")
     expect(AuditLog.exists?(user_id: login.id)).to be(false)
   end
 

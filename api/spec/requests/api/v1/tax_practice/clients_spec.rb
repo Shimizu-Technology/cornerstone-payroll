@@ -161,6 +161,9 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("client", "has_date_of_birth")).to be(false)
     expect(tax_audit_entries.last.metadata.fetch("changed_fields")).to eq(%w[comments date_of_birth has_prior_year_return])
+    changed = tax_audit_entries.last.metadata.fetch("record_changes").sole
+    expect(changed).to include("record_type" => "TaxClient", "before_values" => { "has_prior_year_return" => false }, "after_values" => { "has_prior_year_return" => true })
+    expect(changed.to_json).not_to match(/Prefers mail|Avery|Sample|1970/)
   end
 
   it "reveals sensitive fields only through an audited read, and withholds them when the audit write fails" do

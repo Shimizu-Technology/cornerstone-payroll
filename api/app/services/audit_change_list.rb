@@ -41,7 +41,11 @@ class AuditChangeList
     "paid_break_seconds" => "Paid break", "wage_rates" => "Pay rates", "before_values" => "Previously reported",
     "after_values" => "Correct amounts", "requested_clocked_in_at" => "Clock in asked for", "requested_clocked_out_at" => "Clock out asked for",
     "requested_unpaid_break_seconds" => "Unpaid break asked for", "starts_on_weekday" => "Week starts on",
-    "irc_3509_applicable" => "IRC 3509 applies", "payload" => "Answers", "body" => "Text"
+    "irc_3509_applicable" => "IRC 3509 applies", "payload" => "Answers", "body" => "Text", "payroll_field_definition_id" => "Pay item"
+  }.freeze
+  # A name that means something more exact on one kind of record.
+  RECORD_FIELD_LABELS = {
+    "EmployeeWageRate" => { "rate" => "Pay rate" }, "EmployeeWageRateVersion" => { "rate" => "Pay rate" }
   }.freeze
   RECORD_NAMES = {
     "Employee" => "Employee", "PayrollItem" => "Paycheck", "PayPeriod" => "Pay period", "Company" => "Client", "User" => "Login",
@@ -65,7 +69,7 @@ class AuditChangeList
   }.freeze
   EVENTS = { "created" => "Added", "updated" => "Changed", "deleted" => "Removed" }.freeze
   ACRONYMS = { "w4" => "W-4", "w9" => "W-9", "ssa" => "SSA", "irs" => "IRS", "ytd" => "year-to-date", "fica" => "FICA", "ss" => "Social Security",
-    "id" => "number", "fit" => "income tax", "us" => "US", "pto" => "vacation", "hr" => "HR", "tin" => "TIN", "cpa" => "CPA" }.freeze
+    "id" => "number", "fit" => "income tax", "us" => "US", "pto" => "vacation", "hr" => "HR", "tin" => "TIN", "cpa" => "CPA", "zip" => "ZIP" }.freeze
   WORD = /\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/
   # Names people typed keep their own spelling; codes read as words.
   TYPED = /(?:name|label|title|email|website|subject|city|state|zip|address_line\d|memo|notes|reason|phone|to|prefix|pattern|slug|number)\z/
@@ -92,7 +96,7 @@ class AuditChangeList
 
   def groups
     @groups ||= begin
-      own = changes_in(@metadata)
+      own = changes_in(@metadata) + employee_app_switches
       collected = records.reject { |record| own.any? && described_here?(record) }.map do |record|
         Group.new(record: record_label(record), event: EVENTS.fetch(record["event"], "Changed"), changes: changes_in(record))
       end
@@ -167,15 +171,25 @@ class AuditChangeList
   def changes_in(record)
     before = values(record, "before_values")
     after = values(record, "after_values")
+    names = RECORD_FIELD_LABELS.fetch(record["record_type"], {})
     shown = (before.keys | after.keys).filter_map do |field|
       next if before.key?(field) && after.key?(field) && before[field] == after[field]
 
       was, now = differing(before[field], after[field])
       was = (text(field, was) if before.key?(field))
       now = (text(field, now) if after.key?(field))
-      Change.new(label: label(field), before: was, after: now, hidden: false) unless was == now
+      Change.new(label: names[field] || label(field), before: was, after: now, hidden: false) unless was == now
     end
     shown + Array(record["redacted_fields"]).map { |field| Change.new(label: label(field.to_s), before: nil, after: nil, hidden: true) }.uniq
+  end
+
+  # This entry has always listed the parts turned on and off by key.
+  def employee_app_switches
+    return [] unless @log.action == EmployeeAppSwitch::AUDIT_ACTION
+
+    { "turned_on" => %w[Off On], "turned_off" => %w[On Off] }.flat_map do |list, (was, now)|
+      Array(@metadata[list]).map { |key| Change.new(label: EmployeeAppSwitch.label(key), before: was, after: now, hidden: false) }
+    end
   end
 
   # Two versions of one set of values show only what differs between them.

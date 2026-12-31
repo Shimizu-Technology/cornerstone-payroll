@@ -42,7 +42,7 @@ RSpec.describe AuditChangeList do
 
     expect(changes.groups.map(&:record)).to eq([ "Employee Robin Sample", "Robin Sample · Pay rate Regular" ])
     expect(changes.groups.first.changes.first.to_h).to include(label: "Department", before: "no. #{foreign.id}", after: "Front desk")
-    expect(changes.cell(:after)).to eq("Employee Robin Sample – Department: Front desk; Robin Sample · Pay rate Regular – Rate: 16.00")
+    expect(changes.cell(:after)).to eq("Employee Robin Sample – Department: Front desk; Robin Sample · Pay rate Regular – Pay rate: 16.00")
   end
 
   it "says a private field changed without a value, and what was left out" do
