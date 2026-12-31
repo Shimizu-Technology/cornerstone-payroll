@@ -119,7 +119,7 @@ module PayrollIntake
 
       jobs = item.wage_rate_hours
       held = { "owner" => owner(item), "hours" => total(item), "rate" => item.pay_rate.to_d,
-        "entries" => jobs.select { |job| job["pto_hours"].to_d.positive? }.map { |job| job.slice("employee_wage_rate_id", "label", "rate").merge("hours" => job["pto_hours"]) } }
+        "entries" => jobs.select { |job| job["pto_hours"].to_d.positive? }.map { |job| job.slice("employee_wage_rate_id", "source_bucket_key", "label", "rate").merge("hours" => job["pto_hours"]) } }
       item.wage_rate_hours = jobs.each { |job| job["pto_hours"] = 0.0 } if jobs.any?
       item.pto_hours = 0
       held
@@ -132,6 +132,8 @@ module PayrollIntake
       end
 
       entries = held["entries"]
+      # Someone with no saved job is paid at the paycheck's own rate.
+      entries = [] if entries.all? { |entry| entry["employee_wage_rate_id"].blank? && entry["label"] == PayrollSubmissions::RegularPayRate::LABEL }
       if entries.empty? && (jobs = item.wage_rate_hours).any?
         job = jobs.find { |row| row["rate"].to_d == held["rate"] } || job_at(item, held["rate"]) || jobs.first
         entries = [ job.slice("employee_wage_rate_id", "label", "rate").merge("hours" => held["hours"]) ]
@@ -278,7 +280,8 @@ module PayrollIntake
         created = []
         if jobs.any? || split
           entries.each do |entry|
-            job = jobs.find { |row| job_key(row) == job_key(entry) }
+            same = jobs.select { |row| job_key(row) == job_key(entry) }
+            job = same.find { |row| row["source_bucket_key"] == entry["source_bucket_key"] && row["rate"].to_d == entry["rate"].to_d } || same.first
             unless job
               job = new_job(item, entry)
               jobs << job

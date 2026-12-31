@@ -538,14 +538,14 @@ module Api
 
           keep_regular = evidence.key?("delta_regular_hours") ? evidence["delta_regular_hours"].to_d.positive? : true if keep_regular.nil?
           keep_overtime = evidence["delta_overtime_hours"].to_d.positive? if keep_overtime.nil?
-          other = %w[holiday_hours pto_hours]
+          other = %w[holiday_hours]
           other.unshift("overtime_hours") unless keep_overtime
           other.unshift("regular_hours") unless keep_regular
 
-          # The client's approved paid time off sits on top of these hours and
-          # comes off before they are restored, so it isn't part of them.
+          # Paid time off is no part of these hours, whoever owns it, and neither
+          # is a job that is only there for the client's paid time off.
           own = PayrollIntake::ClientPaidLeave.without(item)
-          current = own.wage_rate_hours.map(&:to_h)
+          current = PayrollIntake::ClientChangeApplier.evidence_allocations(own.wage_rate_hours)
           # Rows without a saved job or bucket are told apart by their rate.
           bucket = lambda do |entry|
             legacy = entry["employee_wage_rate_id"].blank? && entry["source_bucket_key"].blank?
@@ -576,8 +576,8 @@ module Api
             end
           end
 
-          applied_hours_fields = other & %w[overtime_hours holiday_hours pto_hours]
-          applied_hours = evidence["applied_hours"].merge(applied_hours_fields.to_h { |field| [ field, own.public_send(field).to_d.to_s("F") ] })
+          applied_hours_fields = other & PayrollIntake::ClientChangeApplier::EVIDENCE_HOURS
+          applied_hours = evidence["applied_hours"].except("pto_hours").merge(applied_hours_fields.to_h { |field| [ field, own.public_send(field).to_d.to_s("F") ] })
           applied_hours["hours_worked"] = item.hours_worked.to_d.to_s("F") unless keep_regular
           updated_evidence = evidence.merge("applied_hours" => applied_hours, "applied_allocations" => current, "baseline_allocations" => baseline)
           unless keep_overtime

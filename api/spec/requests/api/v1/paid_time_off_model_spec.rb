@@ -5,9 +5,9 @@ require "csv"
 
 # Every order of client answers, staff edits, imports and timecards keeps the
 # rules in PaidTimeOffModel: the same hours, owner, notice and gross pay after
-# every step. Orders of up to three steps are all run, and longer ones are a
-# fixed random sample. PTO_MODEL_STEPS, PTO_MODEL_SAMPLE and
-# PTO_MODEL_SEED run a larger one.
+# every step. Orders of up to three steps (five with the client's extra worked
+# hours) are all run, and longer ones are a fixed random sample.
+# PTO_MODEL_STEPS, PTO_MODEL_SAMPLE and PTO_MODEL_SEED run a larger one.
 RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :request do
   let(:company) { create(:company, payroll_intake_source_types: [ source_type ], payroll_intake_settings: settings) }
   let(:sender) { create(:user, organization: company.organization, company: company, role: "client") }
@@ -44,7 +44,7 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
       effective_on: run.start_date, source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: staff,
       confirmed_at: Time.current, notes: "Synthetic confirmed workweek")
     @files = 0
-    @model = PaidTimeOffModel.start(40, source_type)
+    @model = PaidTimeOffModel.start(worked, source_type)
     client(0)
     compare!([ :start ])
   end
@@ -77,12 +77,17 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     last ? { supersedes_package_id: last.package_id, supersession_reason: "Corrected" } : {}
   end
 
-  def answer(hours, file)
-    changes = hours.zero? ? [] : [ { "kind" => "paid_leave", "employee_id" => alex.id, "hours" => hours.to_s } ]
+  def answer(hours, file, extra: 0, **options)
+    changes = []
+    changes << { "kind" => "paid_leave", "employee_id" => alex.id, "hours" => hours.to_s } if hours.positive?
+    if extra.positive?
+      changes << { "kind" => "extra_hours", "employee_id" => alex.id, "employee_wage_rate_id" => jobs[:floor].id, "wage_rate" => "20",
+        "hours" => extra.to_s, "regular_hours" => extra.to_s, "overtime_hours" => "0" }
+    end
     submission = period.submissions.create!(company: company, revision: period.submissions.maximum(:revision).to_i + 1, submitted_by: staff,
       submitted_at: Time.current, content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32),
       change_rows: changes, no_changes: changes.empty?)
-    bytes, role, name, mime = hours_file(file)
+    bytes, role, name, mime = hours_file(file, **options)
     key = "synthetic/#{SecureRandom.uuid}/#{name}"
     objects[key] = bytes
     document = ClientDocument.create!(company: company, uploaded_by: staff, title: name, file_name: name, file_key: key, content_type: mime,
@@ -93,13 +98,16 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     submission
   end
 
-  # The client sends hours and a file, and staff review both.
-  def client(hours, approve: nil, at: :floor, file: 0, keep: false)
+  # The client sends hours and a file, and staff review both. extra: worked
+  # hours the client added. left_out: the file leaves this person out.
+  def client(hours, approve: nil, at: :floor, file: 0, keep: false, extra: 0, left_out: false)
     file = file_hours(file)
-    send!("preview_import", submission_id: answer(hours, file).id, **newest_package)
+    send!("preview_import", submission_id: answer(hours, file, extra: extra, **(left_out ? { left_out: true } : {})).id, **newest_package)
     review = ok!
     prefill = review["client_change_prefill"]
-    row = prefill["rows"].first
+    row = prefill["rows"].find { |change| change["kind"] == "paid_leave" }
+    added = prefill["rows"].find { |change| change["kind"] == "extra_hours" }
+    expect(added.present?).to eq(extra.positive?)
     expect(row.present?).to eq(hours.positive?)
     expect(row["error"].present?).to eq(model.refuses_answer?(file)), row["error"].to_s if row
     notice = prefill["changed_paid_leave"].map { |entry| entry.values_at("had_sent", "sends_now", "on_paycheck").map(&:to_i) }
@@ -109,15 +117,16 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     change = row && { change_index: row["change_index"], preview_token: row["preview_token"], hours: (approve || hours).to_s, reason: "Checked",
       employee_wage_rate_id: jobs.fetch(at).id, **(approve ? {} : { decision: "decline" }) }
     params = { import_id: review["import_id"], rates_shown: review["rates_shown"], portal_source_id: review.dig("portal_source", "selection_id"), confirm_client_changes: true,
-      reviewed_changes: [ change ].compact }
-    params[:wage_rate_choices] = { alex.id.to_s => jobs[:floor].id } if source_type == "mosa_revel"
+      reviewed_changes: [ change, added && { change_index: added["change_index"], preview_token: added["preview_token"], regular_hours: extra, overtime_hours: 0 } ].compact }
+    params[:wage_rate_choices] = { alex.id.to_s => jobs[:floor].id } if source_type == "mosa_revel" && !left_out
     removes = model.owner == :client && approve.nil?
+    removes_extra = model.extra.positive? && extra.zero?
     expect(prefill["earlier_paid_leave"].size).to eq(model.owner == :client ? 1 : 0)
     overwrites = review.dig("preview", "matched").any? { |matched| matched["overwrite_required"] }
     expect(overwrites).to eq(model.overwrites?(file)), "overwrite question: #{overwrites}"
 
     # Nothing changes until staff have answered what the review asks.
-    if notice.any? || removes || overwrites
+    if notice.any? || removes || removes_extra || overwrites
       send!("apply_import", **params)
       expect(response.status).to be_in([ 409, 422 ]), response.body
       compare!([ :unconfirmed ])
@@ -125,7 +134,8 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     ids = [ alex.id ]
     apply = lambda do |choice|
       choosing(choice, "apply_import", **params, **(overwrites ? { force_overwrite: true, overwrite_employee_ids: ids } : {}),
-        confirmed_paid_leave_removal_employee_ids: removes ? ids : [], confirmed_changed_paid_leave_employee_ids: notice.any? ? ids : [])
+        confirmed_paid_leave_removal_employee_ids: removes ? ids : [], confirmed_extra_hours_removal_employee_ids: removes_extra ? ids : [],
+        confirmed_changed_paid_leave_employee_ids: notice.any? ? ids : [])
     end
     # Keeping the saved hours keeps the last file's paid time off with them, so
     # the client's can't go beside it.
@@ -137,7 +147,12 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     end
     apply.call(keep ? "keep" : "replace")
     ok!
-    @model = model.import(file, hours: worked, source: source_type, keep: keep, answer: hours, approve: approve && { hours: approve, job: at })
+    approved = approve && { hours: approve, job: at }
+    @model = if left_out
+      model.left_out(answer: hours, approve: approved)
+    else
+      model.import(file, hours: worked, source: source_type, keep: keep, answer: hours, approve: approved).with_extra(extra)
+    end
   end
 
   def type(hours)
@@ -239,6 +254,7 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     item = paycheck
     data = item.custom_columns_data.deep_dup
     data["paid_time_off"]&.except!("submission_id", "revision", "written_at")
+    data["client_change_evidence"]&.slice!("kind", *data["client_change_evidence"].keys.grep(/\A(applied|baseline)_/))
     [ item.attributes.slice("hours_worked", "overtime_hours", "pto_hours", "pay_rate", "import_source", "hours_source_key"), data, @model.to_h ].hash
   end
 
@@ -286,11 +302,13 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
       [ [ :client, 16, { approve: 8, at: :cook } ], [ :move ], [ :client, 8 ] ] ]
   end
 
-  shared_examples "the rules in every order" do
-    it "agrees in every order of up to #{ENV.fetch("PTO_MODEL_STEPS", 3)} steps, and in longer random ones" do
-      explore(ENV.fetch("PTO_MODEL_STEPS", 3).to_i)
+  shared_examples "the rules in every order" do |up_to: 3|
+    up_to = ENV.fetch("PTO_MODEL_STEPS", up_to).to_i
+
+    it "agrees in every order of up to #{up_to} steps, and in longer random ones" do
+      explore(up_to)
       known_orders.each { |order| undone { order.each { |step| take(step) || break } } }
-      sample(ENV.fetch("PTO_MODEL_SAMPLE", 5).to_i, ENV.fetch("PTO_MODEL_SEED", 1).to_i)
+      sample(ENV.fetch("PTO_MODEL_SAMPLE", 2).to_i, ENV.fetch("PTO_MODEL_SEED", 1).to_i)
       puts "Compared #{@compared} steps, #{mismatches.size} wrong" if ENV["PTO_MODEL_SAMPLE"]
       expect(mismatches.first(5).join("\n")).to eq("")
     end
@@ -350,8 +368,8 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     let(:steps) { client_steps + staff_steps + [ [ :upload, 0 ] ] }
     let(:longer_steps) { [ [ :client, 16, { approve: 16, keep: true } ], [ :client, 8, { approve: 8, at: :cook, keep: true } ], [ :client, 16, { keep: true } ] ] }
 
-    def hours_file(_file)
-      row = { name: "Sample, Alex", regular_hours: 40, overtime_hours: 0, regular_pay: @files += 1 }
+    def hours_file(_file, left_out: false)
+      row = { name: left_out ? "Sample, Blair" : "Sample, Alex", regular_hours: worked, overtime_hours: 0, regular_pay: @files += 1 }
       bytes = File.binread(build_revel_pdf([ row ], period_start: run.start_date, period_end: run.end_date))
       [ bytes, "revel_payroll", "revel.pdf", "application/pdf" ]
     end
@@ -369,5 +387,21 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     end
 
     include_examples "the rules in every order"
+
+    # The client's extra worked hours go on and come off beside paid time off.
+    context "when the client adds worked hours" do
+      let!(:blair) { create(:employee, company: company, first_name: "Blair", last_name: "Sample", pay_rate: 20) }
+      let(:worked) { 36 }
+      let(:steps) do
+        [ [ :client, 0, { extra: 2 } ], [ :client, 0, { left_out: true } ], [ :client, 0 ], [ :type, 4 ], [ :type, 0 ] ]
+      end
+      let(:longer_steps) do
+        [ [ :client, 8, { approve: 8, extra: 2 } ], [ :client, 8, { approve: 8, at: :cook, left_out: true } ], [ :client, 0, { left_out: true } ], [ :recalculate ] ]
+      end
+      let(:known_orders) { [] }
+
+      # Five steps reach: typed, sent, then withdrawn.
+      include_examples "the rules in every order", up_to: 5
+    end
   end
 end

@@ -128,10 +128,9 @@ module PayrollSubmissions
       end
       return false unless blank_allocations?(evidence)
       return false unless evidence["applied_allocations"].is_a?(Array) && evidence["applied_allocations"].any?
-      applied_hours = %w[hours_worked overtime_hours holiday_hours pto_hours].index_with do |field|
-        item.public_send(field).to_d.to_s("F")
-      end
-      return false unless evidence["applied_hours"] == applied_hours
+      # Paid time off that isn't the client's fails the comparison below.
+      applier = PayrollIntake::ClientChangeApplier
+      return false unless evidence["applied_hours"].to_h.slice(*applier::EVIDENCE_HOURS) == applier.evidence_hours(item)
 
       expected = blank_item(employee, pay_period)
       expected.hours_worked = evidence["applied_regular_hours"]
@@ -148,7 +147,7 @@ module PayrollSubmissions
 
       expected.custom_columns_data = expected.custom_columns_data.merge(
         "client_change_evidence" => evidence,
-        "wage_rate_hours" => evidence["applied_allocations"],
+        "wage_rate_hours" => applier.evidence_allocations(evidence["applied_allocations"]),
         "imported_hours" => ZERO_IMPORT_HOURS,
         "mosa_imported_hours" => ZERO_IMPORT_HOURS
       )
@@ -176,7 +175,7 @@ module PayrollSubmissions
       # An existing zero-hour job row without that proof is still saved input.
       choice = evidence["applied_job_choice"]
       allocations.one? && choice.is_a?(Hash) && allocations.first["employee_wage_rate_id"] == choice["employee_wage_rate_id"] &&
-        allocations.first.values_at(*PayrollWageRateInput::HOUR_ATTRIBUTES).all? { |hours| BigDecimal(hours.to_s, exception: false)&.zero? }
+        PayrollIntake::ClientChangeApplier.evidence_allocations(allocations).first.values_at(*PayrollWageRateInput::HOUR_ATTRIBUTES).all? { |hours| BigDecimal(hours.to_s, exception: false)&.zero? }
     end
 
     # paid_leave: the saved lines still show the paid time off taken off item.

@@ -3138,6 +3138,8 @@ export interface ImportPreviewRow {
   matched_name: string;
   regular_hours: number;
   overtime_hours: number;
+  // Paid time off from a file that has its own column for it.
+  pto_hours?: number | string;
   total_hours: number;
   pdf_employee_name: string | null;
   total_tips: number;
