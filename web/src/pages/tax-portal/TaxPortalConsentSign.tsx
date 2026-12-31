@@ -111,6 +111,9 @@ export function TaxPortalConsentSign(): ReactElement {
   const sharing = form.purpose_key === 'portal_third_party_access';
   const firm = branding?.name ?? 'Your tax preparer';
 
+  // A corrected answer stops showing its old problem.
+  const answered = (field: string) => setErrors((current) => (current[field] ? { ...current, [field]: '' } : current));
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -176,33 +179,33 @@ export function TaxPortalConsentSign(): ReactElement {
           </fieldset>
         )}
         {yearScope && (
-          <Input label="Tax year" inputMode="numeric" maxLength={4} value={year} error={errors.year} onChange={(event) => setYear(event.target.value)} className="text-base" />
+          <Input label="Tax year" inputMode="numeric" maxLength={4} value={year} error={errors.year} onChange={(event) => { setYear(event.target.value); answered('year'); }} className="text-base" />
         )}
         {form.recipient_required && (
-          <Input label="Name of the person who gets access" value={recipient} maxLength={200} error={errors.recipient} onChange={(event) => setRecipient(event.target.value)} className="text-base" />
+          <Input label="Name of the person who gets access" value={recipient} maxLength={200} error={errors.recipient} onChange={(event) => { setRecipient(event.target.value); answered('recipient'); }} className="text-base" />
         )}
         {sharing && (
           <>
-            <Input label="Their email" type="email" inputMode="email" autoComplete="off" value={email} maxLength={254} error={errors.email} onChange={(event) => setEmail(event.target.value)} className="text-base" />
+            <Input label="Their email" type="email" inputMode="email" autoComplete="off" value={email} maxLength={254} error={errors.email} onChange={(event) => { setEmail(event.target.value); answered('email'); }} className="text-base" />
             <Select
               label="How are they related to you?"
               value={relationship}
               error={errors.relationship}
               placeholder="Choose one"
               options={Object.entries(TAX_PORTAL_SHARE_RELATIONSHIPS).map(([value, label]) => ({ value, label }))}
-              onChange={(event) => setRelationship(event.target.value as TaxPortalShareRelationship | '')}
+              onChange={(event) => { setRelationship(event.target.value as TaxPortalShareRelationship | ''); answered('relationship'); }}
               className="text-base"
             />
             <p className="text-sm leading-6 text-neutral-700">{firm} will use this email to invite them. They can see your profile once they accept the invitation.</p>
           </>
         )}
-        <Input label="Type your full name to sign" autoComplete="name" value={name} maxLength={200} error={errors.name} onChange={(event) => setName(event.target.value)} className="text-base" />
+        <Input label="Type your full name to sign" autoComplete="name" value={name} maxLength={200} error={errors.name} onChange={(event) => { setName(event.target.value); answered('name'); }} className="text-base" />
         <div className="space-y-1">
           <label className="flex items-start gap-3 text-base leading-7 text-neutral-900">
             <input
               type="checkbox"
               checked={agreed}
-              onChange={(event) => setAgreed(event.target.checked)}
+              onChange={(event) => { setAgreed(event.target.checked); answered('agreed'); }}
               aria-invalid={errors.agreed ? 'true' : 'false'}
               aria-describedby={errors.agreed ? `${fieldId}-agreed-error` : undefined}
               className="mt-1 h-6 w-6 shrink-0"

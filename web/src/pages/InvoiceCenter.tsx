@@ -680,7 +680,7 @@ export function InvoiceCenter() {
   const issueSelected = () => selected && run(async () => {
     const response = await invoicesApi.issue(selected.id);
     applyInvoice(response.invoice);
-  }, 'Invoice issued and its exact PDF preserved.');
+  }, 'Invoice issued. Its PDF is saved.');
 
   const closePreview = (): void => {
     setPreviewUrl((current) => {
@@ -756,7 +756,7 @@ export function InvoiceCenter() {
       });
       applyInvoice(response.invoice);
       setDetailAction(null);
-    }, 'Delivery evidence recorded.');
+    }, 'Marked as sent.');
   };
 
   const submitDeliveryCorrection = async (event: React.FormEvent<HTMLFormElement>, deliveryId: number) => {
@@ -1037,6 +1037,8 @@ export function InvoiceCenter() {
         <ActionFeedback retryKey={errorFeedbackAttempt} tone={error ? "error" : "success"} message={error || success || ""} />
       )}
 
+      {mayBillTax && <TaxBillsCard state={taxBills} disabled={busy || scopeLoading} onOpen={openTaxBill} />}
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
           { label: 'Billed service fees', value: money(summary?.totals.billed_service_fees), detail: 'Excludes pass-throughs; net of discounts', icon: ReceiptText, tone: 'text-green-700 bg-green-50' },
@@ -1075,8 +1077,6 @@ export function InvoiceCenter() {
           </div> : <p className="mt-4 rounded-xl border border-dashed border-neutral-200 p-4 text-sm text-neutral-500">No recurring schedules yet. Open an issued native invoice to create one.</p>}
         </CardContent>
       </Card>
-
-      {mayBillTax && <TaxBillsCard state={taxBills} disabled={busy || scopeLoading} onOpen={openTaxBill} />}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
         <Card>

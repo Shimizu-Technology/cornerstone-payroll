@@ -101,7 +101,7 @@ async function mockStaff(page: Page) {
         entitlements: { organization_modules: ['org.tax_practice', 'org.firm_ops'] },
       });
     }
-    if (path === '/companies') return json({ companies: [{ id: 7, name: 'Sample Client', organization_id: 1, active: true, pay_frequency: 'biweekly' }], current_company_id: 7, can_switch_company: false, can_manage_clients: true });
+    if (path === '/companies') return json({ companies: [{ id: 7, name: 'Sample Client', organization_id: 1, active: true, pay_frequency: 'biweekly' }], current_company_id: 7, can_switch_company: false, can_manage_clients: true, billing_company_ids: [7] });
 
     // Invoices: tax bills never come back in the ordinary list.
     if (path === '/admin/finance_books') return json({ finance_books: [{ id: 8, organization_id: 1, name: 'Payroll billing', kind: 'organization', is_default: true }, { id: 9, organization_id: 1, name: 'Tax billing', kind: 'organization', is_default: false }], effective_finance_book_id: 8 });
@@ -122,6 +122,13 @@ async function mockStaff(page: Page) {
         Object.assign(state.invoice, { amount_paid: paid, balance_due: 400 - paid, status: paid >= 400 ? 'paid' : 'partially_paid' });
       }
       return json({ invoice: state.invoice });
+    }
+
+    if (path === '/admin/agency_notices') {
+      return json({
+        data: [], summary: { overdue: 0, open: 0, due_soon: 0 },
+        meta: { total_count: 0, page: 1, per_page: 50, total_pages: 1, as_of_chst: '2026-12-10', timezone: 'Pacific/Guam', scope_cue: 'Log employer payroll notices here.', eastern_time_cutoff_message: '', eligible_companies: [], filter_companies: [], filter_assignees: [] },
+      });
     }
 
     if (path === '/tax_practice/context') return json({ organization_id: 1, organization_name: 'Sample Tax Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin', client_portal_active: true });
@@ -302,7 +309,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await bill.getByLabel('Method').selectOption('cash');
       await bill.getByRole('button', { name: 'Save payment' }).click();
       await expect(page.getByText('Payment recorded. The tax return is updated too.').first()).toBeVisible();
-      await shot(page, 'bill-sent-and-part-paid', width);
+      await expect(page.getByRole('button', { name: 'Dismiss notification' })).toHaveCount(0, { timeout: 15_000 });
+      await shot(page, 'bill-sent-and-part-paid', width, bill.getByText('This bill is sent'));
 
       await bill.getByRole('link', { name: 'Back to Rosa Sample’s 2026 return' }).click();
       await expect(page).toHaveURL(/\/tax\/returns\/71\/fees$/);
@@ -404,6 +412,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       expect(state.signed).toBeNull();
       await page.getByLabel('Their email').fill('tomas.sample@example.test');
       await page.getByLabel('How are they related to you?').selectOption({ label: 'Son or daughter' });
+      await expect(page.getByText('Choose how they’re related to you.')).toHaveCount(0);
       await shot(page, 'client-shares', width, page.getByRole('button', { name: 'Sign consent' }));
       await noSidewaysScroll(page);
       await page.getByRole('button', { name: 'Sign consent' }).click();
@@ -482,6 +491,20 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(offer.getByText(/marked signed on Dec 5, 2026/)).toBeVisible();
       expect(state.record.signature_status).toBe('signed');
       await noSidewaysScroll(page);
+    });
+
+    test('the menu puts Tax Practice with the all-clients links, and Tax agency letters points to it', async ({ page }) => {
+      await mockStaff(page);
+      await page.goto('/app/agency-notices');
+      await expect(page.getByRole('heading', { name: 'Tax agency letters' })).toBeVisible();
+      const pointer = page.getByText(/Letters about a client’s tax return are under/);
+      await expect(pointer.getByRole('link', { name: 'Tax Practice' })).toHaveAttribute('href', '/tax/returns?type=notice');
+      await shot(page, 'tax-agency-letters', width);
+      if (mobile) await page.getByRole('button', { name: 'Open navigation' }).or(page.getByRole('button', { name: 'Open menu' })).first().click();
+      const menu = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Inbox' }) }).first();
+      const names = (await menu.getByRole('link').allTextContents()).map((text) => text.trim());
+      expect(names.indexOf('Tax Practice')).toBe(names.findIndex((text) => text.startsWith('Year-end filing')) + 1);
+      await shot(page, 'menu', width);
     });
 
     test('says once where a Social Security number belongs, and saving a birth date says so', async ({ page }) => {
