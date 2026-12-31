@@ -307,6 +307,7 @@ code - api/app/services/payroll_insurance_components.rb
 code - api/app/services/payroll_intake/adapters/cornerstone_workbook.rb
 code - api/app/services/payroll_intake/adapters/mosa_revel.rb
 code - api/app/services/payroll_intake/adapters/spike_email.rb
+code - api/app/services/payroll_intake/client_paid_leave.rb
 code - api/app/services/payroll_intake/descriptor.rb
 code - api/app/services/payroll_intake/registry.rb
 code - api/app/services/payroll_item_activity.rb

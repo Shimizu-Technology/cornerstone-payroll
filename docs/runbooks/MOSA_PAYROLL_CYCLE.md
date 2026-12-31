@@ -70,6 +70,17 @@ If someone's saved hours were changed by hand after an earlier import, and the n
 
 Owner pay you entered (Owner 1's and Owner 2's period pay) doesn't trigger this prompt.
 
+### Hours and vacation the client typed
+
+People who aren't in Revel, and vacation, are typed by the client on the page where they send their files, not in the Excel. They show in the review under **From the client's changes**:
+
+- **Hours not in the Revel report** adds worked hours at the job shown.
+- **Vacation or other paid time off** shows the hours, the rate and the pay. The hours go on the check as paid time off and never count toward overtime. If someone's jobs pay different rates, choose the job.
+- To leave one out, tick **Don't apply this change for Name** and type why.
+- Salaried people and contractors get nothing added. Handle their time off yourself.
+
+Then tick **I checked the pay, hours and vacation from the client's changes, including any edits above.** **Apply Import** stays off until you do.
+
 ### Loans: one-time vs installment
 
 The workbook has two loan tabs, and the import treats them differently:
