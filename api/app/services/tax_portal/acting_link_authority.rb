@@ -93,6 +93,13 @@ module TaxPortal
       end
     end
 
+    # The bill, and whom the taxpayer asked to share with: only for a link that
+    # carries the taxpayer's own authority. Anyone invited to see returns and
+    # documents (a §7216 consent, a Form 8821 or a Form 2848) sees neither.
+    def taxpayer_decision
+      consent_decision(client_wide: false)
+    end
+
     def manage_links_decision
       return deny("This link may view and download only", code: VIEW_ONLY) if view_only?
       return ALLOWED if basis == "self" || (basis == "entity_officer" && business?)

@@ -57,6 +57,8 @@ class TaxReturn < ApplicationRecord
   has_many :income_sources, class_name: "TaxReturnIncomeSource", dependent: :restrict_with_error
   has_many :workflow_events, class_name: "TaxReturnWorkflowEvent", dependent: :restrict_with_error
   has_many :documents, class_name: "TaxReturnDocument", dependent: :restrict_with_error
+  # Payments recorded on the return itself; TaxReturns::PaymentLedger writes them.
+  has_many :payments, class_name: "TaxReturnPayment", dependent: :restrict_with_error
 
   attr_readonly :tax_client_id, :legacy_source_id
 

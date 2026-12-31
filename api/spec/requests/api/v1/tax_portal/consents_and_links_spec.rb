@@ -91,7 +91,8 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
 
   def sign!(user, purpose: "portal_third_party_access", **body)
     payload = { typed_signature_name: "Primary Taxpayer", affirmative_consent: true, disclosure_version: current_version(purpose),
-                template_sha256: current_digest(purpose), recipient_name: "Authorized Helper", tax_year: 2026 }.merge(body).compact
+                template_sha256: current_digest(purpose), recipient_name: "Authorized Helper", tax_year: 2026,
+                recipient_email: "Helper@Example.test ", recipient_relationship: "relative" }.merge(body).compact
     post "/api/v1/tax_portal/consents/#{purpose}/sign", params: payload, headers: headers_for(user), as: :json
   end
 

@@ -67,6 +67,7 @@ require_relative "../db/migrate/support/employee_tin_match_result_guards"
 require_relative "../db/migrate/support/check_non_clearing_proof_guards"
 require_relative "../db/migrate/support/employee_document_tax_form_guards"
 require_relative "../db/migrate/support/tax_portal_invite_batch_guards"
+require_relative "../db/migrate/support/tax_bill_sharing_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -116,6 +117,8 @@ module DatabaseIntegrity
     CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION => CertifiedPayrollRetentionGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     CertifiedPayrollRetentionGuards::EMPLOYEE_SSN_BLANK_FUNCTION => CertifiedPayrollRetentionGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    **TaxBillSharingGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxBillSharingGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    TaxBillSharingGuards::INSTRUCTIONS_NAME => TaxBillSharingGuards::INSTRUCTIONS_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES,
@@ -231,7 +234,7 @@ module DatabaseIntegrity
       TaxClientMasterGuards.schema_sql(schema, include_website: true) +
       TaxReturnWorkflowGuards.schema_sql(schema, include_legacy_source_id: true) +
       TaxReturnDocumentGuards.schema_sql(schema, include_intake: true, include_legacy_source_id: true) +
-      TaxReturnConsentGuards.schema_sql(schema, include_rendered_text: true) +
+      TaxReturnConsentGuards.schema_sql(schema, include_rendered_text: true, include_paper_on_file: true) +
       InvoiceTaxPracticeOriginGuards.schema_sql(schema) +
       PracticeOperationsGuards.schema_sql(schema) +
       TaxTransmittalGuards.schema_sql(schema) +
@@ -263,7 +266,8 @@ module DatabaseIntegrity
       CheckNonClearingProofGuards.schema_sql +
       EmployeeTinMatchResultGuards.schema_sql +
       EmployeeDocumentTaxFormGuards.schema_sql +
-      TaxPortalInviteBatchGuards.schema_sql
+      TaxPortalInviteBatchGuards.schema_sql +
+      TaxBillSharingGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

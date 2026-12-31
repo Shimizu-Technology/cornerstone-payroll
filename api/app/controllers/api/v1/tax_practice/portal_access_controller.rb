@@ -27,6 +27,9 @@ module Api
       #   client emails are on hold. It names no address and not the raw
       #   configuration.
       #
+      # - An invitation citing the consent a client signed when they asked to
+      #   share (TaxPortalShareRequest) closes that request.
+      #
       # Every response is Cache-Control: private, no-store.
       class PortalAccessController < BaseController
         before_action { response.headers["Cache-Control"] = "private, no-store" }
@@ -69,7 +72,9 @@ module Api
             end
 
             invitation = result
-            record_tax_audit!("mutation", resource: invitation.link, metadata: audit_terms(invitation.link).merge(invited: true))
+            answered = close_share_request!(invitation.link)
+            record_tax_audit!("mutation", resource: invitation.link, metadata: audit_terms(invitation.link)
+              .merge(invited: true, share_request_id: answered&.id).compact)
           end
           # Logged after the rollback, so the refusal's entry stays.
           return refuse_invite(refusal) if refusal
@@ -130,6 +135,17 @@ module Api
           PayrollTelemetry.log(:error, "tax_portal_invite_email_queue_failed", organization_id: tax_organization.id,
             error_class: error.class.name)
           { status: "not_sent", code: "queue_failed" }
+        end
+
+        # The client's own request to share with someone, answered by an
+        # invitation that cites the consent they signed for it.
+        def close_share_request!(link)
+          return unless link.tax_return_consent_id
+
+          request = TaxPortalShareRequest.for_organization(tax_organization)
+            .where(tax_client_id: @client.id, tax_return_consent_id: link.tax_return_consent_id, status: "open").lock.first
+          request&.close!("invited", actor: current_user, link: link)
+          request
         end
 
         def email_hold_status

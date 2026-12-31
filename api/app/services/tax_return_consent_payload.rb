@@ -12,7 +12,7 @@ module TaxReturnConsentPayload
       consent_kind: consent.consent_kind, purpose_key: consent.purpose_key, recipient_name: consent.recipient_name,
       disclosure_version: consent.disclosure_version, disclosure_text_sha256: consent.disclosure_text_sha256,
       signature_method: consent.signature_method, signer_name: consent.signer_name,
-      signature_evidence_document_id: consent.signature_evidence_document_id,
+      signature_evidence_document_id: consent.signature_evidence_document_id, paper_on_file: consent.paper_on_file,
       esign_metadata_recorded: consent.signer_ip_hash.present? && consent.signer_user_agent.present?,
       granted_at: consent.granted_at.iso8601, expires_at: consent.expires_at.iso8601,
       copy_delivered_at: consent.copy_delivered_at.iso8601, copy_delivery_channel: consent.copy_delivery_channel,

@@ -60,7 +60,7 @@ RSpec.describe "legacy_tax_redirect_lookup database function", :rls do
 
   it "is a registered STABLE SECURITY DEFINER function with a pinned search_path that PUBLIC can't run" do
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS).to include(signature => "s")
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(12)
     expect(DatabaseIntegrity::FUNCTION_ATTRIBUTES).to include(LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES)
     expect(DatabaseIntegrity.verify!(connection)).to be(true)
     row = connection.select_one(<<~SQL)

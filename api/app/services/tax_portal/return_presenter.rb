@@ -6,7 +6,8 @@ module TaxPortal
   # stepper over the organization's active stages, action items from the
   # current stage's portal_action_kind (never its slug or name) and counts of
   # the client's visible documents. Staff notes, fees, assignees and other
-  # internal fields never appear.
+  # internal fields never appear; the bill staff chose to show is
+  # TaxPortal::BillPresenter's.
   #
   # Call it inside the portal scope: stages and documents are read through the
   # tax_portal_select policies.

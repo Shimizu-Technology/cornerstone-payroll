@@ -7,9 +7,14 @@ module Api
       # list, read, record and revoke them.
       #
       # - Staff record only offline consents: the taxpayer signed on paper or
-      #   elsewhere and the signed copy is a clean file in the client's Tax
-      #   Documents Vault (signature_evidence_document_id). Portal e-signed
-      #   consents come only from the taxpayer portal.
+      #   elsewhere. The signed copy is a clean file in the client's Tax
+      #   Documents Vault (signature_evidence_document_id), or stays in the
+      #   firm's own file (paper_on_file: true), said plainly on the record.
+      #   Portal e-signed consents come only from the taxpayer portal.
+      # - When the paper is the firm's own form (firm_form_version), its version
+      #   and the SHA-256 of its wording come from the firm's template
+      #   (TaxReturnConsentForms), never from the request. Only another form
+      #   sends disclosure_version and disclosure_text_sha256.
       # - One record is one kind: a Use or a Disclosure consent. A request that
       #   combines both is refused, as is one without signature evidence, and
       #   one signed document never backs both kinds.
@@ -63,6 +68,7 @@ module Api
           tax_audit("read", resource_type: "TaxReturnConsent", metadata: { result_count: page.size, status: status,
             purpose_key: purpose }.compact)
           render json: { consents: page.map { |consent| TaxReturnConsentPayload.summary(consent, at: now) },
+            firm_forms: TaxReturnConsentForms.options(tax_organization),
             meta: { per_page: per_page, next_after_id: (page.last.id if more) } }
         end
 
@@ -74,8 +80,9 @@ module Api
 
         # POST /api/v1/tax_practice/clients/:client_id/consents
         # { consent: { consent_kind, purpose_key, tax_year | tax_return_id,
-        #   recipient_name (Disclosure only), disclosure_version,
-        #   disclosure_text_sha256, signer_name, signature_evidence_document_id,
+        #   recipient_name (Disclosure only), firm_form_version, or
+        #   disclosure_version and disclosure_text_sha256 for another form,
+        #   signer_name, signature_evidence_document_id or paper_on_file,
         #   granted_at, expires_at (optional), copy_delivered_at,
         #   copy_delivery_channel } }
         def create
@@ -95,15 +102,26 @@ module Api
               error: "Staff record offline consents only; e-signed consents come from the taxpayer portal",
               fields: %w[signature_method])
           end
-          if body[:signature_evidence_document_id].blank?
+          paper_on_file = body[:paper_on_file] == true
+          if body[:signature_evidence_document_id].blank? && !paper_on_file
             return refuse(code: "tax_consent_signature_evidence_required",
-              error: "Attach the taxpayer's signed consent from the Tax Documents Vault", fields: %w[signature_evidence_document_id])
+              error: "Choose the scan of the signed consent, or say the signed paper is in your file",
+              fields: %w[signature_evidence_document_id])
+          end
+          if body[:signature_evidence_document_id].present? && paper_on_file
+            return refuse(code: "tax_consent_invalid", error: "Choose the scan or the paper in your file, not both",
+              fields: %w[paper_on_file])
+          end
+          terms = form_terms(body)
+          unless terms
+            return refuse(code: "tax_consent_form_unknown", error: "That version of your firm's form wasn't found. Choose it again",
+              fields: %w[firm_form_version])
           end
 
           consent = nil
           TaxReturnConsent.transaction do
-            evidence = evidence_document(body[:signature_evidence_document_id])
-            unless evidence
+            evidence = evidence_document(body[:signature_evidence_document_id]) unless paper_on_file
+            unless evidence || paper_on_file
               refuse(code: "tax_consent_signature_evidence_invalid",
                 error: "The signed consent must be a clean, undeleted file in this client's Tax Documents Vault",
                 fields: %w[signature_evidence_document_id])
@@ -118,15 +136,16 @@ module Api
               end
             end
 
-            consent = TaxReturnConsent.new(body.permit(*PERMITTED).to_h.merge(organization: tax_organization, tax_client: @client,
-              tax_return: tax_return, consent_kind: kind, signature_method: "staff_offline",
-              signature_evidence_document: evidence, created_by: current_user))
+            consent = TaxReturnConsent.new(body.permit(*PERMITTED).to_h.merge(terms).merge(organization: tax_organization,
+              tax_client: @client, tax_return: tax_return, consent_kind: kind, signature_method: "staff_offline",
+              signature_evidence_document: evidence, paper_on_file: paper_on_file, created_by: current_user))
             unless consent.save
               kind_conflict = consent.errors.of_kind?(:signature_evidence_document, :kind_conflict)
               refuse(code: kind_conflict ? EVIDENCE_KIND_CONFLICT : "tax_consent_invalid", record: consent)
               next
             end
-            record_tax_audit!("mutation", resource: consent, metadata: audit_terms(consent).merge(created: true))
+            record_tax_audit!("mutation", resource: consent, metadata: audit_terms(consent).merge(created: true,
+              firm_form: body[:firm_form_version].present?))
           end
           return if performed?
 
@@ -199,6 +218,15 @@ module Api
           document if document&.downloadable?
         end
 
+        # The firm form's own version and wording hash, {} for another form
+        # (whose terms the request carries), or nil when there's no such form.
+        def form_terms(body)
+          return {} if body[:firm_form_version].blank?
+
+          form = TaxReturnConsentForms.find(tax_organization, body[:purpose_key], body[:firm_form_version])
+          form && { disclosure_version: form.version, disclosure_text_sha256: form.body_sha256 }
+        end
+
         def client_return(value)
           id = tax_record_id(value)
           id && TaxReturn.for_organization(tax_organization).where(tax_client_id: @client.id).find_by(id: id)
@@ -223,7 +251,7 @@ module Api
           {
             consent_kind: consent.consent_kind, purpose_key: consent.purpose_key, tax_year: consent.tax_year,
             tax_return_id: consent.tax_return_id, evidence_document_id: consent.signature_evidence_document_id,
-            disclosure_version: consent.disclosure_version, granted_at: consent.granted_at&.iso8601,
+            paper_on_file: (true if consent.paper_on_file), disclosure_version: consent.disclosure_version, granted_at: consent.granted_at&.iso8601,
             expires_at: consent.expires_at&.iso8601, copy_delivery_channel: consent.copy_delivery_channel
           }.compact
         end

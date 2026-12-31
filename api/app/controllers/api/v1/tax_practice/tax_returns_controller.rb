@@ -25,7 +25,7 @@ module Api
           tax_year return_type form_type jurisdiction priority due_on assigned_to_id reviewed_by_id filing_status filed_at
           drt_confirmation irs_confirmation signature_status tax_outcome_status tax_outcome_amount_cents tax_outcome_notes
           base_fee_cents discount_amount_cents discount_reason amount_paid_cents payment_status payment_notes
-          portal_visible documents_enabled notes received_at notice_category notice_number notice_received_on
+          portal_visible documents_enabled bill_shared bill_due_on notes received_at notice_category notice_number notice_received_on
           payroll_notice_reference related_tax_return_id
         ].freeze
         FEE_LINE_FIELDS = %i[label amount_cents notes].freeze
@@ -193,6 +193,7 @@ module Api
           save_return!(@tax_return) do
             @tax_return.lock!
             @tax_return.assign_attributes(return_params)
+            refuse_typed_total!
             lock_stage_for_share!(@tax_return)
             @tax_return.save!
           end
@@ -330,6 +331,20 @@ module Api
 
           tax_return.errors.add(:signature_status, TaxReturn::SIGNATURE_REQUIRED, message: "must be signed or waived first")
           render_signature_refused(tax_return)
+        end
+
+        # amount_paid_cents is a total: once payments are listed one by one (or
+        # belong to the return's invoice), a typed total would silently change
+        # "Paid before" or be lost at the next sync. A page opened before that
+        # may still send the total it loaded, so only a different one is refused.
+        def refuse_typed_total!
+          return unless @tax_return.will_save_change_to_amount_paid_cents?
+          return unless @tax_return.linked_invoice_id ||
+            TaxReturnPayment.active.where(organization_id: tax_organization.id, tax_return_id: @tax_return.id).exists?
+
+          @tax_return.errors.add(:base,
+            "Payments on this return are now listed one by one. Reload the page to record or correct one.")
+          raise ActiveRecord::RecordInvalid, @tax_return
         end
 
         def render_signature_refused(tax_return)

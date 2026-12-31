@@ -204,6 +204,14 @@ module Api
               error: "Add the return's fee before invoicing it", metadata: { invalid_fields: %w[base_fee_cents] }) }
           end
 
+          # Payments live in one place. What is already on the return would be
+          # missing from a new invoice, then overwritten by its first sync.
+          if @tax_return.amount_paid_cents.to_i.positive?
+            return -> { render_tax_refused(code: "invoice_payments_on_return", resource_type: "TaxReturn",
+              error: "This return already has payments recorded on it. Keep recording them here, or remove them first and " \
+                "record them on the invoice") }
+          end
+
           profile_id = tax_record_id(params[:invoice_billing_profile_id])
           if profile_id
             @billing_profile = InvoiceBillingProfile.active.find_by(id: profile_id, finance_book_id: @finance_book.id)
@@ -272,7 +280,7 @@ module Api
 
           {
             tax_return_id: @tax_return.id, linked: true, invoice_id: invoice.id, invoice_number: invoice.display_number,
-            status: invoice.status, total: amount(invoice.total_amount), amount_paid: amount(invoice.amount_paid),
+            status: invoice.status, sent: invoice.sent?, due_date: invoice.due_date&.iso8601, total: amount(invoice.total_amount), amount_paid: amount(invoice.amount_paid),
             balance_due: amount(invoice.balance_due), paid: invoice.paid?, invoice_recipient_id: invoice.invoice_recipient_id,
             recipient_tax_practice_origin: invoice.invoice_recipient.tax_practice_origin, finance_book_id: invoice.finance_book_id
           }

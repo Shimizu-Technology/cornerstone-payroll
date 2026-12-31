@@ -1,0 +1,149 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module TaxPractice
+      # Payments on one Tax return (p2.57), for every Tax staff role, like the
+      # rest of the return's fees. TaxReturns::PaymentLedger holds the rules.
+      #
+      # - index lists what was recorded (removed lines too) and "Paid before",
+      #   and says where payments for this return go: on the return, or on its
+      #   linked invoice.
+      # - create records one; the same request_key again returns the first.
+      # - remove takes one back with a reason; the line stays in the list.
+      # - paid_before corrects the amount paid before payments were listed.
+      #
+      # The audit log gets IDs and field names, never an amount, a receipt
+      # number or a note.
+      class TaxReturnPaymentsController < BaseController
+        PERMITTED = %i[amount_cents received_on payment_method reference note request_key].freeze
+
+        before_action :set_tax_return
+
+        # GET /api/v1/tax_practice/returns/:return_id/payments
+        def index
+          tax_audit("read", resource: @tax_return, metadata: { payments: true, result_count: ledger.payments.size })
+          render json: payload
+        end
+
+        # POST /api/v1/tax_practice/returns/:return_id/payments
+        # { payment: { amount_cents, received_on, payment_method, reference, note, request_key } }
+        def create
+          body = params[:payment]
+          unless body.respond_to?(:key?)
+            return render_tax_refused(code: "payment_invalid", error: "Send a payment", resource_type: "TaxReturnPayment")
+          end
+
+          recorded = change! do
+            result = ledger.record(body.permit(*PERMITTED).to_h.symbolize_keys, actor: current_user)
+            next result if result.is_a?(TaxReturns::PaymentLedger::Refusal)
+
+            unless result.repeated
+              record_change!(result.payment, recorded: true, changed_fields: %w[amount_paid_cents])
+            end
+            result
+          end
+          return if performed?
+
+          tax_audit("read", resource: recorded.payment, metadata: { repeated: true }) if recorded.repeated
+          render json: payload, status: recorded.repeated ? :ok : :created
+        rescue ActiveRecord::RecordNotUnique
+          render_tax_refused(code: "payment_invalid", error: "This payment was already sent for another return. Reload the page.",
+            resource_type: "TaxReturnPayment")
+        end
+
+        # POST /api/v1/tax_practice/returns/:return_id/payments/:id/remove { reason }
+        def remove
+          already = false
+          removed = change! do
+            already = ledger.payments.find { |payment| payment.id == tax_record_id(params[:id]) }&.removed? == true
+            result = ledger.remove(tax_record_id(params[:id]), reason: params[:reason], actor: current_user)
+            next result if result.is_a?(TaxReturns::PaymentLedger::Refusal) || already
+
+            record_change!(result, removed: true, changed_fields: %w[amount_paid_cents])
+            result
+          end
+          return if performed?
+
+          tax_audit("read", resource: removed, metadata: { unchanged: true }) if already
+          render json: payload
+        end
+
+        # PATCH /api/v1/tax_practice/returns/:return_id/payments/paid_before
+        # { paid_before_cents, expected_cents }: expected_cents is the amount
+        # on the person's screen, so a changed figure is refused, not replaced.
+        def paid_before
+          cents, expected = params.values_at(:paid_before_cents, :expected_cents)
+          change! do
+            refusal = ledger.correct_paid_before(cents, expected: expected)
+            next refusal if refusal
+            next unless @tax_return.saved_change_to_amount_paid_cents?
+
+            record_change!(@tax_return, paid_before: true, changed_fields: %w[amount_paid_cents])
+          end
+          return if performed?
+
+          tax_audit("read", resource: @tax_return, metadata: { unchanged: true }) unless @tax_return.saved_change_to_amount_paid_cents?
+          render json: payload
+        end
+
+        private
+
+        def set_tax_return
+          @tax_return = find_tax_record!(TaxReturn, params[:return_id])
+          @tax_audit_tax_client_id = @tax_return&.tax_client_id
+        end
+
+        def ledger
+          @ledger ||= TaxReturns::PaymentLedger.new(@tax_return)
+        end
+
+        # The block's result, with a refusal logged and rendered as 422 after
+        # its transaction has rolled back.
+        def change!
+          refusal = nil
+          result = TaxReturn.transaction do
+            value = yield
+            if value.is_a?(TaxReturns::PaymentLedger::Refusal)
+              refusal = value
+              raise ActiveRecord::Rollback
+            end
+            value
+          end
+          if refusal
+            render_tax_refused(code: refusal.code, error: refusal.error, resource_type: "TaxReturnPayment",
+              metadata: { tax_return_id: @tax_return.id, invalid_fields: refusal.fields }.compact)
+          end
+          result
+        end
+
+        def record_change!(resource, metadata)
+          TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user)
+          record_tax_audit!("mutation", resource: resource, metadata: metadata.merge(tax_return_id: @tax_return.id))
+        end
+
+        def payload
+          on_invoice = @tax_return.linked_invoice_id.present?
+          {
+            payments: ledger.payments.map { |payment| payment_row(payment) },
+            paid_before_cents: on_invoice ? 0 : ledger.paid_before_cents,
+            recorded_cents: ledger.recorded_cents, amount_paid_cents: @tax_return.amount_paid_cents,
+            final_fee_cents: @tax_return.final_fee_cents, balance_due_cents: @tax_return.balance_due_cents,
+            credit_cents: @tax_return.credit_cents, payment_status: @tax_return.payment_status,
+            payment_notes: @tax_return.payment_notes, recorded_on: on_invoice ? "invoice" : "return",
+            payment_instructions_set: TaxPracticeSetting.current_for(tax_organization).payment_instructions.present?
+          }
+        end
+
+        def payment_row(payment)
+          {
+            id: payment.id, amount_cents: payment.amount_cents, received_on: payment.received_on.iso8601,
+            payment_method: payment.payment_method, reference: payment.reference, note: payment.note,
+            recorded_by: payment.recorded_by&.name, recorded_at: payment.created_at.iso8601,
+            removed_at: payment.removed_at&.iso8601, removed_by: payment.removed_by&.name, removal_reason: payment.removal_reason
+          }
+        end
+      end
+    end
+  end
+end

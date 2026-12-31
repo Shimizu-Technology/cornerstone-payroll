@@ -5,7 +5,8 @@
 # client, optionally one tax year or one return, for one purpose; a
 # Disclosure consent names its recipient. Each records the disclosure version
 # and the SHA-256 of its text, the signer, the signature evidence (the signed
-# document in the Tax Documents Vault for a staff-entered consent, or the
+# document in the Tax Documents Vault for a staff-entered consent, or
+# paper_on_file when the signed paper stays in the firm's own file, or the
 # portal e-sign metadata), when the taxpayer got a copy, and when it expires:
 # one year after signing unless the taxpayer specified otherwise.
 #
@@ -35,7 +36,7 @@ class TaxReturnConsent < ApplicationRecord
   TERM_ATTRIBUTES = %i[
     tax_client_id tax_return_id tax_year consent_kind purpose_key recipient_name disclosure_version disclosure_text_sha256
     signature_method signer_name signer_user_id signer_ip_hash signer_user_agent signature_evidence_document_id granted_at
-    expires_at copy_delivered_at copy_delivery_channel created_by_id rendered_disclosure_text
+    expires_at copy_delivered_at copy_delivery_channel created_by_id rendered_disclosure_text paper_on_file
   ].freeze
 
   belongs_to :tax_client
@@ -156,7 +157,9 @@ class TaxReturnConsent < ApplicationRecord
     case signature_method
     when "staff_offline"
       document = signature_evidence_document
-      if document.nil?
+      if paper_on_file
+        errors.add(:paper_on_file, "is for a consent without a scan") if signature_evidence_document_id
+      elsif document.nil?
         errors.add(:signature_evidence_document, "is required for a staff-entered consent")
       elsif document.organization_id != organization_id || document.tax_client_id != tax_client_id
         errors.add(:signature_evidence_document, "must be the same client's document")
@@ -167,6 +170,7 @@ class TaxReturnConsent < ApplicationRecord
           message: "already backs a #{consent_kind == 'use' ? 'Disclosure' : 'Use'} consent; record each kind on its own signed document")
       end
     when "portal_esign"
+      errors.add(:paper_on_file, "is only for a staff-entered consent") if paper_on_file
       %i[signer_user_id signer_ip_hash signer_user_agent].each do |field|
         errors.add(field, "is required for a portal e-signed consent") if self[field].blank?
       end

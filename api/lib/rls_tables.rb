@@ -148,9 +148,9 @@ module RlsTables
     legacy_tax_id_mappings practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
     tax_audit_logs tax_client_account_links tax_client_contacts tax_client_service_types tax_clients
-    tax_compliance_templates tax_dependents tax_intake_submissions tax_portal_invite_batches tax_practice_notifications tax_practice_settings tax_return_bulk_runs
-    tax_return_consents
-    tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns tax_transmittals
+    tax_compliance_templates tax_dependents tax_intake_submissions tax_portal_invite_batches tax_portal_share_requests tax_practice_notifications tax_practice_settings
+    tax_return_bulk_runs tax_return_consents
+    tax_return_documents tax_return_income_sources tax_return_payments tax_return_workflow_events tax_returns tax_transmittals
     tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = %w[
@@ -161,6 +161,13 @@ module RlsTables
   PORTAL_DOCUMENT_RETURN = "SELECT FROM tax_returns r WHERE r.id = tax_return_documents.tax_return_id " \
     "AND r.organization_id = tax_return_documents.organization_id " \
     "AND r.tax_client_id = tax_return_documents.tax_client_id"
+
+  # The acting portal link is the taxpayer's own, an entity officer's or a
+  # joint return spouse's: the links ActingLinkAuthority lets sign a consent.
+  PORTAL_SHARE_AUTHORITY = "EXISTS (SELECT FROM tax_client_account_links l WHERE l.id = app_try_tax_portal_link_id() " \
+    "AND l.organization_id = tax_portal_share_requests.organization_id " \
+    "AND l.tax_client_id = tax_portal_share_requests.tax_client_id AND l.status = 'active' " \
+    "AND (l.relationship = 'self' OR l.authorization_basis IN ('entity_officer', 'joint_return_spouse')))"
 
   # RlsDatabase.install_tax_policy! options per Tax table (portal: and
   # intake: contexts); a table without an entry gets the staff and
@@ -196,6 +203,15 @@ module RlsTables
     # terms immutable and revocation one-way (#985).
     "tax_return_consents" => {
       portal: { client_column: "tax_client_id", commands: %i[select insert update] }.freeze
+    }.freeze,
+    # A portal session records whom its own consent asked to share with, only
+    # as an open request from the acting link, and reads only what a link with
+    # the taxpayer's own authority may see (p2.57). A view-only link (Form 8821
+    # or a sec. 7216 consent) reads none, so one invited person never sees
+    # another's name or email. Closing a request is a staff action.
+    "tax_portal_share_requests" => {
+      portal: { client_column: "tax_client_id", condition: PORTAL_SHARE_AUTHORITY, commands: %i[select insert],
+                insert_condition: "status = 'open' AND requested_by_link_id = app_try_tax_portal_link_id()" }.freeze
     }.freeze,
     # A portal session reads its organization's published and superseded
     # consent templates, never drafts (#985).

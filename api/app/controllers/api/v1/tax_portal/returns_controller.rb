@@ -9,12 +9,16 @@ module Api
       # (portal_visible false), or belongs to another client, is the same
       # uniform 404 as one that doesn't exist; the tax_portal_select policy
       # hides it in SQL too.
+      #
+      # bill is the fee staff chose to show (TaxPortal::BillPresenter), or nil.
       class ReturnsController < BaseController
         # GET /api/v1/tax_portal/returns
         def index
           returns = published_returns.ordered.to_a
           tax_audit("read", resource_type: "TaxReturn", metadata: { result_count: returns.size })
-          render json: { returns: presenter(returns).summaries }
+          presented = presenter(returns)
+          bills = bill_presenter(returns)
+          render json: { returns: returns.map { |tax_return| presented.summary(tax_return).merge(bill: bills.bill(tax_return)) } }
         end
 
         # GET /api/v1/tax_portal/returns/:id
@@ -27,7 +31,8 @@ module Api
           end
 
           tax_audit("read", resource: tax_return)
-          render json: { return: presenter([ tax_return ]).summary(tax_return) }
+          render json: { return: presenter([ tax_return ]).summary(tax_return)
+            .merge(bill: bill_presenter([ tax_return ]).bill(tax_return)) }
         end
 
         private
@@ -40,6 +45,14 @@ module Api
         def presenter(returns)
           ::TaxPortal::ReturnPresenter.new(organization_id: current_portal_link.organization_id, returns: returns,
             can_upload: !::TaxPortal::LinkPermissions.view_only?(current_portal_link))
+        end
+
+        # An archived client has no row here (tax_clients' portal policy), so
+        # no bill.
+        def bill_presenter(returns)
+          tax_client = TaxClient.find_by(id: current_portal_link.tax_client_id, archived_at: nil, system_kind: nil,
+            organization_id: current_portal_link.organization_id)
+          ::TaxPortal::BillPresenter.new(link: current_portal_link, tax_client: tax_client, returns: returns)
         end
       end
     end

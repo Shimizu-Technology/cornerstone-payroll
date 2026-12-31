@@ -32,6 +32,9 @@ require "pg"
 # - With include_rendered_text (p3.04, #985): rendered_disclosure_text, the
 #   portal e-signed text the taxpayer saw, is one of the immutable terms, and
 #   on INSERT its SHA-256 must equal disclosure_text_sha256.
+# - With include_paper_on_file (p2.57): paper_on_file, a staff consent whose
+#   signed paper is in the firm's own file instead of the vault, is one of
+#   the immutable terms.
 module TaxReturnConsentGuards
   TABLE = "tax_return_consents"
   TABLES = [ TABLE ].freeze
@@ -59,16 +62,17 @@ module TaxReturnConsentGuards
   ].freeze
   REVOCATION_COLUMNS = %w[revoked_at revoked_by_id revocation_reason].freeze
   RENDERED_TEXT_COLUMN = "rendered_disclosure_text"
+  PAPER_COLUMN = "paper_on_file"
 
   def self.organization_trigger_name(table = TABLE)
     "#{table}_organization_pinned"
   end
 
-  def self.schema_sql(schema, include_rendered_text: false)
+  def self.schema_sql(schema, include_rendered_text: false, include_paper_on_file: false)
     target = PG::Connection.quote_ident(schema)
     tax_system = "COALESCE(current_setting('app.rls_mode', true), '') = 'tax_system' " \
       "AND #{target}.app_try_tax_scope() IS NOT DISTINCT FROM 'system'"
-    term_columns = include_rendered_text ? TERM_COLUMNS + [ RENDERED_TEXT_COLUMN ] : TERM_COLUMNS
+    term_columns = TERM_COLUMNS + [ (RENDERED_TEXT_COLUMN if include_rendered_text), (PAPER_COLUMN if include_paper_on_file) ].compact
     terms = ->(row) { "(#{term_columns.map { |column| "#{row}.#{column}" }.join(', ')})" }
     rendered_text_check = <<~SQL.strip.gsub("\n", "\n    ") if include_rendered_text
       IF NEW.#{RENDERED_TEXT_COLUMN} IS NOT NULL
