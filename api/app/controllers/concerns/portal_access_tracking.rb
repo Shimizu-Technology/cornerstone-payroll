@@ -21,7 +21,7 @@ module PortalAccessTracking
       raise
     end
   ensure
-    Current.reset
+    Current.finish_action
   end
 
   def record_portal_failure(status, reason)

@@ -33,6 +33,15 @@ class Current < ActiveSupport::CurrentAttributes
     raise ActiveRecord::ReadOnlyError, "Side effects are unavailable during a view-only support session" if view_as_grant
   end
 
+  # At the end of a controller action. A rescue_from handler runs after this and
+  # may write the entry for what failed, so where the request came from and what
+  # it saved stay until AuditRequestContext puts them back.
+  def self.finish_action
+    kept = attributes.slice(:request_id, :ip_address, :user_agent, :audit_changes)
+    reset
+    kept.each { |name, value| public_send("#{name}=", value) }
+  end
+
   # Inline jobs and invoked tasks can share a thread with their caller. Restore
   # that caller's context on exit, including when work raises.
   def self.with_isolated_actor(actor, &block)

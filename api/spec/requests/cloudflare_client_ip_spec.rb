@@ -18,7 +18,7 @@ RSpec.describe "Client IP behind Render and Cloudflare", type: :request do
   it "gives the request, audit context, throttle and request log the client, not the edge" do
     output = StringIO.new
     allow(Rails).to receive(:logger).and_return(ActiveSupport::TaggedLogging.new(Logger.new(output)))
-    expect(Current).to receive(:ip_address=).with(client).and_call_original
+    expect(Current).to receive(:ip_address=).with(client).at_least(:once).and_call_original
 
     get "/api/v1/auth/me", headers: via_cloudflare(client, forged_prefix: "203.0.113.9"), env: render_proxy
 
