@@ -7,8 +7,8 @@ RSpec.describe Company, type: :model do
   let(:pay_period) { create(:pay_period, :committed, company: company) }
 
   def make_items(count)
-    count.times.map do |_|
-      emp = create(:employee, company: company)
+    count.times.map do |index|
+      emp = create(:employee, company: company, last_name: "Sample #{('a'.ord + index).chr}")
       create(:payroll_item, pay_period: pay_period, employee: emp, check_number: nil)
     end
   end
@@ -22,6 +22,21 @@ RSpec.describe Company, type: :model do
       company.assign_check_numbers!(items)
       numbers = items.map { |i| i.reload.check_number }
       expect(numbers).to eq(%w[2000 2001 2002])
+    end
+
+    it "numbers people by last name, then first name, whatever order they were added in" do
+      names = [ %w[Sam Yatar], %w[Ana baker], [ "Noa", "San Miguel" ], %w[Zoe Cruz], %w[Ben Cruz], %w[Ben Cruz] ]
+      items = names.map do |first_name, last_name|
+        create(:payroll_item, pay_period: pay_period, check_number: nil,
+          employee: create(:employee, company: company, first_name: first_name, last_name: last_name))
+      end
+
+      company.assign_check_numbers!(items.shuffle)
+
+      in_order = items.map(&:reload).sort_by { |item| item.check_number.to_i }
+      expect(in_order.map { |item| item.employee.full_name }).to eq([ "Ana baker", "Ben Cruz", "Ben Cruz", "Zoe Cruz", "Noa San Miguel", "Sam Yatar" ])
+      # The same name twice stays in the order it was added.
+      expect(in_order[1..2]).to eq(items.last(2))
     end
 
     it "advances next_check_number by the number of items assigned" do
