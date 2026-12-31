@@ -75,6 +75,8 @@ class AuditLogPresenter
     "payroll_submission_periods#import" => "imported payroll files for",
     "payroll_submission_periods#resolve_source" => "recorded a source disposition for",
     "payroll_submission_periods#start_review" => "started reviewing",
+    "payroll_submission_periods#change_done" => "marked a client change done for",
+    "payroll_submission_periods#change_not_done" => "marked a client change not done for",
     "payroll_submission_periods#start_payroll" => "started a payroll from the client's files for",
     "payroll_submission_periods#approve" => "approved the draft for",
     "payroll_submission_periods#request_changes" => "requested a change to the draft for",

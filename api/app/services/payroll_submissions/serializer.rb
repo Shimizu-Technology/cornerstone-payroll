@@ -142,6 +142,7 @@ module PayrollSubmissions
       end
       employee_names = Employee.where(company_id: record.company_id, id: submissions.flat_map { |s| s.change_rows.flat_map { |row| [ row["employee_id"], *Array(row["employee_ids"]) ] } }.compact.uniq)
         .to_h { |employee| [ employee.id, employee.full_name ] }
+      payload[:hand_changes] = HandChanges.new(record).rows if @staff
       payload[:submissions] = submissions.each_with_index.map { |submission, index| submission(submission, current: index.zero?, employee_names: employee_names) }
       drafts = record.drafts.includes(paycheck_document: %i[employee uploaded_by], direct_deposit_document: %i[employee uploaded_by]).to_a
       drafts = drafts.select(&:posted?) unless @staff

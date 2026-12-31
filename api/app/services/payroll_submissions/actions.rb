@@ -46,6 +46,11 @@ module PayrollSubmissions
       end
     end
 
+    # A deduction or direct deposit change staff set up on the person's page.
+    def mark_change!(period, key:, done:)
+      locked(period) { HandChanges.new(period).mark!(key: key, done: done, actor: @actor, request_context: @request_context) }
+    end
+
     def mark_paid!(period, note: nil)
       raise PayrollSubmissionPeriod::TransitionError, "Review the preview on the pay run. Payroll files finish when the pay run is committed."
     end

@@ -23,6 +23,14 @@ module Api
           render_period
         end
 
+        # Done, or not done, for a deduction or direct deposit change staff set
+        # up by hand on the person's page.
+        def mark_change
+          skip_default_audit_log!
+          payroll_actions.mark_change!(saved_period!, key: params.require(:key).to_s, done: ActiveModel::Type::Boolean.new.cast(params.require(:done).to_s))
+          render_period
+        end
+
         def mark_paid
           skip_default_audit_log!
           payroll_actions.mark_paid!(saved_period!, note: params[:note])

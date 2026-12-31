@@ -8,7 +8,7 @@ import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmiss
 import type { ClientDocument } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({
-  get: vi.fn(), submit: vi.fn(), decide: vi.fn(), acknowledge: vi.fn(), createDraft: vi.fn(), seen: vi.fn(), employees: vi.fn(), answerLater: vi.fn(),
+  get: vi.fn(), submit: vi.fn(), decide: vi.fn(), acknowledge: vi.fn(), createDraft: vi.fn(), seen: vi.fn(), employees: vi.fn(), answerLater: vi.fn(), markChange: vi.fn(),
   threadGet: vi.fn(), message: vi.fn(), checkHoursReport: vi.fn(), mosa: true, viewOnly: false,
   messageBlocked: null as null | 'no_messages',
 }));
@@ -25,7 +25,7 @@ vi.mock('@/services/payrollSubmissions', async original => {
   return {
     ...actual,
     clientPayrollSubmissionsApi: { get: mocks.get, submit: mocks.submit, answerLater: mocks.answerLater, checkHoursReport: mocks.checkHoursReport, decide: mocks.decide, employees: mocks.employees, message: mocks.message, loans: async () => [], threads, documents },
-    adminPayrollSubmissionsApi: { get: mocks.get, acknowledge: mocks.acknowledge, createDraft: mocks.createDraft, seen: mocks.seen, employees: mocks.employees, message: mocks.message, threads, documents },
+    adminPayrollSubmissionsApi: { get: mocks.get, markChange: mocks.markChange, acknowledge: mocks.acknowledge, createDraft: mocks.createDraft, seen: mocks.seen, employees: mocks.employees, message: mocks.message, threads, documents },
   };
 });
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Tasa Bookkeeping', activeCompany: { payroll_intake_source_types: mocks.mosa ? ['mosa_revel'] : [] } }) }));
@@ -694,5 +694,26 @@ describe('something the client said they’d send later', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
     expect(screen.getByRole('button', { name: 'Add hours for Avery Sample' })).toHaveProperty('disabled', true);
     expect(screen.getByText('You can fill this in on the update below.')).toBeTruthy();
+  });
+});
+
+describe('deductions and direct deposit staff set up by hand', () => {
+  const changes = [
+    { key: 'a', kind: 'direct_deposit_addition' as const, label: 'Direct deposit addition', employee_id: 8, employee_name: 'Avery Sample', done: false },
+    { key: 'b', kind: 'deduction' as const, label: 'Deduction', employee_id: 9, employee_name: 'Jordan Sample', deduction_action: 'stop' as const, description: 'Insurance', done: true, done_by: 'Sam Staff', done_at: '2026-11-17T03:00:00Z' },
+  ];
+
+  it('links each one to its part of the person’s page and ticks it done', async () => {
+    mocks.get.mockResolvedValue({ data: period({ hand_changes: changes }) });
+    mocks.markChange.mockResolvedValue({ data: period({ hand_changes: changes.map(change => ({ ...change, done: true, done_by: 'Sam Staff', done_at: '2026-11-17T03:00:00Z' })) }) });
+    renderAt('staff');
+    const list = within(await screen.findByRole('region', { name: 'Deductions and direct deposit to set up' }));
+    expect(list.getByText('1 left')).toBeTruthy();
+    expect(list.getByRole('link', { name: 'Open payment method for Avery Sample' }).getAttribute('href')).toBe('/companies/2/employees/8/pay-setup?return_to=%2Fcompanies%2F2%2Fpayroll-submissions%2F9#payment-method');
+    expect(list.getByRole('link', { name: 'Open deductions for Jordan Sample' }).getAttribute('href')).toBe('/companies/2/employees/9/edit?return_to=%2Fcompanies%2F2%2Fpayroll-submissions%2F9#employee-pay-items');
+    expect(list.getByText(/Done by Sam Staff/)).toBeTruthy();
+    fireEvent.click(list.getByRole('checkbox', { name: 'Done: Avery Sample, Start direct deposit' }));
+    await waitFor(() => expect(list.getByText('All done')).toBeTruthy());
+    expect(mocks.markChange).toHaveBeenCalledWith('9', 'a', true);
   });
 });

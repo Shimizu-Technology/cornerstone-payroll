@@ -88,6 +88,18 @@ export function paperW4EntryPath(companyId: number, employeeId: number, context:
   return path.length <= MAX_APP_URL_LENGTH ? path : `${base}?paper_w4=1#employee-tax`;
 }
 
+export const PAY_ITEMS_ID = 'employee-pay-items';
+/** Opens a person's additions and deductions. */
+export function employeePayItemsPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
+  return `${employeeEditPath(companyId, employeeId, context)}#${PAY_ITEMS_ID}`;
+}
+
+export const PAYMENT_METHOD_ID = 'payment-method';
+/** Opens how a person is paid: paper check or direct deposit. */
+export function employeePaymentMethodPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
+  return `${employeePath(companyId, employeeId, 'pay-setup', context)}#${PAYMENT_METHOD_ID}`;
+}
+
 /** Opens the employee's document manager, where new-hire documents are uploaded and verified. */
 export function employeeDocumentsPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
   return employeePath(companyId, employeeId, 'documents', context);

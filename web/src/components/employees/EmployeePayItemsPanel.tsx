@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import { employeePayrollFieldsApi, payrollFieldsApi } from '@/services/api';
+import { PAY_ITEMS_ID } from '@/lib/routes';
 import { formatCurrency } from '@/lib/utils';
 import { newPayItemDraft, payItemAmount, payItemGroups, payItemStatus, type PayItemDraft } from '@/lib/pay-items';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
@@ -234,7 +235,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
   };
 
   const stoppedCount = assignments.filter((row) => !row.active || !fieldFor(row).active).length + existingRecurringItems.filter((item) => !item.active).length;
-  return <Card id="employee-pay-items" className="mb-6 scroll-mt-28 border-neutral-200">
+  return <Card id={PAY_ITEMS_ID} tabIndex={-1} className="mb-6 scroll-mt-28 border-neutral-200">
     <CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Additions and deductions</CardTitle><CardDescription>Manage this person’s recurring pay items. Each item saves here immediately.</CardDescription></div>
       {canManageFields && !disabled && <Link className="text-sm font-semibold text-primary-700 underline underline-offset-4" to={`/companies/${companyId}/payroll-fields`}>Client-wide payroll fields</Link>}
     </div></CardHeader>

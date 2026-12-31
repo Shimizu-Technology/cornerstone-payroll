@@ -85,12 +85,16 @@ export type PeriodSummary = {
   /** Client answers only: entries they said they'd send later and haven't yet. */
   still_needed?: StillNeeded[];
 };
+/** A deduction or direct deposit change staff set up on the person's page. */
+export type HandChange = Pick<ChangeRow, 'employee_id' | 'employee_name' | 'deduction_action' | 'description' | 'amount' | 'note'> & { kind: 'deduction' | 'direct_deposit_addition'; key: string; label: string; done: boolean; done_by?: string | null; done_at?: string | null };
 export type PeriodAction = 'submit' | 'approve' | 'request_changes' | 'message' | 'acknowledge' | 'start_review' | 'post_draft' | 'save_draft' | 'mark_paid';
 export type PeriodDetail = PeriodSummary & {
   schedule_note: string; thread_id: number | null; allowed_actions: PeriodAction[]; file_requests?: PortalFileRequest[];
   intake_descriptor?: PayrollIntakeDescriptor | null;
   extra_hours_config?: ExtraHoursConfig;
   standing_changes?: ChangeRow[];
+  /** Staff answers only. */
+  hand_changes?: HandChange[];
   submissions: SubmissionRevision[]; drafts: SubmissionDraft[]; history: SubmissionHistoryEvent[];
 };
 export type RaisePer = 'hour' | 'year' | 'payday' | 'flat_fee';
@@ -184,6 +188,7 @@ export const adminPayrollSubmissionsApi = {
   markPaid: (ref: string, note?: string) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/mark_paid`, { note }),
   createDraft: (ref: string, form: FormData) => api.postForm<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/drafts`, form),
   postDraft: (ref: string, draftId: number) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/drafts/${draftId}/post`),
+  markChange: (ref: string, key: string, done: boolean) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/mark_change`, { key, done }),
   // C-01 per-period Files due / Approve by overrides; an empty string returns to the computed date.
   firmDeadlines: (ref: string, dates: { files_due_on: string; approval_due_on: string }) =>
     api.patch<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/firm_deadlines`, dates),
