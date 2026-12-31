@@ -15,7 +15,6 @@ module PayrollImport
   #
   # Pay can change after the files were opened too, when a raise in them is
   # approved: the rates and the job choice shown are the ones payroll has now.
-  # A row without hours of its own shows the job the saved hours are on now.
   class LivePreviewRowState
     RATE_KEYS = %w[pay_rate wage_rate_options selected_wage_rate_id wage_rate_default_source
       wage_rate_default_pay_period_id wage_rate_needs_review].freeze
@@ -67,10 +66,10 @@ module PayrollImport
         .includes(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
       rows.map do |row|
         employee = employees[row["employee_id"]]
-        saved_hours = items[row["employee_id"]] if row["workbook_only"]
-        next row unless employee && row.key?("pay_rate") && (saved_hours || rates_changed?(row, employee))
+        paycheck = items[row["employee_id"]] if row["workbook_only"]
+        next row unless employee && row.key?("pay_rate") && (paycheck || rates_changed?(row, employee))
 
-        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period).preview(paycheck: saved_hours)
+        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period).preview(paycheck: paycheck)
         row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f).merge(choice.deep_stringify_keys)
       end
     end
@@ -131,8 +130,9 @@ module PayrollImport
       return unless imported.is_a?(Hash)
 
       saved = { "regular_hours" => item.hours_worked.to_d, "overtime_hours" => item.overtime_hours.to_d }
+      edited = saved.any? { |key, value| value != imported[key].to_d }
       incoming = { "regular_hours" => row["regular_hours"].to_d, "overtime_hours" => row["overtime_hours"].to_d }
-      return unless incoming != saved && typed_hours?(item, saved, imported)
+      return unless edited && incoming != saved
 
       {
         "employee_id" => item.employee_id,
@@ -142,26 +142,6 @@ module PayrollImport
         "source_regular_hours" => incoming["regular_hours"].to_s("F"),
         "source_overtime_hours" => incoming["overtime_hours"].to_s("F")
       }
-    end
-
-    # The recorded hours are the file's alone, with the client's extra hours the
-    # import added noted beside them. Those are the client's until staff type
-    # over them. While they are still on the paycheck as applied, what counts is
-    # the hours beneath them.
-    def self.typed_hours?(item, saved, imported)
-      client = item.custom_columns_data.to_h["client_change_evidence"].to_h
-      client = {} unless client["kind"] == "extra_hours"
-      return true if imported["client_hours"].to_h.any? { |field, hours| hours.to_d != client["delta_#{field}"].to_d }
-
-      beneath = saved
-      if client.key?("baseline_regular_hours")
-        applied, beneath = %w[applied baseline].map do |stage|
-          { "regular_hours" => client["#{stage}_regular_hours"].to_d,
-            "overtime_hours" => client.fetch("#{stage}_overtime_hours", saved["overtime_hours"]).to_d }
-        end
-        return true if saved != applied
-      end
-      beneath.any? { |key, hours| hours != imported[key].to_d }
     end
 
     # Rows imported before the import recorded its hours fall back to the

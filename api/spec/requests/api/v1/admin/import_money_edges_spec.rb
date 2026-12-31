@@ -4,7 +4,7 @@ require "rails_helper"
 
 # Three ways an hours import could change pay nobody asked it to: picking one of
 # two people with the same name, re-pricing a job split because of a tip, and
-# asking about "hand-entered" hours that were the client's own.
+# replacing hours or time off staff typed.
 RSpec.describe "Hours import edge cases that move money", type: :request do
   let!(:company) do
     create(:company, payroll_intake_source_types: [ "mosa_revel" ], payroll_intake_settings: { "mosa_revel" => { "required_sources" => [ "supplemental_workbook" ] } })
@@ -116,7 +116,6 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
     [ item.hours_worked, item.overtime_hours, item.holiday_hours, item.pto_hours, item.gross_pay ].map(&:to_f)
   end
 
-  def recorded(person = avery) = paycheck(person).imported_hours_snapshot.values_at("regular_hours", "overtime_hours").map(&:to_f)
 
   def typed_question(data, person = avery)
     data.dig("preview", "matched").find { |row| row["employee_id"] == person.id }&.fetch("hand_edited_hours")
@@ -235,7 +234,7 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
 
     let(:replace) { { force_overwrite: true, overwrite_employee_ids: [ avery.id ] } }
 
-    it "shows the job the saved hours are on, and moves them only when staff choose another" do
+    it "starts from the job the saved hours are on, and moves them when staff choose another" do
       last_payroll_on(kitchen)
       split!(job(floor, regular_hours: 40))
       data = open_review(client_sends(excel: workbook(avery, tips: 50)))
@@ -260,50 +259,48 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
       expect(saved_work).to eq(before)
     end
 
-    it "shows the job of hours saved after the files were opened, and never moves them by itself" do
+    it "shows the job of hours saved after the files were opened" do
       last_payroll_on(kitchen)
-      submission = client_sends(excel: workbook(avery, tips: 50))
-      stale = open_review(submission)
-      expect(shown_job(stale).last).to eq(kitchen.id)
+      expect(shown_job(open_review(client_sends(excel: workbook(avery, tips: 50)))).last).to eq(kitchen.id)
       split!(job(floor, regular_hours: 40))
       get "#{url}/current_import"
-      expect(response).to have_http_status(:ok), response.body
-      data = response.parsed_body
-      expect(shown_job(data).last).to eq(floor.id)
-      # Even applied from the window that still shows Kitchen.
-      apply_review(stale, **replace)
-      expect(response).to have_http_status(:ok), response.body
-      expect(paycheck.wage_rate_hours).to contain_exactly(include("employee_wage_rate_id" => floor.id, "regular_hours" => 40.0))
+      expect(shown_job(response.parsed_body).last).to eq(floor.id)
+      split!(job(floor, regular_hours: 30), job(kitchen, regular_hours: 10))
+      get "#{url}/current_import"
+      expect(shown_job(response.parsed_body)).to eq([ [], nil ])
     end
 
-    it "treats hours saved without a job as the primary job's" do
-      last_payroll_on(kitchen)
-      run.payroll_items.new(employee: avery, company: company, employment_type: "hourly", pay_rate: 10, hours_worked: 40).calculate!
-      data = open_review(client_sends(excel: workbook(avery, tips: 50)))
-      expect(shown_job(data).last).to eq(floor.id)
-      apply_review(data, **replace)
-      expect(paycheck).to have_attributes(pay_rate: 10, hours_worked: 40, gross_pay: 450)
-    end
-
-    it "counts the client's extra hours as nobody's choice of job" do
-      last_payroll_on(kitchen)
-      split!(job(floor, regular_hours: 38))
-      extra = two_more_hours.merge("wage_rate" => "20.0", "rate_source" => "employee_wage_rate", "employee_wage_rate_id" => kitchen.id)
-      import!(client_sends(extra, excel: workbook(avery, tips: 50)), **replace)
-      expect(paycheck.gross_pay).to eq(470)
-      data = open_review(client_sends(excel: workbook(avery, tips: 50)))
-      expect(shown_job(data).last).to eq(floor.id)
-      apply_review(data, confirmed_extra_hours_removal_employee_ids: [ avery.id ])
-      expect(response).to have_http_status(:ok), response.body
-      expect(paycheck.wage_rate_hours.map { |row| row.values_at("employee_wage_rate_id", "regular_hours") }).to eq([ [ floor.id, 38.0 ] ])
-      expect(paycheck.gross_pay).to eq(430)
-    end
-
-    it "keeps a rate staff typed for somebody with one job" do
+    it "lets staff choose the job of hours saved without one" do
       casey = create(:employee, company: company, first_name: "Casey", last_name: "Fixture", pay_rate: 10)
-      run.payroll_items.new(employee: casey, company: company, employment_type: "hourly", pay_rate: 12, hours_worked: 10).calculate!(preserve_entered_pay_rates: true)
-      import!(client_sends(excel: workbook(casey, tips: 50)), force_overwrite: true, overwrite_employee_ids: [ casey.id ])
-      expect(paycheck(casey)).to have_attributes(pay_rate: 12, hours_worked: 10, gross_pay: 170)
+      create(:employee_wage_rate, employee: casey, label: "Kitchen", rate: 20, is_primary: true)
+      other = create(:employee_wage_rate, employee: casey, label: "Floor", rate: 10)
+      run.payroll_items.new(employee: casey, company: company, employment_type: "hourly", pay_rate: 10, hours_worked: 40).calculate!
+      import!(client_sends(excel: workbook(casey, tips: 50)), force_overwrite: true, overwrite_employee_ids: [ casey.id ],
+        wage_rate_choices: { casey.id.to_s => other.id })
+      expect(paycheck(casey)).to have_attributes(hours_worked: 40, gross_pay: 450)
+    end
+
+    describe "a job switched off since" do
+      let!(:patio) { create(:employee_wage_rate, employee: avery, label: "Patio", rate: 18) }
+
+      def switch_off_patio!
+        EmployeeCompensationChangeService.new(employee: avery, actor: staff, source: "spec", effective_on: run.start_date,
+          wage_rates: [ { id: patio.id, label: "Patio", rate: 18, is_primary: false, active: false } ]).call!
+        avery.reload
+      end
+
+      { "all of the hours" => 0, "some of the hours" => 10 }.each do |what, on_floor|
+        it "asks for a job, and pays the one staff choose, when it had #{what}" do
+          split!(job(patio, regular_hours: 40 - on_floor), *([ job(floor, regular_hours: on_floor) ] if on_floor.positive?))
+          switch_off_patio!
+          data = open_review(client_sends(excel: workbook(avery, tips: 50)))
+          expect(shown_job(data)).to eq([ [ floor.id, kitchen.id ], nil ])
+          apply_review(data, **replace, wage_rate_choices: { avery.id.to_s => floor.id })
+          expect(response).to have_http_status(:ok), response.body
+          expect(paycheck.wage_rate_hours).to contain_exactly(include("employee_wage_rate_id" => floor.id, "regular_hours" => 40.0))
+          expect(paycheck.gross_pay).to eq(450)
+        end
+      end
     end
 
     it "pays the split at the new rates after a raise" do
@@ -391,108 +388,26 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
         expect(recalculated_gross(casey)).to eq(gross)
       end
     end
-
-    it "pays a raise on one job to hours saved without a job, as Calculate does" do
-      job = create(:employee_wage_rate, employee: casey, label: "Floor", rate: 10, is_primary: true)
-      saved!(casey)
-      expect(paycheck(casey).wage_rate_hours).to be_empty
-      change_pay!(casey, wage_rates: [ { id: job.id, label: "Floor", rate: 12, is_primary: true, active: true } ])
-      import_tips!(casey)
-      expect(paycheck(casey)).to have_attributes(pay_rate: 12, hours_worked: 40, gross_pay: 530)
-      expect(recalculated_gross(casey)).to eq(530)
-    end
   end
 
-  describe "the client's hours from a workbook, then the hours report" do
+  describe "hours staff typed over the client's" do
     let(:tips) { workbook(avery, tips: 50) }
 
     before { import!(client_sends(pdf: report(38))) }
 
-    it "doesn't ask about the client's own hours, and pays the new report once" do
-      import!(client_sends(two_more_hours, excel: tips))
-      expect(hours_and_pay).to eq([ 40, 0, 0, 0, 450 ])
-
-      data = open_review(client_sends(two_more_hours, pdf: report(39)))
-      expect(typed_question(data)).to be_nil
-      apply_review(data)
-      expect(response).to have_http_status(:ok), response.body
-      expect(hours_and_pay).to eq([ 41, 0, 0, 0, 410 ])
-    end
-
-    it "stays quiet through workbook, report and workbook again, with and without the client's hours" do
-      import!(client_sends(two_more_hours, excel: tips))
-      import!(client_sends(two_more_hours, excel: workbook(avery, tips: 60)))
-      expect(hours_and_pay).to eq([ 40, 0, 0, 0, 460 ])
-      expect(typed_question(open_review(client_sends(two_more_hours, pdf: report(36))))).to be_nil
-      import!(client_sends(two_more_hours, pdf: report(39)))
-      import!(client_sends(excel: tips), confirmed_extra_hours_removal_employee_ids: [ avery.id ])
-      expect([ hours_and_pay, recorded ]).to eq([ [ 39, 0, 0, 0, 440 ], [ 39, 0 ] ])
-      expect(typed_question(open_review(client_sends(pdf: report(36))))).to be_nil
-    end
-
-    it "stays quiet after an answer that leaves the person out takes the client's hours off" do
-      import!(client_sends(two_more_hours, pdf: report(38)))
-      import!(client_sends, confirmed_extra_hours_removal_employee_ids: [ avery.id ])
-      expect([ hours_and_pay, recorded ]).to eq([ [ 38, 0, 0, 0, 380 ], [ 38, 0 ] ])
-      expect(typed_question(open_review(client_sends(pdf: report(36))))).to be_nil
-    end
-
-    it "still asks when staff typed hours before the client's were added" do
-      type!(hours_worked: 30)
-      import!(client_sends(two_more_hours, excel: tips))
-      expect([ hours_and_pay.first, recorded ]).to eq([ 32, [ 38, 0 ] ])
-      data = open_review(client_sends(two_more_hours, pdf: report(39)))
-      expect(typed_question(data)).to include("saved_regular_hours" => "32.0", "source_regular_hours" => "39.0")
-      apply_review(data)
-      expect(response).to have_http_status(:unprocessable_entity), response.body
-      expect(response.body).to include("hours entered by hand for Avery Example")
-      expect(hours_and_pay.first).to eq(32)
-    end
-
-    # 36 typed and the client's 2 come to the 38 the report had.
-    it "still asks when typed hours and the client's add up to the last report" do
-      type!(hours_worked: 36)
-      import!(client_sends(two_more_hours, excel: tips))
-      expect(hours_and_pay.first).to eq(38)
-      expect(typed_question(open_review(client_sends(two_more_hours, pdf: report(39))))).to include("saved_regular_hours" => "38.0")
-    end
-
-    { "over them" => 44, "to take them off" => 38 }.each do |how, hours|
-      it "still asks when staff typed #{how} after the client's were added" do
-        import!(client_sends(two_more_hours, excel: tips))
-        type!(hours_worked: hours)
-        expect(typed_question(open_review(client_sends(two_more_hours, pdf: report(39))))).to include("saved_regular_hours" => hours.to_f.to_s)
-      end
-    end
-
-    { "a workbook" => :excel, "the report" => :pdf }.each do |what, file|
-      it "still asks when staff typed twice and ended on the total #{what} left" do
-        import!(client_sends(two_more_hours, **(file == :pdf ? { pdf: report(38) } : { excel: tips })))
-        type!(hours_worked: 44)
-        type!(hours_worked: 40)
-        expect(typed_question(open_review(client_sends(pdf: report(39))))).to include("saved_regular_hours" => "40.0")
-      end
-    end
-
-    it "keeps asking when a later workbook leaves the hours staff typed over the client's" do
-      import!(client_sends(two_more_hours, excel: tips))
+    it "are asked about after the client's next version leaves the person out" do
+      import!(client_sends(two_more_hours.merge("hours" => "3", "overtime_hours" => "1"), pdf: report(38)))
       type!(hours_worked: 38)
-      import!(client_sends(excel: workbook(avery, tips: 60)))
+      import!(client_sends, confirmed_extra_hours_removal_employee_ids: [ avery.id ])
       expect(typed_question(open_review(client_sends(pdf: report(39))))).to include("saved_regular_hours" => "38.0")
     end
 
-    it "still asks when staff took off only the client's overtime" do
-      import!(client_sends(two_more_hours.merge("hours" => "3", "overtime_hours" => "1"), excel: tips))
-      type!(overtime_hours: 0)
-      expect(typed_question(open_review(client_sends(pdf: report(39))))).to include("saved_regular_hours" => "40.0", "saved_overtime_hours" => "0.0")
-    end
-
-    it "changes nothing when import is pressed twice" do
+    it "are not changed when import is pressed twice" do
       data = import!(client_sends(two_more_hours, excel: tips))
-      before = [ hours_and_pay, recorded ]
+      before = hours_and_pay
       apply_review(data)
       expect(response).to have_http_status(:unprocessable_entity), response.body
-      expect([ hours_and_pay, recorded ]).to eq(before)
+      expect(hours_and_pay).to eq(before)
     end
   end
 

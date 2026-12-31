@@ -249,9 +249,6 @@ module PayrollIntake
       item.overtime_hours = previous["baseline_overtime_hours"] if previous.key?("baseline_overtime_hours")
       item.wage_rate_hours = baseline_allocations(previous, item.wage_rate_hours)
       ClientPaidLeave.put_back!(item, held_leave) if held_leave
-      # The import's record of its hours no longer has the client's beside them.
-      data = item.custom_columns_data
-      item.custom_columns_data = data.merge(data.slice("imported_hours", "mosa_imported_hours").transform_values { |hours| hours&.except("client_hours") })
       true
     end
 

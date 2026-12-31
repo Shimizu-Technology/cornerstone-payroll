@@ -263,40 +263,6 @@ module PayrollImport
       apply_imported_components!(payroll_item, row[:payroll_components])
     end
 
-    def saved_hours?(item)
-      item.wage_rate_hours.any? { |job| PayrollWageRateInput::HOUR_ATTRIBUTES.any? { |field| job[field].to_d.nonzero? } } ||
-        [ item.hours_worked, item.overtime_hours, item.holiday_hours, item.pto_hours ].any? { |hours| hours.to_d.nonzero? }
-    end
-
-    # Saved hours stay on their job unless staff picked another in the review.
-    # Hours split over several jobs offer none to pick.
-    def job_changed_in_review?(item, employee, row)
-      return false unless row[:wage_rate_picked]
-
-      saved_on = WageRateChoice.new(employee: employee, pay_period: pay_period).preview(paycheck: item)[:selected_wage_rate_id]
-      saved_on.present? && saved_on.to_s != row[:selected_wage_rate_id].to_s
-    end
-
-    # Somebody moved to or from a salary or flat fee is paid the new way.
-    def hourly_before_and_now?(item, employee)
-      now = employee.payroll_compensation_on(pay_period.end_date)
-      now.hourly_pay_basis? && PayrollCompensationImpact.saved_rate_unit(item, fallback: now) == PayrollCompensationImpact.compensation_rate_unit(now)
-    end
-
-    # After a raise, the same hours and jobs are paid at the new rates, as
-    # Calculate does on the worksheet. Returns whether there was one.
-    def reprice_after_raise!(item)
-      return false unless PayrollCompensationImpact.recalculation_required?(item) && PayrollCompensationImpact.applies_to?(item)
-
-      PayrollWageRateInput.prepare_for_recalculation!(item, pay_period)
-      if item.wage_rate_hours.any?
-        PayrollWageRateInput.reprice_saved!(item)
-      else
-        item.pay_rate = item.employee.default_payroll_rate_on(pay_period.end_date)
-      end
-      true
-    end
-
     # What an earlier import wrote, or no hours at all when none did.
     def hours_imported_before(payroll_item)
       recorded = payroll_item.imported_hours_snapshot
@@ -440,8 +406,9 @@ module PayrollImport
               # release. A direct #apply! with row errors still invalidates the
               # run below; apply_reviewed_import! rolls the whole apply back.
               release_frozen_lines!
-              saved_rate = payroll_item.pay_rate
-              hourly_throughout = hourly_before_and_now?(payroll_item, employee)
+              # Tips or a loan say nothing about hours split over several jobs.
+              keep_split = row[:workbook_only] && !row[:client_extra_hours] &&
+                WageRateChoice.new(employee: employee, pay_period: pay_period).keeps_split?(payroll_item)
               apply_employment!(payroll_item, employee)
               apply_period_pay!(payroll_item, employee, row)
 
@@ -451,45 +418,33 @@ module PayrollImport
                 payroll_item.hours_worked = row[:regular_hours].to_f if row[:regular_hours]
                 payroll_item.overtime_hours = row[:overtime_hours].to_f if row[:overtime_hours]
               end
-              restore_client_hours_baseline!(payroll_item) if row[:workbook_only] && !row[:client_extra_hours]
+              restored = row[:workbook_only] && !row[:client_extra_hours] && restore_client_hours_baseline!(payroll_item)
+              # Preserve workbook-only worksheet splits, including one just
+              # restored from before the client's hours. Extra hours belong
+              # only to their submitted job, not to every existing allocation.
               retained_hours = row[:workbook_only] && PayrollWageRateInput.source_locked?(payroll_item)
-              # A workbook-only row says nothing about saved hours: tips or a
-              # loan leave them, their jobs and their rates alone, unless staff
-              # picked another job in the review or the person is no longer paid
-              # by the hour. Extra hours belong only to their submitted job, not
-              # to every allocation.
-              keep_saved_hours = if row[:client_extra_hours]
-                row[:workbook_only] && payroll_item.wage_rate_hours.any?
-              else
-                retained_hours || (row[:workbook_only] && hourly_throughout && saved_hours?(payroll_item) && !job_changed_in_review?(payroll_item, employee, row))
-              end
-              if !keep_saved_hours
+              preserve_split = (row[:client_extra_hours] || restored || retained_hours) &&
+                row[:workbook_only] && payroll_item.wage_rate_hours.present?
+              if keep_split
+                # The same hours and jobs at the rates Calculate would use.
+                PayrollWageRateInput.reprice_saved!(payroll_item)
+              elsif !preserve_split
                 apply_wage_rate_choice!(payroll_item, employee, row)
-              elsif !row[:client_extra_hours]
-                keep_saved_rates = !reprice_after_raise!(payroll_item)
-                payroll_item.pay_rate = saved_rate if keep_saved_rates
               end
-              # The file's own hours. A later import compares them with the
-              # saved row to find hours staff changed by hand. A workbook-only
-              # row keeps the hours staff entered, so they are not recorded and
-              # a later Revel PDF asks. The client's hours are noted beside them.
+              apply_client_hours!(payroll_item, employee, row) if row[:client_extra_hours]
+              missing_hours = row[:missing_revel_hours_with_deductions] == true
               recorded_hours = row[:workbook_only] ? hours_imported_before(payroll_item) : {
                 "regular_hours" => payroll_item.hours_worked.to_d.to_s("F"),
                 "overtime_hours" => payroll_item.overtime_hours.to_d.to_s("F")
               }
-              if row[:client_extra_hours]
-                apply_client_hours!(payroll_item, employee, row)
-                # With no hours in the file, any that staff type differ from it.
-                if recorded_hours.values_at("regular_hours", "overtime_hours").any? { |hours| hours.to_d.nonzero? }
-                  added = row[:client_change_evidence].to_h.slice(:delta_regular_hours, :delta_overtime_hours)
-                  recorded_hours = recorded_hours.merge("client_hours" => added.to_h { |field, hours| [ field.to_s.delete_prefix("delta_"), hours ] })
-                end
-              end
-              missing_hours = row[:missing_revel_hours_with_deductions] == true
               payroll_item.custom_columns_data = payroll_item.custom_columns_data.to_h.merge(
                 "missing_source_hours" => missing_hours,
                 "mosa_missing_revel_hours" => missing_hours,
                 "client_change_evidence" => row[:client_change_evidence],
+                # The hours this import left on the row. A later import compares
+                # them with the saved row to find hours staff changed by hand.
+                # A workbook-only row keeps the hours staff entered, so they are
+                # not recorded as imported and a later Revel PDF asks first.
                 "imported_hours" => recorded_hours,
                 "mosa_imported_hours" => recorded_hours
               )
@@ -500,7 +455,7 @@ module PayrollImport
 
               # Calculate payroll (taxes, deductions, net pay)
               put_on_client_paid_leave!(payroll_item, row, kept_leave)
-              payroll_item.calculate!(preserve_entered_pay_rates: keep_saved_hours == true && keep_saved_rates != false)
+              payroll_item.calculate!(preserve_entered_pay_rates: preserve_split == true)
               if new_paycheck && row[:payroll_setup_only] && !row[:client_extra_hours] && !row[:period_pay]
                 PayrollIntake::ClientPaidLeave.record_only_reason!(payroll_item)
               end
@@ -665,7 +620,6 @@ module PayrollImport
 
     def build_preview_row(pdf_row, employee, match, excel_data)
       existing_item = pay_period.payroll_items.find_by(employee_id: employee.id)
-      saved_hours = existing_item if pdf_row.nil?
       loan_reconciliation = LoanReconciliation.new(
         employee: employee,
         pay_date: pay_period.pay_date,
@@ -675,7 +629,7 @@ module PayrollImport
       source_bonus = excel_data&.dig(:bonus)
       retained_bonus = existing_item && PayrollBonusInput.manual?(existing_item)
       row = {
-        **WageRateChoice.new(employee: employee, pay_period: pay_period).preview(paycheck: saved_hours),
+        **WageRateChoice.new(employee: employee, pay_period: pay_period).preview(paycheck: (existing_item if pdf_row.nil?)),
         workbook_only: pdf_row.nil?,
         missing_revel_hours_with_deductions: pdf_row.nil? && (
           loan_reconciliation.fetch(:direct_loan_deduction).positive? ||

@@ -384,7 +384,6 @@ module Api
                 raise ArgumentError, "Choose a job and rate from this employee's saved rates. Preview again if rates changed."
               end
               row[:selected_wage_rate_id] = id.to_i
-              row[:wage_rate_picked] = true
               row[:wage_rate_needs_review] = false
             end
 
