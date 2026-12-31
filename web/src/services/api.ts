@@ -769,6 +769,7 @@ export type PayrollCommitSnapshot = {
   /** The state each request was shown in: a file marked wrong keeps its ID but not its state. */
   acknowledged_outstanding_file_request_states?: { id: number; status: string; version: number }[];
   expected_next_check_number?: number;
+  expected_reused_check_numbers?: ReusedCheckNumber[];
   acknowledged_verification_items?: AcknowledgedVerificationItem[];
 };
 
@@ -859,6 +860,7 @@ import type {
   NextCheckNumberAdvanceConfirmation,
   CheckRegister,
   CheckNumberRelease,
+  CheckNumberReleaseReview,
   CheckRegisterSourceType,
   CheckStockType,
   W2GuReportResponse,
@@ -871,6 +873,7 @@ import type {
   SupplementalPayPeriodSummary,
   ReplaceCheckPreview,
   ReplaceCheckResult,
+  ReusedCheckNumber,
   PayPeriodComparisonResponse,
   PayrollFieldDefinition,
   EmployeePayrollField,
@@ -8815,6 +8818,7 @@ export interface PayrollCorrectionPreflight {
   requires_unpaid_acknowledgement: boolean;
 }
 export interface PayrollCorrectionPayment {
+  number_release_review?: CheckNumberReleaseReview;
   id: number; check_number: string | null; payee: string; amount: number; status: string; already_voided: boolean;
 }
 
