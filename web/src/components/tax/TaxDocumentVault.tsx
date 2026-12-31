@@ -467,10 +467,16 @@ function quoted(labels: string[]): string {
 }
 
 /** What a deleted file had answered is needed again, and nobody has told the client. */
-function askedAgainSentence(items: AskedAgain[], clientSees: boolean): string {
+function askedAgainSentence(items: AskedAgain[], clientSees?: boolean): string {
   if (items.length === 0) return '';
-  if (!clientSees) return ` ${quoted(items.map((item) => item.label))} ${items.length === 1 ? 'is' : 'are'} back on this return’s list as needed. The client can’t see that list in their portal yet.`;
-  return ` ${quoted(items.map((item) => item.label))} ${items.length === 1 ? 'is' : 'are'} back on the client’s list as needed. They aren’t emailed about it; choose Ask again above to email them.`;
+  const back = ` ${quoted(items.map((item) => item.label))} ${items.length === 1 ? 'is' : 'are'} back on ${clientSees ? 'the client’s' : 'this return’s'} list as needed.`;
+  if (clientSees) return `${back} They aren’t emailed about it; choose Ask again above to email them.`;
+  return `${back}${cantSeeYet(clientSees)}`;
+}
+
+/** Said only once it's known: the list may still be loading. */
+function cantSeeYet(clientSees?: boolean): string {
+  return clientSees === false ? ' The client can’t see that list in their portal yet.' : '';
 }
 
 /** What deleting this file asks the client for again: what it came in for, unless that has been asked for again since. */
@@ -493,11 +499,11 @@ function answeredBy(document: TaxDocument | null, requests: TaxDocumentRequest[]
  * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
  * return header (the Preparer packet button) can keep its document count current without reloading the page.
  */
-export function TaxDocumentVault({ returnId, requests, clientSeesRequests = true, onHaveAnotherFile, onDocumentsChanged, refreshKey = 0 }: {
+export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHaveAnotherFile, onDocumentsChanged, refreshKey = 0 }: {
   returnId: number;
   /** What the client was asked for, once loaded, so a delete can say what it asks for again. */
   requests?: TaxDocumentRequest[];
-  /** Whether the client can open that list in their portal. */
+  /** Whether the client can open that list in their portal, once loaded. */
   clientSeesRequests?: boolean;
   /** Staff deleted a duplicate: choose the file they kept for this request. */
   onHaveAnotherFile?: (requestId: number) => void;
@@ -692,7 +698,7 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests = true
             <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">
               This is the file for {quoted(answered)}. {clientSeesRequests
                 ? `Deleting it asks the client for ${answered.length === 1 ? 'it' : 'them'} again.`
-                : `Deleting it puts ${answered.length === 1 ? 'it' : 'them'} back on this return’s list as needed. The client can’t see that list in their portal yet.`}
+                : `Deleting it puts ${answered.length === 1 ? 'it' : 'them'} back on this return’s list as needed.${cantSeeYet(clientSeesRequests)}`}
             </p>
             <p>If you have {answered.length === 1 ? 'it' : 'them'} in another file, you can choose that one right after. The file is removed from the vault for everyone, including the client. A record that it was deleted stays in the audit log.</p>
           </div>

@@ -69,20 +69,26 @@ module TaxReturns
     end
 
     # Whether this email already tells the client what a "documents needed"
-    # stage email would: one went out since the stage email was recorded, or,
-    # for something still needed, is about to go or went out just before. "Just
-    # before" is the usual wait, so an email that goes while staff have the
-    # move open doesn't turn "already covered" into a second email.
+    # stage email would: one is about to go for something still needed, or
+    # went out since the stage email was recorded. One that went out just
+    # before (within the usual wait) counts too, so an email that goes while
+    # staff have the move open doesn't turn "already covered" into a second
+    # one; but not if anything was asked for, changed or put back since, which
+    # that email couldn't have told them.
     def covers?(tax_return, since:)
-      sent = scope(tax_return).where(status: "sent")
-      return true if sent.where(sent_at: since..).exists?
+      return true if waiting_scope(tax_return).exists? && still_needed?(tax_return)
 
-      (waiting_scope(tax_return).exists? || sent.where(sent_at: (since - StageNotice::HOLD)..).exists?) && still_needed?(tax_return)
+      last_sent = scope(tax_return).where(status: "sent", sent_at: (since - StageNotice::HOLD)..).maximum(:sent_at)
+      return false unless last_sent
+
+      last_sent >= since || (still_needed?(tax_return) && !still_needed?(tax_return, changed_since: last_sent))
     end
 
-    def still_needed?(tax_return)
+    def still_needed?(tax_return, changed_since: nil)
       TaxDocumentRequest.uncached do
-        TaxDocumentRequest.for_organization(tax_return.organization_id).where(tax_return_id: tax_return.id).needed.exists?
+        needed = TaxDocumentRequest.for_organization(tax_return.organization_id).where(tax_return_id: tax_return.id).needed
+        needed = needed.where("updated_at > ?", changed_since) if changed_since
+        needed.exists?
       end
     end
 

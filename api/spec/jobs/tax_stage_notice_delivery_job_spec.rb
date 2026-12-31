@@ -351,6 +351,18 @@ it "is picked up by the sweep, after its grace, when its delivery job was lost" 
       expect(PortalNotifications::Transport.captured.size).to eq(1)
     end
 
+    it "doesn't cover something put back on the list after that email went" do
+      asked = ask!("1099-INT", "Photo ID")
+      finish!(requests.last, "received")
+      travel_to(6.minutes.from_now) { expect(deliver(asked)).to eq(:sent) }
+      moved = travel_to(7.minutes.from_now) do
+        finish!(requests.first, "received")
+        as_tax_staff(organization) { TaxDocumentRequest.find(requests.last.id).update!(TaxDocumentRequest.needed_again_attributes) }
+        move!("documents_pending")
+      end
+      travel_to(13.minutes.from_now) { expect(deliver(moved)).to eq(:sent) }
+    end
+
     it "says so before the move too, as delivery will" do
       stage = ->(key) { stages.fetch(key) }
       preview = lambda do |key|

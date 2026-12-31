@@ -77,7 +77,7 @@ describe('Tax Documents Vault', () => {
       document: { id: 91, filename: 'sample-w2.pdf', scan_status: 'clean' }, file_problem: null, cancelled_at: null, cancelled_by: null, ...overrides,
     });
     const openDelete = async (requests?: TaxDocumentRequest[], onHaveAnotherFile = vi.fn()) => {
-      render(<TaxDocumentVault returnId={71} requests={requests} onHaveAnotherFile={onHaveAnotherFile} />);
+      render(<TaxDocumentVault returnId={71} requests={requests} clientSeesRequests={requests && true} onHaveAnotherFile={onHaveAnotherFile} />);
       await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
       return screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' });
     };
@@ -106,6 +106,12 @@ describe('Tax Documents Vault', () => {
       await userEvent.click(within(dialog).getByRole('button', { name: 'Delete file' }));
       expect(await screen.findByText('sample-w2.pdf was deleted. “W-2” is back on this return’s list as needed. The client can’t see that list in their portal yet.')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'We have it in another file' })).toBeTruthy();
+    });
+
+    it('doesn’t say what the client sees before the list has loaded', async () => {
+      mocks.api.deleteDocument.mockResolvedValue({ document: document({}), storage_purged: true, asked_for_again: [{ id: 301, label: 'W-2' }] });
+      await userEvent.click(within(await openDelete()).getByRole('button', { name: 'Delete file' }));
+      expect(await screen.findByText('sample-w2.pdf was deleted. “W-2” is back on this return’s list as needed.')).toBeTruthy();
     });
 
     it('names each one when the file came in for several', async () => {
