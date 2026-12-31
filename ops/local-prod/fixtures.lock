@@ -257,6 +257,7 @@ code - api/app/services/employee_links.rb
 code - api/app/services/employee_links/email_change.rb
 code - api/app/services/employee_links/retire.rb
 code - api/app/services/employee_profile_identity.rb
+code - api/app/services/employee_raise_plan.rb
 code - api/app/services/employee_status_transition_service.rb
 code - api/app/services/employee_w4_election_change_service.rb
 code - api/app/services/employee_year_fica_context.rb

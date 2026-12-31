@@ -6199,7 +6199,25 @@ export interface ClientPortalThread {
   open_file_request_count?: number;
 }
 
+export interface EmployeeRaisePlan {
+  revision: string;
+  main: { label: string; from_cents: number; to_cents: number; current_cents?: number; refusal?: string | null };
+  jobs: {
+    id: number;
+    label: string;
+    from_cents: number;
+    current_cents?: number | null;
+    starts_on?: string | null;
+    moves: boolean;
+    selectable: boolean;
+    note?: string | null;
+    refusal?: string | null;
+  }[];
+}
+
 export interface EmployeeChangeRequest {
+  raise_plan?: EmployeeRaisePlan;
+  applied_raise_jobs?: { id: number; label: string; from_cents: number; to_cents: number; starts_on: string }[];
   profile_address?: boolean;
   note_visible_to_employee?: boolean;
   can_review?: boolean;
@@ -6655,8 +6673,11 @@ export const adminEmployeeChangeRequestsApi = {
   get: (id: number, effectiveOn?: string) =>
     api.get<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}`, effectiveOn ? { effective_on: effectiveOn } : undefined),
   /** seenWarnings: for a raise, leaving or return, the keys of the warnings on screen when staff approved. */
-  approve: (id: number, reviewNotes?: string, effectiveOn?: string, seenWarnings?: string[]) =>
-    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, { review_notes: reviewNotes, effective_on: effectiveOn, seen_warnings: seenWarnings }),
+  approve: (id: number, reviewNotes?: string, effectiveOn?: string, seenWarnings?: string[], raise?: { revision: string; jobIds: number[] }) =>
+    api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/approve`, {
+      review_notes: reviewNotes, effective_on: effectiveOn, seen_warnings: seenWarnings,
+      raise_plan_revision: raise?.revision, raise_job_ids: raise?.jobIds,
+    }),
   reject: (id: number, reviewNotes?: string) =>
     api.patch<{ data: EmployeeChangeRequest }>(`/admin/employee_change_requests/${id}/reject`, { review_notes: reviewNotes }),
 };

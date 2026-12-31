@@ -201,7 +201,7 @@ function RequestDialog({ kind, employee, name, firmName, context, onClose, onSen
             step="0.01"
             value={pay}
             error={payError}
-            helperText={mainRate ? `This changes ${employee.first_name}'s main rate (${mainRate.label}). Their other ${mainRate.other_rates === 1 ? 'rate stays' : `${mainRate.other_rates} rates stay`} the same.` : undefined}
+            helperText={mainRate ? `${Firm} reviews jobs paid the same as ${employee.first_name}'s main rate and chooses which get the raise.` : undefined}
             required
             onChange={(event) => setPay(event.target.value)}
           />}

@@ -218,11 +218,19 @@ module Api
           elsif include_payloads
             payload[:proposed_changes] = hide_pay(hide_birth_dates(sanitize_payload(change_request.proposed_changes)))
             payload[:original_values] = hide_pay(hide_birth_dates(sanitize_payload(change_request.visible_original_values)))
-            payload[:direct_changes_applied] = hide_pay(hide_birth_dates(sanitize_payload(change_request.direct_changes_applied)))
+            payload[:direct_changes_applied] = visible_applied_changes(change_request)
             payload[:applied_effective_on] = change_request.applied_effective_on if change_request.raise_request?
           end
 
           payload
+        end
+
+        def visible_applied_changes(change_request)
+          changes = hide_pay(hide_birth_dates(sanitize_payload(change_request.direct_changes_applied)))
+          return changes unless change_request.raise_request? && changes.is_a?(Hash) && changes["wage_rates"].present?
+
+          visible_ids = change_request.employee.wage_rates_on(PayrollBusinessClock.today).map(&:id)
+          changes.merge("wage_rates" => changes["wage_rates"].select { |job| visible_ids.include?(job["id"]) })
         end
 
         def people_request_kind(change_request)

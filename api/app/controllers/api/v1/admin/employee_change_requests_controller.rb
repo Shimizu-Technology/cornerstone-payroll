@@ -38,7 +38,7 @@ module Api
             # that staff didn't see (seen_warnings: the keys of the ones on their screen).
             seen = people_request?(@change_request) ? Array(params[:seen_warnings]).map(&:to_s) : nil
             @change_request.apply!(actor: current_user, review_notes: params[:review_notes], effective_on: params[:effective_on],
-              seen_warnings: seen)
+              seen_warnings: seen, raise_plan_revision: params[:raise_plan_revision], raise_job_ids: params[:raise_job_ids])
 
             AuditLog.record!(
               user: current_user,
@@ -49,7 +49,8 @@ module Api
               # The date a client's raise was put on payroll from, which the
               # client's history shows when staff chose another date.
               metadata: { employee_id: @change_request.employee_id,
-                          effective_on: @change_request.applied_compensation_effective_on&.iso8601 }.compact,
+                          effective_on: @change_request.applied_compensation_effective_on&.iso8601,
+                          wage_rates: applied_raise_jobs(@change_request).presence }.compact,
               ip_address: request.remote_ip,
               user_agent: request.user_agent
             )
@@ -58,6 +59,9 @@ module Api
           result = serialize_change_request(@change_request.reload, include_payloads: true)
           result[:message] = approved_message(@change_request) if people_request?(@change_request)
           render json: { data: result }
+        rescue EmployeeChangeRequest::RaisePlanChanged => e
+          render json: { error: "Nothing was changed. #{e.message}", code: "raise_plan_changed", raise_plan: e.plan,
+                         approval_warnings: e.warnings, approval_warnings_for: warnings_date(@change_request) }, status: :conflict
         rescue EmployeeChangeRequest::WarningsChanged => e
           render json: { error: "Nothing was changed. #{e.message}", code: "warnings_changed",
                          approval_warnings: e.warnings, approval_warnings_for: warnings_date(@change_request) }, status: :conflict
@@ -141,8 +145,19 @@ module Api
           elsif change_request.rehire?
             "#{name} is back on payroll from #{EmployeeChangeRequestApprovalCheck.day(change_request.requested_effective_on)}."
           else
-            "#{name}'s raise is saved."
+            changes = applied_raise_jobs(change_request).map do |job|
+              before = ActiveSupport::NumberHelper.number_to_currency(job.fetch("from_cents").to_d / 100)
+              after = ActiveSupport::NumberHelper.number_to_currency(job.fetch("to_cents").to_d / 100)
+              "#{job.fetch('label')} #{before} → #{after}"
+            end
+            [ "#{name}'s raise is saved.", ("#{changes.join(', ')}." if changes.any?) ].compact.join(" ")
           end
+        end
+
+        def applied_raise_jobs(change_request)
+          return [] unless change_request.raise_request? && change_request.approved?
+
+          Array(change_request.direct_changes_applied.to_h["wage_rates"])
         end
 
         def set_change_request
@@ -182,9 +197,14 @@ module Api
             payload[:proposed_changes] = sanitize_payload(change_request.proposed_changes)
             payload[:original_values] = sanitize_payload(change_request.visible_original_values)
             payload[:direct_changes_applied] = sanitize_payload(change_request.direct_changes_applied)
-            payload[:approval_warnings] = EmployeeChangeRequestApprovalCheck.new(change_request, effective_on: params[:effective_on]).warnings
+            approval = EmployeeChangeRequestApprovalCheck.new(change_request, effective_on: params[:effective_on])
+            payload[:approval_warnings] = approval.warnings
+            plan = approval.raise_plan
+            payload[:raise_plan] = plan.review_payload if plan && (plan.main[:id] || plan.main[:refusal] || plan.jobs.any?)
             payload[:approval_warnings_for] = warnings_date(change_request) if people_request?(change_request)
             payload[:applied_effective_on] = change_request.applied_effective_on if change_request.raise_request?
+            jobs = applied_raise_jobs(change_request)
+            payload[:applied_raise_jobs] = jobs if jobs.any?
           end
 
           payload

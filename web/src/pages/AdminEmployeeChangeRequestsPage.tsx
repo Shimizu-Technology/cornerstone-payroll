@@ -1,4 +1,4 @@
-import { formatGuamDateTime } from '@/lib/utils';
+import { formatCurrency, formatGuamDateTime } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
 import { Alert } from '@/components/ui/alert';
 import { leavingReasons } from '@/lib/people-requests';
@@ -18,12 +18,23 @@ import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { adminEmployeeChangeRequestsApi } from '@/services/api';
-import type { EmployeeChangeRequest } from '@/services/api';
+import type { EmployeeChangeRequest, EmployeeRaisePlan } from '@/services/api';
 
-type ApprovalWarnings = { forDate: string | null; list: { code: string; key: string; message: string }[]; checking: boolean };
+type ApprovalWarnings = { forDate: string | null; list: NonNullable<EmployeeChangeRequest['approval_warnings']>; checking: boolean; raisePlan?: EmployeeRaisePlan };
+type JobPicks = { choices: Record<number, boolean>; dropped: Map<number, string> };
 
-function warningsFrom(request: EmployeeChangeRequest): ApprovalWarnings {
-  return { forDate: request.approval_warnings_for ?? null, list: request.approval_warnings ?? [], checking: false };
+function warningsFrom(request: Pick<EmployeeChangeRequest, 'approval_warnings_for' | 'approval_warnings' | 'raise_plan'>): ApprovalWarnings {
+  return { forDate: request.approval_warnings_for ?? null, list: request.approval_warnings ?? [], checking: false, raisePlan: request.raise_plan };
+}
+
+function unavailableJobs(previous: EmployeeRaisePlan | undefined, next: EmployeeRaisePlan | undefined, picks: JobPicks) {
+  const selectable = new Set(next?.jobs.filter((job) => job.selectable).map((job) => job.id));
+  const dropped = new Map(picks.dropped);
+  for (const id of selectable) dropped.delete(id);
+  for (const job of previous?.jobs ?? []) {
+    if (job.selectable && (picks.choices[job.id] ?? job.moves) && !selectable.has(job.id)) dropped.set(job.id, job.label);
+  }
+  return dropped;
 }
 
 export function AdminEmployeeChangeRequestsPage() {
@@ -42,6 +53,7 @@ export function AdminEmployeeChangeRequestsPage() {
   // A raise, leaving or return: what to check before approving, for one date.
   // Approve waits until these are for the date in Raise starts.
   const [warnings, setWarnings] = useState<ApprovalWarnings>({ forDate: null, list: [], checking: false });
+  const [jobPicks, setJobPicks] = useState<JobPicks>({ choices: {}, dropped: new Map() });
   // The date whose check failed, so staff can try it again.
   const [failedCheck, setFailedCheck] = useState<string | null>(null);
   const [checkAttempt, setCheckAttempt] = useState(0);
@@ -54,6 +66,7 @@ export function AdminEmployeeChangeRequestsPage() {
   const currentStatusRef = useRef(status);
   const listRequestIdRef = useRef(0);
   const detailRequestIdRef = useRef(0);
+  const jobPicksRequestId = useRef<number | null>(null);
 
   useEffect(() => {
     pendingDeepSelection.current = deepRequestId;
@@ -68,11 +81,15 @@ export function AdminEmployeeChangeRequestsPage() {
   const selectRequest = useCallback(async (id: number) => {
     const requestId = ++detailRequestIdRef.current;
     setSelected(null);
+    const sameRequest = jobPicksRequestId.current === id;
+    jobPicksRequestId.current = id;
+    if (!sameRequest) setJobPicks({ choices: {}, dropped: new Map() });
     setReviewNotes('');
     setError(null);
     try {
       const response = await adminEmployeeChangeRequestsApi.get(id);
       if (detailRequestIdRef.current !== requestId) return;
+      setJobPicks((previous) => ({ ...previous, dropped: unavailableJobs(undefined, response.data.raise_plan, previous) }));
       setSelected(response.data);
       setWarnings(warningsFrom(response.data));
       setEffectiveOn(response.data.proposed_compensation_effective_on || '');
@@ -119,6 +136,10 @@ export function AdminEmployeeChangeRequestsPage() {
   const isRaise = selected?.people_request_kind === 'raise';
   const warningsDate = isRaise ? effectiveOn : selected?.requested_effective_on ?? null;
   const warningsCurrent = !selected?.people_request_kind || (!warnings.checking && warnings.forDate === warningsDate);
+  const raisePlan = warningsCurrent && selected?.status === 'pending' && isRaise ? warnings.raisePlan : undefined;
+  const jobIds = raisePlan?.jobs
+    .filter((job) => job.selectable && (jobPicks.choices[job.id] ?? job.moves)).map((job) => job.id) ?? [];
+  const raiseBlocked = Boolean(raisePlan?.main.refusal || raisePlan?.jobs.some((job) => job.refusal && jobIds.includes(job.id)));
 
   // A new Raise starts date has its own warnings (a payroll it starts partway
   // through, a locked one it falls in): fetch them before Approve is allowed.
@@ -130,7 +151,11 @@ export function AdminEmployeeChangeRequestsPage() {
     setWarnings((previous) => ({ ...previous, checking: true }));
     const timer = window.setTimeout(() => {
       adminEmployeeChangeRequestsApi.get(selected.id, effectiveOn).then((response) => {
-        if (current) setWarnings(warningsFrom(response.data));
+        if (!current) return;
+        setJobPicks((previous) => ({
+          ...previous, dropped: unavailableJobs(warnings.raisePlan, response.data.raise_plan, previous),
+        }));
+        setWarnings(warningsFrom(response.data));
       }).catch(() => {
         if (!current) return;
         setWarnings((previous) => ({ ...previous, checking: false }));
@@ -151,9 +176,12 @@ export function AdminEmployeeChangeRequestsPage() {
       setError(null);
       let message: string | undefined;
       if (action === 'approve') {
-        const response = selected.people_request_kind
-          ? await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined, warnings.list.map((warning) => warning.key))
-          : await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined);
+        const response = raisePlan
+          ? await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn, warnings.list.map((warning) => warning.key),
+            { revision: raisePlan.revision, jobIds })
+          : selected.people_request_kind
+            ? await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined, warnings.list.map((warning) => warning.key))
+            : await adminEmployeeChangeRequestsApi.approve(selected.id, reviewNotes, effectiveOn || undefined);
         message = response?.data?.message;
       } else {
         await adminEmployeeChangeRequestsApi.reject(selected.id, reviewNotes);
@@ -164,9 +192,16 @@ export function AdminEmployeeChangeRequestsPage() {
       // Something changed since the page loaded: show what to check now.
       const raw = err && typeof err === 'object' && 'data' in err ? (err as { data?: unknown }).data : null;
       const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
-      if (detailRequestIdRef.current === detailId && data?.code === 'warnings_changed' && Array.isArray(data.approval_warnings)) {
-        setWarnings({ forDate: typeof data.approval_warnings_for === 'string' ? data.approval_warnings_for : null,
-          list: data.approval_warnings as ApprovalWarnings['list'], checking: false });
+      if (detailRequestIdRef.current === detailId && Array.isArray(data?.approval_warnings)) {
+        if (data.code === 'raise_plan_changed') {
+          const refreshed = warningsFrom(data as Partial<EmployeeChangeRequest>);
+          setJobPicks((previous) => ({
+            ...previous, dropped: unavailableJobs(raisePlan, refreshed.raisePlan, previous),
+          }));
+          setWarnings(refreshed);
+        } else if (data.code === 'warnings_changed') {
+          setWarnings((previous) => ({ ...previous, ...warningsFrom(data as Partial<EmployeeChangeRequest>), raisePlan: previous.raisePlan }));
+        }
       }
       setError(err instanceof Error ? err.message : `Failed to ${action} request`);
     } finally {
@@ -278,6 +313,16 @@ export function AdminEmployeeChangeRequestsPage() {
                   {selected.status === 'pending' && selected.finish_on && <Alert tone="info">
                     You can finish this on {formatDate(selected.finish_on)}. It stays in your Inbox until then.
                   </Alert>}
+                  {selected.status === 'pending' && selected.proposed_compensation_effective_on && (
+                    <label className="block text-sm font-medium text-neutral-800">
+                      {selected.people_request_kind === 'raise' ? 'Raise starts' : 'Pay change effective date'}
+                      {selected.people_request_kind === 'raise' && selected.requested_effective_on && <span className="block font-normal text-neutral-600">
+                        The client asked for {formatDate(selected.requested_effective_on)}.
+                      </span>}
+                      <input type="date" required value={effectiveOn} disabled={saving} onChange={(event) => setEffectiveOn(event.target.value)}
+                        className="mt-1 block rounded-md border border-neutral-300 bg-white px-3 py-2" />
+                    </label>
+                  )}
                   {selected.status === 'pending' && warnings.list.length > 0 && <div className="space-y-2">
                     <p className="text-sm font-semibold text-neutral-900">Before you approve</p>
                     {warnings.list.map((warning) => <Alert key={warning.key}>{warning.message}</Alert>)}
@@ -290,7 +335,7 @@ export function AdminEmployeeChangeRequestsPage() {
                     : <p role="status" className="text-sm text-neutral-600">
                       Checking what starting on {formatDate(warningsDate)} changes…
                     </p>)}
-                  {selected.status === 'pending' && <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
+                  {selected.status === 'pending' && !raisePlan && <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
                     {selected.request_kind === 'termination'
                       ? `Approving marks ${selected.employee_name} as left, with this last day, the same way Terminate does.`
                       : selected.request_kind === 'rehire'
@@ -301,7 +346,21 @@ export function AdminEmployeeChangeRequestsPage() {
                         ? 'Approving this request updates the employee’s address and adds it to Changes to confirm.'
                         : 'Approving this request applies the reviewed payroll-sensitive changes.'}
                   </div>}
-                  {selected.request_kind !== 'termination' && selected.request_kind !== 'rehire' && <ChangeComparison
+                  {warningsCurrent && isRaise && selected.status === 'pending' && jobPicks.dropped.size > 0 && <Alert>
+                    You can no longer include {[...jobPicks.dropped.values()].join(', ')} for this start date.
+                  </Alert>}
+                  {raisePlan?.main.refusal && <Alert tone="error">{raisePlan.main.refusal}</Alert>}
+                  {raisePlan && <RaiseJobs plan={raisePlan} selectedIds={jobIds} disabled={saving || !canReview}
+                    onSelect={(id, checked) => setJobPicks((previous) => ({ ...previous, choices: { ...previous.choices, [id]: checked } }))} />}
+                  {selected.applied_raise_jobs?.length ? <div className="space-y-2">
+                    <p className="text-sm font-semibold text-neutral-900">Job rates changed</p>
+                    <ul className="space-y-1 text-sm text-neutral-800">
+                      {selected.applied_raise_jobs.map((job) => <li key={job.id}>
+                        {job.label} {formatCurrency(job.from_cents / 100)} → {formatCurrency(job.to_cents / 100)} from {formatDate(job.starts_on)}
+                      </li>)}
+                    </ul>
+                  </div>
+                    : !raisePlan && selected.request_kind !== 'termination' && selected.request_kind !== 'rehire' && <ChangeComparison
                     before={selected.original_values}
                     after={selected.proposed_changes}
                     requested={selected.status !== 'approved'}
@@ -313,19 +372,9 @@ export function AdminEmployeeChangeRequestsPage() {
                     </label>
                     <Textarea id="staff-review-note" value={reviewNotes} onChange={(e) => setReviewNotes(e.target.value)} rows={4} readOnly={selected.status !== 'pending'} />
                   </div>
-                  {selected.status === 'pending' && selected.proposed_compensation_effective_on && (
-                    <label className="block text-sm font-medium text-neutral-800">
-                      {selected.people_request_kind === 'raise' ? 'Raise starts' : 'Pay change effective date'}
-                      {selected.people_request_kind === 'raise' && selected.requested_effective_on && <span className="block font-normal text-neutral-600">
-                        The client asked for {formatDate(selected.requested_effective_on)}.
-                      </span>}
-                      <input type="date" required value={effectiveOn} disabled={saving} onChange={(event) => setEffectiveOn(event.target.value)}
-                        className="mt-1 block rounded-md border border-neutral-300 bg-white px-3 py-2" />
-                    </label>
-                  )}
                   {selected.status === 'pending' ? (
                     <div className="flex flex-wrap gap-3">
-                      <Button disabled={saving || !canReview || Boolean(selected.finish_on) || Boolean(selected.proposed_compensation_effective_on && !effectiveOn) || !warningsCurrent} onClick={() => void updateRequest('approve')}>
+                      <Button disabled={saving || !canReview || Boolean(selected.finish_on) || Boolean(selected.proposed_compensation_effective_on && !effectiveOn) || !warningsCurrent || raiseBlocked} onClick={() => void updateRequest('approve')}>
                         {savingAction === 'approve' ? 'Approving…' : 'Approve'}
                       </Button>
                       <Button variant="outline" disabled={saving || !canReview} onClick={() => void updateRequest('reject')}>
@@ -346,6 +395,48 @@ export function AdminEmployeeChangeRequestsPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+function RaiseJobs({ plan, selectedIds, disabled, onSelect }: {
+  plan: EmployeeRaisePlan;
+  selectedIds: number[];
+  disabled: boolean;
+  onSelect: (id: number, checked: boolean) => void;
+}) {
+  const newPay = formatCurrency(plan.main.to_cents / 100);
+  return (
+    <fieldset className="min-w-0 rounded-xl border border-gray-200 px-4 pb-2 text-sm text-gray-900">
+      <legend className="px-1 font-semibold">Job rates</legend>
+      <div className="py-3">
+        <p className="font-medium">{plan.main.label} {formatCurrency(plan.main.from_cents / 100)} → {newPay}</p>
+        {plan.main.current_cents != null && plan.main.current_cents !== plan.main.from_cents && (
+          <p className="text-gray-600">{formatCurrency(plan.main.current_cents / 100)} today</p>
+        )}
+      </div>
+      {plan.jobs.map((job) => {
+        const moves = selectedIds.includes(job.id);
+        const oldPay = formatCurrency(job.from_cents / 100);
+        const refusal = moves && job.refusal;
+        const hint = [job.note, refusal].filter(Boolean).join(' ');
+        const hintId = `raise-job-${job.id}-hint`;
+        return (
+          <div key={job.id} className="border-t border-gray-200">
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 py-2.5 has-[:disabled]:cursor-default">
+              <input type="checkbox" className="size-4 shrink-0 accent-blue-600" checked={moves}
+                aria-describedby={hint ? hintId : undefined}
+                disabled={disabled || !job.selectable} onChange={(event) => onSelect(job.id, event.target.checked)} />
+              <span className="min-w-0 break-words">{moves ? `${job.label} ${oldPay} → ${newPay}` : `Stays the same: ${job.label} ${oldPay}`}
+                {job.current_cents != null && job.current_cents !== job.from_cents && (
+                  <span className="block text-gray-600">{formatCurrency(job.current_cents / 100)} today</span>
+                )}
+              </span>
+            </label>
+            {hint && <p id={hintId} className={`pb-2.5 pl-7 ${refusal ? 'text-red-700' : 'text-gray-600'}`} role={refusal ? 'status' : undefined}>{hint}</p>}
+          </div>
+        );
+      })}
+    </fieldset>
   );
 }
 
