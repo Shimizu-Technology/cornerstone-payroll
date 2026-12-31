@@ -129,7 +129,7 @@ export type PeriodDetail = PeriodSummary & {
 export type RaisePer = 'hour' | 'year' | 'payday' | 'flat_fee';
 /** What someone is paid now; null when their pay is set each payday. Only sent to a login that may see pay. */
 export type PayNow = { amount: string; unit: 'hourly' | 'salary'; per: RaisePer };
-export type PickerEmployee = { id: number; name: string; pay_now?: PayNow | null; variable_salary?: boolean; hourly?: boolean; contractor?: boolean; regular_extra_hours_rate?: string; wage_rates?: { id: number; label: string; rate: string | number | null }[] };
+export type PickerEmployee = { id: number; name: string; first_name?: string; pay_now?: PayNow | null; variable_salary?: boolean; hourly?: boolean; contractor?: boolean; regular_extra_hours_rate?: string; wage_rates?: { id: number; label: string; rate: string | number | null }[] };
 type Detail = { data: PeriodDetail };
 /** matches: null when the report's dates couldn't be read. */
 export type HoursReportCheck = { start_date: string | null; end_date: string | null; matches: boolean | null };
@@ -155,7 +155,7 @@ export async function loadAllEmployees(fetchPage: (page: number) => Promise<Empl
   const seen = new Set<number>();
   // Names are shown first name first, so the list is in that order too.
   return rows.filter(row => !seen.has(row.id) && seen.add(row.id))
-    .map(row => ({ id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), regular_extra_hours_rate: row.regular_extra_hours_rate, ...(row.raise_pay_now === undefined ? {} : { pay_now: row.raise_pay_now }), wage_rates: row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null), ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly: row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly'), contractor: row.employment_type === 'contractor' } : {}) }))
+    .map(row => ({ id: row.id, name: `${row.first_name} ${row.last_name}`.trim(), first_name: row.first_name, regular_extra_hours_rate: row.regular_extra_hours_rate, ...(row.raise_pay_now === undefined ? {} : { pay_now: row.raise_pay_now }), wage_rates: row.wage_rates?.filter((rate): rate is { id: number; label: string; rate: string | number | null } => rate.id != null), ...(row.employment_type ? { variable_salary: row.employment_type === 'salary' && row.salary_type === 'variable', hourly: row.employment_type === 'hourly' || (row.employment_type === 'contractor' && row.contractor_pay_type === 'hourly'), contractor: row.employment_type === 'contractor' } : {}) }))
     .sort(byShownName);
 }
 

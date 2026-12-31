@@ -98,7 +98,7 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
   const matches = (line: Line): boolean => wanted.every(word => line.name.toLowerCase().includes(word));
   // The closest match first, so Enter goes to the person they mean.
   const shown = only ? lines.filter(line => only.has(line.id))
-    : wanted.length ? lines.filter(matches).sort((a, b) => nameRank(a.name, search) - nameRank(b.name, search)) : lines;
+    : wanted.length ? lines.filter(matches).sort((a, b) => nameRank(a.name, search, a.person?.first_name) - nameRank(b.name, search, b.person?.first_name)) : lines;
   const hidden = raises.filter(line => !matches(line)).length;
 
   const moveAll = (date: string): void => {

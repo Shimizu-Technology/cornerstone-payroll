@@ -56,6 +56,13 @@ RSpec.describe PayrollItemDisclosure do
     expect(result[:earnings].select { |line| line.key?(:rate) }).to eq([ { label: "Regular Pay", amount: 1000.0, source: "saved_earning", hours: 40.0, rate: 25.0 } ])
     item.payroll_item_earnings.find_by!(category: "regular").update_columns(rate: 24)
     expect(described_class.new(item.reload).as_json[:earnings].first.keys).not_to include(:hours, :rate)
+    # 0.25 hours at $27.50 is $6.88; a line saved a cent under it shows only its amount.
+    shown = [ 6.88, 6.87 ].map do |amount|
+      item.payroll_item_earnings.find_by!(category: "regular").update_columns(hours: 0.25, rate: 27.5, amount: amount)
+      described_class.new(item.reload).as_json[:earnings].first.key?(:rate)
+    end
+    expect(shown).to eq([ true, false ])
+    item.payroll_item_earnings.find_by!(category: "regular").update_columns(hours: 40, rate: 25, amount: 1000)
     expect(result[:other_pay].sum { |line| line[:amount] }).to eq(200)
     expect(result[:deductions].sum { |line| line[:amount] }.to_d + PayrollTaxSummary.new(item).total).to eq(item.total_deductions)
     expect(item.gross_pay + 200 - item.total_deductions).to eq(item.net_pay)

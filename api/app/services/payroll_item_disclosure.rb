@@ -48,10 +48,10 @@ class PayrollItemDisclosure
   private
 
   # What an hours line was paid on, only where the saved hours and rate make
-  # the saved amount (to the cent), so the two never disagree on screen.
+  # the saved amount (rounded to the cent), so the two never disagree on screen.
   def hours_and_rate(entry)
     return {} if entry.hours.blank? || entry.rate.blank? || !entry.hours.to_d.positive?
-    return {} if (entry.hours.to_d * entry.rate.to_d - entry.amount.to_d).abs > 0.01.to_d
+    return {} if (entry.hours.to_d * entry.rate.to_d).round(2) != entry.amount.to_d
 
     { hours: entry.hours.to_f, rate: entry.rate.to_f }
   end

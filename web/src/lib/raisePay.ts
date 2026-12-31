@@ -28,16 +28,17 @@ export const raiseBasisText = (row: ChangeRow, person: PickerEmployee): string =
 /** What was typed, as a plain number: "$1,250.00" is 1250.00. */
 export const cleanPay = (text?: string): string => (text || '').replace(/[$,\s]/g, '');
 
-/** A typed pay that no raise can be: letters, quote marks, or nothing above zero. */
-export const badPay = (text?: string): boolean => Boolean(cleanPay(text)) && !((parseDecimalHundredths(cleanPay(text)) ?? 0) > 0);
+/** A typed pay that no raise can be: letters, a "$" alone, or nothing above zero. */
+export const badPay = (text?: string): boolean => Boolean(text?.trim()) && !((parseDecimalHundredths(cleanPay(text)) ?? 0) > 0);
 
 /**
  * How well a name answers what was typed in the search, best first: their whole
- * first name, a first name starting with it, a last name, then anywhere else.
+ * first name ("Mary" is Mary Santos before Mary Jane Castro), a first name
+ * starting with it, a last name, then anywhere else.
  */
-export function nameRank(name: string, typed: string): number {
+export function nameRank(name: string, typed: string, firstName = name.split(' ')[0]): number {
   const [full, text] = [name.toLowerCase(), typed.trim().toLowerCase().replace(/\s+/g, ' ')];
-  if (full === text || full.startsWith(`${text} `)) return 0;
+  if (full === text || firstName.trim().toLowerCase() === text) return 0;
   if (full.startsWith(text)) return 1;
   return full.includes(` ${text}`) ? 2 : 3;
 }
@@ -60,7 +61,7 @@ export function nameParts(name: string, words: string[]): { text: string; found:
 }
 
 /** An empty pay box: no raise for that person, so nothing is sent for them. */
-export const blankRaise = (row: ChangeRow): boolean => row.kind === 'wage_change' && !cleanPay(row.new_wage);
+export const blankRaise = (row: ChangeRow): boolean => row.kind === 'wage_change' && !row.new_wage?.trim();
 
 /**
  * Why a raise can't be sent as it stands, said beside that person, or null.

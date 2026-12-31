@@ -24,7 +24,7 @@ it('loads every employee page for the picker', async () => {
     data: page === 1 ? [{ id: 1, first_name: 'Ana', last_name: 'One' }] : [{ id: 201, first_name: 'Zed', last_name: 'Later' }],
     meta: { current_page: page, total_pages: 2, total_count: 2, per_page: 200 },
   }));
-  expect(await loadAllEmployees(fetchPage)).toEqual([{ id: 1, name: 'Ana One' }, { id: 201, name: 'Zed Later' }]);
+  expect(await loadAllEmployees(fetchPage)).toEqual([{ id: 1, name: 'Ana One', first_name: 'Ana' }, { id: 201, name: 'Zed Later', first_name: 'Zed' }]);
   expect(fetchPage).toHaveBeenCalledTimes(2);
 });
 

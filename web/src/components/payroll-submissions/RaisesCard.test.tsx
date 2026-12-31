@@ -156,6 +156,33 @@ it('puts the closest name first and marks what matched', async () => {
   expect(document.activeElement).toBe(payBox('Rio Ogo'));
 });
 
+it('goes to Mary before Mary Jane when only Mary was typed', async () => {
+  const row = (id: number, first_name: string, last_name: string) => ({ id, first_name, last_name, employment_type: 'hourly', raise_pay_now: { amount: '15.00', unit: 'hourly' as const, per: 'hour' as const } });
+  mocks.employees.mockResolvedValue(await loadAllEmployees(async () => ({ data: [row(1, 'Mary Jane', 'Castro'), row(2, 'Mary', 'Santos')], meta: { total_pages: 1 } as never })));
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add raises' }));
+  const search = screen.getByRole('searchbox', { name: 'Search people' });
+  const enter = (text: string) => { fireEvent.change(search, { target: { value: text } }); fireEvent.keyDown(search, { key: 'Enter' }); return document.activeElement; };
+  expect(enter('mary')).toBe(payBox('Mary Santos'));
+  expect(enter('Mary Jane')).toBe(payBox('Mary Jane Castro'));
+});
+
+it('never drops a pay box holding only a dollar sign', async () => {
+  await openList();
+  type('Avery Sample', '17');
+  const search = screen.getByRole('searchbox', { name: 'Search people' });
+  fireEvent.change(search, { target: { value: 'blake' } });
+  payBox('Blake Sample').focus();
+  type('Blake Sample', '$');
+  fireEvent.keyDown(payBox('Blake Sample'), { key: 'Enter' });
+  expect(document.activeElement).toBe(payBox('Blake Sample'));
+  expect(personRow('Blake Sample').getByRole('alert').textContent).toBe('Not a number');
+  send();
+  await waitFor(() => expect(personRow('Blake Sample').getByRole('alert').textContent).toMatch(/new pay as a number/));
+  expect(mocks.submit).not.toHaveBeenCalled();
+});
+
 it('shows only the people with a pay typed, and everyone again, losing nothing', async () => {
   await openList();
   expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
