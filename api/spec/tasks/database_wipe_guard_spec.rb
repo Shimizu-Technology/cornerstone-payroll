@@ -81,6 +81,9 @@ RSpec.describe DatabaseWipeGuard do
       def truncate_tables(*) = raise("emptied")
     end
     base.prepend(described_class::DatabaseTasks)
+    # This spec also runs on GitHub, where the real check asks nothing.
+    allow(ENV).to receive(:[]).and_call_original
+    %w[GITHUB_ACTIONS WIPE_DATABASE].each { |name| allow(ENV).to receive(:[]).with(name).and_return(nil) }
     %i[drop purge load_schema truncate].each do |method|
       expect { base.new.public_send(method, config(described_class::DEVELOPMENT)) }.to raise_error(SystemExit).and output.to_stderr
     end
