@@ -109,8 +109,12 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
         await expect(page.getByText('These people may have left')).toBeVisible();
         await expect(page.getByRole('button', { name: 'Rowan Fixture' })).toHaveCount(0);
         await expect(page.getByText('2 employees total')).toBeVisible();
-        // Every column fits, the person's Open button included.
-        if (width === 1280) await expect(page.getByRole('button', { name: 'Open', exact: true }).first()).toBeInViewport({ ratio: 1 });
+        // Every column fits, the person's Open button included, however far down the page the table starts.
+        if (width === 1280) {
+          await expect(page.getByRole('button', { name: 'Open', exact: true }).first()).toBeVisible();
+          expect(await page.getByRole('table').locator('visible=true').first()
+            .evaluate((table) => table.offsetWidth - table.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
+        }
         await noSidewaysScroll(page);
         await shot(page, `${name}-not-paid`, width);
 
