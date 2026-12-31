@@ -44,14 +44,14 @@ module Auditable
 
   def write_audit_log
     return unless audit_worthy_request?
-    return unless response.successful?
     return unless current_audit_actor
-    return if @skip_default_audit_log
-    return if Current.domain_audit_recorded
+    # An action that wrote its own entry, or was refused, still needs this one
+    # for anything it saved that no entry carries.
+    unless response.successful? && !@skip_default_audit_log && !Current.domain_audit_recorded
+      return record_uncarried_changes
+    end
 
-    record_type = controller_path.gsub("api/v1/admin/", "")
-                                 .gsub("api/v1/client/", "client_")
-                                 .gsub("api/v1/", "")
+    record_type = audit_record_type
     action_label = @default_audit_action_override.presence || "#{record_type}##{action_name}"
 
     # A file's record names what the route asked for. A stray id in the query or
@@ -92,7 +92,7 @@ module Auditable
 
     log = AuditLog.record!(
       actor: current_audit_actor,
-      organization_id: controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense") ? current_organization_id : Current.user&.organization_id,
+      organization_id: audit_company_id ? Current.user&.organization_id : audit_organization_id,
       company_id: audit_company_id,
       action: action_label,
       record_type: record_type,
@@ -105,8 +105,32 @@ module Auditable
       event_category: audit_event_category
     )
     offer_file_record(log)
-  rescue => e
-    Rails.logger.warn("[Auditable] Failed to write audit log: #{e.message}")
+    record_uncarried_changes
+  rescue StandardError => error
+    AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "#{controller_path}##{action_name}")
+  end
+
+  # Saved changes no entry took: made after the action's own entry, or about
+  # another client or firm. One entry per owner, filed under that owner, so
+  # none describes another's records.
+  def record_uncarried_changes
+    changes = Current.audit_changes or return
+    changes.waiting_owners.each do |company_id, organization_id|
+      # An earlier one may have carried its firm's changes already.
+      next unless changes.waiting_for?(company_id, organization_id)
+
+      AuditLog.record!(
+        actor: current_audit_actor, company_id: company_id, organization_id: organization_id,
+        action: @default_audit_action_override.presence || "#{audit_record_type}##{action_name}",
+        record_type: audit_record_type, record_id: request.path_parameters[:id],
+        metadata: { http_method: request.request_method, path: request.path, response_status: response.status },
+        event_category: audit_event_category
+      )
+    end
+  end
+
+  def audit_record_type
+    controller_path.gsub("api/v1/admin/", "").gsub("api/v1/client/", "client_").gsub("api/v1/", "")
   end
 
   def current_audit_actor
@@ -125,6 +149,22 @@ module Auditable
     return nil if organization_scoped_audit_controller?
 
     current_company_id
+  end
+
+  # The firm whose history a firm-wide entry goes in (AuditLog.record! files a
+  # client's entry under the client's firm). A platform admin can work on
+  # another firm's logins and settings, and that is the other firm's history.
+  def audit_organization_id
+    return current_organization_id if controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense")
+
+    audit_owner_organization_id || Current.user&.organization_id
+  end
+
+  # Controllers that know better say so. nil when the changes don't point to
+  # one firm.
+  def audit_owner_organization_id
+    firm_ids = Current.audit_changes&.waiting_owners.to_a.map(&:last).uniq
+    firm_ids.first if firm_ids.one?
   end
 
   def organization_scoped_audit_controller?

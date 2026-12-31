@@ -136,7 +136,7 @@ RSpec.describe "W-9 links after an employee's email changes", type: :request do
     end
 
     expect(in_company { invite.reload }).to have_attributes(status: "revoked", revoke_reason: "email_changed", revoked_by_id: staff.id)
-    expect(audits("employee_w9#invites_revoked_after_email_change").sole.metadata).to eq("revoked_count" => 1)
+    expect(audits("employee_w9#invites_revoked_after_email_change").sole.metadata).to include("revoked_count" => 1)
   end
 
   it "clears a W-9 preview in the employee app with the link" do

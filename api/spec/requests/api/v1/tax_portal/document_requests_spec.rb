@@ -273,6 +273,26 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       expect(portal_return.fetch("document_requests").sole).to include("status" => "received", "file_problem" => nil)
     end
 
+    # Job arguments sit in a shared table, and audit_logs is Payroll's.
+    it "queues the file check with ids only, and never the client's name" do
+      request = request!
+      enforce_as_runtime_role!
+      send_file(request)
+      queued = enqueued_jobs.select { |job| job["job_class"] == "ScanTaxReturnDocumentJob" }.sole
+      expect(queued["audit_origin"]["started_by"]).to eq("type" => "tax_client", "id" => taxpayer.id.to_s)
+      expect(queued.to_json).not_to match(/Synthetic (?:Taxpayer|Representative)|synthetic\.(?:taxpayer|rep)/)
+
+      perform_enqueued_jobs
+      scan = TenantScope.as_tax_system(reason: "Read the spec scan audit", actor: "spec") { TaxAuditLog.where(action: "tax_document_scan_result").sole }
+      uploaded = audit_entries.find { |entry| entry.event_category == "upload" }
+      expect(scan).to have_attributes(ip_address: uploaded.ip_address, request_id: nil)
+      expect(scan.metadata["started_by"]).to include("type" => "tax_client", "id" => taxpayer.id.to_s, "request_id" => uploaded.request_id)
+      expect(scan.metadata.to_json).not_to include("Synthetic")
+      connection.execute("RESET ROLE")
+      kept = TenantScope.as_system(reason: "Read spec Payroll audit entries") { AuditLog.all.map(&:attributes).to_json }
+      expect(kept).not_to match(/Synthetic|tax_client/)
+    end
+
     it "always settles a refused file, even when the same name has been asked for again meanwhile" do
       %w[infected error].each_with_index do |verdict, index|
         label = "1099-INT #{index}"

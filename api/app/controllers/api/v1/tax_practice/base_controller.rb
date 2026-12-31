@@ -73,7 +73,7 @@ module Api
         def reset_current_context
           yield
         ensure
-          Current.reset
+          Current.finish_action
         end
 
         def require_tax_isolation!

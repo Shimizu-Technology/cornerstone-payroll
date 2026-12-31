@@ -140,6 +140,8 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
       batch = reviewed_ssa_batch
       expect(batch["status"]).to eq("reviewed")
       expect(batch.dig("permissions", "can_mark_ready")).to be(false)
+      changes = AuditLog.where("action like 'w2c_correction_batches%'").flat_map { |log| activity_changes(log.action, id: log.id) }
+      expect(changes).to include(a_string_matching(/\AStatus: .* → Reviewed\z/), a_string_matching(/\ACorrect amounts: .*[Ww]ages/))
 
       post_step(batch, "ready")
       expect(response).to have_http_status(:forbidden)

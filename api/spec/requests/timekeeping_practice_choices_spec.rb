@@ -317,6 +317,7 @@ RSpec.describe "Timekeeping practice client and task choices", type: :request do
 
       post "/api/v1/admin/timekeeping_practice_choices/refresh", headers: staff_headers(manager)
       expect(AuditLog.where(action: "timekeeping_practice_choices#refresh").sole.metadata).to include("outcome" => "failed", "error_code" => "network")
+      expect(AuditLog.where(action: "timekeeping_practice_choices#refresh").sole).to have_attributes(ip_address: "127.0.0.1", request_id: be_present)
 
       post "/api/v1/admin/timekeeping_practice_choices/refresh", headers: staff_headers(accountant)
       expect(response).to have_http_status(:forbidden)

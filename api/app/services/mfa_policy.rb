@@ -186,7 +186,8 @@ class MfaPolicy
         user_agent: user_agent
       )
     end
-  rescue ActiveRecord::ActiveRecordError, TaxAuditLog::AppendFailed
+  rescue ActiveRecord::ActiveRecordError, TaxAuditLog::AppendFailed => error
+    AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "authentication#mfa_required_denied")
     # Let the next denial try again rather than waiting out the window.
     forget_denial_audit_key(key, cache)
     Rails.logger.warn("[MFA] Could not audit authentication#mfa_required_denied for user=#{user.id} source=#{source}")

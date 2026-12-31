@@ -23,8 +23,10 @@ RSpec.describe PayrollPaymentMethodService, :check_write_guard do
   it "retires an unissued check, retains its event history, and does not change payroll money" do
     before_net = item.net_pay
 
-    switch_to("direct_deposit")
+    item
+    Current.set(audit_changes: AuditChanges.new) { switch_to("direct_deposit") }
 
+    expect(activity_changes("payroll_item#payment_delivery_method_changed")).to include("Paid by: Paper check → Direct deposit")
     expect(item.reload).to have_attributes(
       payment_delivery_method: "direct_deposit", check_number: nil, net_pay: before_net
     )

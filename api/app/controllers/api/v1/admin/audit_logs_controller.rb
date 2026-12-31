@@ -31,10 +31,11 @@ module Api
           logs = ordered(scope).includes(:user, :company, :organization).offset((page - 1) * per_page).limit(per_page).to_a
           pay_period_subjects = AuditLogPresenter.preload_pay_period_subjects(logs)
           employee_names = AuditLogPresenter.preload_employee_names(logs)
+          change_names = AuditChangeList.preload_names(logs)
 
           render json: {
             data: logs.map { |log| AuditLogSerializer.call(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names,
-              staff_organization_id: current_user.organization_id) },
+              staff_organization_id: current_user.organization_id, change_names: change_names) },
             meta: {
               current_page: page,
               per_page: per_page,
@@ -245,13 +246,6 @@ module Api
           params[:sort_direction] == "asc" ? :asc : :desc
         end
 
-        def csv_safe(value)
-          return value unless value.is_a?(String)
-          return value unless value.match?(/\A[=+\-@]/)
-
-          "'#{value}"
-        end
-
         # Return an iterable response body so even a complete, multi-year
         # audit export has bounded memory use. The created_at/id cursor keeps
         # ordering stable when multiple events share a timestamp.
@@ -260,7 +254,7 @@ module Api
           staff_organization_id = current_user.organization_id
           Enumerator.new do |stream|
             stream << CSV.generate_line([ StagingOutboundPolicy::LABEL ]) if staging
-            stream << CSV.generate_line([ "Time", "Person", "Activity", "Actor email", "Role", "Category", "Affected record", "Technical action", "Record type", "Record ID", "Organization", "Client", "IP address", "Request ID", "Advanced details" ])
+            stream << CSV.generate_line([ "Time", "Person", "Activity", "Actor email", "Role", "Category", "Affected record", "Technical action", "Record type", "Record ID", "Organization", "Client", "Before", "After", "IP address", "Written from", "Request ID", "Advanced details" ])
             cursor = nil
 
             loop do
@@ -280,8 +274,10 @@ module Api
 
           pay_period_subjects = AuditLogPresenter.preload_pay_period_subjects(batch)
           employee_names = AuditLogPresenter.preload_employee_names(batch)
+          change_names = AuditChangeList.preload_names(batch)
           lines = batch.map do |log|
             presenter = AuditLogPresenter.new(log, pay_period_subjects: pay_period_subjects, employee_names: employee_names, staff_view: true)
+            changes = AuditChangeList.new(log, names: change_names)
             CSV.generate_line([
               log.created_at&.iso8601,
               log.actor_name.presence || log.user&.name || "System",
@@ -295,10 +291,13 @@ module Api
               log.record_id,
               log.organization&.name,
               log.company&.name,
+              changes.cell(:before),
+              changes.cell(:after),
               log.ip_address,
+              changes.written_from,
               log.request_id,
-              FilingFileDigest.redact_audit_metadata(log.action, log.staff_display_metadata(staff_organization_id: staff_organization_id)).to_json
-            ].map { |value| csv_safe(value) })
+              AuditPrivateText.clean(FilingFileDigest.redact_audit_metadata(log.action, log.staff_display_metadata(staff_organization_id: staff_organization_id))).to_json
+            ].map { |value| CsvFormula.escape(value) })
           end
           last = batch.last
           [ lines, [ last.created_at, last.id ] ]

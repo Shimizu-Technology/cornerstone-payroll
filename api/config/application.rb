@@ -80,6 +80,10 @@ module Api
       app.middleware.insert_before 0, CanonicalProxyHeaders
     end
 
+    # Address, device, request id and collected changes for the activity log.
+    require_relative "../lib/audit_request_context"
+    config.middleware.insert_after ActionDispatch::RemoteIp, AuditRequestContext
+
     # Preserve CORS and the request ID. Gate before the logger can print signed paths.
     config.middleware.insert_after ActionDispatch::RequestId, WriteMaintenance
     # After CORS, so a refused body is still readable by the browser.

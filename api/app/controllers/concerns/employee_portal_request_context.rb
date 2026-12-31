@@ -18,7 +18,7 @@ module EmployeePortalRequestContext
     Current.user_agent = request.user_agent
     yield
   ensure
-    Current.reset
+    Current.finish_action
   end
 
   def set_current_employee_user(user)

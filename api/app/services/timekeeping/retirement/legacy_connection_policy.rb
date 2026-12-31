@@ -72,7 +72,8 @@ module Timekeeping
         key = TimeTracking::CanonicalPayload.checksum([ identity, metadata ])
         AuditLog.transaction do
           AuditLog.connection.execute("SELECT pg_advisory_xact_lock(#{key[0, 15].to_i(16)})")
-          next if AuditLog.where(identity).exists?(metadata: metadata)
+          # Contains, not equals: the log adds where an entry came from.
+          next if AuditLog.where(identity).exists?([ "metadata @> ?::jsonb", metadata.to_json ])
 
           Current.with_isolated_actor(AuditActor.system_job(name)) do
             AuditLog.record!(**identity, actor: Current.actor, event_category: "integration", metadata: metadata)

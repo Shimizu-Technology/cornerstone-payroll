@@ -21,7 +21,7 @@ module PortalAccessTracking
       raise
     end
   ensure
-    Current.reset
+    Current.finish_action
   end
 
   def record_portal_failure(status, reason)
@@ -38,6 +38,7 @@ module PortalAccessTracking
     end
   rescue StandardError => error
     Rails.logger.error("Portal failure audit unavailable: #{error.class.name}")
+    AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "portal_access#failed")
   end
 
   def portal_activity_response(resource)

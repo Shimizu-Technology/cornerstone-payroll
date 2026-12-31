@@ -410,7 +410,7 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       requests = TenantScope.with_company(company.id) { WorkerStatementRequest.where(company_id: company.id).to_a }
       expect(requests.map { |row| [ row.employee_id, row.status, row.source ] }).to eq([ [ employee_k.id, "open", "kiosk" ] ])
       audit = audits("timekeeping_kiosk#statement_requested").sole
-      expect(audit.actor_type).to eq("kiosk")
+      expect(audit).to have_attributes(actor_type: "kiosk", ip_address: "127.0.0.1")
       expect(audit.metadata).to include("employee_id" => employee_k.id, "request_id" => requests.first.id)
     end
 

@@ -1299,7 +1299,8 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       patch "/api/v1/admin/employee_change_requests/#{id}/reject", params: { review_notes: "Not this year" }, as: :json
       expect(response).to have_http_status(:ok), response.body
       log = AuditLog.where(action: "employee_change_requests#reject", record_id: id).sole
-      expect(log.metadata).to eq("employee_id" => employee.id)
+      expect(log.metadata.except("record_changes")).to eq("employee_id" => employee.id)
+      expect(log.metadata.to_json).not_to include(DATES[:past].iso8601, "Not this year")
     end
 
     it "A3. neither detail page returns how the person was paid when the client asked" do

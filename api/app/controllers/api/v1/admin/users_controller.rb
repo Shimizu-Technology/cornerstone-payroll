@@ -867,7 +867,8 @@ module Api
               user_agent: request.user_agent
             )
           end
-        rescue ActiveRecord::ActiveRecordError
+        rescue ActiveRecord::ActiveRecordError => error
+          AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "users#phone_number_lookup")
           Rails.logger.warn("[UsersController] Could not audit users#phone_number_lookup for user=#{current_user.id}")
         end
 
@@ -906,6 +907,8 @@ module Api
           end
           render json: { error: error, code: refusal.code.to_s, nothing_changed: true, setup: refusal.setup }.compact, status: status
         end
+
+        def audit_owner_organization_id = @user&.organization_id || super
 
         def rls_system_reason
           "Organization user administration and audit"
@@ -1517,6 +1520,7 @@ module Api
           )
         rescue StandardError => e
           override_default_audit_action!("users#invitation_resent")
+          AuditLogFailure.report(e, doing: "Writing an activity log entry", action: "users#invitation_resent")
           Rails.logger.error(
             "[UsersController] Invitation completed but exact audit logging failed " \
             "for user #{target.id}: #{e.class}: #{e.message}"

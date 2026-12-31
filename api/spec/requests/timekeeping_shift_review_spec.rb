@@ -348,6 +348,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     after_corr1_token = corr1.dig("shift", "source_revision", "revision_token")
     expect(corr1.dig("correction", "revision_number")).to eq(1)
     expect(corr1.dig("correction", "corrected_worked_seconds")).to eq(21_600)
+    corrected_entry = TenantScope.as_system(reason: "Read the activity entry") { activity_changes("timekeeping_shift_review#correct") }
+    expect(corrected_entry).to include(a_string_matching(/\AClock out: .* → .*2:00 PM\z/), a_string_matching(/\AHours worked: .* → 6h 00m\z/))
     expect(corr1.dig("shift", "original", "worked_seconds")).to eq(19_800)
     expect(corr1.dig("shift", "effective", "worked_seconds")).to eq(21_600)
     expect(corr1.dig("shift", "source_revision", "correction_revision")).to eq(1)

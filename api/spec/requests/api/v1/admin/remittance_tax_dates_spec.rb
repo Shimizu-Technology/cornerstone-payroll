@@ -89,7 +89,7 @@ RSpec.describe "Staff tax deposit dates", type: :request do
     save_date
     expect(response).to have_http_status(:ok)
     legacy_saved_response = response.body
-    expect(audits.sole.metadata).to eq("changed_fields" => [ "due_date" ], "before_values" => { "due_date" => nil },
+    expect(audits.sole.metadata.except("record_changes")).to eq("changed_fields" => [ "due_date" ], "before_values" => { "due_date" => nil },
       "after_values" => { "due_date" => "2027-01-15" }, "pay_period_id" => run.id)
 
     legacy_rows = estimates

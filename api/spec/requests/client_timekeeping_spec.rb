@@ -460,6 +460,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
     TenantScope.with_company(company.id) do
       entry = AuditLog.find_by!(company: company, user: manager, action: "timekeeping_period_lock#unlock", record_id: period)
       expect(entry.metadata.fetch("reason")).to eq("Reopen")
+      expect(entry).to have_attributes(actor_type: "client_user", ip_address: "127.0.0.1")
     end
     bulk = { action_key: "bulk-review", review_status: "approved", reason: "Verified", items: [ revision(id).merge(shift_id: id) ] }
     expect(call_time(:post, "reviews/bulk_decisions", bulk).dig("summary", "saved")).to eq(1)

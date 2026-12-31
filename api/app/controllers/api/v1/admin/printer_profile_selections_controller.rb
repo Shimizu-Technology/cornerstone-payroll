@@ -39,7 +39,7 @@ module Api
           current_user.user_printer_profile_selections.where(
             organization_id: current_company.organization_id,
             check_stock_type: params[:check_stock_type]
-          ).delete_all
+          ).destroy_all
           head :no_content
         end
 

@@ -9,7 +9,7 @@ module Api
 
         DEFAULT_PER_PAGE = 25
         MAX_PER_PAGE = 100
-        LIMITED_TECHNICAL_FIELDS = %i[actor_email ip_address request_id user_agent].freeze
+        LIMITED_TECHNICAL_FIELDS = %i[actor_email ip_address request_id user_agent changes written_from].freeze
 
         def index
           query = RecordActivityQuery.new(
@@ -30,10 +30,11 @@ module Api
                        .to_a
           pay_period_subjects = AuditLogPresenter.preload_pay_period_subjects(logs)
           employee_names = AuditLogPresenter.preload_employee_names(logs)
+          change_names = view_audit_history? ? AuditChangeList.preload_names(logs) : {}
 
           render json: {
             creator: RecordCreator.call(query.record),
-            data: logs.map { |log| record_activity_json(log, pay_period_subjects, employee_names, run_context_id: query.record.id) },
+            data: logs.map { |log| record_activity_json(log, pay_period_subjects, employee_names, change_names, run_context_id: query.record.id) },
             meta: {
               current_page: page,
               per_page: per_page,
@@ -49,18 +50,19 @@ module Api
 
         private
 
-        def record_activity_json(log, pay_period_subjects, employee_names, run_context_id:)
+        def record_activity_json(log, pay_period_subjects, employee_names, change_names, run_context_id:)
           run_context_id = nil unless params[:record_type] == "pay_periods"
-          view_audit_history = StaffRolePolicy.allowed?(current_user, :view_audit_history)
           payload = AuditLogSerializer.call(log, pay_period_subjects: pay_period_subjects, run_context_id: run_context_id,
-            employee_names: employee_names, staff_organization_id: (current_user.organization_id if view_audit_history))
-          return payload if view_audit_history
+            employee_names: employee_names, staff_organization_id: (current_user.organization_id if view_audit_history?), change_names: change_names)
+          return payload if view_audit_history?
 
           metadata = payload.fetch(:metadata, {}) || {}
           payload.except(*LIMITED_TECHNICAL_FIELDS).merge(
             metadata: metadata.except("http_method", "path", :http_method, :path)
           )
         end
+
+        def view_audit_history? = StaffRolePolicy.allowed?(current_user, :view_audit_history)
       end
     end
   end

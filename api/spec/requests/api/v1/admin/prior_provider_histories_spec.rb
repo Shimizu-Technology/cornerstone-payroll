@@ -107,6 +107,7 @@ RSpec.describe "Api::V1::Admin::PriorProviderHistories", type: :request do
     expect(response.parsed_body.dig("draft", "payload", "periods").size).to eq(1)
     put "/api/v1/admin/prior_provider_histories/draft", params: { payload: @payload.merge("provider_name" => "Admin edit"), step: 2, lock_version: version }, as: :json
     expect(response).to have_http_status(:ok)
+    expect(activity_changes("prior_provider_histories#save_draft")).to include("Answers changed")
     @actor = @accountant
     put "/api/v1/admin/prior_provider_histories/draft", params: { payload: @payload, step: 1, lock_version: version }, as: :json
     expect(response).to have_http_status(:conflict)

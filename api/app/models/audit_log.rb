@@ -5,7 +5,16 @@ class AuditLog < ApplicationRecord
   belongs_to :company, optional: true
   belongs_to :organization, optional: true
 
+  # What a person or a shared tablet does. These entries always say from where.
+  PERSON_ACTOR_TYPES = %w[staff_user client_user employee operator kiosk].freeze
+  # metadata keys filled in here: who started background work, and how an entry
+  # with no web request behind it came to be written.
+  STARTED_BY_KEY = "started_by"
+  WRITTEN_FROM_KEY = "written_from"
+  COLLECTED_KEYS = %w[record_changes record_changes_left_out recalculated started_by written_from].freeze
+
   before_validation :derive_actor, :attribute_clerk_sign_in_as, on: :create
+  before_create :record_where_from, :carry_record_changes
 
   validates :actor_type, inclusion: { in: AuditActor::TYPES }
   validate :forbid_tax_client_actor
@@ -72,7 +81,9 @@ class AuditLog < ApplicationRecord
       # login) never matches, because its role and email differ.
       user = current_user
     end
-    organization_id ||= Current.organization_id || user&.organization_id || Company.where(id: company_id).pick(:organization_id)
+    # An entry about a client is filed under that client's own firm, whoever
+    # acted: a platform admin's own firm never sees another firm's history.
+    organization_id = (firm_of(company_id) if company_id) || organization_id || Current.organization_id || user&.organization_id
 
     if actor.nil? && Rails.env.production?
       message = "[AuditLog] Missing actor for #{action}"
@@ -112,7 +123,57 @@ class AuditLog < ApplicationRecord
     log
   end
 
+  # The firm a client belongs to, looked up once per web request.
+  def self.firm_of(company_id)
+    return Company.where(id: company_id).pick(:organization_id) if Current.request_id.blank?
+
+    firms = Current.client_firms ||= {}
+    firms[company_id.to_i] ||= Company.where(id: company_id).pick(:organization_id)
+  end
+
   private
+
+  # The address, device and request id, however the entry is created. A caller
+  # that names its own address keeps it.
+  def record_where_from
+    return if ip_address.present? || request_id.present? && Current.request_id.blank?
+
+    if Current.request_id.present?
+      self.ip_address = Current.ip_address
+      self.user_agent ||= Current.user_agent
+      self.request_id ||= Current.request_id
+    elsif (origin = Current.audit_origin)
+      # Nothing about a taxpayer reaches this log.
+      return if origin.dig("started_by", "type") == "tax_client"
+
+      self.ip_address = origin["ip_address"]
+      self.user_agent ||= origin["user_agent"]
+      add_metadata(STARTED_BY_KEY => AuditRequestOrigin.starter(origin))
+    elsif Current.background_job
+      add_metadata(WRITTEN_FROM_KEY => "background_job")
+    elsif PERSON_ACTOR_TYPES.include?(actor_type)
+      add_metadata(WRITTEN_FROM_KEY => "operator")
+    end
+  end
+
+  # What this request changed since its last entry. A problem here never costs
+  # the person their save: the entry is written without the details.
+  def carry_record_changes
+    return unless (changes = Current.audit_changes)
+
+    firm_id = company_id ? self.class.firm_of(company_id) : organization_id
+    return if organization_id && organization_id != firm_id
+
+    details, taken = changes.take(company_id: company_id, organization_id: firm_id)
+    changes.give_back_on_rollback(self.class.current_transaction, taken)
+    add_metadata(details) if details.any?
+  rescue StandardError => error
+    AuditLogFailure.report(error, doing: "Adding changes to an activity log entry", action: action)
+  end
+
+  def add_metadata(details)
+    self.metadata = (metadata.is_a?(Hash) ? metadata : { "value" => metadata }.compact).merge(details)
+  end
 
   def attribute_clerk_sign_in_as
     self.metadata = display_metadata if metadata.is_a?(Hash)

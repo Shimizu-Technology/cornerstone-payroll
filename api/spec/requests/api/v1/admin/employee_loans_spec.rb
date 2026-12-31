@@ -207,7 +207,7 @@ RSpec.describe "Api::V1::Admin::EmployeeLoans", type: :request do
       expect(response).to have_http_status(:created)
       expect(employee.reload.active_payroll_adjustments).to be_empty
       expect(employee.employee_deductions.active.sum(:amount)).to eq(250)
-      expect(AuditLog.last.action).to eq("employee_loans#replace_recurring_deduction")
+      expect(AuditLog.pluck(:action)).to include("employee_loans#replace_recurring_deduction")
     end
 
     it "blocks conversion when a saved manual paycheck would keep the old deduction" do

@@ -53,6 +53,7 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     end
 
     it "writes no audit row under the actor's organization for requests that change nothing" do
+      acting_user
       post "/api/v1/admin/check_payees", params: { check_payee: { name: "Treasurer of Guam" } }, as: :json
       expect(response).to have_http_status(:ok)
       post "/api/v1/admin/check_payees/#{payee.id}/reactivate", params: { lock_version: payee.lock_version }, as: :json

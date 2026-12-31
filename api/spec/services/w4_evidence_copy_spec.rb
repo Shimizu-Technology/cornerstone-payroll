@@ -89,7 +89,7 @@ RSpec.describe W4EvidenceCopy do
     end.to change { AuditLog.where(action: "employee_w4#agency_copy", company_id: company.id).count }.by(1)
 
     audit = AuditLog.where(company_id: company.id, action: "employee_w4#agency_copy").last
-    expect(audit.metadata.keys).to contain_exactly("employee_id", "signature_id")
+    expect(audit.metadata.keys).to contain_exactly("employee_id", "signature_id", "written_from")
     expect { described_class.new(request: request, actor: accountant).agency! }.to raise_error(W4EvidenceCopy::AccessDenied)
     expect { EmployeeTaxIdHistory.with_audited_agency_ssn(request, actor: accountant) { raise "Unauthorized access" } }
       .to raise_error(W4EvidenceCopy::AccessDenied)

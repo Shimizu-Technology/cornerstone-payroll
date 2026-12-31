@@ -198,7 +198,8 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
 
           # Refused in system mode when the company does NOT belong to the source org.
           TenantScope.as_system(reason: "Verify rehome preconditions") do
-            stray_audit = AuditLog.record!(
+            # Written past record!, which files it under the client's own firm.
+            stray_audit = AuditLog.create!(
               user: super_admin,
               organization_id: other_org.id,
               company_id: payroll_company.id,
@@ -232,6 +233,8 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             end.to raise_error(ActiveRecord::StatementInvalid, /companies\.organization_id can only change through rehome_company_audit_logs/)
             expect(payroll_company.reload.organization_id).to eq(source_org.id)
 
+            original_metadata = original_audit.reload.metadata
+            expect(original_metadata).to include("note" => "immutable")
             # Legitimate OrganizationCompanyTransfer#transfer! succeeds as the runtime role.
             destination = OrganizationCompanyTransfer.new(company: payroll_company).transfer!(
               name: "Spun Off Org",
@@ -245,7 +248,7 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             expect(original_audit.organization_id).to eq(destination.id)
             expect(original_audit.action).to eq("payroll#reviewed")
             expect(original_audit.subject_name).to eq("Payroll Run 1")
-            expect(original_audit.metadata).to eq({ "note" => "immutable" })
+            expect(original_audit.metadata).to eq(original_metadata)
             expect(stray_audit.reload.organization_id).to eq(other_org.id)
             expect(connection.select_value("SELECT COALESCE(current_setting('app.audit_log_maintenance_op', true), '')")).to eq("")
 

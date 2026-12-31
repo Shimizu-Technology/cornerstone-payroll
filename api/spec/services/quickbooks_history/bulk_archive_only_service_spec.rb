@@ -35,7 +35,7 @@ RSpec.describe QuickbooksHistory::BulkArchiveOnlyService do
       record_type: "historical_import_batches",
       record_id: batch.id,
       subject_name: batch.source_label,
-      metadata: { "reviewed_count" => 2 }
+      metadata: include("reviewed_count" => 2)
     )
   end
 

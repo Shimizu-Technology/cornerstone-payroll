@@ -447,6 +447,7 @@ module Api
                 skip_default_audit_log!
               rescue StandardError => e
                 Rails.logger.error("[CPR-73] AuditLog delete_draft_correction_run failed for pay_period=#{deleted_run_id}: #{e.class}: #{e.message}")
+                AuditLogFailure.report(e, doing: "Writing an activity log entry", action: "delete_draft_correction_run")
               end
 
               return render json: {
@@ -1144,6 +1145,7 @@ module Api
               skip_default_audit_log!
             rescue StandardError => e
               Rails.logger.error("[CPR-71] AuditLog create_correction_run failed for pay_period=#{@pay_period.id}: #{e.class}: #{e.message}")
+              AuditLogFailure.report(e, doing: "Writing an activity log entry", action: "create_correction_run")
             end
 
             @pay_period.reload

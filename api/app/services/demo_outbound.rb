@@ -310,6 +310,7 @@ module DemoOutbound
   rescue StandardError => error
     # The refusal stands even if its audit row cannot be written.
     Rails.logger.error("[DemoOutbound] refusal audit failed: #{error.class}")
+    AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "outbound#recipient_refused")
   end
 
   # A demo organization's refusal with no company: an organization security
@@ -340,6 +341,7 @@ module DemoOutbound
     outside_scope(-> { TenantScope.as_system(reason: "Record a demo organization outbound refusal") { record.call } }) { record.call }
   rescue StandardError => error
     Rails.logger.error("[DemoOutbound] refusal audit failed: #{error.class}")
+    AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "outbound#recipient_refused")
   end
 
   # A Tax surface's refusal goes only to tax_audit_logs, as a denied security
@@ -362,5 +364,6 @@ module DemoOutbound
     )
   rescue StandardError => error
     Rails.logger.error("[DemoOutbound] Tax refusal audit failed: #{error.class}")
+    AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "outbound#recipient_refused")
   end
 end

@@ -161,6 +161,10 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("client", "has_date_of_birth")).to be(false)
     expect(tax_audit_entries.last.metadata.fetch("changed_fields")).to eq(%w[comments date_of_birth has_prior_year_return])
+    changed = tax_audit_entries.last.metadata.fetch("record_changes").sole
+    expect(changed).to include("record_type" => "TaxClient", "redacted_fields" => array_including("comments", "has_prior_year_return"))
+    expect(changed.keys).not_to include("before_values", "after_values")
+    expect(changed.to_json).not_to match(/Prefers mail|Avery|Sample|1970/)
   end
 
   it "reveals sensitive fields only through an audited read, and withholds them when the audit write fails" do
@@ -307,6 +311,17 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
   end
 
   describe "contacts and dependents" do
+    it "says a contact's role changed without the text someone typed" do
+      client = create_client!
+      contact = as_tax_staff(organization) { client.contacts.create!(organization: organization, first_name: "Pat", last_name: "Contact", role: "Spouse") }
+      Current.set(audit_changes: AuditChanges.new) do
+        as_tax_staff(organization) { contact.update!(role: "Typed private role") }
+        change = Current.audit_changes.take(company_id: nil, organization_id: organization.id, tax: true).first.fetch("record_changes").sole
+        expect(change).to include("record_type" => "TaxClientContact", "redacted_fields" => [ "role" ])
+        expect(change.to_json).not_to match(/Typed|Spouse/)
+      end
+    end
+
     let(:client) { create_client! }
 
     it "keeps at most one primary contact per client" do

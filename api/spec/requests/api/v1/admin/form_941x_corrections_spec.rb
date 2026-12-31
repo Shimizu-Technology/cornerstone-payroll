@@ -194,6 +194,8 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
     post "#{base}/#{data['id']}/mark_ready", params: { lock_version: json.dig("data", "lock_version") }, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(json.dig("data", "status")).to eq("ready_to_file")
+    changes = AuditLog.where("action like 'form_941x_corrections%'").flat_map { |log| activity_changes(log.action, id: log.id) }
+    expect(changes).to include("Status: Reviewed → Ready to file")
 
     Form941xCorrection.find(data["id"]).update_columns(status: "filed")
     turn_switch_off!

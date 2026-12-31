@@ -204,7 +204,7 @@ RSpec.describe "Employee statements", type: :request do
         [ "employee_statement#pdf_downloaded", "EmployeeDocument", document.id ]
       ])
       expect(logs.map(&:user_id).uniq).to eq([ worker.id ])
-      expect(logs.map(&:actor_type).uniq).to eq([ "employee" ])
+      expect(logs.map { |log| [ log.actor_type, log.ip_address ] }.uniq).to eq([ [ "employee", "127.0.0.1" ] ])
       expect(logs.first.metadata).to include("year" => 2026, "page" => 1, "count" => 1, "employee_id" => employee.id)
       expect(logs.last.metadata).to include("sha256" => document.sha256, "revision" => 1)
       expect(AuditLog.where(action: [ "employee_portal/statements#index", "employee_portal/statements#show",

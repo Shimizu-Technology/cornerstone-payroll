@@ -40,7 +40,7 @@ class TaxAuditLog < ApplicationRecord
   BULK_WRITES = %i[insert insert! insert_all insert_all! upsert upsert_all update_all delete_all delete].freeze
   APPEND_SQL = <<~SQL.squish.freeze
     SELECT #{TaxAuditLogGuards::APPEND_NAME}(
-      #{TaxAuditLogGuards::APPEND_PARAMETERS.map { |name, type| "#{name} => CAST(:#{name.delete_prefix('p_')} AS #{type})" }.join(', ')}
+      #{TaxAuditLogGuards::APPEND_PARAMETERS.map { |name, type| "#{name} => CAST(#{name == 'p_metadata' ? '$1' : ":#{name.delete_prefix('p_')}"} AS #{type})" }.join(', ')}
     )
   SQL
 
@@ -91,26 +91,52 @@ class TaxAuditLog < ApplicationRecord
 
     metadata = sanitize_metadata(metadata.presence || {})
     metadata = { "value" => metadata } unless metadata.is_a?(Hash)
+    organization_id = optional_id(organization_id, "organization")
+    # Background work keeps the address and ids of the click behind it. A name
+    # is never copied here.
+    if Current.request_id.blank? && legacy_source_id.nil? && (origin = Current.audit_origin)
+      ip_address ||= origin["ip_address"]
+      user_agent ||= origin["user_agent"]
+      metadata = metadata.merge(AuditLog::STARTED_BY_KEY => AuditRequestOrigin.starter(origin))
+    end
     values = {
-      organization_id: optional_id(organization_id, "organization"), actor_type: actor_type,
+      organization_id: organization_id, actor_type: actor_type,
       event_category: event_category, action: action, outcome: outcome,
       actor_user_id: optional_id(actor_user_id, "actor user"), actor_label: actor_label, http_status: http_status,
       resource_type: resource_type, resource_id: resource_id, tax_client_id: optional_id(tax_client_id, "tax client"),
       reason: reason, ip_address: ip_address, user_agent: user_agent, request_id: request_id,
-      metadata: metadata.to_json, occurred_at: occurred_at&.to_time&.utc&.iso8601(6),
+      occurred_at: occurred_at&.to_time&.utc&.iso8601(6),
       legacy_source_id: legacy_source_id, legacy_actor_name: legacy_actor_name, legacy_actor_email: legacy_actor_email
     }
     LIMITS.each { |column, limit| values[column] = values[column]&.to_s&.strip&.truncate(limit, omission: "")&.presence }
 
     # A savepoint keeps a refused write from aborting the caller's transaction,
     # so the caller can still roll back or render its fail-closed response.
-    id = transaction(requires_new: true) { connection.select_value(sanitize_sql_array([ APPEND_SQL, values ])) }
+    id = transaction(requires_new: true) do
+      # What this request changed since its last entry: allow-listed fields only
+      # (AuditTrackedModels), so it needs no redaction.
+      collected, taken = collected_changes(organization_id, action)
+      Current.audit_changes&.give_back_on_rollback(current_transaction, taken)
+      # A bind named metadata is left out of the SQL log (filter_attributes).
+      details = ActiveRecord::Relation::QueryAttribute.new("metadata", metadata.merge(collected).to_json, ActiveRecord::Type::Text.new)
+      connection.exec_query(sanitize_sql_array([ APPEND_SQL, values ]), "Tax audit entry", [ details ]).rows.dig(0, 0)
+    end
     # A duplicate legacy import committed after this REPEATABLE READ or
     # SERIALIZABLE snapshot conflicts but isn't visible to return.
     raise AppendFailed, "tax_audit_log_append returned no id for a duplicate legacy import not visible to this transaction" if id.nil?
 
     Integer(id)
   end
+
+  def self.collected_changes(organization_id, action)
+    changes = Current.audit_changes or return [ {}, [] ]
+
+    changes.take(company_id: nil, organization_id: organization_id, tax: true)
+  rescue StandardError => error
+    AuditLogFailure.report(error, doing: "Adding changes to a Tax log entry", action: action)
+    [ {}, [] ]
+  end
+  private_class_method :collected_changes
 
   # A JSON-safe copy of metadata with sensitive keys redacted and depth,
   # entry count and string length bounded.

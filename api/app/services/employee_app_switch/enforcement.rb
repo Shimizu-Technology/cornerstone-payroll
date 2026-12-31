@@ -268,6 +268,7 @@ module EmployeeAppSwitch
       # backoff, so denials during an outage don't each wait on a checkout.
       hold_live_denial_audit!(audit_key, UNAVAILABLE_CACHE_SECONDS) if audit_key
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] could not audit #{DENIED_ACTION}: #{error.class}")
+      AuditLogFailure.report(error, doing: "Writing an activity log entry", action: DENIED_ACTION)
     end
 
     # Audit rows are throttled per (company, surface, reasons), intentionally
