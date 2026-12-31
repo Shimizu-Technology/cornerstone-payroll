@@ -26,6 +26,9 @@ export interface PayrollComponentLine {
   amount: number;
   source?: string | null;
   treatment?: string;
+  /** On an hours line: what it was paid on, sent together and only when they make the amount. */
+  hours?: number;
+  rate?: number;
 }
 
 export interface PayrollComponentDisclosure {

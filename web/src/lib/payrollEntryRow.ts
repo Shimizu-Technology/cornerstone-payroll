@@ -3,6 +3,15 @@ import type { ChangeRow, ExtraHoursConfig } from '@/services/payrollSubmissions'
 
 export type HoursMode = 'split' | 'workweek' | 'straight_time';
 
+/** Said under the regular and overtime boxes, wherever both show. Names 40 hours only where the server says that's the client's whole rule. */
+export const overtimeHint = (config: ExtraHoursConfig): string => config.overtime_past_40_only
+  ? 'Count each week on its own. Only hours past 40 in one week are overtime.'
+  : 'Count each week on its own, using your usual overtime rule.';
+
+/** Whether two rows are the same every-payday entry, for the same person and job. The firm can change who or which job an entry is for. */
+export const sameEntry = (a: ChangeRow, b: ChangeRow): boolean => a.standing_change_id === b.standing_change_id && a.kind === b.kind
+  && a.employee_id === b.employee_id && a.employee_wage_rate_id === b.employee_wage_rate_id;
+
 /** Which hours boxes a row gets: regular and overtime, hours in a workweek, or straight time. */
 export function hoursMode(contractor: boolean | undefined, config: ExtraHoursConfig): HoursMode {
   if (contractor) return 'straight_time';

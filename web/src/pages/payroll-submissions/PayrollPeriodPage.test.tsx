@@ -36,7 +36,7 @@ const revision = (n: number, current: boolean): SubmissionRevision => ({
   // Each update has its own time: revision 1 on Nov 16, revision 2 on Nov 17 (noon in Guam).
   id: n, revision: n, current, superseded: !current, submitted_at: `2026-11-${15 + n}T02:00:00Z`, submitted_by_name: 'Emma Client',
   acknowledged_at: null, acknowledged_by_name: null, no_changes: n === 1, notes: null, changes_link_url: null,
-  changes: n === 2 ? [{ kind: 'paid_leave' as const, label: 'Vacation or other paid time off', employee_id: 5, employee_name: 'Sam Worker', hours: '35' }] : [],
+  changes: n === 2 ? [{ kind: 'paid_leave' as const, label: 'Vacation or time off', employee_id: 5, employee_name: 'Sam Worker', hours: '35' }] : [],
   documents: [{ role: 'revel_payroll' as const, file_name: `revel-${n}.pdf`, file_size: 10, document: doc(100 + n, `revel-${n}.pdf`) }],
 });
 const period = (overrides: Partial<PeriodDetail> = {}): PeriodDetail => ({
@@ -653,6 +653,18 @@ it('pressing Replace again on a file that already has a new one goes to its Remo
   await waitFor(() => expect(document.activeElement).toBe(within(form).getByRole('button', { name: 'Remove revel-new.pdf' })));
 });
 
+it('offers Edit on an every-payday entry only while it’s for the same person and job', async () => {
+  const entry = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 8, employee_name: 'Avery Sample', employee_wage_rate_id: 3, label: 'Avery Sample · Office' };
+  const page = (now: object) => ({ data: period({ standing_changes: [{ ...entry, ...now }], submissions: [{ ...revision(2, true), changes: [...revision(2, true).changes, { ...entry, hours: '8' }] }] }) });
+  const edits = async () => { await screen.findByRole('button', { name: 'Edit Vacation or time off for Sam Worker' }); return screen.getAllByRole('button', { name: /^Edit / }).length; };
+  for (const [now, count] of [[{}, 2], [{ employee_id: 9, employee_name: 'Blake Sample' }, 1], [{ employee_wage_rate_id: 4 }, 1]] as const) {
+    mocks.get.mockResolvedValue(page(now));
+    renderAt('client');
+    expect(await edits()).toBe(count);
+    cleanup();
+  }
+});
+
 describe('something the client said they’d send later', () => {
   const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 8, employee_name: 'Avery Sample', employee_wage_rate_id: 3, wage_rate_label: 'Office', wage_rate: '15.0', label: 'Avery Sample · Office', required: true };
   const waiting = () => period({ still_needed: [{ standing_change_id: 5, kind: 'extra_hours', employee_name: 'Avery Sample', text: 'hours for Avery Sample' }], standing_changes: [standing] });
@@ -720,7 +732,7 @@ describe('something the client said they’d send later', () => {
 
 describe('deductions and direct deposit staff set up by hand', () => {
   const changes = [
-    { key: 'a', kind: 'direct_deposit_addition' as const, label: 'Direct deposit addition', employee_id: 8, employee_name: 'Avery Sample', done: false },
+    { key: 'a', kind: 'direct_deposit_addition' as const, label: 'Switch to direct deposit', employee_id: 8, employee_name: 'Avery Sample', done: false },
     { key: 'b', kind: 'deduction' as const, label: 'Deduction', employee_id: 9, employee_name: 'Jordan Sample', deduction_action: 'stop' as const, description: 'Insurance', done: true, done_by: 'Sam Staff', done_at: '2026-11-17T03:00:00Z' },
   ];
 
@@ -733,7 +745,7 @@ describe('deductions and direct deposit staff set up by hand', () => {
     expect(list.getByRole('link', { name: 'Open payment method for Avery Sample' }).getAttribute('href')).toBe('/companies/2/employees/8/pay-setup?return_to=%2Fcompanies%2F2%2Fpayroll-submissions%2F9#payment-method');
     expect(list.getByRole('link', { name: 'Open deductions for Jordan Sample' }).getAttribute('href')).toBe('/companies/2/employees/9/edit?return_to=%2Fcompanies%2F2%2Fpayroll-submissions%2F9#employee-pay-items');
     expect(list.getByText(/Done by Sam Staff/)).toBeTruthy();
-    fireEvent.click(list.getByRole('checkbox', { name: 'Done: Avery Sample, Start direct deposit' }));
+    fireEvent.click(list.getByRole('checkbox', { name: 'Done: Avery Sample, Switch to direct deposit' }));
     await waitFor(() => expect(list.getByText('All done')).toBeTruthy());
     expect(mocks.markChange).toHaveBeenCalledWith('9', 'a', true);
   });

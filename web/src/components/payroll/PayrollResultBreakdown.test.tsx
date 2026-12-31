@@ -15,6 +15,14 @@ describe('saved paycheck explanation', () => {
     expect(earning.amount).toBe(20);
   });
 
+  it('shows hours and rate on an hours line, and on nothing else', () => {
+    const html = renderToStaticMarkup(<PayrollResultBreakdown disclosure={{ earnings: [{ label: 'Kitchen', amount: 1280, hours: 80, rate: 16 }, { label: 'Kitchen OT', amount: 120.94, hours: 4, rate: 30.234375 }, { label: 'Bonus', amount: 50 }],
+      other_pay: [], taxes: [], deductions: [], employer_contributions: [], reconciliation: { gross_pay: 1450.94, other_pay: 0, employee_taxes: 0, other_deductions: 0, net_pay: 1450.94 } }} />);
+    expect(html).toContain('80.00 hours × $16.00');
+    expect(html).toContain('4.00 hours × $30.234375');
+    expect(html.match(/ hours × /g)).toHaveLength(2);
+  });
+
   it('shows recurring and one-time bonuses, classified taxes, and employer amounts separately', () => {
     const html = renderToStaticMarkup(<PayrollResultBreakdown disclosure={{
       earnings: [{ label: 'Bonus', amount: 250, source: 'one_time' }, { label: 'Doctor bonus', amount: 100, source: 'employee_default' }],

@@ -49,6 +49,12 @@ class CompanyWorkweek < ApplicationRecord
       thresholds[:daily_overtime_threshold_hours].present?
   end
 
+  # Whether hours past 40 in a week are the only overtime for all of these
+  # dates: no lower weekly limit and no daily one, now or from a change partway.
+  def self.only_weekly_forty?(company_id, from, to)
+    [ for_date(company_id, from), *where(company_id: company_id, effective_on: from..to) ].none? { |workweek| custom_overtime_thresholds?(workweek) }
+  end
+
   def self.overtime_thresholds_evidence(workweek)
     return nil unless custom_overtime_thresholds?(workweek)
 

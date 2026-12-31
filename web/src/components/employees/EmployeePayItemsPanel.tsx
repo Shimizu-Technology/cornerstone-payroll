@@ -58,6 +58,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
   const [discard, setDiscard] = useState(false);
   const [recovered, setRecovered] = useState(false);
   const [showStopped, setShowStopped] = useState(false);
+  const [stoppedRow, setStoppedRow] = useState<number | null>(null);
   const requestRef = useRef(0);
   const mutationRef = useRef(false);
   const scopeRef = useRef(`${companyId}:${employeeId}`);
@@ -212,7 +213,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
     if (disabled || mutationRef.current) return;
     const scope = `${companyId}:${employeeId}`;
     const field = fieldFor(row);
-    mutationRef.current = true; setBusyRow(row.id); setError(null);
+    mutationRef.current = true; setBusyRow(row.id); setError(null); setStoppedRow(null);
     try {
       if (row.active) {
         const response = await employeePayrollFieldsApi.archive(employeeId, row.id, companyId);
@@ -225,7 +226,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
         updateLocal(response.employee_payroll_field, response.payroll_field);
       }
       setSuccess(`${row.active ? 'Stopped' : 'Reactivated'} ${field.name} for ${employeeName}. Recalculate unfinished payroll to apply the change.`);
-      if (row.active) setShowStopped(true);
+      if (row.active) { setShowStopped(true); setStoppedRow(row.id); }
     } catch (failure) {
       if (mountedRef.current && scopeRef.current === scope) setError(failure instanceof Error ? failure.message : 'Could not change this item.');
     } finally {
@@ -266,6 +267,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
               <div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" onClick={() => openEdit(row)} disabled={disabled || saving || busyRow !== null}>Edit</Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => void toggleActive(row)} disabled={disabled || saving || busyRow !== null || (!row.active && !field.active && !field.owner_employee_id)}>{busyRow === row.id ? 'Saving…' : row.active ? 'Stop' : 'Reactivate'}</Button>
                 {!field.owner_employee_id && canManageFields && !disabled && <Link to={`/companies/${companyId}/payroll-fields?field_id=${field.id}`} className="self-center text-xs font-semibold text-primary-700 underline underline-offset-4">Edit shared field</Link>}
+                <span role="status" className="self-center text-sm font-semibold text-success-800">{stoppedRow === row.id && !row.active ? 'Stopped. Saved.' : ''}</span>
               </div>
             </div>;
           })}{existing.map((item, index) => <div key={`${item.kind}:${item.name}:${index}`} className="rounded-xl border border-neutral-200 bg-white p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold text-neutral-950">{item.name}</p><p className="mt-1 text-xs text-neutral-600">Employee-specific · {item.active ? 'Active' : 'Paused'} · {item.treatment.replace(/_/g, ' ')}</p></div><p className="font-semibold tabular-nums">{formatCurrency(item.amount)}</p></div><p className="mt-2 text-xs text-neutral-600">Existing recurring item. Update its setup to use editable amounts and payday controls.</p>{item.notes && <p className="mt-2 text-xs text-neutral-600">{item.notes} (reference only)</p>}{item.onUpdateSetup && <Button type="button" variant="outline" size="sm" className="mt-3" onClick={item.onUpdateSetup} disabled={disabled || saving || busyRow !== null}>Update setup</Button>}</div>)}{!loading && !loadError && rows.length + existing.length === 0 && <p className="rounded-xl border border-dashed border-neutral-300 bg-white/70 p-4 text-sm text-neutral-600">No {group.title.toLowerCase()} assigned. Use “{group.action}” to set one up.</p>}</div>

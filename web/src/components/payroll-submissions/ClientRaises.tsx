@@ -168,7 +168,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
       </div>
       <p className="text-sm text-neutral-600">{!data.waiting ? 'The import uses the pay approved here.'
         : canDecide ? 'Approve or decline each one. Importing waits until they’re all decided, then uses the new pay.'
-          : 'Someone who can change employee pay has to decide these. Importing waits until they do.'}</p>
+          : `${whoDecides(data.deciders)} Importing waits until they do.`}</p>
     </div>
     <ul aria-label="Raises" className="divide-y divide-neutral-200 border-t border-neutral-200">
       {data.rows.map(raise => <RaiseItem key={raise.key} raise={raise} canDecide={canDecide} busy={saving !== null} checking={checking.has(raise.key)} checkFailed={failed}
@@ -193,6 +193,13 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
       </Button>
     </div>}
   </section>;
+}
+
+/** "Ask Avery Lee, Blake Cruz or another admin to decide these." */
+function whoDecides(deciders: RaisesData['deciders']): string {
+  const people = [...(deciders?.names ?? []), ...(deciders?.names.length && deciders.more ? ['another admin'] : [])];
+  if (!people.length) return 'Someone who can change employee pay has to decide these.';
+  return `Ask ${people.length > 1 ? `${people.slice(0, -1).join(', ')} or ${people.at(-1)}` : people[0]} to decide these.`;
 }
 
 function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticked, onTick, result, jobIds, jobProblem, onJob, startsOn, onStart, open, onToggle, reason, onReason, declining, onDecline, onSetUp, personPath, requestsPath }: {
@@ -246,6 +253,7 @@ function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticke
             {plan.jobs.length > 0 && <RaiseJobs plan={plan} selectedIds={jobIds} disabled={busy || checking} onSelect={onJob} />}
           </> : <>
             <LabeledTextarea label={`Why is ${name}’s raise declined? The client reads this.`} rows={3} maxLength={REASON_LIMIT} value={reason} onChange={event => onReason(event.target.value)} />
+            <p className="text-neutral-700">Their pay stays as it is. If you agree on it later, change it on their page, or the client can ask again with a different amount or start date.</p>
             <Button variant="outline" disabled={!reason.trim() || busy} loading={declining} loadingLabel="Declining…" onClick={onDecline}>Decline this raise</Button>
           </>}
         </div>}

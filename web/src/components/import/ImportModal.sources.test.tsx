@@ -276,13 +276,13 @@ it('asks staff to confirm replacing saved rows again after the tip choice refres
   mocks.saveImportTipTreatment.mockResolvedValue(chosen);
   openReview(legacy);
 
-  const confirm = () => screen.getByText(/Replace existing hours, tips and direct loan deductions/).parentElement?.querySelector('input') as HTMLInputElement;
+  const confirm = () => screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/) as HTMLInputElement;
   fireEvent.click(confirm());
   expect(confirm().checked).toBe(true);
 
   fireEvent.click(screen.getByLabelText(/Yes, already paid daily/));
   await waitFor(() => expect(mocks.saveImportTipTreatment).toHaveBeenCalled());
-  await waitFor(() => expect(screen.getByText(/Replace existing hours, tips and direct loan deductions/).textContent).toContain('Blake Cook'));
+  await waitFor(() => expect(screen.getByText(/^Replace existing hours, tips and direct loan deductions/).textContent).toContain('Blake Cook'));
   expect(confirm().checked).toBe(false);
   expect(applyButton().disabled).toBe(true);
 });

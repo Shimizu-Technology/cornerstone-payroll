@@ -29,6 +29,7 @@ const workbook = () => new File(['workbook'], 'tips.XLSX');
 beforeEach(() => { viewer.only = false; vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.loans.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
+const add = (name: string | RegExp) => fireEvent.click(within(screen.getByRole('group', { name: 'Add something else' })).getByRole('button', { name }));
 const uploadPdf = () => fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
 
 it('starts a first send on Attach with the file button showing, and still needs the tips sheet', async () => {
@@ -110,19 +111,21 @@ const keptRevision = { id: 1, revision: 1, current: true, superseded: false, sub
   { role: 'changes_workbook', file_size: 1, file_name: 'old.xlsx', document: { id: 2 } as ClientDocument },
 ] } as SubmissionRevision;
 
-it('downloads the Revel change workbook as Excel and exposes no CSV template', async () => {
+it('downloads a blank sheet under the name the page uses, and exposes no CSV copy', async () => {
   const blob = new Blob(['synthetic workbook']);
   mocks.downloadTemplate.mockResolvedValue({ blob, filename: 'change-workbook.xlsx' });
   const createObjectURL = vi.fn(() => 'blob:change-workbook');
   const revokeObjectURL = vi.fn();
   vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL });
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
-    expect(this.download).toBe('change-workbook.xlsx');
+    expect(this.download).toBe('Tips & loans Excel file 2026-12-18.xlsx');
   });
-  render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_MOSA_DESCRIPTOR }} onSent={vi.fn()} />);
+  render(<SubmissionForm period={{ ...period, pay_date: '2026-12-18', intake_descriptor: DEFAULT_MOSA_DESCRIPTOR }} onSent={vi.fn()} />);
 
-  expect(screen.queryByRole('button', { name: /Download CSV template/ })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Download Excel template (.xlsx)' }));
+  expect(screen.queryByRole('button', { name: /CSV/ })).toBeNull();
+  const slot = screen.getByRole('group', { name: '2. Tips & loans Excel file' });
+  expect(within(slot).getByText('Hours, vacation and raises go on this page, not in the sheet.')).toBeTruthy();
+  fireEvent.click(within(slot).getByRole('button', { name: /^Download a blank tips & loans Excel file/ }));
 
   await waitFor(() => expect(click).toHaveBeenCalledOnce());
   expect(mocks.downloadTemplate).toHaveBeenCalledWith('9', 'xlsx');
@@ -158,8 +161,10 @@ it('offers only this period’s Excel hours template, explains tips per whole ro
   const onSent = vi.fn();
   render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR }} onSent={onSent} />);
 
-  expect(screen.getByRole('button', { name: 'Download Excel template (.xlsx)' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: /Download CSV template/ })).toBeNull();
+  expect(screen.getByRole('button', { name: /^Download a blank hours workbook \(Excel\)/ })).toBeTruthy();
+  // This one is for the hours, so nothing sends people away from it.
+  expect(screen.queryByText(/not in the sheet/)).toBeNull();
+  expect(screen.queryByRole('button', { name: /CSV/ })).toBeNull();
   expect((screen.getByLabelText('Hours workbook (Excel)') as HTMLInputElement).accept).toBe('.xlsx');
   expect(screen.getByText(/^Tips Already Paid is about the whole Tips amount on that row\. YES = the whole amount was already paid/).textContent)
     .toContain('NO = pay the whole amount in this check.');
@@ -238,7 +243,7 @@ it('asks for the change after a Yes with nothing added', () => {
   fireEvent.click(screen.getByLabelText('Yes, add what changed')); send();
   expect(fieldError().textContent).toBe('Add what changed, or answer No to “Anything else changed?”');
   expect(mocks.submit).not.toHaveBeenCalled();
-  expect(screen.getByRole('button', { name: 'Add change' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'Add something else' })).toBeTruthy();
 });
 
 it('warns, without blocking, when the hours report is for other dates', async () => {
@@ -502,7 +507,7 @@ it('adds per-person owner pay and extra hours split on an explicitly selected sa
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
   fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
@@ -522,7 +527,7 @@ it('says in words when a person has no saved job, and sends a saved job’s rate
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   expect(screen.getByText(/Only people paid by the hour are listed/).textContent).toContain('remove this row and write what to pay in “Notes for Tasa Bookkeeping” below; if nothing else changed, answer No above.');
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '181' } });
   const job = screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
@@ -545,7 +550,7 @@ it('shows a rate saved with more than two places at its real precision, and whol
   render(<SubmissionForm period={{ ...period, standing_changes: [standing] }} onSent={vi.fn()} />);
   expect(await screen.findByText('Prep · $20.125/hr')).toBeTruthy();
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
   const job = screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
   expect(Array.from(job.options).map(option => option.text)).toEqual(['Choose a job', 'Prep · $20.125/hr', 'Line · $18.00/hr']);
@@ -555,7 +560,7 @@ it('sends the regular rate choice and the rate shown for an hourly employee with
   mocks.employees.mockResolvedValue([{ id: 181, name: 'Noa Sample', hourly: true, regular_extra_hours_rate: '20.13', wage_rates: [] }]);
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   await screen.findByRole('option', { name: 'Noa Sample' });
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '181' } });
   expect(screen.getByRole('option', { name: 'Regular pay rate · $20.13/hr' })).toBeTruthy();
@@ -761,12 +766,12 @@ it('when a pay rate moved before Send, loads the people again and keeps every ro
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
   fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '9' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '6.5' } });
   fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Covered Saturday' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getAllByLabelText('Employee')[1], { target: { value: '173' } });
   fireEvent.change(screen.getAllByLabelText('Which job (and pay rate)')[1], { target: { value: '7' } });
   fireEvent.change(screen.getAllByLabelText('Regular hours')[1], { target: { value: '2' } });
@@ -794,11 +799,10 @@ it('sends a new hire’s hours on the New hire row and tells the client where ho
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   expect(screen.getByText(/waiting for Tasa Bookkeeping’s approval isn’t listed yet: put their hours on a New hire row/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Remove change 1, Hours not in your files' }));
-  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'new_hire' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add('New hire');
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Paul Sample' } });
   fireEvent.change(screen.getByLabelText('Starting wage ($)'), { target: { value: '15' } });
   fireEvent.change(screen.getByLabelText('Hours worked this payday (optional)'), { target: { value: '14' } });
@@ -815,12 +819,11 @@ it('says when Stop takes effect on a deduction, and how to ask for one last paym
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'deduction' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add('Deduction or insurance');
   expect(screen.queryByText(/^Stop asks /)).toBeNull();
-  fireEvent.change(screen.getByLabelText('Action'), { target: { value: 'stop' } });
+  fireEvent.change(screen.getByLabelText('Start, keep going or stop?'), { target: { value: 'stop' } });
   const note = screen.getByText(/^Stop asks .+ to take nothing out this payday or after\. If it should come out one last time this payday, write/);
-  expect(screen.getByLabelText('Action').getAttribute('aria-describedby')).toBe(note.id);
+  expect(screen.getByLabelText('Start, keep going or stop?').getAttribute('aria-describedby')).toBe(note.id);
 });
 
 it('never drops a change typed now when the client answers No, and keeps every word', async () => {
@@ -828,7 +831,7 @@ it('never drops a change typed now when the client answers No, and keeps every w
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Ken worked 4 hours on Saturday' } });
   fireEvent.change(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)'), { target: { value: 'Call me about Ken' } });
   fireEvent.click(screen.getByLabelText('No, nothing else changed'));
@@ -895,7 +898,7 @@ it('keeps the typed notes after a refused send and a refused file', async () => 
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
   fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
@@ -931,7 +934,7 @@ it('asks which workweek for biweekly computed-overtime periods and auto-selects 
   render(<SubmissionForm period={biweeklyPeriod} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalledWith('2026-06-27'));
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
   fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
   fireEvent.change(screen.getByLabelText('Hours'), { target: { value: '6.5' } });
@@ -965,7 +968,7 @@ it('asks which workweek for biweekly computed-overtime periods and auto-selects 
   render(<SubmissionForm period={weeklyPeriod} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
   fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '7' } });
   fireEvent.change(screen.getByLabelText('Hours'), { target: { value: '5' } });
@@ -997,7 +1000,7 @@ it('keeps 1099 contractor extra hours straight time without workweek or OT split
   render(<SubmissionForm period={biweeklyPeriod} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalledWith('2026-06-27'));
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '174' } });
   fireEvent.change(screen.getByLabelText('Which job (and pay rate)'), { target: { value: '8' } });
   expect(screen.queryByRole('button', { name: /Week 1/ })).toBeNull();
@@ -1066,8 +1069,7 @@ it('shows indexed server change errors only in the summary after rows are filter
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.change(screen.getByLabelText('Amount ($): Mo pay'), { target: { value: '100' } });
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'deduction' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add('Deduction or insurance');
   send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   expect(screen.getAllByText('Server first row error')).toHaveLength(1);
@@ -1126,10 +1128,10 @@ it('renders upload slots, labels, accept filters, and required checks from a cus
   const input = screen.getByLabelText('Payroll hours & changes workbook') as HTMLInputElement;
   expect(input.accept).toBe('.xlsx,.csv');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Download Excel template (.xlsx)' }));
+  fireEvent.click(screen.getByRole('button', { name: /^Download a blank payroll hours & changes workbook \(\.xlsx\)/ }));
   await waitFor(() => expect(mocks.downloadTemplate).toHaveBeenCalledWith('9', 'xlsx'));
-  // Both template buttons stay disabled until the first download finishes; a click before then does nothing.
-  const csvButton = screen.getByRole('button', { name: 'Download CSV template (.csv)' });
+  // Both buttons stay disabled until the first download finishes; a click before then does nothing.
+  const csvButton = screen.getByRole('button', { name: /^Download a blank payroll hours & changes workbook \(CSV\)/ });
   await waitFor(() => expect(csvButton).toHaveProperty('disabled', false));
   fireEvent.click(csvButton);
   await waitFor(() => expect(mocks.downloadTemplate).toHaveBeenCalledWith('9', 'csv'));
@@ -1238,7 +1240,7 @@ it('formats extra-hours rates with two decimals, uses intake-driven hints, and h
   expect(screen.queryByText('This choice does not change your payroll entries above.')).toBeNull();
 
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   expect(screen.getByText('1. Hours not in your files')).toBeTruthy();
   expect(screen.queryByText(/Revel/)).toBeNull();
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
@@ -1252,13 +1254,12 @@ it('names hours and vacation plainly, and says who handles time off for people n
   ]);
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
-  expect(screen.getByText(/Anything not in your files: hours for someone who isn’t in them, vacation, a new hire, a raise/)).toBeTruthy();
+  expect(screen.getByText('Only what isn’t in your files: a raise, time off, a new hire, a deduction.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  expect(within(screen.getByLabelText('Add a change')).getAllByRole('option').slice(0, 3).map(option => option.textContent))
-    .toEqual(['Hours not in your files', 'Owner pay', 'Vacation or other paid time off']);
-  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'paid_leave' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
-  expect(screen.getByText('1. Vacation or other paid time off')).toBeTruthy();
+  expect(within(screen.getByRole('group', { name: 'Add something else' })).getAllByRole('button').map(button => button.textContent))
+    .toEqual(['Vacation or time off', 'Hours not in your files', 'New hire', 'Deduction or insurance', 'Switch to direct deposit', 'Owner pay']);
+  add('Vacation or time off');
+  expect(screen.getByText('1. Vacation or time off')).toBeTruthy();
   expect(screen.getByText('Hours to pay for time off')).toBeTruthy();
   const choose = (id: string) => fireEvent.change(screen.getByLabelText('Employee'), { target: { value: id } });
   choose('173');
@@ -1273,8 +1274,8 @@ it('uses neutral payroll-files wording when intake_descriptor is missing and kee
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  expect(screen.getByText(/Only list anything not already included in your payroll files\./)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  expect(screen.getByText(/^Only what isn’t in your files:/)).toBeTruthy();
+  add(/^Hours not in/);
   expect(screen.getByText('1. Hours not in your files')).toBeTruthy();
   expect(screen.queryByText(/Revel report/)).toBeNull();
 
@@ -1316,8 +1317,8 @@ it('uses neutral payroll-files wording when intake_descriptor is missing and kee
   render(<SubmissionForm period={revelPeriod} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  expect(screen.getByText(/Only list what is different from the Revel report\./)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  expect(screen.getByText(/^Only what isn’t in the Revel report:/)).toBeTruthy();
+  add(/^Hours not in/);
   expect(screen.getByText('1. Hours not in the Revel report')).toBeTruthy();
 });
 
@@ -1481,7 +1482,7 @@ it('on a blocked send, focuses the chosen file’s Remove button, or the notes f
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)')));
 });
 
-it('lists who has a loan taken out of pay beside Add a change: installment, how often and what’s left only', async () => {
+it('lists who has a loan taken out of pay beside the other changes: installment, how often and what’s left only', async () => {
   mocks.loans.mockResolvedValue([
     { employee_id: 4, employee_name: 'Rosa Sample', amount: '50.00', schedule: 'every_payday', left: '350.00' },
     { employee_id: 5, employee_name: 'Noel Example', amount: '25.00', schedule: 'second_payday_of_month', left: '75.00' },
@@ -1493,13 +1494,13 @@ it('lists who has a loan taken out of pay beside Add a change: installment, how 
   expect(summary.tagName).toBe('SUMMARY');
   const items = within(screen.getByRole('list', { name: 'Loans taken out of pay' })).getAllByRole('listitem').map(item => item.textContent);
   expect(items).toEqual([
-    'Rosa Sample$50.00 every payday · $350.00 left',
-    'Noel Example$25.00 on the second payday of the month · $75.00 left',
     'Ana TestEvery payday · $90.00 left',
+    'Noel Example$25.00 on the second payday of the month · $75.00 left',
+    'Rosa Sample$50.00 every payday · $350.00 left',
   ]);
   // The list is the company's, not one payday's.
   expect(mocks.loans).toHaveBeenCalledWith();
-  expect(screen.getByText(/To stop or change a loan, add a Deduction change/)).toBeTruthy();
+  expect(screen.getByText(/To stop or change a loan, add “Deduction or insurance” above/)).toBeTruthy();
 });
 
 it('never asks for the loans list for a view-only login', async () => {
@@ -1507,16 +1508,16 @@ it('never asks for the loans list for a view-only login', async () => {
   mocks.loans.mockResolvedValue([{ employee_id: 4, employee_name: 'Rosa Sample', amount: '50.00', schedule: 'every_payday', left: '350.00' }]);
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  expect(await screen.findByLabelText('Add a change')).toBeTruthy();
+  expect(await screen.findByRole('group', { name: 'Add something else' })).toBeTruthy();
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(mocks.loans).not.toHaveBeenCalled();
   expect(screen.queryByText(/Loans taken out of pay/)).toBeNull();
 });
 
-it('shows nothing about loans when nobody has one, and says so plainly when they can’t be loaded', async () => {
+it('says so in the list’s place when nobody has a loan, and says so plainly when they can’t be loaded', async () => {
   const view = render(<SubmissionForm period={period} onSent={vi.fn()} />);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  await waitFor(() => expect(mocks.loans).toHaveBeenCalled());
+  expect(await screen.findByText('No loans are on payroll yet. A new loan you send shows here once it’s added.')).toBeTruthy();
   expect(screen.queryByText(/Loans taken out of pay/)).toBeNull();
   view.unmount();
 
@@ -1533,13 +1534,13 @@ it('says beside Notes, before sending, that a note alone isn’t a change and wh
   expect(screen.queryByText(/A note alone doesn’t count as a change/)).toBeNull();
   fireEvent.change(notes, { target: { value: 'Pay Ken his vacation, 16 hours' } });
   const hint = screen.getByText(/A note alone doesn’t count as a change/);
-  expect(hint.textContent).toContain('If the change is in the Add a change list, choose “Yes, add what changed” above and add it there.');
-  // True for pay the list can't hold (a salary), as the extra-hours help says.
-  expect(hint.textContent).toContain('If you can’t enter it in the list, write it in Notes and choose “No, nothing else changed”: Tasa Bookkeeping still gets your note.');
+  expect(hint.textContent).toContain('Choose “Yes, add what changed” above and add it there.');
+  // True for pay no button can hold (a salary), as the extra-hours help says.
+  expect(hint.textContent).toContain('If nothing there fits, write it here and choose “No, nothing else changed”: Tasa Bookkeeping still gets your note.');
   expect(notes.getAttribute('aria-describedby')).toBe(hint.id);
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   expect(screen.getByText(/A note alone doesn’t count as a change/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   expect(screen.queryByText(/A note alone doesn’t count as a change/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /^Remove change 1/ }));
   fireEvent.click(screen.getByLabelText('No, nothing else changed'));
@@ -1556,7 +1557,7 @@ it('starts extra hours on someone’s only job or only pay rate, still showing t
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   await screen.findByRole('option', { name: 'Ken Sample' });
   const job = (): HTMLSelectElement => screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement;
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
@@ -1615,7 +1616,7 @@ it('drops a job the form picked by itself when the person has more than one by S
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   await screen.findByRole('option', { name: 'Ken Sample' });
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
   expect((screen.getByLabelText('Which job (and pay rate)') as HTMLSelectElement).value).toBe('9');
@@ -1671,7 +1672,7 @@ it('doesn’t send when it can’t look again at a job it picked by itself, keep
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   await screen.findByRole('option', { name: 'Ken Sample' });
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
@@ -1693,7 +1694,7 @@ it('locks the whole form from Send until the answer, so what goes is what was on
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  add(/^Hours not in/);
   await screen.findByRole('option', { name: 'Ken Sample' });
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '180' } });
   fireEvent.change(screen.getByLabelText('Regular hours'), { target: { value: '4' } });
@@ -1790,5 +1791,113 @@ describe('I’ll send this later', () => {
     expect(await findFieldError()).toHaveProperty('textContent', 'Add what changed, or answer No to “Anything else changed?”');
     expect(mocks.submit).not.toHaveBeenCalled();
     expect(changeSummary(current.changes[0])).toBe('Morgan Owner · Still to come');
+  });
+});
+
+it('opens each kind of change with one press, on its first box, in the words the sent list uses', async () => {
+  mocks.employees.mockResolvedValue([{ id: 2, name: 'Zoe Alvarez', hourly: true, variable_salary: false, wage_rates: [] }]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  // Nobody's pay is set each payday, so there's no Owner pay to add.
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Owner pay' })).toBeNull());
+  add('New hire');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Name')));
+  add('Deduction or insurance');
+  const deduction = within(screen.getByText('2. Deduction or insurance').closest('li')!);
+  await waitFor(() => expect(document.activeElement).toBe(deduction.getByLabelText('Employee')));
+  expect(within(deduction.getByLabelText('Start, keep going or stop?')).getAllByRole('option').map(option => option.textContent)).toEqual(['Choose', 'Start', 'Keep going', 'Stop']);
+});
+
+it('says how to split hours wherever regular and overtime are both asked for, and nowhere else', async () => {
+  const hint = 'Count each week on its own. Only hours past 40 in one week are overtime.';
+  const split = { mode: 'split' as const, overtime_mode: 'source_reports', workweeks: [] };
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }, { id: 174, name: 'Casey Contract', hourly: true, contractor: true, wage_rates: [{ id: 8, label: 'Yard', rate: '20' }] }]);
+  const standing: PeriodDetail = { ...period, extra_hours_config: { ...split, overtime_past_40_only: true }, standing_changes: [{ kind: 'extra_hours', standing_change_id: 1, employee_id: 173, employee_wage_rate_id: 7, label: 'Jordan maintenance hours', wage_rate: '17.50' }] };
+  render(<SubmissionForm period={standing} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  const box = screen.getByLabelText('Overtime hours: Jordan maintenance hours');
+  expect(document.getElementById(box.getAttribute('aria-describedby')!)?.textContent).toBe(hint);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  add(/^Hours not in/);
+  await waitFor(() => expect(screen.getByRole('option', { name: 'Jordan Worker' })).toBeTruthy());
+  expect(document.getElementById(screen.getByLabelText('Regular hours').getAttribute('aria-describedby')!)?.textContent).toBe(hint);
+  fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '174' } });
+  expect(screen.queryByLabelText('Overtime hours')).toBeNull();
+  expect(screen.getAllByText(hint)).toHaveLength(1);
+
+  // A lower weekly limit, or a daily one: no number, in either place.
+  cleanup();
+  render(<SubmissionForm period={{ ...standing, extra_hours_config: { ...split, overtime_past_40_only: false } }} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  add(/^Hours not in/);
+  expect(screen.getAllByText('Count each week on its own, using your usual overtime rule.')).toHaveLength(2);
+  expect(screen.queryByText(/40/)).toBeNull();
+});
+
+it('keeps the pay rate line while an entry is left for later or none', async () => {
+  mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
+  const standing: PeriodDetail = { ...period, standing_changes: [{ kind: 'extra_hours', standing_change_id: 1, employee_id: 173, employee_wage_rate_id: 7, wage_rate_label: 'Cook', label: 'Jordan cook hours', wage_rate: '17.50' }] };
+  render(<SubmissionForm period={standing} onSent={vi.fn()} />);
+  // The same words before the list loads and after.
+  expect(screen.getByText('Cook · $17.50/hr')).toBeTruthy();
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  fireEvent.click(screen.getByLabelText('I’ll send this later: Jordan cook hours'));
+  expect(screen.getByText('Cook · $17.50/hr')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('None this period: Jordan cook hours'));
+  expect(screen.getByText('Cook · $17.50/hr')).toBeTruthy();
+});
+
+it('keeps Send at the bottom of the screen for an update, unless something beside it must be read first', async () => {
+  mocks.employees.mockResolvedValue([]);
+  const bar = () => screen.getByRole('button', { name: /^Send (update|to )/ }).closest('[data-send-bar]');
+  const sentOne = { id: 1, revision: 1, current: true, superseded: false, submitted_at: '2026-11-17T02:00:00Z', no_changes: false, workbook_choice: 'none', documents: [], changes: [{ kind: 'paid_leave', employee_id: 1, employee_name: 'Avery Sample', hours: '8' }] } as unknown as SubmissionRevision;
+  const first = render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  expect(bar()).toBeNull();
+  first.unmount();
+  render(<SubmissionForm period={period} current={sentOne} onCancel={vi.fn()} onSent={vi.fn()} />);
+  expect(within(bar() as HTMLElement).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  expect(screen.getByText(/You answered No, so this change you sent last time is/)).toBeTruthy();
+  expect(bar()).toBeNull();
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+});
+
+describe('Edit on a sent change', () => {
+  const people = [{ id: 1, name: 'Avery Sample', hourly: true, pay_now: { amount: '15.00', unit: 'hourly' as const, per: 'hour' as const }, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }];
+  const standing: PeriodDetail = { ...period, start_date: '2026-12-14', standing_changes: [{ kind: 'extra_hours', standing_change_id: 1, employee_id: 1, employee_wage_rate_id: 7, label: 'Avery cook hours', wage_rate: '17.50' }] };
+  const before = { ...keptRevision, no_changes: false, changes: [
+    { kind: 'paid_leave', employee_id: 1, employee_name: 'Avery Sample', hours: '8' },
+    { kind: 'extra_hours', standing_change_id: 1, employee_id: 1, employee_wage_rate_id: 7, regular_hours: '4' },
+    { kind: 'wage_change', employee_id: 1, employee_name: 'Avery Sample', new_wage: '17.00', wage_unit: 'hourly', wage_per: 'hour', effective_date: '2026-12-14' },
+    { kind: 'new_hire', name: 'Newt Hire', starting_wage: '12', wage_unit: 'hourly' },
+  ] } as SubmissionRevision;
+  const show = (index: number) => { mocks.employees.mockResolvedValue(people); return render(<SubmissionForm period={standing} current={before} edit={{ index, seq: 1 }} onSent={vi.fn()} />); };
+
+  it.each([
+    [0, () => screen.getByLabelText('Employee')],
+    [1, () => screen.getByLabelText('Regular hours: Avery cook hours')],
+    [2, () => screen.getByLabelText('New hourly pay for Avery Sample ($)')],
+    [3, () => screen.getByLabelText('Name')],
+  ])('opens the update on line %i', async (index, box) => {
+    show(index);
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+  });
+
+  it.each([['person', { employee_id: 2 }], ['job', { employee_wage_rate_id: 8 }]])('never opens an every-payday entry that is now for another %s', async (_, now) => {
+    mocks.employees.mockResolvedValue(people);
+    render(<SubmissionForm period={{ ...standing, standing_changes: [{ ...standing.standing_changes![0], ...now }] }} current={before} edit={{ index: 1, seq: 1 }} onSent={vi.fn()} />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Send an update' })));
+  });
+
+  it('goes to the heading when that change was taken off, or for a whole update', async () => {
+    const view = show(0);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Employee')));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove change 1, Vacation or time off' }));
+    view.rerender(<SubmissionForm period={standing} current={before} edit={{ index: 0, seq: 2 }} onSent={vi.fn()} />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Send an update' })));
+    view.unmount();
+    render(<SubmissionForm period={standing} current={before} onSent={vi.fn()} />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Send an update' })));
   });
 });
