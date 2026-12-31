@@ -60,6 +60,10 @@ module Api
 
           loaded_items = items.to_a
           histories = CheckNumberReleaseHistory.for_items(loaded_items, company_id: @pay_period.company_id)
+          if StaffRolePolicy.allowed?(current_user, :break_glass, company: @pay_period.company)
+            retired = loaded_items.select { |item| item.check_number.present? && (@pay_period.voided? || item.payroll_reversed_at.present?) }
+            release_reviews = CheckNumberRelease.previews(retired, pay_period: @pay_period)
+          end
           packaged_numbers = CheckExposureHistory.packaged_numbers(company_id: @pay_period.company_id, checks: loaded_items)
           statement_items = @pay_period.payroll_items.financially_reportable.reportable
             .includes(:employee, :direct_deposit_payment_confirmation, :payroll_item_earnings, :payroll_item_deductions, :payroll_item_field_entries, :check_events, :aire_payroll_entry_acknowledgements, :time_tracking_manual_allocations)
@@ -73,10 +77,7 @@ module Api
             checks: loaded_items.map do |item|
               payload = check_item_json(item, packaged_numbers:)
               payload[:number_release] = histories[item.id] if histories.key?(item.id)
-              if item.check_number.present? && CheckNumberRelease.retired_payroll?(item) &&
-                  StaffRolePolicy.allowed?(current_user, :break_glass, company: @pay_period.company)
-                payload[:number_release_review] = CheckNumberRelease.new(item).preview
-              end
+              payload[:number_release_review] = release_reviews[item.id] if release_reviews&.key?(item.id)
               payload
             end,
             direct_deposit_items: deposit_items.map do |item|
@@ -379,7 +380,7 @@ module Api
         end
 
         # -----------------------------------------------------------------------
-        # POST /api/v1/admin/payroll_items/:payroll_item_id/check/mark_printed
+        # POST /api/v1/admin/payroll_items/:payroll_item_id/check/release_number
         # -----------------------------------------------------------------------
         def release_check_number
           require_direct_recent_verification!(impersonation_error: "Exit Sign in as before releasing a check number.")
@@ -394,6 +395,7 @@ module Api
           render json: { error: error.message }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/payroll_items/:payroll_item_id/check/mark_printed
         def mark_printed
           unless @payroll_item.pay_period.committed?
             return render json: { error: "Check actions are only available for committed pay periods" }, status: :unprocessable_entity

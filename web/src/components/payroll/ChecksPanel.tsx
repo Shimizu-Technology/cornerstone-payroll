@@ -1114,7 +1114,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
 
       {/* Modals */}
       {!readOnly && releaseTarget && payPeriod.company_id && <CheckNumberReleaseDialog item={releaseTarget} companyId={payPeriod.company_id}
-        onClose={() => setReleaseTarget(null)}
+        onClose={() => { setReleaseTarget(null); void load(); }}
         onComplete={async () => {
           if (currentRunScope.current !== runScope) return;
           setReleaseTarget(null);

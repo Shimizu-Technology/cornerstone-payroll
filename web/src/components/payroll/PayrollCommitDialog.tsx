@@ -23,6 +23,7 @@ type Props = {
 type Conflict =
   | { kind: 'time'; message: string }
   | { kind: 'counter'; previous: number; current: number }
+  | { kind: 'reused_numbers' }
   | { kind: 'requests'; added: number[]; changed: number[]; resolved: string[] }
   | { kind: 'verification_changes'; addedCount: number; updatedCount: number; resolvedCount: number };
 const warningStyle = 'rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-950';
@@ -111,6 +112,7 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
           acknowledged_outstanding_file_request_states: requests.map(request => ({ id: request.id, status: request.status, version: request.lock_version as number })),
         } : {}),
         ...(hasPaperChecks && numbering ? { expected_next_check_number: numbering.next_check_number } : {}),
+        ...(hasPaperChecks && numbering?.reused_check_numbers ? { expected_reused_check_numbers: numbering.reused_check_numbers } : {}),
         ...(unverifiedChanges.length > 0 ? {
           acknowledged_verification_items: unverifiedChanges.map((item) => ({ id: item.id, updated_at: item.updated_at })),
         } : {}),
@@ -118,7 +120,7 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
     } catch (err) {
       if (current !== generation.current) return;
       const data = err instanceof ApiError ? err.data as {
-        code?: string; disposition_allowed?: boolean; details?: { disposition_allowed?: boolean };
+        code?: string; disposition_allowed?: boolean; details?: { disposition_allowed?: boolean; reused_check_numbers_changed?: boolean };
       } | undefined : undefined;
       const code = data?.code;
       if (err instanceof ApiError && err.status === 409 && code === TIME_AFTER_APPROVAL_CODE) {
@@ -143,7 +145,9 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
           const { pay_period } = await payPeriodsApi.get(initialPeriod.id, initialPeriod.company_id);
           if (current === generation.current) {
             setLoaded({ id: initialPeriod.id, companyId: initialPeriod.company_id, period: pay_period });
-            if (code === 'check_number_changed' && numbering && pay_period.check_number_summary) {
+            if (code === 'check_number_changed' && data?.details?.reused_check_numbers_changed) {
+              setConflict({ kind: 'reused_numbers' });
+            } else if (code === 'check_number_changed' && numbering && pay_period.check_number_summary) {
               setConflict({ kind: 'counter', previous: numbering.next_check_number, current: pay_period.check_number_summary.next_check_number });
             } else if (code === 'outstanding_file_requests_changed') {
               const updated = pay_period.outstanding_file_requests ?? [];
@@ -198,8 +202,9 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFres
         </dl>
         {hasPaperChecks && numbering && <section aria-label="Check numbering" className="space-y-2 text-sm leading-6 text-neutral-700">
           {conflict?.kind === 'counter' && <div role="alert" ref={conflictAlert} tabIndex={-1} className={warningStyle}>The next check number changed to {conflict.current} (it was {conflict.previous}). Check your stock, then confirm again.</div>}
+          {conflict?.kind === 'reused_numbers' && <div role="alert" ref={conflictAlert} tabIndex={-1} className={warningStyle}>The check numbers this payroll can reuse changed. Review the updated numbers and confirm again.</div>}
           {!!numbering.reused_check_numbers?.length && (
-            <p>These check numbers can be reused if still free: {numbering.reused_check_numbers.map(number => `#${number}`).join(', ')}.</p>
+            <p>This payroll will reuse {numbering.reused_check_numbers.map(({ check_number }) => `#${check_number}`).join(', ')}.</p>
           )}
           <p>{numbering.reused_check_numbers?.length ? 'Other paper checks will be numbered from' : 'Paper checks will be numbered from'} {numbering.next_check_number} (last used: {numbering.last_used_check_number ?? 'none'})</p>
           {numbering.last_used_check_number !== null && numbering.next_check_number <= numbering.last_used_check_number && <p role="alert" className="font-semibold text-warning-900">The next check number ({numbering.next_check_number}) is at or below the last one used ({numbering.last_used_check_number}). Check the stock before committing.</p>}

@@ -437,6 +437,7 @@ module Api
             record_id: @check.id,
             subject_name: @check.payable_to,
             metadata: {
+              check_number: @check.check_number,
               amount: @check.amount.to_s,
               payment_method: @check.payment_method,
               payment_date: @check.payment_date,

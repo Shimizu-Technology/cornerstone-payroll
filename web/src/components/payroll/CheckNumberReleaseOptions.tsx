@@ -3,6 +3,7 @@ import { formatGuamDateTimeShort } from '@/lib/utils';
 import type { CheckNumberReleaseReview } from '@/types';
 
 export const CHECK_NUMBER_RELEASE_CONFIRMATION = 'This check was never printed or handed out';
+export const CHECK_NUMBER_RELEASE_FILE_WARNING = 'Throw away any old saved files before reusing a number. Choose “Printed, or not sure” if a sheet was printed, even if it was destroyed.';
 
 interface Props {
   number: string;
@@ -14,7 +15,7 @@ interface Props {
 
 export function CheckNumberReleaseOptions({ number, review, confirmed, onChange, disabled }: Props) {
   const group = useId();
-  if ('unavailable_reason' in review) return <p className="mt-2 text-sm text-slate-600">{review.unavailable_reason}.</p>;
+  if ('unavailable_reason' in review) return <p className="mt-2 text-sm text-slate-600">This check keeps its number: {review.unavailable_reason}.</p>;
 
   return (
     <fieldset disabled={disabled} className="mt-2 space-y-2 rounded-md border border-slate-200 px-3 pb-3 text-sm">
@@ -29,7 +30,6 @@ export function CheckNumberReleaseOptions({ number, review, confirmed, onChange,
           {review.print_history.map(entry => <li key={entry.id}>{entry.description} {formatGuamDateTimeShort(entry.at)}</li>)}
         </ul>
       ) : <p>There’s no print history for this check. This doesn’t prove it wasn’t printed.</p>}
-      <p>Throw away any old saved files before reusing the number. Choose “Printed, or not sure” if a sheet was printed, even if it was destroyed.</p>
       <label className="flex min-h-11 items-center gap-2">
         <input type="radio" name={group} checked={!confirmed} onChange={() => onChange(false)} />
         Printed, or not sure

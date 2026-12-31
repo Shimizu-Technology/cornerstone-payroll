@@ -1,4 +1,4 @@
-import { CheckNumberReleaseOptions, CHECK_NUMBER_RELEASE_CONFIRMATION } from './CheckNumberReleaseOptions';
+import { CheckNumberReleaseOptions, CHECK_NUMBER_RELEASE_CONFIRMATION, CHECK_NUMBER_RELEASE_FILE_WARNING } from './CheckNumberReleaseOptions';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { REOPEN_UNPAID_LABEL, voidRunLabel } from './correctionLabels';
 import type { CorrectionRunResponse, VoidPayPeriodResponse } from '@/services/api';
@@ -1283,6 +1283,10 @@ function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, di
       <p className="mt-2">For individual checks, consider a corrective paycheck or a single-paycheck reversal after verifying payment and filing requirements.</p>
     </details>
     <p className="text-sm">Downloaded PDFs, printed copies, and emails already sent cannot be recalled. Destroy any unpaid printed checks, including Guam income tax deposit checks, before confirming.</p>
+    {preflight.eligible && preflight.employee_checks.some(payment => payment.number_release_review && 'token' in payment.number_release_review) &&
+      <p className="text-sm">{CHECK_NUMBER_RELEASE_FILE_WARNING}</p>}
+    {preflight.other_payments.some(payment => payment.check_number) &&
+      <p className="text-sm text-slate-600">Tax and other payment checks keep their numbers. Only employee paycheck numbers can be released here.</p>}
     <ul className="max-h-80 space-y-2 overflow-y-auto text-sm">
       {payments.map(({ payment, employee }) => (
         <li key={`${employee ? 'employee' : 'other'}-${payment.id}`} className="rounded-md border border-slate-200 p-2">
@@ -1293,7 +1297,6 @@ function PaymentPreflight({ preflight, loading, acknowledged, onAcknowledged, di
               confirmed={Boolean(confirmedReleases[payment.id])} disabled={disabled}
               onChange={confirmed => onConfirmedRelease(payment.id, confirmed)} />
           )}
-          {!employee && payment.check_number && <p className="mt-1 text-sm text-slate-600">Tax and other payment checks keep their numbers. Only employee paycheck numbers can be released here.</p>}
         </li>
       ))}
     </ul>

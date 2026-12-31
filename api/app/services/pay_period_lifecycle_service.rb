@@ -109,7 +109,7 @@ class PayPeriodLifecycleService
   attr_reader :acknowledged_outstanding_file_requests, :acknowledged_verification_items
 
   def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil,
-              acknowledged_outstanding_file_request_states: STATES_NOT_SENT)
+              acknowledged_outstanding_file_request_states: STATES_NOT_SENT, expected_reused_check_numbers: nil)
     acknowledgement_ids = { batch: [], entries: [] }
     created_receipt = nil
     with_financial_pay_period_lock do
@@ -161,6 +161,7 @@ class PayPeriodLifecycleService
           payroll_item_deductions: :deduction_type,
           employee: { employee_loans: :loan_transactions }
         ).to_a.sort_by { |item| [ item.employee_id, item.id ] }
+        reused_check_numbers = confirmed_check_number_reuse!(committed_items, expected_reused_check_numbers)
 
         committed_items.each do |item|
           item.update!(payment_delivery_method: item.effective_payment_delivery_method)
@@ -181,7 +182,7 @@ class PayPeriodLifecycleService
         # A run paid before already-committed runs adds to their YTD.
         PayrollYtdSnapshotRefresh.after(pay_period: pay_period, employee_ids: committed_items.map(&:employee_id).uniq)
         PayrollLiabilityPostingService.post!(pay_period: pay_period, actor: actor)
-        assign_check_numbers!(committed_items)
+        assign_check_numbers!(committed_items, reused: reused_check_numbers)
         created_receipt = create_commit_receipt! if @open_module_switches&.key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
         create_fit_tax_deposit_check!(committed_items) if pay_period.company.auto_create_fit_check?
         record_correction_commit! if pay_period.correction_run?
@@ -267,6 +268,33 @@ class PayPeriodLifecycleService
     return if expected.to_i == @locked_company.next_check_number
 
     raise CommitConflict.new("check_number_changed", "The next check number changed. Review the updated number and confirm again.")
+  end
+
+  def confirmed_check_number_reuse!(items, expected)
+    return {} unless pay_period.correction_run?
+
+    CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+    plan = ActiveRecord::Base.uncached { CheckNumberReleaseReuse.plan(pay_period, items) }
+    return plan if plan == reviewed_check_number_reuse(expected)
+
+    raise CommitConflict.new("check_number_changed",
+      "The check numbers this payroll can reuse changed. Review the updated numbers and confirm again.",
+      { reused_check_numbers_changed: true })
+  end
+
+  def reviewed_check_number_reuse(raw)
+    return {} if raw.nil?
+    return nil unless raw.is_a?(Array)
+
+    raw.each_with_object({}) do |row, numbers|
+      row = row.to_unsafe_h if row.respond_to?(:to_unsafe_h)
+      return nil unless row.is_a?(Hash)
+
+      id, number = row.stringify_keys.values_at("payroll_item_id", "check_number")
+      return nil unless id.to_s.match?(/\A[1-9]\d*\z/) && number.is_a?(String) && number.present? && !numbers.key?(id.to_i)
+
+      numbers[id.to_i] = number
+    end
   end
 
   def validate_run_eligibility!
@@ -722,20 +750,15 @@ class PayPeriodLifecycleService
     raise InvalidTransitionError, "Check number #{number} is already used by another check. Change it before committing."
   end
 
-  def assign_check_numbers!(committed_items)
+  def assign_check_numbers!(committed_items, reused:)
     validate_typed_check_numbers!(committed_items)
     unassigned = committed_items.select do |item|
       item.effective_payment_delivery_method == "paper_check" && item.check_number.nil? && item.net_pay.to_d.positive?
     end
     return if unassigned.empty?
 
-    reused = {}
-    if pay_period.correction_run?
-      CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
-      reused = CheckNumberReleaseReuse.plan(pay_period, unassigned)
-      unassigned.each do |item|
-        item.update!(check_number: reused.fetch(item.id)) if reused.key?(item.id)
-      end
+    unassigned.each do |item|
+      item.update!(check_number: reused.fetch(item.id)) if reused.key?(item.id)
     end
     pay_period.company.assign_check_numbers!(unassigned.reject { |item| reused.key?(item.id) })
     assigned_items = PayrollItem.where(id: unassigned.map(&:id)).where.not(check_number: nil).pluck(:id, :check_number)

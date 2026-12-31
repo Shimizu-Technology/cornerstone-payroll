@@ -13,6 +13,8 @@ class CheckEvent < ApplicationRecord
   # `voided` event for backwards compatibility with existing reports.
   VALID_EVENT_TYPES = %w[assigned prepared printed delivered voided reprinted batch_downloaded replaced renumbered number_released].freeze
   DELIVERY_EVIDENCE_TYPES = %w[hand_delivery mail courier other].freeze
+  PRINTED_OR_ISSUED = %w[printed issued delivered].freeze
+  REPRINTED_OR_REPLACED = %w[reprinted replaced].freeze
 
   validates :event_type, inclusion: { in: VALID_EVENT_TYPES }
   validates :check_number, presence: true
@@ -67,6 +69,9 @@ class CheckEvent < ApplicationRecord
     CheckWriteLock.require_held!(company_id: payroll_item.company_id, pay_period_id: payroll_item.pay_period_id)
     if user.nil? || !(payroll_item.pay_period.voided? || payroll_item.payroll_reversed_at.present?) || payroll_item.check_number.present?
       errors.add(:base, "A number can be released only from a retired paycheck with no current number and a recorded confirmer")
+    end
+    if payroll_item.check_events.where(event_type: PRINTED_OR_ISSUED + REPRINTED_OR_REPLACED).exists?
+      errors.add(:base, "A paycheck that was printed, issued, reprinted, or replaced keeps its number")
     end
     return errors.add(:details, "must describe the release") unless details.is_a?(Hash)
 

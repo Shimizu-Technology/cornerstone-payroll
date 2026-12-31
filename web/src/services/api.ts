@@ -749,6 +749,7 @@ export type PayrollCommitSnapshot = {
   /** The state each request was shown in: a file marked wrong keeps its ID but not its state. */
   acknowledged_outstanding_file_request_states?: { id: number; status: string; version: number }[];
   expected_next_check_number?: number;
+  expected_reused_check_numbers?: ReusedCheckNumber[];
   acknowledged_verification_items?: AcknowledgedVerificationItem[];
 };
 
@@ -852,6 +853,7 @@ import type {
   SupplementalPayPeriodSummary,
   ReplaceCheckPreview,
   ReplaceCheckResult,
+  ReusedCheckNumber,
   PayPeriodComparisonResponse,
   PayrollFieldDefinition,
   EmployeePayrollField,

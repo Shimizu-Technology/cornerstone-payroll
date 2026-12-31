@@ -138,9 +138,8 @@ module Api
           preview = PayrollRevisionPaymentPreflight.new(pay_period: @pay_period)
           reopen = preview.call(reopen: true)
           void = preview.call
-          reviews = preview.employee_items.select { |item| item.check_number.present? }.to_h do |item|
-            [ item.id, CheckNumberRelease.new(item, run_void: true).preview ]
-          end
+          numbered = preview.employee_items.select { |item| item.check_number.present? }
+          reviews = CheckNumberRelease.previews(numbered, pay_period: @pay_period, run_void: true)
           [ reopen, void ].each do |preflight|
             preflight[:employee_checks].each do |check|
               check[:number_release_review] = reviews[check[:id]] if reviews.key?(check[:id])
@@ -957,6 +956,7 @@ module Api
             **(params.key?(:acknowledged_outstanding_file_request_states) ?
               { acknowledged_outstanding_file_request_states: params[:acknowledged_outstanding_file_request_states] } : {}),
             expected_next_check_number: params[:expected_next_check_number],
+            expected_reused_check_numbers: params[:expected_reused_check_numbers],
             acknowledged_verification_items: params[:acknowledged_verification_items]
           )
           @acknowledged_outstanding_file_requests = service.acknowledged_outstanding_file_requests
@@ -1752,7 +1752,9 @@ module Api
           }.tap do |summary|
             if pay_period.correction_run?
               items = pay_period.payroll_items.financially_reportable.reportable.order(:employee_id, :id).to_a
-              summary[:reused_check_numbers] = CheckNumberReleaseReuse.plan(pay_period, items).values
+              summary[:reused_check_numbers] = CheckNumberReleaseReuse.plan(pay_period, items).map do |id, number|
+                { payroll_item_id: id, check_number: number }
+              end
             end
           end
         end

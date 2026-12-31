@@ -37,29 +37,78 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
     response.parsed_body
   end
 
+  def reopen_for_commit(release: false)
+    ensure_verified_test_tax_years(period.pay_date.year)
+    item.calculate!
+    review = review_from("#{base}/correction_preflight").dig("correction_preflight", "employee_checks", 0, "number_release_review")
+    complete_rollback("reopen_unpaid", release ? [ reviewed_release(review) ] : [])
+    expect(response).to have_http_status(:created), response.body
+    correction = company.pay_periods.find(response.parsed_body.dig("correction_run", "id"))
+    recipient = correction.payroll_items.sole
+    recipient.calculate!
+    correction.update!(status: "approved")
+    [ correction, recipient ]
+  end
+
+  def commit_correction(correction, **snapshot)
+    post "/api/v1/admin/pay_periods/#{correction.id}/commit", headers: headers, as: :json,
+      params: { expected_next_check_number: 2000, **snapshot }
+  end
+
+  def expect_reuse_conflict(correction, recipient)
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body).to include("code" => "check_number_changed", "details" => { "reused_check_numbers_changed" => true })
+    expect(correction.reload).to be_approved
+    expect(recipient.reload.check_number).to be_nil
+    expect(company.reload.next_check_number).to eq(2000)
+  end
+
+  it "refuses a commit when a number was released after opening the window" do
+    correction, recipient = reopen_for_commit
+    detail = review_from("/api/v1/admin/pay_periods/#{correction.id}")
+    expect(detail.dig("pay_period", "check_number_summary", "reused_check_numbers")).to eq([])
+    review = review_from("#{base}/checks").dig("checks", 0, "number_release_review")
+    post release_path, headers: headers, as: :json, params: reviewed_release(review)
+    expect(response).to have_http_status(:ok), response.body
+
+    commit_correction(correction, expected_reused_check_numbers: [])
+    expect_reuse_conflict(correction, recipient)
+  end
+
+  it "refuses a commit when another check took a number shown in the window" do
+    correction, recipient = reopen_for_commit(release: true)
+    shown = { payroll_item_id: recipient.id, check_number: "01001" }
+    create(:non_employee_check, :standalone, company:, check_number: "1001")
+
+    commit_correction(correction, expected_reused_check_numbers: [ shown ])
+    expect_reuse_conflict(correction, recipient)
+
+    commit_correction(correction, expected_reused_check_numbers: [])
+    expect(response).to have_http_status(:ok), response.body
+    expect(recipient.reload.check_number).to eq("2000")
+  end
+
+  it "requires an older tab to review a reusable number before committing" do
+    correction, recipient = reopen_for_commit(release: true)
+
+    commit_correction(correction)
+    expect_reuse_conflict(correction, recipient)
+  end
+
   it "releases the exact void from Reopen unpaid and uses it for the copied paycheck" do
     expect(CheckNumberReleaseReuse.plan(period, [ item ])).to be_empty
-    body = review_from("#{base}/correction_preflight")
-    review = body.dig("correction_preflight", "employee_checks", 0, "number_release_review")
-    complete_rollback("reopen_unpaid", [ reviewed_release(review) ])
-    expect(response).to have_http_status(:created), response.body
+    correction, recipient = reopen_for_commit(release: true)
     expect(item.reload.check_number).to be_nil
     release = item.check_events.find_by!(event_type: "number_released")
     expect(release.details.fetch("void_event_id")).to eq(item.check_events.voids.sole.id)
     expect(release.details.fetch("confirmation")).to eq(CheckNumberReleaseHistory::CONFIRMATION)
 
-    correction = company.pay_periods.find(response.parsed_body.dig("correction_run", "id"))
-    recipient = correction.payroll_items.sole
     expect(recipient.financial_correction_origin_item_id).to eq(item.id)
-    recipient.update!(net_pay: 100)
-    ensure_verified_test_tax_years(correction.pay_date.year)
-    correction.update!(status: "approved")
-    expect(CheckNumberReleaseReuse.plan(correction, [ recipient ])).to eq(recipient.id => "01001")
     detail = review_from("/api/v1/admin/pay_periods/#{correction.id}")
-    expect(detail.dig("pay_period", "check_number_summary", "reused_check_numbers")).to eq([ "01001" ])
-    ApplicationRecord.transaction do
-      PayPeriodLifecycleService.new(pay_period: correction, actor: actor).send(:assign_check_numbers!, [ recipient ])
-    end
+    shown = detail.dig("pay_period", "check_number_summary", "reused_check_numbers")
+    expect(shown).to eq([ { "payroll_item_id" => recipient.id, "check_number" => "01001" } ])
+    commit_correction(correction, expected_reused_check_numbers: shown)
+    expect(response).to have_http_status(:ok), response.body
     expect(recipient.reload.check_number).to eq("01001")
     expect(company.reload.next_check_number).to eq(2000)
     expect(recipient.check_events.find_by!(event_type: "assigned").check_number).to eq("01001")
@@ -83,11 +132,86 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
     review = review_from("#{base}/checks").dig("checks", 0, "number_release_review")
     post release_path, headers: headers, params: reviewed_release(review).merge(token: "stale"), as: :json
     expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("Close this window and open it again.")
     expect(item.reload.check_number).to eq("01001")
     post release_path, headers: headers, params: reviewed_release(review), as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(item.reload.check_number).to be_nil
     expect(response.parsed_body.dig("release", "event_type")).to eq("number_released")
+  end
+
+  it "blocks a release if another paycheck printed the same number before being renumbered" do
+    other = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:), check_number: "1800")
+    create(:check_event, payroll_item: other, user: actor, event_type: "printed", check_number: "1001")
+
+    review = review_from("#{base}/correction_preflight").dig("void_preflight", "employee_checks").find { |row| row["id"] == item.id }
+    expect(review.dig("number_release_review", "unavailable_reason")).to eq("Another check with this number was printed or issued")
+  end
+
+  it "blocks a release when a payment's print audit names the same number" do
+    payment = create(:non_employee_check, :standalone, company:, check_number: "1800")
+    AuditLog.record!(user: actor, company_id: company.id, action: NonEmployeeCheckDetails::PRINTED_ACTION,
+      record_type: "non_employee_checks", record_id: payment.id, metadata: { check_number: "1001" })
+    period.update!(correction_status: "voided", voided_at: Time.current)
+    review = review_from("#{base}/checks").dig("checks", 0, "number_release_review")
+    expect(review.fetch("unavailable_reason")).to eq("Another check with this number was printed or issued")
+  end
+
+  it "offers no later release without a void event for the current number" do
+    period.update!(correction_status: "voided", voided_at: Time.current)
+    review = review_from("#{base}/checks").dig("checks", 0, "number_release_review")
+    expect(review).to eq("unavailable_reason" => "There’s no record that this check number was voided")
+  end
+
+  it "loads release evidence with the same number of queries for one or several checks" do
+    items = [ item ] + Array.new(4) do |index|
+      create(:payroll_item, :with_check, company:, pay_period: period,
+        employee: create(:employee, company:), check_number: (1800 + index).to_s)
+    end
+    count = lambda do |rows|
+      queries = []
+      listener = ->(*, payload) { queries << payload[:sql] if payload[:sql].start_with?("SELECT") && payload[:name] != "SCHEMA" }
+      ActiveSupport::Notifications.subscribed(listener, "sql.active_record") do
+        reviews = ActiveRecord::Base.uncached { CheckNumberRelease.previews(rows, pay_period: period, run_void: true) }
+        expect(reviews.values).to all(include(:token))
+      end
+      queries.size
+    end
+    single = count.call(items.first(1))
+    expect(single).to be_positive
+    expect(count.call(items)).to eq(single)
+  end
+
+  %w[printed delivered reprinted replaced].each do |event_type|
+    it "rejects a direct release event after a #{event_type} event" do
+      complete_rollback("void")
+      expect(response).to have_http_status(:ok), response.body
+      void_event = item.check_events.voids.sole
+      create(:check_event, payroll_item: item, user: actor, event_type:, check_number: item.reload.check_number)
+      ApplicationRecord.transaction do
+        CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ period.id ])
+        item.update!(check_number: nil)
+        release = item.check_events.build(user: actor, event_type: "number_released", check_number: void_event.check_number,
+          details: { void_event_id: void_event.id, confirmation: CheckNumberReleaseHistory::CONFIRMATION, reviewed: {} })
+        expect(release).not_to be_valid
+        expect(release.errors[:base]).to include("A paycheck that was printed, issued, reprinted, or replaced keeps its number")
+      end
+    end
+  end
+
+  %i[number void_status].each do |field|
+    it "discards a drawn batch if a paycheck's #{field} changed before recording the download" do
+      stale = PayrollItem.find(item.id)
+      ApplicationRecord.transaction do
+        CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ period.id ])
+        item.update!(field == :number ? { check_number: "01002" } : { voided: true })
+      end
+      expect do
+        PayrollItem.record_batch_download!(period, [ stale ], user: actor)
+      end.to raise_error(PayrollItem::ReviewedCheckChanged, /number or void status changed/)
+      expect(item.check_events.where(event_type: "batch_downloaded")).to be_empty
+    end
   end
 
   it "blocks release of a standalone void while the payroll still owes the wages" do
@@ -152,20 +276,10 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
     expect(CheckReconciliationStatus.for(receiving.reload)).to eq("cleared")
   end
 
-  it "treats a live padded holder as taken when planning a correction" do
-    original = item
-    complete_rollback("void", [
-      reviewed_release(review_from("#{base}/correction_preflight").dig("void_preflight", "employee_checks", 0, "number_release_review"))
-    ])
+  it "commits from an older tab when there are no numbers to reuse" do
+    correction, candidate = reopen_for_commit
+    commit_correction(correction)
     expect(response).to have_http_status(:ok), response.body
-    create(:non_employee_check, :standalone, company:, check_number: "1001")
-    correction = create(:pay_period, :correction_run, :approved, company:, source_pay_period: period)
-    candidate = create(:payroll_item, company:, employee:, pay_period: correction, financial_correction_origin_item: original,
-      net_pay: 100, payment_delivery_method: "paper_check")
-    expect(CheckNumberReleaseReuse.plan(correction, [ candidate ])).to be_empty
-    ApplicationRecord.transaction do
-      PayPeriodLifecycleService.new(pay_period: correction, actor: actor).send(:assign_check_numbers!, [ candidate ])
-    end
     expect(candidate.reload.check_number).to eq("2000")
   end
 end

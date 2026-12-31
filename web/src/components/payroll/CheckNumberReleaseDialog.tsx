@@ -6,7 +6,7 @@ import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { CheckNumberReleaseOptions, CHECK_NUMBER_RELEASE_CONFIRMATION } from './CheckNumberReleaseOptions';
+import { CheckNumberReleaseOptions, CHECK_NUMBER_RELEASE_CONFIRMATION, CHECK_NUMBER_RELEASE_FILE_WARNING } from './CheckNumberReleaseOptions';
 
 interface Props {
   item: CheckItem;
@@ -46,9 +46,10 @@ export function CheckNumberReleaseDialog({ item, companyId, onClose, onComplete 
           <DialogTitle>Release check number #{item.check_number}?</DialogTitle>
           <DialogDescription>{item.employee_name}’s old paycheck stays in history.</DialogDescription>
         </DialogHeader>
+        <p className="text-sm">{CHECK_NUMBER_RELEASE_FILE_WARNING}</p>
         <CheckNumberReleaseOptions number={item.check_number} review={review} confirmed={confirmed}
           onChange={setConfirmed} disabled={saving} />
-        {error && <p role="alert" className="text-sm text-red-800">{error} Close and refresh the check list to review it again.</p>}
+        {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
         <DialogFooter>
           <Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
           <Button disabled={!confirmed || saving} loading={saving} onClick={() => void submit()}>Release number</Button>
