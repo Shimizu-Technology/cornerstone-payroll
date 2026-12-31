@@ -20,6 +20,8 @@ const apiBase = process.env.E2E_API_URL || `http://127.0.0.1:${process.env.E2E_A
 const { raised, away } = bistro;
 const late = raised[raised.length - 1];
 const depositors = [raised[2], raised[3]];
+// Staff change this person's pay on their page, from another day, before opening the client's list.
+const onTheirPage = raised[4];
 
 async function openAs(browser: Browser, email: string): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, extraHTTPHeaders: { 'X-E2E-User-Email': email } });
@@ -94,9 +96,24 @@ test('eleven raises, hours sent later and the rest of a busy payday reach the ch
   await expect(first).toContainText('Also goes up: Cashier ($15.00 now)');
   await expect(raises.getByRole('listitem', { name: `Raise for ${raised[1].name}` })).toContainText('Stays the same: Cashier ($18.00)');
   await atBothWidths(staff, '3-staff-raises', raises);
-  await raises.getByRole('button', { name: 'Approve 11 raises' }).click();
+
+  // One was put on the person's page already, from another day, so it's ticked rather than approved again.
+  const api = await request.newContext({ baseURL: apiBase, extraHTTPHeaders: { 'X-E2E-User-Email': fixture.admin_email, 'X-Company-Id': String(bistro.company_id) } });
+  const { revision } = (await (await api.get(`admin/employees/${onTheirPage.id}`)).json()).data.compensation_history as { revision: string };
+  const changed = await api.patch(`admin/employees/${onTheirPage.id}`, { data: { employee: { pay_rate: 17, compensation_effective_on: '2026-10-05',
+    compensation_change_reason: 'Raise the client called about', compensation_revision: revision, compensation_acknowledged_payroll_ids: [bistro.pay_period_id] } } });
+  expect(changed.ok(), await changed.text()).toBeTruthy();
+  await staff.reload();
+  const there = raises.getByRole('listitem', { name: `Raise for ${onTheirPage.name}` });
+  await expect(there).toContainText('Needs a look');
+  await atBothWidths(staff, '7-staff-already-set-up', there);
+  await there.getByRole('button', { name: `Mark the raise for ${onTheirPage.name} as already set up on their page` }).click();
+  await expect(there).toContainText('Set up on their page');
+  await staff.getByRole('region', { name: 'Notifications' }).getByRole('button', { name: 'Dismiss notification' }).click();
+
+  await raises.getByRole('button', { name: 'Approve 10 raises' }).click();
   await expect(raises).toContainText('All decided');
-  await expect(raises.getByText(/^Approved, starting Oct 1, 2026/)).toHaveCount(11);
+  await expect(raises.getByText(/^Approved, starting Oct 1, 2026/)).toHaveCount(10);
   await atBothWidths(staff, '4-staff-raises-approved', raises);
 
   // Deductions and direct deposit are set up on the person's page, then ticked.
@@ -149,7 +166,6 @@ test('eleven raises, hours sent later and the rest of a busy payday reach the ch
   await apply.click();
   await expect(review.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
 
-  const api = await request.newContext({ baseURL: apiBase, extraHTTPHeaders: { 'X-E2E-User-Email': fixture.admin_email, 'X-Company-Id': String(bistro.company_id) } });
   const calculated = await api.post(`admin/pay_periods/${bistro.pay_period_id}/run_payroll`);
   expect(calculated.ok(), await calculated.text()).toBeTruthy();
   // The server answers 200 even when somebody couldn't be calculated.
