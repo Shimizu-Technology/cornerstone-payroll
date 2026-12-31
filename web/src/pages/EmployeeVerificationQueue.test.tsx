@@ -77,7 +77,7 @@ describe('To verify', () => {
     expect(within(card).getByText('Possible self-created hire')).toBeTruthy();
     fireEvent.click(card);
     expect(await screen.findByRole('heading', { name: 'Synthetic Worker' })).toBeTruthy();
-    for (const label of [/Paid in committed run #20/, /Possible self-created hire\./, /Possible self-action \(name match only\)\./, /Backdated termination/, /accrued PTO payout/, /Bank details are missing/, /Review W-2c/, /W-4 missing/, /Review the original date/]) {
+    for (const label of [/Paid in committed run #20/, /Possible self-created hire\./, /Possible self-action \(name match only\)\./, /Backdated termination/, /accrued PTO payout/, /Direct deposit was chosen\. There are no bank numbers to enter in this app/, /Review W-2c/, /W-4 missing/, /Review the original date/]) {
       expect(screen.getByText(label)).toBeTruthy();
     }
     expect(screen.getByText('Ending in 0234')).toBeTruthy();

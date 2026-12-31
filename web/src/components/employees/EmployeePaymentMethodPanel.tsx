@@ -52,7 +52,7 @@ export function EmployeePaymentMethodPanel({ employee, onEmployeeReload }: { emp
     <CardContent className="space-y-4">
       <p className="font-semibold text-neutral-950">How they’re paid from now on: {employeePaymentDelivery(employee).label}</p>
       <p className="text-sm leading-6 text-neutral-600">{employeePaymentDelivery(employee).detail}</p>
-      {(editing ? method : employee.payment_delivery_method) === 'direct_deposit' && <p role="note" className="rounded-xl bg-neutral-50 p-3 text-sm leading-6 text-neutral-800">Payroll doesn’t send deposits or keep bank numbers, so there are none to enter here. The deposit is set up at the bank that sends it.</p>}
+      {(editing ? method : employee.payment_delivery_method) === 'direct_deposit' && <p role="note" className="rounded-xl bg-neutral-50 p-3 text-sm leading-6 text-neutral-800">There are no bank numbers to enter here. The transfer is sent outside this app.</p>}
       {error && <ActionFeedback tone="error" message={error} retryKey={errorAttempt} />}
       {editing ? <fieldset disabled={saving} className="space-y-4">
         <Select label="How they’re paid from now on" value={method} onChange={event => setMethod(event.target.value as PaymentDeliveryMethod)}><option value="paper_check">Paper check</option><option value="direct_deposit">Direct deposit</option></Select>

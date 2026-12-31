@@ -76,13 +76,14 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
   rows.forEach(row => { if (row.employee_id && !rowOf.has(row.employee_id)) rowOf.set(row.employee_id, row); });
   // Sent before and no longer on the list, or listed twice: still here by name.
   const others = rows.filter(row => !listed.some(person => rowOf.get(person.id) === row));
+  // One list by name, whether or not they're still on the employee list.
   const lines: Line[] = [
     ...others.map(row => {
       const person = employees.find(employee => employee.id === row.employee_id);
       return { id: row.employee_id && rowOf.get(row.employee_id) === row ? String(row.employee_id) : row.key, name: person?.name || row.employee_name || 'Someone not on the list now', person, row };
     }),
     ...listed.map(person => ({ id: String(person.id), name: person.name, person, row: rowOf.get(person.id) })),
-  ];
+  ].sort(byShownName);
   const raises = lines.filter((line): line is Line & { row: RaiseRow } => Boolean(line.row && !blankRaise(line.row)));
   const wanted = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (line: Line): boolean => wanted.every(word => line.name.toLowerCase().includes(word));
@@ -121,7 +122,9 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     if (to instanceof HTMLInputElement) to.select();
   };
   const openOn = (to: 'search' | { row: string }): void => { setSearch(''); setOpen(true); move.current = to; };
-  const link = 'inline-flex min-h-11 items-center text-left text-sm font-semibold text-primary-800 underline';
+  // Opened before everyone is loaded, the list would grow and push what's under it.
+  const loading = employeeState === 'loading' && !employees.length;
+  const link = 'inline-flex min-h-11 items-center text-left text-sm font-semibold text-primary-800 underline disabled:opacity-60';
 
   const startDate = <div className="sm:max-w-xs"><Input label="Raises start on" type="date" value={start} onChange={event => moveAll(event.target.value)}
     helperText={start === defaultStart ? 'The first day of this pay period.' : 'Not the first day of this pay period.'} /></div>;
@@ -200,7 +203,7 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
                   <p className="text-sm tabular-nums text-neutral-700">{now && !otherBasis ? `${formatCurrency(Number(now.amount))} → ` : ''}<span className="font-semibold text-neutral-950">{amount > 0 ? raisePayText(amount, per) : `“${row.new_wage}”`}</span></p>
                 </div>
                 <div className="flex gap-5">
-                  <button type="button" className={link} aria-label={`Change the raise for ${name}`} onClick={() => openOn({ row: row.key })}>Change</button>
+                  <button type="button" className={link} disabled={loading} aria-label={`Change the raise for ${name}`} onClick={() => openOn({ row: row.key })}>Change</button>
                   <button type="button" className={link} aria-label={`Remove the raise for ${name}`} onClick={() => { move.current = 'heading'; onRemove(row.key); }}>Remove</button>
                 </div>
               </div>
@@ -218,7 +221,7 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
           })}
         </ul>
       </>}
-      <Button type="button" variant="outline" onClick={() => openOn('search')}><Plus className="mr-1 h-4 w-4" aria-hidden />{raises.length ? 'Add more raises' : 'Add raises'}</Button>
+      <Button type="button" variant="outline" disabled={loading} onClick={() => openOn('search')}><Plus className="mr-1 h-4 w-4" aria-hidden />{loading ? 'Loading people…' : raises.length ? 'Add more raises' : 'Add raises'}</Button>
     </>}
   </section>;
 }

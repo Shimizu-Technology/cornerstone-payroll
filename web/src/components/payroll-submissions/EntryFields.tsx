@@ -1,14 +1,15 @@
 import { useId, type ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { OVERTIME_HINT, type HoursMode } from '@/lib/payrollEntryRow';
+import { overtimeHint, type HoursMode } from '@/lib/payrollEntryRow';
 import type { ChangeRow, ExtraHoursConfig } from '@/services/payrollSubmissions';
 
 /** The pay or hours boxes for one every-payday entry, on the full form and where one is added later. */
-export function EntryFields({ row, label, mode, workweeks, disabled, onChange }: {
-  row: ChangeRow; label: string; mode: HoursMode; workweeks: ExtraHoursConfig['workweeks']; disabled?: boolean; onChange: (patch: Partial<ChangeRow>) => void;
+export function EntryFields({ row, label, mode, config, disabled, onChange }: {
+  row: ChangeRow; label: string; mode: HoursMode; config: ExtraHoursConfig; disabled?: boolean; onChange: (patch: Partial<ChangeRow>) => void;
 }): ReactElement {
   const hintId = useId();
+  const { workweeks } = config;
   return <>
     {row.kind === 'owner_pay' && (
       <Input label={`Amount ($): ${label}`} inputMode="decimal" aria-required={row.required} disabled={disabled} value={row.amount || ''} onChange={e => onChange({ amount: e.target.value })} />
@@ -20,7 +21,7 @@ export function EntryFields({ row, label, mode, workweeks, disabled, onChange }:
         )}
         <Input label={`Regular hours: ${label}`} inputMode="decimal" aria-required={row.required} aria-describedby={hintId} disabled={disabled} value={row.regular_hours || ''} onChange={e => onChange({ regular_hours: e.target.value })} />
         <Input label={`Overtime hours: ${label}`} inputMode="decimal" aria-describedby={hintId} disabled={disabled} value={row.overtime_hours || ''} onChange={e => onChange({ overtime_hours: e.target.value })} />
-        <p id={hintId} className="text-sm text-neutral-600 sm:col-span-2">{OVERTIME_HINT}</p>
+        <p id={hintId} className="text-sm text-neutral-600 sm:col-span-2">{overtimeHint(config)}</p>
       </div>
     )}
     {row.kind === 'extra_hours' && mode === 'workweek' && (

@@ -200,7 +200,7 @@ module Api
 
         def render_raises(starts_on: {}, results: nil)
           list = PayrollSubmissions::Raises.new(period: PayrollSubmissionPeriod.find(saved_period!.id), actor: current_user).list(starts_on: starts_on)
-          can_decide = StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: payroll_catalog_company)
+          can_decide = PayrollSubmissions::RaiseDeciders.can_decide?(current_user, payroll_catalog_company)
           # Who to ask, for staff who can't decide. This page is for the firm only.
           deciders = PayrollSubmissions::RaiseDeciders.for(payroll_catalog_company) if !can_decide && list[:waiting].positive?
           render json: { data: list.merge(can_decide: can_decide, deciders: deciders, results: results).compact }

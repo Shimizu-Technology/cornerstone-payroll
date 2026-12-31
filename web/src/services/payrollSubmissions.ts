@@ -3,7 +3,8 @@ import type { ClientDocument, ClientPortalMessage, EmployeeRaisePlan, FirmSchedu
 import type { PaginationMeta } from '@/types';
 
 export type ExtraHoursWorkweek = { index: number; start_date: string; end_date: string; label: string };
-export type ExtraHoursConfig = { mode: 'split' | 'workweek'; overtime_mode: string; workweeks: ExtraHoursWorkweek[] };
+/** overtime_past_40_only: true when hours past 40 in a week are this client's only overtime for the period. */
+export type ExtraHoursConfig = { mode: 'split' | 'workweek'; overtime_mode: string; workweeks: ExtraHoursWorkweek[]; overtime_past_40_only?: boolean };
 
 export type SubmissionStatus = 'waiting_for_files' | 'submitted' | 'received' | 'in_review' | 'draft_ready' | 'approved' | 'changes_requested' | 'paid';
 export type ChangeKind = 'extra_hours' | 'owner_pay' | 'paid_leave' | 'new_hire' | 'wage_change' | 'deduction' | 'direct_deposit_addition';

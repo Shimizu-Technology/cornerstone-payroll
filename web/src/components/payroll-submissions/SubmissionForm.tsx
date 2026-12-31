@@ -14,7 +14,7 @@ import { ClientLoansList } from './ClientLoansList';
 import { EntryFields } from './EntryFields';
 import { RaisesCard, type RaiseJump } from './RaisesCard';
 import { blankRaise, cleanPay, raiseProblem } from '@/lib/raisePay';
-import { hoursMode, incompleteEntry, OVERTIME_HINT, rateText, rowFields, type HoursMode } from '@/lib/payrollEntryRow';
+import { hoursMode, incompleteEntry, overtimeHint, rateText, rowFields, sameEntry, type HoursMode } from '@/lib/payrollEntryRow';
 import { changeKinds, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionDocument, type SubmissionRevision } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { changeSummary, DEDUCTION_ACTIONS, formatGuam } from '@/lib/payrollSubmissionFormat';
@@ -292,7 +292,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   const [rows, setRows] = useState<DraftRow[]>(() => {
     const defaults = (period.standing_changes || []).filter(row => !row.availability_error);
     const previous = (current?.changes || []).filter(row => !row.availability_error);
-    return [...defaults.map(row => ({ ...previous.find(item => item.standing_change_id === row.standing_change_id && item.kind === row.kind && item.employee_id === row.employee_id && item.employee_wage_rate_id === row.employee_wage_rate_id), ...row })),
+    return [...defaults.map(row => ({ ...previous.find(item => sameEntry(item, row)), ...row })),
       // Configured answers carry forward only through currently available fields.
       ...previous.filter(row => !row.standing_change_id)]
       .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
@@ -304,7 +304,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   const rowSentAt = (index: number): DraftRow | undefined => {
     const line = current?.changes[index];
     if (!line) return undefined;
-    if (line.standing_change_id) return rows.find(row => row.standing_change_id === line.standing_change_id && row.kind === line.kind);
+    if (line.standing_change_id) return rows.find(row => sameEntry(row, line));
     const key = oneOffKeys[current!.changes.slice(0, index).filter(row => !row.standing_change_id && !row.availability_error).length];
     return rows.find(row => row.key === key);
   };
@@ -951,7 +951,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
               <span>The employee list did not load, so {row.kind === 'extra_hours' ? 'this pay rate can’t be shown' : 'this entry can’t be checked'}.</span>
               <Button type="button" size="sm" variant="outline" onClick={() => void loadEmployees()}>Try again</Button>
             </div>}
-            <EntryFields row={row} label={rowLabel} mode={extraMode || 'split'} workweeks={extraHoursConfig.workweeks} disabled={row.skipped || row.later} onChange={patch => update(row.key, patch)} />
+            <EntryFields row={row} label={rowLabel} mode={extraMode || 'split'} config={extraHoursConfig} disabled={row.skipped || row.later} onChange={patch => update(row.key, patch)} />
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:gap-x-6">
               {row.allow_none !== false && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked, later: undefined })} />None this period: {rowLabel}</label>}
               <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.later} onChange={e => update(row.key, { later: e.target.checked || undefined, skipped: undefined })} />I’ll send this later: {rowLabel}</label>
@@ -1055,7 +1055,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
                         )}
                         <Input label="Regular hours" inputMode="decimal" aria-describedby={`overtime-hint-${row.key}`} value={row.regular_hours || ''} onChange={e => update(row.key, { regular_hours: e.target.value })} />
                         <Input label="Overtime hours" inputMode="decimal" aria-describedby={`overtime-hint-${row.key}`} value={row.overtime_hours || ''} onChange={e => update(row.key, { overtime_hours: e.target.value })} />
-                        <p id={`overtime-hint-${row.key}`} className="text-sm text-neutral-600 sm:col-span-2">{OVERTIME_HINT}</p>
+                        <p id={`overtime-hint-${row.key}`} className="text-sm text-neutral-600 sm:col-span-2">{overtimeHint(extraHoursConfig)}</p>
                       </>;
                     }
                     if (extraMode === 'workweek') {

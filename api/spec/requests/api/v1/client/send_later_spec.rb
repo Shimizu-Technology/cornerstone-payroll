@@ -49,6 +49,25 @@ RSpec.describe "An every-payday entry sent later", type: :request do
 
   def expected = PayrollExpectedEntries.new(run.reload).payload
 
+  it "says 40 hours a week is the client's only overtime rule just when it is" do
+    only_forty = -> { get(url) && data.dig("extra_hours_config", "overtime_past_40_only") }
+    expect(only_forty.call).to be(true)
+    workweek = CompanyWorkweek.create!(company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+      source: "legacy_system_default", confirmation_status: "needs_confirmation", effective_on: Date.new(2026, 1, 1))
+    expect(only_forty.call).to be(true)
+    workweek.update!(daily_overtime_threshold_hours: 8)
+    expect(only_forty.call).to be(false)
+    workweek.update!(daily_overtime_threshold_hours: nil, weekly_overtime_threshold_hours: 35)
+    expect(only_forty.call).to be(false)
+    # Back to 40, then a daily limit that starts partway through this payday.
+    workweek.update!(weekly_overtime_threshold_hours: 40, ends_on: Date.new(2026, 11, 8))
+    later = CompanyWorkweek.create!(company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", daily_overtime_threshold_hours: 8,
+      source: "legacy_system_default", confirmation_status: "needs_confirmation", effective_on: Date.new(2026, 11, 9))
+    expect(only_forty.call).to be(false)
+    later.update!(effective_on: Date.new(2026, 11, 16))
+    expect(only_forty.call).to be(true)
+  end
+
   it "sends the files, tells both sides what is still coming, and holds the payroll" do
     send_files(hours_later, owner_later)
     expect(response).to have_http_status(:created), response.body

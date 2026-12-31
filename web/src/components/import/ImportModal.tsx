@@ -1013,7 +1013,9 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     const row = reviewRef.current?.querySelector<HTMLElement>(`[data-client-change="${changeIndex}"]`);
     const controls = Array.from(row?.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input:not(:disabled), select:not(:disabled)') || []);
     const answers = controls.filter((control) => control.type !== 'checkbox');
-    goTo(answers.find((control) => control.value.trim() === '') || answers[0] || controls[0]);
+    // The week is picked with buttons, so a missing one is never an empty box.
+    const week = row?.querySelector<HTMLElement>('[data-week-missing] button:not(:disabled)');
+    goTo(answers.find((control) => control.value.trim() === '') || week || answers[0] || controls[0]);
   };
   const jumpToNextRow = () => {
     if (unresolvedRows.length === 0) return;
@@ -1550,7 +1552,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                             onChange={event => { setClientChangeDrafts(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }}
                           />
                           {(change.workweeks?.length || 0) > 1 ? (
-                            <fieldset disabled={rowDisabled} className="space-y-1">
+                            <fieldset disabled={rowDisabled} data-week-missing={extraState.workweekDraft ? undefined : true} className="space-y-1">
                               <legend className="text-xs font-medium text-neutral-700">Workweek for {change.employee_name || 'employee'}</legend>
                               {!extraState.workweekDraft && !clientDeclines[change.change_index] && (
                                 <p className="text-xs font-medium text-warning-900">Choose which workweek these hours belong to before approving.</p>

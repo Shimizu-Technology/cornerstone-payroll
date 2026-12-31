@@ -92,7 +92,7 @@ function AddEntry({ entry, standing, period, onSent, onBusyChange }: {
     <fieldset disabled={busy} className="min-w-0 space-y-3">
       {standing.help_text && <p className="break-words text-sm text-neutral-600">{standing.help_text}</p>}
       {!pay && rate && <p className="text-sm text-neutral-700">{standing.wage_rate_label ? `${standing.wage_rate_label} · ` : ''}{rateText(rate)}/hr</p>}
-      <EntryFields row={row} label={label} mode={mode} workweeks={config.workweeks} disabled={row.skipped} onChange={change} />
+      <EntryFields row={row} label={label} mode={mode} config={config} disabled={row.skipped} onChange={change} />
       {standing.allow_none !== false && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={event => change({ skipped: event.target.checked || undefined })} />None this period: {label}</label>}
       {/* Room kept for a problem, so Send never moves under the finger. */}
       <p role="alert" className="min-h-5 break-words text-sm text-danger-700">{error}</p>

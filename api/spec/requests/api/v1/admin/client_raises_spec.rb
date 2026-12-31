@@ -274,6 +274,48 @@ RSpec.describe "Raises the client asked for", type: :request do
       expect(list["deciders"]).to eq("names" => [ "Sam Staff" ], "more" => false)
     end
 
+    it "includes an accountant given Client management for this client" do
+      helper = create(:user, company: company, organization: org, role: "accountant", name: "Hal Helper")
+      create(:company_assignment, user: helper, company: company, client_management: true, granted_by: create(:user, company: company, organization: org, role: "admin", name: "Zed Admin"))
+      expect(list["deciders"]).to eq("names" => [ "Hal Helper", "Sam Staff", "Zed Admin" ], "more" => false)
+    end
+
+    it "follows a test workspace's own access, for the names and for the buttons" do
+      company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox", migration_rehearsal_status: "ready")
+      CompanyAssignment.where(user_id: [ staff.id, accountant.id ]).update_all(workspace_access_level: "operator")
+      create(:user, company: company, organization: org, role: "admin", name: "Bea Admin")
+      lead = create(:user, company: create(:company, organization: org), organization: org, role: "manager", name: "Wes Lead")
+      CompanyAssignment.new(user: lead, company: company, workspace_access_level: "workspace_admin").save!
+      expect(list).to include("can_decide" => false, "deciders" => { "names" => [ "Wes Lead", "Bea Admin" ], "more" => false })
+
+      as_staff(staff.reload)
+      expect(list).to include("can_decide" => false, "deciders" => { "names" => [ "Wes Lead", "Bea Admin" ], "more" => false })
+      approve(choice(row(avery)))
+      expect(response).to have_http_status(:forbidden)
+      as_staff(lead)
+      expect(list).to include("can_decide" => true)
+    end
+
+    it "takes no more lookups for a bigger firm" do
+      lookups = lambda do
+        count = 0
+        counter = ->(*, payload) { count += 1 unless payload[:name] == "SCHEMA" || payload[:cached] }
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { PayrollSubmissions::RaiseDeciders.for(Company.find(company.id)) }
+        count
+      end
+      few = lookups.call
+      elsewhere = create(:company, organization: org)
+      6.times do |i|
+        other = create(:user, company: elsewhere, organization: org, role: "manager", name: "Al Manager #{i}")
+        create(:company_assignment, user: other, company: elsewhere)
+        plain = create(:user, company: elsewhere, organization: org, role: "accountant", name: "Al Accountant #{i}")
+        create(:company_assignment, user: plain, company: company)
+        create(:user, company: company, organization: org, role: "admin", name: "Al Admin #{i}")
+      end
+      expect(lookups.call).to eq(few)
+      expect(list["deciders"]).to eq("names" => [ "Sam Staff", "Al Admin 0", "Al Admin 1" ], "more" => true)
+    end
+
     it "says nothing once decided, or to someone who can decide" do
       as_staff
       entry = row(avery)

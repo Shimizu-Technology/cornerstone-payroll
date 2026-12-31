@@ -13,6 +13,7 @@ import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { NoSendByDaysNote } from '@/components/client-portal/NoSendByDaysNote';
 import { FileRow, RevisionCard } from '@/components/payroll-submissions/PeriodParts';
 import { formatDateRange } from '@/lib/display-date';
+import { sameEntry } from '@/lib/payrollEntryRow';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
 import { BlankSheetLinks } from '@/components/payroll-submissions/BlankSheetLinks';
@@ -203,9 +204,9 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const otherDrafts = period.drafts.filter(d => d !== currentDraft);
   const canSendFiles = period.accepts_files ?? hasPortalSubmittableAdapter(activeCompany);
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
-  // An entry whose job or person can't be used now isn't on the form, so there's nothing to open.
+  // An entry that's now for someone else or another job, or can't be used, isn't on the form as it was sent, so there's nothing to open.
   const canEditLine = (row: ChangeRow): boolean => !row.availability_error
-    && (!row.standing_change_id || Boolean(period.standing_changes?.some(entry => entry.standing_change_id === row.standing_change_id && entry.kind === row.kind && !entry.availability_error)));
+    && (!row.standing_change_id || Boolean(period.standing_changes?.some(entry => sameEntry(entry, row) && !entry.availability_error)));
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
   const state = clientPeriodState(period, firm);
   // Nothing owed, or the preview is waiting for approval: either way the files are in.

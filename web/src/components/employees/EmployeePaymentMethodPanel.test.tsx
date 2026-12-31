@@ -29,7 +29,7 @@ describe('employee future payment default', () => {
     expect(screen.queryByText(/bank numbers/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
     await user.selectOptions(screen.getByLabelText('How they’re paid from now on'), 'direct_deposit');
-    expect(screen.getByText('Payroll doesn’t send deposits or keep bank numbers, so there are none to enter here. The deposit is set up at the bank that sends it.')).toBeTruthy();
+    expect(screen.getByText('There are no bank numbers to enter here. The transfer is sent outside this app.')).toBeTruthy();
   });
   it('disables saving an unchanged reviewed default', async () => {
     const user = userEvent.setup();

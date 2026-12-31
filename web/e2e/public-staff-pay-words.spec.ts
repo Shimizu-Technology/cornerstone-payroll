@@ -57,7 +57,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     const method = page.locator('#payment-method');
     if (!before) {
       await expect(method).toContainText('How they’re paid from now on: Direct deposit', { timeout: 15_000 });
-      await expect(method).toContainText('Payroll doesn’t send deposits or keep bank numbers, so there are none to enter here.');
+      await expect(method).toContainText('There are no bank numbers to enter here. The transfer is sent outside this app.');
     }
     await shot('payment-method', method);
 
