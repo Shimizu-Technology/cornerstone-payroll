@@ -15,6 +15,15 @@ class Current < ActiveSupport::CurrentAttributes
   # Set once at authentication so a policy deep in a service (ClientManagerPolicy)
   # can refuse an impersonated session without the controller passing it down.
   attribute :clerk_impersonated, :clerk_sign_in_as
+  # AuditChanges: what this request has saved so far, for its activity log
+  # entries. Set by AuditRequestContext, only on a request that can change
+  # something. Isolated actors and jobs start without one.
+  attribute :audit_changes
+  # In a background job, who started it and from where (AuditRequestOrigin).
+  attribute :audit_origin
+  # True inside a background job, so an entry with no address isn't mistaken
+  # for one an operator wrote from a command line.
+  attribute :background_job
 
   def self.impersonated_session?
     view_as_grant.present? || clerk_impersonated == true

@@ -44,14 +44,14 @@ module Auditable
 
   def write_audit_log
     return unless audit_worthy_request?
-    return unless response.successful?
     return unless current_audit_actor
-    return if @skip_default_audit_log
-    return if Current.domain_audit_recorded
+    # An action that wrote its own entry, or was refused, still needs this one
+    # for anything it saved that no entry carries.
+    unless response.successful? && !@skip_default_audit_log && !Current.domain_audit_recorded
+      return record_uncarried_changes
+    end
 
-    record_type = controller_path.gsub("api/v1/admin/", "")
-                                 .gsub("api/v1/client/", "client_")
-                                 .gsub("api/v1/", "")
+    record_type = audit_record_type
     action_label = @default_audit_action_override.presence || "#{record_type}##{action_name}"
 
     # A file's record names what the route asked for. A stray id in the query or
@@ -105,8 +105,27 @@ module Auditable
       event_category: audit_event_category
     )
     offer_file_record(log)
-  rescue => e
-    Rails.logger.warn("[Auditable] Failed to write audit log: #{e.message}")
+    record_uncarried_changes
+  rescue StandardError => error
+    AuditLogFailure.report(error, doing: "Writing an activity log entry", action: "#{controller_path}##{action_name}")
+  end
+
+  # Saved changes no entry took: made after the action's own entry, or about
+  # another client. One entry per client, so none describes another's records.
+  def record_uncarried_changes
+    Current.audit_changes&.waiting_company_ids.to_a.each do |company_id|
+      AuditLog.record!(
+        actor: current_audit_actor, company_id: company_id, organization_id: (Current.organization_id unless company_id),
+        action: @default_audit_action_override.presence || "#{audit_record_type}##{action_name}",
+        record_type: audit_record_type, record_id: request.path_parameters[:id],
+        metadata: { http_method: request.request_method, path: request.path, response_status: response.status },
+        event_category: audit_event_category
+      )
+    end
+  end
+
+  def audit_record_type
+    controller_path.gsub("api/v1/admin/", "").gsub("api/v1/client/", "client_").gsub("api/v1/", "")
   end
 
   def current_audit_actor

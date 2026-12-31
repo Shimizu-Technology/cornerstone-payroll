@@ -57,12 +57,25 @@ module TaxAuditable
   def send_action(method_name, *args)
     result = super
     write_pending_tax_audit(response.status)
+    record_uncarried_tax_changes
     result
   rescue AuditWriteFailed
     raise
   rescue StandardError => error
     write_pending_tax_audit(ActionDispatch::ExceptionWrapper.status_code_for_exception(error.class.name)) if @tax_audit_pending
     raise
+  end
+
+  # Changes the action saved after its own entry, or without one. They are
+  # already saved, so a failure is reported (record_tax_audit!) and the
+  # response stands.
+  def record_uncarried_tax_changes
+    changes = Current.audit_changes or return
+    return if changes.waiting_company_ids(tax: true).empty? && (is_a?(Auditable) || changes.waiting_company_ids.empty?)
+
+    record_tax_audit!("mutation", http_status: response.status, metadata: { after_action: true })
+  rescue AuditWriteFailed
+    nil
   end
 
   def record_tax_audit!(event_category, outcome: "success", **attributes)

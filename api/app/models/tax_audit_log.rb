@@ -91,6 +91,10 @@ class TaxAuditLog < ApplicationRecord
 
     metadata = sanitize_metadata(metadata.presence || {})
     metadata = { "value" => metadata } unless metadata.is_a?(Hash)
+    # What this request changed since its last entry: allow-listed fields only
+    # (AuditTrackedModels), so it needs no redaction.
+    collected, taken = collected_changes(organization_id, action)
+    metadata = metadata.merge(collected)
     values = {
       organization_id: optional_id(organization_id, "organization"), actor_type: actor_type,
       event_category: event_category, action: action, outcome: outcome,
@@ -104,13 +108,26 @@ class TaxAuditLog < ApplicationRecord
 
     # A savepoint keeps a refused write from aborting the caller's transaction,
     # so the caller can still roll back or render its fail-closed response.
-    id = transaction(requires_new: true) { connection.select_value(sanitize_sql_array([ APPEND_SQL, values ])) }
+    id = transaction(requires_new: true) do
+      Current.audit_changes&.give_back_on_rollback(current_transaction, taken)
+      connection.select_value(sanitize_sql_array([ APPEND_SQL, values ]))
+    end
     # A duplicate legacy import committed after this REPEATABLE READ or
     # SERIALIZABLE snapshot conflicts but isn't visible to return.
     raise AppendFailed, "tax_audit_log_append returned no id for a duplicate legacy import not visible to this transaction" if id.nil?
 
     Integer(id)
   end
+
+  def self.collected_changes(organization_id, action)
+    changes = Current.audit_changes or return [ {}, [] ]
+
+    changes.take(company_id: nil, organization_id: organization_id, tax: true)
+  rescue StandardError => error
+    AuditLogFailure.report(error, doing: "Adding changes to a Tax log entry", action: action)
+    [ {}, [] ]
+  end
+  private_class_method :collected_changes
 
   # A JSON-safe copy of metadata with sensitive keys redacted and depth,
   # entry count and string length bounded.
