@@ -148,7 +148,6 @@ class PayPeriodLifecycleService
         requests = pay_period.outstanding_client_file_requests.lock.to_a
         validate_file_request_snapshot!(requests, acknowledged_outstanding_file_request_ids)
         validate_file_request_states!(requests, acknowledged_outstanding_file_request_states)
-        validate_check_number_snapshot!(expected_next_check_number)
         required_verification_items = validate_verification_acknowledgements!(acknowledged_verification_items)
         PayrollSubmissions::LinkPayPeriod.for_commit!(pay_period)
         @acknowledged_outstanding_file_requests = requests.map { |request| { id: request.id, title: request.title, status: request.status } }
@@ -161,7 +160,7 @@ class PayPeriodLifecycleService
           payroll_item_deductions: :deduction_type,
           employee: { employee_loans: :loan_transactions }
         ).to_a.sort_by { |item| [ item.employee_id, item.id ] }
-        reused_check_numbers = confirmed_check_number_reuse!(committed_items, expected_reused_check_numbers)
+        reused_check_numbers = confirm_check_number_snapshot!(committed_items, expected_next_check_number, expected_reused_check_numbers)
 
         committed_items.each do |item|
           item.update!(payment_delivery_method: item.effective_payment_delivery_method)
@@ -259,27 +258,31 @@ class PayPeriodLifecycleService
     end
   end
 
-  def validate_check_number_snapshot!(expected)
-    return if expected.nil?
-
-    unless expected.to_s.match?(/\A[1-9]\d*\z/)
+  def confirm_check_number_snapshot!(items, expected_next_number, expected_reuse)
+    if !expected_next_number.nil? && !expected_next_number.to_s.match?(/\A[1-9]\d*\z/)
       raise InvalidTransitionError, "Choose the next check number you reviewed."
     end
-    return if expected.to_i == @locked_company.next_check_number
+    counter_changed = expected_next_number && expected_next_number.to_i != @locked_company.next_check_number
+    plan = check_number_reuse_plan(items)
+    reuse_changed = pay_period.correction_run? && plan != reviewed_check_number_reuse(expected_reuse)
+    return plan unless counter_changed || reuse_changed
 
-    raise CommitConflict.new("check_number_changed", "The next check number changed. Review the updated number and confirm again.")
+    message = if counter_changed && reuse_changed
+      "The next check number and the numbers this payroll can reuse changed. Review the updated numbers and confirm again."
+    elsif reuse_changed
+      "The check numbers this payroll can reuse changed. Review the updated numbers and confirm again."
+    else
+      "The next check number changed. Review the updated number and confirm again."
+    end
+    details = reuse_changed ? { reused_check_numbers_changed: true } : {}
+    raise CommitConflict.new("check_number_changed", message, details)
   end
 
-  def confirmed_check_number_reuse!(items, expected)
+  def check_number_reuse_plan(items)
     return {} unless pay_period.correction_run?
 
     CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
-    plan = ActiveRecord::Base.uncached { CheckNumberReleaseReuse.plan(pay_period, items) }
-    return plan if plan == reviewed_check_number_reuse(expected)
-
-    raise CommitConflict.new("check_number_changed",
-      "The check numbers this payroll can reuse changed. Review the updated numbers and confirm again.",
-      { reused_check_numbers_changed: true })
+    ActiveRecord::Base.uncached { CheckNumberReleaseReuse.plan(pay_period, items) }
   end
 
   def reviewed_check_number_reuse(raw)

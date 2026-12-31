@@ -5,6 +5,41 @@ require "digest"
 class CheckNumberRelease
   class Error < ArgumentError; end
 
+  class OtherCheckHistory
+    def initialize(company_id, numbers)
+      numbers = numbers.filter_map { |number| CheckNumberIdentity.normalize(number) }.uniq
+      events = CheckEvent.where(company_id:, event_type: CheckEvent::PRINTED_OR_ISSUED)
+      identity = CheckNumberIdentity.expression(events, :check_number)
+      @paychecks = CheckNumberIdentity.matching(events, :check_number, numbers)
+        .group(identity, :payroll_item_id).maximum(:created_at).group_by { |(number, _), _| number }
+
+      payments = NonEmployeeCheck.where(company_id:, payment_method: "check")
+      payments = payments.where.not(printed_at: nil).or(payments.where.not(paid_at: nil))
+      @payments = CheckNumberIdentity.matching(payments, :check_number, numbers)
+        .group(CheckNumberIdentity.expression(payments, :check_number)).maximum(Arel.sql("GREATEST(printed_at, paid_at)"))
+        .merge(historical_payments(company_id, numbers)) { |_, current, recorded| [ current, recorded ].max }
+    end
+
+    def used_by_another_check?(number, payroll_item_id:, since: nil)
+      identity = CheckNumberIdentity.normalize(number)
+      return true if @payments[identity] && (!since || @payments[identity] >= since)
+
+      @paychecks.fetch(identity, []).any? do |(_, owner_id), at|
+        owner_id != payroll_item_id && (!since || at >= since)
+      end
+    end
+
+    private
+
+    def historical_payments(company_id, numbers)
+      logs = AuditLog.where(company_id:, record_type: "non_employee_checks",
+        action: [ NonEmployeeCheckDetails::PRINTED_ACTION, "non_employee_checks#paid" ])
+      value = Arel::Nodes::InfixOperation.new("->>", AuditLog.arel_table[:metadata], Arel::Nodes.build_quoted("check_number"))
+      identity = CheckNumberIdentity.expression_for_value(value)
+      logs.where(identity.in(numbers)).group(identity).maximum(:created_at)
+    end
+  end
+
   # Load each kind of evidence once for the run. Locked writers call this
   # again with the rows they just locked.
   class RunEvidence
@@ -13,7 +48,6 @@ class CheckNumberRelease
     def initialize(items, pay_period)
       ids = items.map(&:id)
       company_id = pay_period.company_id
-      numbers = items.filter_map { |item| CheckNumberIdentity.normalize(item.check_number) }.uniq
       @events = CheckEvent.where(company_id:, payroll_item_id: ids).order(:id).to_a.group_by(&:payroll_item_id)
       @files = saved_files(pay_period, ids.to_set)
       @bank_activity = CheckReconciliationEvent.where(company_id:, payroll_item_id: ids).distinct.pluck(:payroll_item_id).to_set |
@@ -21,29 +55,14 @@ class CheckNumberRelease
       @duplicates = NonEmployeeCheckSupersession.where(payroll_item_id: ids).distinct.pluck(:payroll_item_id).to_set
       @time_sources = [ TimeTrackingEntryAllocation, TimeTrackingManualAllocation, TimeTrackingFinancialCorrectionLink ]
         .flat_map { |model| model.where(payroll_item_id: ids).distinct.pluck(:payroll_item_id) }.to_set
-      related_events = CheckEvent.where(company_id:, event_type: CheckEvent::PRINTED_OR_ISSUED)
-      @paycheck_owners = CheckNumberIdentity.matching(related_events, :check_number, numbers)
-        .distinct.pluck(:check_number, :payroll_item_id).group_by { |number, _| CheckNumberIdentity.normalize(number) }
-      payments = NonEmployeeCheck.where(company_id:, payment_method: "check")
-      exposed_payments = payments.where.not(printed_at: nil).or(payments.where.not(paid_at: nil))
-      @payment_numbers = CheckNumberIdentity.identities(exposed_payments, :check_number, numbers) |
-        historical_payment_numbers(company_id, numbers)
+      @other_checks = OtherCheckHistory.new(company_id, items.map(&:check_number))
     end
 
     def used_by_another_check?(item)
-      number = CheckNumberIdentity.normalize(item.check_number)
-      @payment_numbers.include?(number) || @paycheck_owners.fetch(number, []).any? { |_, owner_id| owner_id != item.id }
+      @other_checks.used_by_another_check?(item.check_number, payroll_item_id: item.id)
     end
 
     private
-
-    def historical_payment_numbers(company_id, numbers)
-      logs = AuditLog.where(company_id:, record_type: "non_employee_checks",
-        action: [ NonEmployeeCheckDetails::PRINTED_ACTION, "non_employee_checks#paid" ])
-      value = Arel::Nodes::InfixOperation.new("->>", AuditLog.arel_table[:metadata], Arel::Nodes.build_quoted("check_number"))
-      identity = CheckNumberIdentity.expression_for_value(value)
-      logs.where(identity.in(numbers)).distinct.pluck(identity).to_set
-    end
 
     def saved_files(pay_period, ids)
       files = Hash.new { |hash, key| hash[key] = [] }
@@ -80,7 +99,11 @@ class CheckNumberRelease
 
     evidence = RunEvidence.new(items.values, pay_period)
     ids.zip(confirmations).map do |id, confirmation|
-      new(items.fetch(id), pay_period:, run_void: true, evidence:).tap { |review| review.verify!(confirmation) }
+      item = items.fetch(id)
+      new(item, pay_period:, run_void: true, evidence:).tap { |review| review.verify!(confirmation) }
+    rescue Error => error
+      check = item.check_number.present? ? "check ##{item.check_number}" : "the paycheck"
+      raise Error, "Review #{check} for #{item.employee_full_name}. #{error.message}"
     end
   end
 

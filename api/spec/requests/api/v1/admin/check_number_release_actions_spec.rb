@@ -63,6 +63,15 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
     expect(company.reload.next_check_number).to eq(2000)
   end
 
+  def read_queries
+    queries = []
+    listener = ->(*, payload) { queries << payload[:sql] if payload[:sql].start_with?("SELECT") && payload[:name] != "SCHEMA" }
+    ActiveSupport::Notifications.subscribed(listener, "sql.active_record") do
+      ActiveRecord::Base.uncached { yield }
+    end
+    queries.size
+  end
+
   it "refuses a commit when a number was released after opening the window" do
     correction, recipient = reopen_for_commit
     detail = review_from("/api/v1/admin/pay_periods/#{correction.id}")
@@ -86,6 +95,72 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
     commit_correction(correction, expected_reused_check_numbers: [])
     expect(response).to have_http_status(:ok), response.body
     expect(recipient.reload.check_number).to eq("2000")
+  end
+
+  %i[paycheck payment].each do |source|
+    it "refuses to reuse a number printed on another #{source} after its release" do
+      correction, recipient = reopen_for_commit(release: true)
+      detail = review_from("/api/v1/admin/pay_periods/#{correction.id}")
+      shown = detail.dig("pay_period", "check_number_summary", "reused_check_numbers")
+      expect(shown).to eq([ { "payroll_item_id" => recipient.id, "check_number" => "01001" } ])
+
+      if source == :paycheck
+        other_period = create(:pay_period, :committed, company:, start_date: "2023-12-01", end_date: "2023-12-14", pay_date: "2023-12-18")
+        other = create(:payroll_item, :with_check, company:, pay_period: other_period,
+          employee: create(:employee, company:), check_number: "1801")
+        create(:check_event, payroll_item: other, user: actor, event_type: "printed", check_number: "1001")
+      else
+        payment = create(:non_employee_check, :standalone, company:, check_number: "1801")
+        AuditLog.record!(user: actor, company_id: company.id, action: NonEmployeeCheckDetails::PRINTED_ACTION,
+          record_type: "non_employee_checks", record_id: payment.id, metadata: { check_number: "001001" })
+      end
+
+      commit_correction(correction, expected_reused_check_numbers: shown)
+      expect_reuse_conflict(correction, recipient)
+      detail = review_from("/api/v1/admin/pay_periods/#{correction.id}")
+      expect(detail.dig("pay_period", "check_number_summary", "reused_check_numbers")).to eq([])
+      commit_correction(correction, expected_reused_check_numbers: [])
+      expect(response).to have_http_status(:ok), response.body
+      expect(recipient.reload.check_number).to eq("2000")
+    end
+  end
+
+  it "reports a changed counter and reuse plan together" do
+    correction, recipient = reopen_for_commit(release: true)
+    create(:non_employee_check, :standalone, company:, check_number: "1001")
+    company.update!(next_check_number: 2100)
+
+    commit_correction(correction, expected_reused_check_numbers: [ { payroll_item_id: recipient.id, check_number: "01001" } ])
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body).to include("code" => "check_number_changed", "details" => { "reused_check_numbers_changed" => true })
+    expect(response.parsed_body.fetch("error")).to include("next check number and the numbers this payroll can reuse changed")
+    expect(correction.reload).to be_approved
+    expect(recipient.reload.check_number).to be_nil
+  end
+
+  it "checks all reusable numbers in the same number of queries as one" do
+    correction, = reopen_for_commit(release: true)
+    period.reload
+    ApplicationRecord.transaction do
+      CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ period.id, correction.id ])
+      %w[01002 01003 01004].each do |number|
+        person = create(:employee, company:)
+        origin = create(:payroll_item, company:, employee: person, pay_period: period, voided: true)
+        void = origin.check_events.create!(user: actor, event_type: "voided", check_number: number)
+        origin.check_events.create!(user: actor, event_type: "number_released", check_number: number,
+          details: { void_event_id: void.id, confirmation: CheckNumberReleaseHistory::CONFIRMATION, reviewed: {} })
+        create(:payroll_item, company:, employee: person, pay_period: correction, financial_correction_origin_item: origin,
+          net_pay: 100, payment_delivery_method: "paper_check")
+      end
+    end
+    candidates = correction.payroll_items.includes(:employee).order(:id).to_a
+    correction.company
+    single = read_queries { expect(CheckNumberReleaseReuse.plan(correction, candidates.first(1)).values).to eq([ "01001" ]) }
+    expect(single).to be_positive
+    all = read_queries do
+      expect(CheckNumberReleaseReuse.plan(correction, candidates).values).to eq(%w[01001 01002 01003 01004])
+    end
+    expect(all).to eq(single)
   end
 
   it "requires an older tab to review a reusable number before committing" do
@@ -120,9 +195,22 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
     complete_rollback("void", [ reviewed_release(review) ])
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body.fetch("error")).to include("marked printed")
+    expect(response.parsed_body.fetch("error")).to include(employee.full_name, "#01001")
     expect(period.reload).not_to be_voided
     expect(item.reload.check_number).to eq("01001")
     expect(CheckNumberReleaseHistory.releases).to be_empty
+  end
+
+  it "changes the review token when the paycheck changes twice within a second" do
+    complete_rollback("void")
+    expect(response).to have_http_status(:ok), response.body
+    time = Time.current.change(usec: 0)
+    tokens = [ 123_456, 123_457 ].map do |microsecond|
+      item.touch(time: time.change(usec: microsecond))
+      review_from("#{base}/checks").dig("checks", 0, "number_release_review", "token")
+    end
+    expect(tokens).to all(be_present)
+    expect(tokens.uniq.size).to eq(2)
   end
 
   it "keeps a number by default, then accepts a freshly reviewed release on the voided run" do
@@ -170,13 +258,10 @@ RSpec.describe "Check number release actions", :check_write_guard, type: :reques
         employee: create(:employee, company:), check_number: (1800 + index).to_s)
     end
     count = lambda do |rows|
-      queries = []
-      listener = ->(*, payload) { queries << payload[:sql] if payload[:sql].start_with?("SELECT") && payload[:name] != "SCHEMA" }
-      ActiveSupport::Notifications.subscribed(listener, "sql.active_record") do
-        reviews = ActiveRecord::Base.uncached { CheckNumberRelease.previews(rows, pay_period: period, run_void: true) }
+      read_queries do
+        reviews = CheckNumberRelease.previews(rows, pay_period: period, run_void: true)
         expect(reviews.values).to all(include(:token))
       end
-      queries.size
     end
     single = count.call(items.first(1))
     expect(single).to be_positive
