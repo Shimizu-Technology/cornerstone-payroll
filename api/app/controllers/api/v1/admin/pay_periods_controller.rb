@@ -136,7 +136,16 @@ module Api
 
         def correction_preflight
           preview = PayrollRevisionPaymentPreflight.new(pay_period: @pay_period)
-          render json: { correction_preflight: preview.call(reopen: true), void_preflight: preview.call,
+          reopen = preview.call(reopen: true)
+          void = preview.call
+          numbered = preview.employee_items.select { |item| item.check_number.present? }
+          reviews = CheckNumberRelease.previews(numbered, pay_period: @pay_period, run_void: true)
+          [ reopen, void ].each do |preflight|
+            preflight[:employee_checks].each do |check|
+              check[:number_release_review] = reviews[check[:id]] if reviews.key?(check[:id])
+            end
+          end
+          render json: { correction_preflight: reopen, void_preflight: void,
             confirmation: AdminOverrideService.payroll_confirmation(@pay_period) }
         end
 
@@ -947,6 +956,7 @@ module Api
             **(params.key?(:acknowledged_outstanding_file_request_states) ?
               { acknowledged_outstanding_file_request_states: params[:acknowledged_outstanding_file_request_states] } : {}),
             expected_next_check_number: params[:expected_next_check_number],
+            expected_reused_check_numbers: params[:expected_reused_check_numbers],
             acknowledged_verification_items: params[:acknowledged_verification_items]
           )
           @acknowledged_outstanding_file_requests = service.acknowledged_outstanding_file_requests
@@ -1677,7 +1687,18 @@ module Api
             reason: params[:reason], confirmation: params[:confirmation], reopen: reopen,
             scope_attributes: reopen ? refresh_scope_attributes : {},
             unpaid_acknowledgement: [ true, "true" ].include?(params[:unpaid_acknowledgement]),
-            acknowledge_later_runs: [ true, "true" ].include?(params[:acknowledge_later_runs]))
+            acknowledge_later_runs: [ true, "true" ].include?(params[:acknowledge_later_runs]),
+            check_number_releases: release_confirmations)
+        end
+
+        def release_confirmations
+          return unless params.key?(:check_number_releases)
+
+          raw = params[:check_number_releases]
+          unless raw.is_a?(Array) && raw.all? { |entry| entry.is_a?(ActionController::Parameters) }
+            raise ArgumentError, "Review each check before releasing its number"
+          end
+          raw.map { |entry| entry.permit(:payroll_item_id, :token, :confirmation).to_h }
         end
 
         def purpose_fields_submitted?
@@ -1716,7 +1737,8 @@ module Api
             blocks_calculation: pay_period.pending_portal_submission? }
         end
 
-        def check_number_summary(company)
+        def check_number_summary(pay_period)
+          company = pay_period.company
           maxima = [ PayrollItem, NonEmployeeCheck ].map do |model|
             model.where(company_id: company.id).where("check_number ~ ?", "^[0-9]+$")
               .maximum(Arel.sql("CAST(check_number AS numeric)"))
@@ -1727,7 +1749,14 @@ module Api
             next_check_number: company.next_check_number,
             last_used_check_number: maxima.compact.max&.to_i,
             can_change: StaffRolePolicy.allowed?(current_user, :manage_client_check_settings, company: company)
-          }
+          }.tap do |summary|
+            if pay_period.correction_run?
+              items = pay_period.payroll_items.financially_reportable.reportable.order(:employee_id, :id).to_a
+              summary[:reused_check_numbers] = CheckNumberReleaseReuse.plan(pay_period, items).map do |id, number|
+                { payroll_item_id: id, check_number: number }
+              end
+            end
+          end
         end
 
         def annual_fica_review_path(pay_period)
@@ -1816,7 +1845,7 @@ module Api
 
           json = {
             id: pay_period.id,
-            check_number_summary: !list && pay_period.approved? ? check_number_summary(pay_period.company) : nil,
+            check_number_summary: !list && pay_period.approved? ? check_number_summary(pay_period) : nil,
             client_files: list ? nil : client_files_summary(pay_period),
             source_correction_required: include_items && pay_period.committed? && !pay_period.voided? && TimeTracking::FinancialCorrectionService.required_for?(pay_period),
             company_id: pay_period.company_id,

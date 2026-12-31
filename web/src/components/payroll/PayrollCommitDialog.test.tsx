@@ -105,6 +105,64 @@ describe('Payroll commit confirmation', () => {
     view.rerender(<PayrollCommitDialog {...state} />); await loaded();
     expect(screen.getByText(/numbered from 1300/)).toBeTruthy();
   });
+  it('shows released numbers before the ordinary counter and sends each paycheck and number', async () => {
+    const reused = [{ payroll_item_id: 1, check_number: '01001' }, { payroll_item_id: 2, check_number: '01002' }];
+    api.get.mockResolvedValue({ pay_period: {
+      ...period, check_number_summary: { ...period.check_number_summary, reused_check_numbers: reused },
+    } });
+    const state = props();
+    render(<PayrollCommitDialog {...state} />);
+    await loaded();
+    const numbering = screen.getByRole('region', { name: 'Check numbering' }).textContent ?? '';
+    expect(numbering).toMatch(/#01001, #01002.*Other paper checks will be numbered from 1200/);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+    expect(state.onConfirm).toHaveBeenCalledWith(12, expect.objectContaining({ expected_reused_check_numbers: reused }));
+  });
+
+  it.each([1200, 1300])('shows reuse changes and reports any counter change to %i', async nextNumber => {
+    const reused = [{ payroll_item_id: 1, check_number: '01001' }];
+    const message = 'The check numbers this payroll can reuse changed. Review the updated numbers and confirm again.';
+    api.get.mockResolvedValueOnce({ pay_period: {
+      ...period, check_number_summary: { ...period.check_number_summary, reused_check_numbers: reused },
+    } }).mockResolvedValue({ pay_period: {
+      ...period, check_number_summary: { ...period.check_number_summary, next_check_number: nextNumber, reused_check_numbers: [] },
+    } });
+    const state = props();
+    state.onConfirm.mockRejectedValueOnce(new ApiError(message, 409, undefined, {
+      code: 'check_number_changed', details: { reused_check_numbers_changed: true },
+    }));
+    render(<PayrollCommitDialog {...state} />);
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+    const alert = await screen.findByRole('alert');
+    expect(document.activeElement).toBe(alert);
+    expect(alert.textContent).toBe(nextNumber === 1200 ? message : `The next check number changed to 1300 (it was 1200). ${message}`);
+    expect(screen.queryByText(/#01001|changed to 1200/)).toBeNull();
+    expect(state.onConfirm).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+    expect(state.onConfirm).toHaveBeenLastCalledWith(12, expect.objectContaining({
+      expected_next_check_number: nextNumber, expected_reused_check_numbers: [],
+    }));
+  });
+
+  it('shows a general error when a reuse conflict refreshes to a run that is no longer approved', async () => {
+    const message = 'The check numbers this payroll can reuse changed. Review the updated numbers and confirm again.';
+    const state = props();
+    api.get.mockResolvedValueOnce({ pay_period: period }).mockResolvedValue({
+      pay_period: { ...period, status: 'calculated', check_number_summary: null },
+    });
+    state.onConfirm.mockRejectedValueOnce(new ApiError(message, 409, undefined, {
+      code: 'check_number_changed', details: { reused_check_numbers_changed: true },
+    }));
+    render(<PayrollCommitDialog {...state} />);
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(message);
+    expect(alert.closest('section')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Confirm commit' })).toHaveProperty('disabled', true);
+  });
+
   it('displays the staff history summary while retaining other warnings and allowing commit', async () => {
     const entries = [
       { employee_name: 'Demo Employee', note: 'Voided pay period needs review.' },

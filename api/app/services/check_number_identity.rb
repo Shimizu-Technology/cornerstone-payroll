@@ -39,7 +39,11 @@ module CheckNumberIdentity
   def self.expression(scope, column)
     raise ArgumentError, "Not a check-number column: #{column.inspect}" unless COLUMNS.include?(column)
 
-    trimmed = Arel::Nodes::NamedFunction.new("BTRIM", [ scope.arel_table[column], Arel::Nodes.build_quoted(WHITESPACE) ])
+    expression_for_value(scope.arel_table[column])
+  end
+
+  def self.expression_for_value(value)
+    trimmed = Arel::Nodes::NamedFunction.new("BTRIM", [ value, Arel::Nodes.build_quoted(WHITESPACE) ])
     zero = Arel::Nodes.build_quoted("0")
     stripped = Arel::Nodes::NamedFunction.new("LTRIM", [ trimmed, zero ])
     numeric = Arel::Nodes::NamedFunction.new("COALESCE",

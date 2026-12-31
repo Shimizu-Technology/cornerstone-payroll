@@ -128,6 +128,7 @@ module Parity
           index issue_review confirm_direct_deposit_payment mark_all_delivered mark_all_printed mark_delivered mark_printed
           replace_check replace_preview reprint reverse_paycheck update_check_number void
         ],
+        "Check number release returns the history event without paycheck figures" => %w[release_check_number],
         "Check stock calibration, alignment, and rehearsal preview utilities" => %w[
           alignment_test_pdf check_layout check_settings rehearsal_preview_pdf
           test_check_pdf update_check_settings update_next_check_number
