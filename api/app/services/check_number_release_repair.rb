@@ -13,6 +13,14 @@ class CheckNumberReleaseRepair
   end
 
   def call
+    TenantScope.with_company(@company_id) { record }
+  rescue KeyError, ArgumentError, ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid => error
+    raise Error, "The repair manifest does not match the payroll records (#{error.class.name})"
+  end
+
+  private
+
+  def record
     unless @pairs.is_a?(Array) && @pairs.size == 4 && @pairs.all?(Hash)
       raise Error, "Provide exactly four verified source and recipient pairs"
     end
@@ -21,6 +29,7 @@ class CheckNumberReleaseRepair
       CheckEvent.transaction do
         company = Company.find(@company_id)
         actor = company.organization.users.active.find(@actor_id)
+        assert!(actor.staff_member?, "The person recording this must be payroll staff")
         tuples = @pairs.map { |pair| %w[source_id recipient_id].map { |key| Integer(pair.fetch(key).to_s, 10) } }
         ids = tuples.flatten
         assert!(ids.uniq.size == 8, "Provide eight distinct paycheck ids")
@@ -39,14 +48,11 @@ class CheckNumberReleaseRepair
             raise Error, event.errors.full_messages.to_sentence
           end
         end
-        { status: existing == 4 ? :already_applied : (@apply ? :applied : :dry_run), pairs: tuples }
+        { status: existing == 4 ? :already_applied : (@apply ? :applied : :dry_run), pairs: events.zip(tuples).map { |event, (source_id, recipient_id)|
+          { number: event.check_number, source_id:, recipient_id:, package_ids: event.details.dig("reviewed", "package_ids") } } }
       end
     end
-  rescue KeyError, ArgumentError, ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid => error
-    raise Error, "The repair manifest does not match the payroll records (#{error.class.name})"
   end
-
-  private
 
   def build_event(pair, source, recipient, actor)
     assert!(source.pay_period.voided? && source.voided? && source.check_number.blank? &&
