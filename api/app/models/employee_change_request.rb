@@ -32,6 +32,17 @@ class EmployeeChangeRequest < ApplicationRecord
     end
   end
 
+  class RaisePlanChanged < WarningsChanged
+    attr_reader :plan
+
+    def initialize(warnings, plan)
+      @plan = plan
+      super(warnings)
+    end
+
+    def message = "The job rates changed since you opened this request. Check the list and approve again."
+  end
+
   KINDS = %w[create update w4 termination rehire].freeze
   # How a raise's person was paid when the client asked (original_values["pay_basis"]).
   PAY_BASIS_KEYS = %w[employment_type salary_type contractor_pay_type].freeze
@@ -262,7 +273,10 @@ class EmployeeChangeRequest < ApplicationRecord
   # seen_warnings: for a raise, leaving or return, the keys of the warnings
   # staff saw before approving. Checked under the locks against the warnings for
   # the date being applied; nil (console, jobs) skips the check.
-  def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil, seen_warnings: nil)
+  # raise_plan_revision and raise_job_ids describe the job rates staff reviewed
+  # and chose. Console approvals can use the plan's default selection.
+  def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil, seen_warnings: nil,
+             raise_plan_revision: nil, raise_job_ids: nil)
     if w4?
       return with_w4_review_lock(actor, approve: true) do |reviewer|
         W4ReviewDecision.new(self).apply!(actor: reviewer, effective_on: effective_on, target_pay_date: target_pay_date,
@@ -280,15 +294,19 @@ class EmployeeChangeRequest < ApplicationRecord
       employee.lock!
       actor = authorized_review_actor!(actor)
       if raise_request?
+        approval = EmployeeChangeRequestApprovalCheck.new(self, effective_on: effective_on)
+        plan = approval.raise_plan
+        verify_raise_plan_seen!(plan, approval, seen_warnings, raise_plan_revision, raise_job_ids)
         verify_raise_still_applies!
         verify_main_rate_unchanged!(effective_on.presence || proposed_compensation_effective_on)
-        verify_warnings_seen!(seen_warnings, effective_on: effective_on)
+        verify_warnings_seen!(seen_warnings, approval: approval)
       end
       verify_original_values!
       if profile_address?
         apply_profile_address!(reviewer: actor)
       else
-        apply_proposed_changes!(actor: actor, effective_on: effective_on.presence || proposed_compensation_effective_on)
+        apply_proposed_changes!(actor: actor, effective_on: effective_on.presence || proposed_compensation_effective_on,
+          raise_plan: plan, raise_job_ids: raise_job_ids)
       end
       if request_kind == "create"
         record_new_hire_contact_changes!(reviewer: actor)
@@ -531,10 +549,17 @@ class EmployeeChangeRequest < ApplicationRecord
     rates.find { |rate| rate["is_primary"] } || rates.first
   end
 
-  def verify_warnings_seen!(seen, effective_on: nil)
+  def verify_raise_plan_seen!(plan, approval, seen_warnings, revision, job_ids)
+    needs_revision = revision.present? || (seen_warnings && plan.jobs.any?)
+    return if (!needs_revision || revision == plan.revision) && plan.valid_selection?(job_ids)
+
+    raise RaisePlanChanged.new(approval.warnings, plan.review_payload)
+  end
+
+  def verify_warnings_seen!(seen, approval: EmployeeChangeRequestApprovalCheck.new(self))
     return if seen.nil?
 
-    current = EmployeeChangeRequestApprovalCheck.new(self, effective_on: effective_on).warnings
+    current = approval.warnings
     seen = Array(seen).map(&:to_s)
     raise WarningsChanged, current if current.any? { |warning| !seen.include?(warning[:key]) }
   end
@@ -756,7 +781,7 @@ class EmployeeChangeRequest < ApplicationRecord
     raise ActiveRecord::RecordInvalid, self
   end
 
-  def apply_proposed_changes!(actor:, effective_on:)
+  def apply_proposed_changes!(actor:, effective_on:, raise_plan: nil, raise_job_ids: nil)
     tin_identity_before = employee.slice(*TIN_IDENTITY_FIELDS)
     attrs = effective_proposed_changes
     wage_rates = attrs.delete(:wage_rates)
@@ -797,16 +822,12 @@ class EmployeeChangeRequest < ApplicationRecord
       reason: "Approved client employee change request ##{id}", election_received: election_received
     ).call! if w4_attrs.present?
 
-    # A client's raise changes only the main rate: its other rates stay as
-    # they are on every date, including rates added after the raise starts.
     wage_rate_edits = []
     conflict_wage_rate_ids = nil
-    if raise_request?
-      wage_rate_edits = Array(wage_rates).map { |rate| rate.to_h.symbolize_keys.slice(:id, :rate) }
+    if raise_plan
+      wage_rate_edits = raise_plan.wage_rate_edits(selected_ids: raise_job_ids)
       wage_rates = nil
-      # Only the main rate, the pay rate and how they're paid can block a
-      # client's raise; another rate added after it starts can't.
-      conflict_wage_rate_ids = wage_rate_edits.filter_map { |edit| edit[:id] }
+      conflict_wage_rate_ids = wage_rate_edits.pluck(:id)
     end
     result = EmployeeCompensationChangeService.new(
       employee: employee,
@@ -821,7 +842,7 @@ class EmployeeChangeRequest < ApplicationRecord
       wage_rate_edits: wage_rate_edits,
       conflict_wage_rate_ids: conflict_wage_rate_ids
     ).call!
-    if raise_request?
+    if raise_plan
       @applied_compensation_effective_on = result&.effective_on
       verify_raise_is_paid!(@applied_compensation_effective_on || effective_on, requested_pay_rate, wage_rate_edits)
     end
@@ -841,11 +862,28 @@ class EmployeeChangeRequest < ApplicationRecord
     saved = Employee.find(employee.id)
     changes = [ saved.employee_compensation_changes, saved.employee_wage_rate_versions ].flat_map { |rows| rows.pluck(:effective_on, :ends_on) }
       .flat_map { |from, to| [ from, to && to + 1 ] }.compact.select { |date| date > start }
-    old = [ start, *changes.uniq.sort ].find { |date| saved.default_payroll_rate_on(date).to_d.round(2) != asked.to_d.round(2) }
-    return unless old
+    job_ids = wage_rate_edits.pluck(:id).drop(1)
+    [ start, *changes.uniq.sort ].each do |date|
+      if saved.default_payroll_rate_on(date).to_d.round(2) != asked.to_d.round(2)
+        raise_unpaid!(saved.full_name, date)
+      end
+      next if job_ids.empty?
 
-    name = saved.full_name
+      rates = saved.wage_rates_on(date).index_by(&:id)
+      unpaid_id = job_ids.find { |id| !rates[id] || rates[id].rate.to_d.round(2) != asked.to_d.round(2) }
+      if unpaid_id
+        label = saved.wage_rates_on(start).find { |rate| rate.id == unpaid_id }&.label || saved.employee_wage_rates.find(unpaid_id).label
+        raise_unpaid!(saved.full_name, date, job: label)
+      end
+    end
+  end
+
+  def raise_unpaid!(name, old, job: nil)
     day = old.strftime("%b %-d, %Y")
+    if job
+      raise NoLongerApplies, "Payroll wouldn't pay the new rate for #{job} from #{day}. Review that job's pay history, " \
+        "choose a different date in Raise starts, or leave that job's rate as it is."
+    end
     if old > PayrollBusinessClock.today
       raise NoLongerApplies, "#{name}'s pay is already set to change on #{day}, so payroll would stop paying this raise that day. " \
         "Review or cancel that change on their pay history first, then approve this request, or refuse it with a note."

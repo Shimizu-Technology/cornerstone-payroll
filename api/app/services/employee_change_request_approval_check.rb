@@ -49,6 +49,8 @@ class EmployeeChangeRequestApprovalCheck
       locked_raise_message(request, date: start)
     when EmployeeCompensationChangeService::PayrollTimingConfirmationRequired
       "Choose which open payroll should use this raise: put the date it starts in Raise starts and approve again."
+    when EmployeeRaisePlan::JobConflict
+      error.message
     when EmployeeCompensationChangeService::ConflictError
       conflict_message(request, start)
     when EmployeeCompensationChangeService::Error
@@ -118,6 +120,13 @@ class EmployeeChangeRequestApprovalCheck
     @request = request
     @employee = request.employee
     @effective_on = effective_on
+  end
+
+  def raise_plan
+    return unless @request.raise_request? && @request.pending?
+
+    @raise_plan ||= EmployeeRaisePlan.new(employee: @employee, effective_on: self.class.raise_date(@request, @effective_on),
+      pay_rate: @request.proposed_changes["pay_rate"] || Array(@request.proposed_changes["wage_rates"]).first&.fetch("rate", nil))
   end
 
   # [{ code:, key:, message: }] for the staff review page. Empty when nothing
@@ -225,9 +234,9 @@ class EmployeeChangeRequestApprovalCheck
   end
 
   def raise_warnings
-    start = self.class.raise_date(@request, @effective_on)
+    start = raise_plan.effective_on
     list = []
-    locked = EmployeeCompensationChangeService.locking_periods(@employee).where("pay_periods.end_date >= ?", start)
+    locked = raise_plan.locking_periods
     if locked.exists?
       list << warning("finished_covers_part", self.class.locked_raise_message(@request, date: start),
         *locked.order("pay_periods.start_date").map { |period| "#{period.id}-#{period.status}" }, start)
