@@ -325,6 +325,16 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
       expect(shown_job(response.parsed_body).last).to eq(kitchen.id)
     end
 
+    it "stops suggesting the job of saved hours once they are gone" do
+      last_payroll_on(floor)
+      split!(job(kitchen, regular_hours: 40))
+      expect(shown_job(open_review(client_sends(excel: workbook(avery, tips: 50)))).last).to eq(kitchen.id)
+      paycheck.destroy!
+      run.payroll_items.new(employee: avery, company: company, employment_type: "hourly", pay_rate: 10, hours_worked: 40).calculate!
+      get "#{url}/current_import"
+      expect(shown_job(response.parsed_body).last).to eq(floor.id)
+    end
+
     it "pays the split at the new rates after a raise" do
       last_payroll_on(floor)
       split!(job(floor, regular_hours: 30), job(kitchen, regular_hours: 10))

@@ -21,6 +21,8 @@ module PayrollImport
     TIME_OFF_FIELDS = %w[holiday_hours pto_hours].freeze
     LEAVE_JOB = /\A\s*(?:(?:paid\s+)?(?:vacations?|sick|holidays?|pto)(?:\s+(?:pay|leave|time|time\s+off|hours?|days?))?|paid\s+(?:leave|time\s+off))\s*\z/i
 
+    SAVED_HOURS_JOB = "The job their saved hours are on"
+
     # The whole name says time off: "Holiday" and "Holiday pay" do, "Holiday
     # Kitchen" and "Vacation Relief Cook" are jobs people work.
     def self.leave_job?(label)
@@ -95,7 +97,7 @@ module PayrollImport
       history_label += " with worked hours" if previous && previous != latest
       fallback = same_rate && selected.nil? ? (work_rates.find(&:is_primary) || work_rates.min_by(&:id)) : nil
       default_source = if recorded.any?
-        "The job their saved hours are on"
+        SAVED_HOURS_JOB
       elsif selected
         "#{history_label}, paid #{previous.pay_period.pay_date.iso8601}"
       elsif fallback

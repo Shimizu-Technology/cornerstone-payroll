@@ -70,7 +70,9 @@ module PayrollImport
         next row unless employee && row.key?("pay_rate")
 
         choice = WageRateChoice.new(employee: employee, pay_period: @pay_period)
-        next row unless choice.saved_jobs(paycheck).any? || rates_changed?(row, employee)
+        # The saved hours name a job now, or did when this was last shown.
+        from_hours = choice.saved_jobs(paycheck).any? || row["wage_rate_default_source"] == WageRateChoice::SAVED_HOURS_JOB
+        next row unless from_hours || rates_changed?(row, employee)
 
         row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f)
           .merge(choice.preview(paycheck: paycheck).deep_stringify_keys)
