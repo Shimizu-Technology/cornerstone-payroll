@@ -154,11 +154,14 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** The bill in a few words for the returns list, or undefined when there is nothing to say. */
-export function billLine(bill: TaxPortalBill | null | undefined): string | undefined {
+/**
+ * The bill in a few words for the returns list, or undefined when there is nothing to say.
+ * It names the firm, so its fee isn't read as tax owed to the government.
+ */
+export function billLine(bill: TaxPortalBill | null | undefined, firmName: string): string | undefined {
   if (!bill) return undefined;
   if (bill.status === 'waived') return 'Nothing owed';
-  if (bill.balance_cents > 0) return `You owe ${formatCents(bill.balance_cents)}`;
+  if (bill.balance_cents > 0) return `You owe ${firmName} ${formatCents(bill.balance_cents)}`;
   return 'Paid in full';
 }
 

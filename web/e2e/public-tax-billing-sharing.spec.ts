@@ -400,7 +400,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
       state.bill = { status: 'partially_paid', fee_cents: 40000, paid_cents: 25000, credit_cents: 0, overpaid_cents: 0, balance_cents: 15000, due_on: '2027-01-31', how_to_pay: PAY_AT_OFFICE };
       await page.goto('/returns?profile=11');
-      await expect(page.getByText('You owe $150.00')).toBeVisible();
+      await expect(page.getByText('You owe Sample Tax Firm $150.00')).toBeVisible();
       await shot(page, 'client-returns', width);
       await page.getByRole('link', { name: /2026 Individual return/ }).click();
       const bill = page.getByRole('region', { name: 'Your bill' });
