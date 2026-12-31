@@ -13,8 +13,9 @@
 @source "../EmployeeApp.tsx";
 @source "../components/AppErrorFallback.tsx";
 @source "../components/account";
-/* The pay stub PDF viewer on a phone (its scroll box, zoom widths and toolbar buttons). */
+/* The PDF viewer for pay stubs and tax forms (its scroll box, toolbar buttons and dialog). */
 @source "../components/documents/PdfPreview.tsx";
+@source "../components/ui/dialog.tsx";
 @source "../components/ui/button-styles.ts";
 
 /* As in index.css: a bare border uses the light line color, not the text color. */

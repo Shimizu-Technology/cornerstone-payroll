@@ -451,6 +451,30 @@ RSpec.describe "Employee statements", type: :request do
       expect(document.reload.payment_line).to eq("Check #40125")
     end
 
+    it "adds up the year-to-date tax lines the stub shows" do
+      taxes = { withholding_tax: 50, additional_withholding: 10, social_security_tax: 62, medicare_tax: 14.5 }
+      item_for(period_on(Date.new(2026, 10, 8)), **taxes)
+      document = post_stub!(item_for(period_on(Date.new(2026, 10, 22)), **taxes))
+
+      get "/api/v1/employee/statements/#{document.id}", headers: headers_for
+      body = response.parsed_body
+      expect(body.fetch("taxes").map { |row| row.fetch("ytd") }).to contain_exactly("100.00", "20.00", "124.00", "29.00")
+      expect(body.dig("ytd", "taxes")).to eq("273.00")
+    end
+
+    it "gives no year-to-date tax total when any tax line has no year amount" do
+      item = item_for(period_on(Date.new(2026, 10, 8)), withholding_tax: 50, social_security_tax: 62, medicare_tax: 20,
+        additional_medicare_tax: 5.5)
+      document = post_stub!(item)
+      # An opening balance holds only combined Medicare, so this line's year amount isn't known.
+      allow_any_instance_of(PayrollStatementYtdSources).to receive(:additional_medicare_ytd).and_return(nil)
+
+      get "/api/v1/employee/statements/#{document.id}", headers: headers_for
+      body = response.parsed_body
+      expect(body.fetch("taxes").map { |row| row.fetch("ytd") }).to include(nil, "50.00")
+      expect(body.fetch("ytd")).to include("gross" => "1000.00", "taxes" => nil)
+    end
+
     it "names this person's later payday in the same year that the stub's year totals leave out" do
       # Next year's dates, so the former link's access dates below are still ahead.
       year = PayrollBusinessClock.today.year + 1
