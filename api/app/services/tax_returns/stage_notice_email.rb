@@ -13,6 +13,8 @@ module TaxReturns
     # What each standard stage tells the client. A firm's own stage that
     # emails the client uses its portal action, or the plain "update" email.
     TEMPLATE_KEYS = %w[intake_received documents_pending ready_to_sign filing ready_for_pickup update].freeze
+    # Emails that aren't about a stage: staff asked for a document.
+    OTHER_TEMPLATE_KEYS = %w[documents_requested].freeze
     PORTAL_ACTION_TEMPLATES = {
       "documents_needed" => "documents_pending", "ready_to_sign" => "ready_to_sign", "ready_for_pickup" => "ready_for_pickup"
     }.freeze
@@ -46,6 +48,13 @@ module TaxReturns
           [ "To keep working on #{what}, we need more information or documents from you." ],
           office: office, portal_line: "Sign in to your client portal to see what's needed and send it.",
           office_line: "Please call us and we'll tell you what's needed.")
+      when "documents_requested"
+        uploads_off = tax_return.respond_to?(:documents_enabled) && !tax_return.documents_enabled
+        build(template, "Please send us something for #{what}", "We need something from you",
+          [ "To keep working on #{what}, we need something from you." ],
+          office: office, office_line: "Please call us and we'll tell you what's needed.",
+          portal_line: uploads_off ? "Sign in to your client portal to see what's needed, then call us about how to get it to us." :
+            "Sign in to your client portal to see what's needed and send it.")
       when "ready_to_sign"
         build(template, "Your tax return is ready for your review and signature", "Ready for your signature",
           [ "#{what.capitalize} is ready for you to review and sign. This is your e-file authorization " \

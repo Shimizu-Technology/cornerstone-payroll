@@ -37,11 +37,14 @@ module TaxReturns
     HISTORY_LIMIT = 50
     # Returns locked and read together in a bulk move.
     CHUNK_SIZE = 200
+    # The portal's email choices, the one that sends least first.
+    QUIETEST_FIRST = %w[none action_needed email].freeze
     # Why a notice wasn't sent, in words staff read on the return page.
     SKIP_REASONS = {
       "staff_skipped" => "Staff chose not to email the client",
       "client_emails_off" => "The client is set to no email",
       "client_portal_emails_off" => "The client turned off emails in their portal",
+      "client_portal_action_only" => "The client only wants emails when they need to do something or their return is ready",
       "return_emails_off" => "This return is set to no client email",
       "no_email_on_file" => "The client has no email address on file",
       "email_address_unusable" => "The client's email address can't be used",
@@ -50,6 +53,8 @@ module TaxReturns
       "replaced_by_later_move" => "The return moved again, so only the latest email goes",
       "stage_changed_again" => "The return moved again before the email went out",
       "stage_emails_off" => "This stage no longer emails the client",
+      "document_request_covers_it" => "The email asking for documents already covers this",
+      "nothing_still_needed" => "Everything asked for is already in or no longer needed",
       "email_on_hold" => "Client emails are on hold for this practice",
       "email_not_set_up" => "Email sending isn't set up",
       "demo_address_refused" => "A demo practice only emails approved addresses",
@@ -115,7 +120,7 @@ module TaxReturns
     end
 
     # What one chunk of a bulk move reads up front, under the returns' locks.
-    Chunk = Data.define(:stage_ids, :events, :existing, :waiting, :clients, :portal_off) do
+    Chunk = Data.define(:stage_ids, :events, :existing, :waiting, :clients, :portal_choices) do
       def self.load(organization_id, return_ids, to_stage)
         # One locking query, in id order.
         stage_ids = TaxReturn.for_organization(organization_id).where(id: return_ids).order(:id).lock
@@ -130,9 +135,8 @@ module TaxReturns
           .group_by(&:tax_return_id)
         client_ids = TaxReturn.for_organization(organization_id).where(id: return_ids).distinct.pluck(:tax_client_id)
         clients = TaxClient.for_organization(organization_id).where(id: client_ids).index_by(&:id)
-        portal_off = StageNotice.own_portal_logins(organization_id, client_ids).where(notification_preference: "none")
-          .distinct.pluck(:tax_client_id).to_set
-        new(stage_ids: stage_ids, events: events, existing: existing, waiting: waiting, clients: clients, portal_off: portal_off)
+        new(stage_ids: stage_ids, events: events, existing: existing, waiting: waiting, clients: clients,
+          portal_choices: StageNotice.portal_email_choices(organization_id, client_ids))
       end
     end
 
@@ -161,7 +165,8 @@ module TaxReturns
       return nil unless to_stage.notify_client
 
       client = chunk.clients[tax_return.tax_client_id]
-      reason = skip ? "staff_skipped" : recipient_skip_reason(tax_return, client, portal_off: chunk.portal_off.include?(client&.id)) || gate
+      reason = skip ? "staff_skipped" : recipient_skip_reason(tax_return, client, client_must_act: client_must_act?(to_stage),
+        portal_choice: chunk.portal_choices.fetch(client&.id, "email")) || gate
       # Kept with the chunk, so a return listed twice gets this notice back.
       chunk.existing[key] = create_notice!(tax_return, client, from_id, to_stage, event, actor: actor, now: now,
         status: reason ? "skipped" : "pending", skip_reason: reason, recipient_email: usable_address(client))
@@ -206,14 +211,15 @@ module TaxReturns
       end
 
       subject = StageNoticeEmail.subject_for(to, tax_return)
-      reason = recipient_skip_reason(tax_return, tax_return.tax_client) || gate_reason(organization)
+      reason = recipient_skip_reason(tax_return, tax_return.tax_client, client_must_act: client_must_act?(to)) ||
+        gate_reason(organization)
       Preview.new(will_email: reason.nil?, subject: subject, skip_reason: reason, skip_label: SKIP_REASONS[reason],
         hold_minutes: (HOLD / 60).to_i)
     end
 
     # Staff stop a notice that is still waiting. Returns true if it was.
     def skip!(notice)
-      return false unless notice.status == "pending" && stage_notice?(notice)
+      return false unless notice.status == "pending" && client_email?(notice)
 
       notice.update!(status: "skipped", skip_reason: "staff_skipped")
       true
@@ -221,7 +227,7 @@ module TaxReturns
 
     def history(tax_return, limit: HISTORY_LIMIT)
       TaxPracticeNotification.for_organization(tax_return.organization_id)
-        .where(tax_return_id: tax_return.id, kind: KIND).where.not(dedupe_key: nil)
+        .where(tax_return_id: tax_return.id, kind: [ KIND, DocumentRequestNotice::KIND ]).where.not(dedupe_key: nil)
         .order(created_at: :desc, id: :desc).limit(limit).to_a
     end
 
@@ -237,6 +243,11 @@ module TaxReturns
 
     def stage_notice?(notice)
       notice.kind == KIND && notice.dedupe_key.to_s.start_with?(DEDUPE_PREFIX)
+    end
+
+    # An email this service or DocumentRequestNotice sends by itself.
+    def client_email?(notice)
+      stage_notice?(notice) || DocumentRequestNotice.notice?(notice)
     end
 
     # After the outermost commit, so the jobs never see an uncommitted
@@ -282,12 +293,17 @@ module TaxReturns
       event if entered?(event, stage)
     end
 
-    # portal_off: whether the client's own portal login said no email, when
+    # client_must_act: whether the email is about something the client has to
+    # do or a return that is ready; a client who chose only those emails gets
+    # no others. portal_choice: the client's own portal email choice, when
     # the caller has already read it (a bulk move); nil reads it here.
-    def recipient_skip_reason(tax_return, client, portal_off: nil)
+    def recipient_skip_reason(tax_return, client, client_must_act:, portal_choice: nil)
       return "client_archived" if client.nil? || client.archived_at.present?
       return "client_emails_off" if client.notification_preference == "none"
-      return "client_portal_emails_off" if portal_off.nil? ? portal_emails_off?(client) : portal_off
+
+      choice = portal_choice || portal_email_choice(client)
+      return "client_portal_emails_off" if choice == "none"
+      return "client_portal_action_only" if choice == "action_needed" && !client_must_act
       return "return_emails_off" if tax_return.client_emails_off
       return "no_email_on_file" if client.email.blank?
       return "email_address_unusable" unless usable_address(client)
@@ -301,15 +317,28 @@ module TaxReturns
       address if address.match?(TaxPracticeNotification::EMAIL_FORMAT)
     end
 
-    # The client's own portal login says "Don't email me".
-    def portal_emails_off?(client)
-      own_portal_logins(client.organization_id, client.id).where(notification_preference: "none").exists?
+    # Whether the stage leaves the client something to do or a return to
+    # collect: its portal action, whatever the firm calls the stage.
+    def client_must_act?(stage)
+      stage&.portal_action_kind.to_s.in?(StageNoticeEmail::PORTAL_ACTION_TEMPLATES.keys)
+    end
+
+    # The client's own portal email choice: email, action_needed or none.
+    def portal_email_choice(client)
+      portal_email_choices(client.organization_id, [ client.id ]).fetch(client.id, "email")
+    end
+
+    # { client_id => choice }. A client with more than one own login gets the
+    # quietest choice any of them made.
+    def portal_email_choices(organization_id, client_ids)
+      own_portal_logins(organization_id, client_ids).pluck(:tax_client_id, :notification_preference).group_by(&:first)
+        .transform_values { |rows| QUIETEST_FIRST.find { |choice| rows.any? { |row| row.last == choice } } || "email" }
     end
 
     # The client's own active portal logins: the address the email goes to
     # is theirs. That is a self login, or an entity officer's login invited
     # at the client's address (a business's owner). The portal link in the
-    # email and the portal's "Don't email me" both go by this.
+    # email and the portal's email choice both go by this.
     def own_portal_logins(organization_id, client_ids)
       TaxClientAccountLink.for_organization(organization_id).joins(:tax_client)
         .where(tax_client_id: client_ids, status: "active").where.not(user_id: nil)

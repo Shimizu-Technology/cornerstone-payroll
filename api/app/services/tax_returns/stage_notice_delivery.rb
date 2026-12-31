@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 module TaxReturns
-  # Sends one waiting client status email (TaxReturns::StageNotice), for
-  # TaxStageNoticeDeliveryJob. Everything is read again from fresh records
-  # first: a notice goes only if the return is still in the stage it entered
-  # (and hasn't left and come back), the stage still emails the client, and
-  # neither the client nor the return has been set to no email since.
+  # Sends one waiting client status email (TaxReturns::StageNotice or
+  # DocumentRequestNotice), for TaxStageNoticeDeliveryJob. Everything is read
+  # again from fresh records first: a stage notice goes only if the return is
+  # still in the stage it entered (and hasn't left and come back) and the
+  # stage still emails the client; one asking for documents goes only if
+  # something asked for is still needed. Neither goes once the client or the
+  # return has been set to no email.
   #
   # The Tax email hold (TaxPortal::EmailHold) and DemoOutbound apply as they
   # do to portal invites. No database lock is held across the call to Resend;
@@ -19,6 +21,15 @@ module TaxReturns
     # :sent, :skipped, :failed, :retry, :waiting or :gone.
     def self.run!(organization_id:, notice_id:, now: Time.current)
       new(organization_id, notice_id, now).run!
+    end
+
+    # Whether the practice's client portal is switched on.
+    def self.client_portal_on?(organization_id)
+      sql = ActiveRecord::Base.sanitize_sql_array([
+        "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
+        OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, Integer(organization_id)
+      ])
+      ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
     end
 
     def initialize(organization_id, notice_id, now)
@@ -41,13 +52,15 @@ module TaxReturns
 
     def prepare(organization)
       notice = TaxPracticeNotification.for_organization(@organization_id).lock.find_by(id: @notice_id)
-      return :gone unless notice && notice.status == "pending" && StageNotice.stage_notice?(notice)
+      return :gone unless notice && notice.status == "pending" && StageNotice.client_email?(notice)
       return :waiting if notice.deliver_after&.>(@now) || notice.next_attempt_at&.>(@now)
 
       tax_return = notice.tax_return
       stage = tax_return&.stage
-      reason = currency_skip_reason(notice, tax_return, stage) ||
-        StageNotice.recipient_skip_reason(tax_return, tax_return.tax_client) ||
+      asking = DocumentRequestNotice.notice?(notice)
+      reason = (asking ? asking_skip_reason(tax_return) : currency_skip_reason(notice, tax_return, stage)) ||
+        StageNotice.recipient_skip_reason(tax_return, tax_return.tax_client,
+          client_must_act: asking || StageNotice.client_must_act?(stage)) ||
         delivery_skip_reason(organization, notice)
       if reason
         notice.update!(status: "skipped", skip_reason: reason)
@@ -57,8 +70,8 @@ module TaxReturns
       client = tax_return.tax_client
       portal_url = portal_url_for(organization, client, tax_return)
       office = office_for(organization).with(portal_url: portal_url)
-      content = StageNoticeEmail.content(StageNoticeEmail.template_for(stage), tax_return: tax_return,
-        stage_name: stage.name, office: office)
+      content = StageNoticeEmail.content(asking ? DocumentRequestNotice::TEMPLATE : StageNoticeEmail.template_for(stage),
+        tax_return: tax_return, stage_name: stage&.name, office: office)
       message = StageNoticeEmail.message(content, office: office)
       # A pending notice follows the client's current address.
       notice.update!(recipient_email: client.email, subject: content.subject,
@@ -122,8 +135,16 @@ module TaxReturns
       latest = StageNotice.entry_event(tax_return, stage)
       return "stage_changed_again" unless latest&.id == notice.metadata&.dig("workflow_event_id").to_i
       return "stage_emails_off" unless stage.notify_client && stage.is_active
+      # Asking for a document and moving to "documents needed" are one message to the client.
+      if stage.portal_action_kind == "documents_needed" && DocumentRequestNotice.covers?(tax_return, since: notice.created_at)
+        return "document_request_covers_it"
+      end
 
       nil
+    end
+
+    def asking_skip_reason(tax_return)
+      tax_return ? DocumentRequestNotice.currency_skip_reason(tax_return) : "nothing_still_needed"
     end
 
     def delivery_skip_reason(organization, notice)
@@ -146,18 +167,10 @@ module TaxReturns
     # email goes to has its own active portal login (the client's own, or an
     # entity officer's for a business). Otherwise: office phone and hours.
     def portal_url_for(organization, client, tax_return)
-      return nil unless tax_return.portal_visible && client_portal_on?
+      return nil unless tax_return.portal_visible && self.class.client_portal_on?(@organization_id)
 
       own_login = StageNotice.own_portal_logins(@organization_id, client.id).exists?
       own_login ? TaxPortalOriginRegistry.portal_origin(organization.portal_host_label) : nil
-    end
-
-    def client_portal_on?
-      sql = ActiveRecord::Base.sanitize_sql_array([
-        "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
-        OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, @organization_id
-      ])
-      ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
     end
 
     def office_for(organization)

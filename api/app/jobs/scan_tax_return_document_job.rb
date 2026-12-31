@@ -22,6 +22,11 @@
 # Every read and write runs in an audited TenantScope.as_tax_system entry,
 # and a result is recorded only if the row is still pending and undeleted, so
 # a document deleted mid-scan never reaches the vault (its copy is removed).
+#
+# A file that is refused (infected or error) no longer answers what staff
+# asked for (TaxDocumentRequest): in the same transaction each request it was
+# marked on goes back to needed, saying the last file couldn't be used, with
+# its own audit entry.
 class ScanTaxReturnDocumentJob < ApplicationJob
   queue_as :tax_documents
 
@@ -199,9 +204,27 @@ class ScanTaxReturnDocumentJob < ApplicationJob
   def settle!(document, status, **attributes)
     now = Time.current
     tax_system(document.organization_id, document.id, "tax_document_scan_result", result: status) do
-      TaxReturnDocument.live.where(id: document.id, organization_id: document.organization_id, scan_status: "pending")
-        .update_all(attributes.merge(scan_status: status, scanned_at: now, updated_at: now)) == 1
+      TaxReturnDocument.transaction do
+        TaxReturnDocument.live.where(id: document.id, organization_id: document.organization_id, scan_status: "pending")
+          .update_all(attributes.merge(scan_status: status, scanned_at: now, updated_at: now)) == 1 &&
+          reopen_document_requests!(document, status)
+      end
     end
+  end
+
+  def reopen_document_requests!(document, status)
+    return true unless TaxDocumentRequest::FILE_PROBLEMS.include?(status)
+
+    TaxDocumentRequest.for_organization(document.organization_id)
+      .where(tax_return_document_id: document.id, status: "received").order(:id).lock.each do |request|
+      request.update!(TaxDocumentRequest.needed_again_attributes.merge(file_problem: status))
+      TaxAuditLog.append!(organization_id: request.organization_id, tax_client_id: request.tax_client_id, actor_type: "system",
+        actor_label: self.class.name, event_category: "mutation", action: "tax_document_requests#file_refused", outcome: "success",
+        resource_type: "TaxDocumentRequest", resource_id: request.id, reason: "The file didn't pass its virus check",
+        metadata: { tax_return_id: request.tax_return_id, tax_return_document_id: document.id, scan_status: status,
+                    changed_fields: %w[file_problem status tax_return_document_id] })
+    end
+    true
   end
 
   def tax_system(organization_id, document_id, action, **metadata, &)

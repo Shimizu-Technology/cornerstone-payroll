@@ -465,7 +465,12 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       get "/api/v1/tax_portal/preferences", headers: headers_for(taxpayer)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("preferences")).to eq("link_id" => self_link.id, "notification_preference" => "email",
-        "options" => %w[email none], "editable" => true)
+        "options" => %w[email action_needed none], "editable" => true)
+
+      patch "/api/v1/tax_portal/preferences", headers: headers_for(taxpayer), params: { notification_preference: "action_needed" },
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(staff { self_link.reload.notification_preference }).to eq("action_needed")
 
       patch "/api/v1/tax_portal/preferences", headers: headers_for(taxpayer), params: { notification_preference: "none" },
         as: :json

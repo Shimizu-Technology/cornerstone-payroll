@@ -5,7 +5,8 @@
 # optionally about a tax client, one of the client's returns or transmittals.
 #
 # Staff-recorded notifications deliver no email. A client status email
-# (kind return_update with a dedupe_key, TaxReturns::StageNotice) is sent by
+# (kind return_update with a dedupe_key, TaxReturns::StageNotice, or kind
+# document_request with one, TaxReturns::DocumentRequestNotice) is sent by
 # TaxStageNoticeDeliveryJob once deliver_after passes, or skipped with a
 # skip_reason. Recording an email notification as sent for a demo
 # organization passes DemoOutbound first, so a demo never claims to have
