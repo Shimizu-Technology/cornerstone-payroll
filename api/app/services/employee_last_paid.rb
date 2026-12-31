@@ -12,7 +12,14 @@
 # the whole paycheck is.
 class EmployeeLastPaid
   NOT_PAID_DAYS = 60
-  JOIN_NAME = "employee_last_paid"
+
+  # An imported paycheck's amounts with its recorded adjustments, so one voided
+  # later isn't a payday.
+  IMPORTED_GROSS, IMPORTED_NET = %w[gross_pay net_pay].map do |field|
+    "(historical_paychecks.#{field} + COALESCE((SELECT SUM(adjustments.#{field}) FROM historical_paycheck_adjustments adjustments " \
+      "WHERE adjustments.historical_paycheck_id = historical_paychecks.id), 0))".freeze
+  end
+  IMPORTED_PAID = "#{IMPORTED_NET} > 0 OR (#{IMPORTED_GROSS} > 0 AND #{IMPORTED_NET} = 0)".freeze
 
   class << self
     # { employee_id => Date } in one query. People never paid are left out.
@@ -34,7 +41,7 @@ class EmployeeLastPaid
     def not_paid_recently(employees, company_id:)
       cutoff = PayrollBusinessClock.today - NOT_PAID_DAYS
       with_last_paid(employees, company_id: company_id).active.not_w9_intake
-        .where("COALESCE(#{JOIN_NAME}.paid_on, employees.hire_date, " \
+        .where("COALESCE(employee_last_paid.paid_on, employees.hire_date, " \
           "(employees.created_at AT TIME ZONE 'UTC' AT TIME ZONE :zone)::date) < :cutoff",
           zone: PayrollBusinessClock::TIME_ZONE, cutoff: cutoff)
     end
@@ -42,14 +49,15 @@ class EmployeeLastPaid
     # Longest without pay first when ascending, so never paid leads.
     def order(employees, direction, company_id:)
       with_last_paid(employees, company_id: company_id)
-        .order(Arel.sql("#{JOIN_NAME}.paid_on #{direction.to_sym == :desc ? 'DESC NULLS LAST' : 'ASC NULLS FIRST'}"))
+        .order(Arel.sql(direction.to_sym == :desc ? "employee_last_paid.paid_on DESC NULLS LAST" : "employee_last_paid.paid_on ASC NULLS FIRST"))
     end
 
     private
 
     # The same text each time, so filtering and sorting together join once.
     def with_last_paid(employees, company_id:)
-      employees.joins("LEFT JOIN (#{last_paid_sql(company_id)}) #{JOIN_NAME} ON #{JOIN_NAME}.employee_id = employees.id")
+      employees.with(employee_last_paid: Arel.sql(last_paid_sql(company_id)))
+        .joins("LEFT JOIN employee_last_paid ON employee_last_paid.employee_id = employees.id")
     end
 
     def last_paid_sql(company_id, employee_ids = nil)
@@ -67,17 +75,12 @@ class EmployeeLastPaid
     end
 
     # A prior provider's opening summary is a year-to-date total, not a payday.
-    # Recorded adjustments count, so an imported paycheck voided later doesn't.
     def imported_paychecks(company_id)
-      adjusted = ->(field) do
-        "historical_paychecks.#{field} + COALESCE((SELECT SUM(adjustments.#{field}) FROM historical_paycheck_adjustments adjustments " \
-          "WHERE adjustments.historical_paycheck_id = historical_paychecks.id), 0)"
-      end
       HistoricalPaycheck.joins(:historical_import_batch, :historical_pay_period)
         .where(company_id: company_id, historical_import_batches: { company_id: company_id, status: "locked" })
         .where(historical_pay_periods: { period_type: "regular" })
         .where.not(employee_id: nil)
-        .where("#{adjusted.call(:net_pay)} > 0 OR (#{adjusted.call(:gross_pay)} > 0 AND #{adjusted.call(:net_pay)} = 0)")
+        .where(IMPORTED_PAID)
         .select("historical_paychecks.employee_id", "historical_paychecks.pay_date AS paid_on")
     end
   end

@@ -187,7 +187,7 @@ RSpec.describe "Employee last paid", type: :request, frozen_at: Time.utc(2027, 1
       it "adds two queries to the page however many people it lists, and none when nobody asked" do
         read = ->(**params) do
           queries = []
-          listener = ->(*, payload) { queries << payload[:sql] if payload[:sql].match?(/\A\s*SELECT/i) && !payload[:cached] && payload[:name] != "SCHEMA" }
+          listener = ->(*, payload) { queries << payload[:sql] if payload[:sql].match?(/\A\s*(SELECT|WITH)/i) && !payload[:cached] && payload[:name] != "SCHEMA" }
           ActiveSupport::Notifications.subscribed(listener, "sql.active_record") { fetch(reader, path, **params) }
           queries
         end
