@@ -542,7 +542,10 @@ module Api
           other.unshift("overtime_hours") unless keep_overtime
           other.unshift("regular_hours") unless keep_regular
 
-          current = item.wage_rate_hours.map(&:to_h)
+          # The client's approved paid time off sits on top of these hours and
+          # comes off before they are restored, so it isn't part of them.
+          own = PayrollIntake::ClientPaidLeave.without(item)
+          current = own.wage_rate_hours.map(&:to_h)
           # Rows without a saved job or bucket are told apart by their rate.
           bucket = lambda do |entry|
             legacy = entry["employee_wage_rate_id"].blank? && entry["source_bucket_key"].blank?
@@ -574,7 +577,7 @@ module Api
           end
 
           applied_hours_fields = other & %w[overtime_hours holiday_hours pto_hours]
-          applied_hours = evidence["applied_hours"].merge(applied_hours_fields.to_h { |field| [ field, item.public_send(field).to_d.to_s("F") ] })
+          applied_hours = evidence["applied_hours"].merge(applied_hours_fields.to_h { |field| [ field, own.public_send(field).to_d.to_s("F") ] })
           applied_hours["hours_worked"] = item.hours_worked.to_d.to_s("F") unless keep_regular
           updated_evidence = evidence.merge("applied_hours" => applied_hours, "applied_allocations" => current, "baseline_allocations" => baseline)
           unless keep_overtime

@@ -68,6 +68,7 @@ class PayrollItem < ApplicationRecord
   before_validation :infer_import_origin
   before_validation :normalize_pay_precision
   before_validation :synchronize_mosa_reviewed_hours!
+  before_save -> { PayrollIntake::ClientPaidLeave.release_changed!(self) }
 
   validates :employment_type, inclusion: { in: Employee::EMPLOYMENT_TYPES }
   validates :import_origin, inclusion: { in: IMPORT_ORIGINS }, allow_nil: true

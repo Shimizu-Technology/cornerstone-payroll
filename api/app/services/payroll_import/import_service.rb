@@ -297,7 +297,7 @@ module PayrollImport
       end
 
       matched.each do |row|
-        next if excluded_employee_ids.include?(row[:employee_id]) || readiness_blockers_by_employee_id.key?(row[:employee_id]) || row[:restore_client_hours_only]
+        next if excluded_employee_ids.include?(row[:employee_id]) || readiness_blockers_by_employee_id.key?(row[:employee_id]) || row[:restore_client_hours_only] || row[:client_paid_leave_only]
 
         errors = RevelHoursValidation.errors(row)
         next if errors.empty?
@@ -323,12 +323,12 @@ module PayrollImport
       ActiveRecord::Base.transaction(requires_new: true) do
         matched.each do |row|
           employee_id = row[:employee_id]
-          if row[:restore_client_hours_only]
-            item = pay_period.payroll_items.find_by!(employee_id: employee_id)
-            release_frozen_lines!
-            restore_client_hours_baseline!(item)
-            item.custom_columns_data = item.custom_columns_data.to_h.merge("client_change_evidence" => nil)
-            item.calculate!(preserve_entered_pay_rates: true)
+          # Someone whose approved paid time off can't be paid is reported below
+          # like any other row; taking it off always works.
+          unpayable = Array(row[:client_paid_leave]).any? &&
+            (excluded_employee_ids.include?(employee_id) || readiness_blockers_by_employee_id.key?(employee_id))
+          if (row[:restore_client_hours_only] || row[:client_paid_leave_only]) && !unpayable
+            change_client_hours_only!(row)
             results[:success] << { employee_id: employee_id, name: employees_by_id[employee_id]&.full_name }
             next
           end
@@ -374,6 +374,10 @@ module PayrollImport
 
           begin
             applied = PayrollItem.transaction(requires_new: true) do
+              new_paycheck = payroll_item.new_record?
+              # The client's approved paid time off comes off first and goes
+              # back on last, so nothing below can count or lose it.
+              kept_leave = PayrollIntake::ClientPaidLeave.take_off!(payroll_item)
               if row[:workbook_only]
                 # A workbook can supply adjustments without owning the worked hours.
                 payroll_item.hours_source_key ||= HoursSources::Write.source_for(payroll_item) || "manual"
@@ -433,7 +437,11 @@ module PayrollImport
               TimeTracking::SourceEarningsConservation.validate!(payroll_item) if retained_hours
 
               # Calculate payroll (taxes, deductions, net pay)
+              put_on_client_paid_leave!(payroll_item, row, kept_leave)
               payroll_item.calculate!(preserve_entered_pay_rates: preserve_split == true)
+              if new_paycheck && row[:payroll_setup_only] && !row[:client_extra_hours] && !row[:period_pay]
+                PayrollIntake::ClientPaidLeave.record_only_reason!(payroll_item)
+              end
               true
             end
 
@@ -470,6 +478,31 @@ module PayrollImport
       end
 
       results
+    end
+
+    # Changes a client's reviewed hours on a saved paycheck and nothing else.
+    def change_client_hours_only!(row)
+      item = pay_period.payroll_items.find_by!(employee_id: row[:employee_id])
+      release_frozen_lines!
+      only_reason = PayrollIntake::ClientPaidLeave.only_reason?(item)
+      kept_leave = PayrollIntake::ClientPaidLeave.take_off!(item)
+      if row[:restore_client_hours_only]
+        restore_client_hours_baseline!(item)
+        item.custom_columns_data = item.custom_columns_data.to_h.merge("client_change_evidence" => nil)
+      end
+      put_on_client_paid_leave!(item, row, kept_leave)
+      item.calculate!(preserve_entered_pay_rates: true)
+      PayrollIntake::ClientPaidLeave.record_only_reason!(item) if only_reason
+    end
+
+    # What this review approved; an import with no client review keeps what an
+    # earlier one approved.
+    def put_on_client_paid_leave!(item, row, kept_leave)
+      if row.key?(:client_paid_leave)
+        PayrollIntake::ClientPaidLeave.put_on!(item, entries: row[:client_paid_leave], **row.fetch(:client_paid_leave_submission, { submission_id: nil, revision: nil }))
+      elsif kept_leave
+        PayrollIntake::ClientPaidLeave.put_back!(item, kept_leave)
+      end
     end
 
     def build_excel_lookup(excel_records, matcher, employees_by_id)

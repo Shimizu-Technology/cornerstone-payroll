@@ -386,10 +386,11 @@ module Api
                 reviewed: params.permit(reviewed_changes: [
                   :change_index, :amount, :hours, :regular_hours, :overtime_hours, :workweek,
                   :baseline_regular_hours, :baseline_overtime_hours, :preview_token,
-                  :decision, :reason, :pay_choice, :saved_period_pay, :workbook_period_pay
+                  :employee_wage_rate_id, :decision, :reason, :pay_choice, :saved_period_pay, :workbook_period_pay
                 ])[:reviewed_changes],
                 confirmed: params[:confirm_client_changes],
                 confirmed_removal_ids: params.permit(confirmed_extra_hours_removal_employee_ids: [])[:confirmed_extra_hours_removal_employee_ids],
+                confirmed_paid_leave_removal_ids: params.permit(confirmed_paid_leave_removal_employee_ids: [])[:confirmed_paid_leave_removal_employee_ids],
                 dispositions: disposition_plan.decisions,
                 source_rows: source_rows,
                 previewed_baselines: import_record.raw_data.to_h.fetch("previewed_extra_hours_baselines", {})
@@ -428,7 +429,7 @@ module Api
                 pay_period: @pay_period, employee: employee, payroll_item: existing_items[eid]
               )
 
-              touched[eid] = PayPeriodWorksheetDrafts.intake_fields(row[:payroll_components])
+              touched[eid] = row[:client_paid_leave_only] ? PayPeriodWorksheetDrafts::HOURS_FIELDS : PayPeriodWorksheetDrafts.intake_fields(row[:payroll_components])
             end
             worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
             @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
@@ -736,6 +737,7 @@ module Api
           proposals = changes.proposals(source_rows: source_rows)
           { submission_id: submission.id, revision: submission.revision, rows: proposals,
             earlier_extra_hours: changes.earlier_extra_hours(source_rows: source_rows, changes: proposals),
+            earlier_paid_leave: changes.earlier_paid_leave,
             manual_review_warnings: changes.manual_review_warnings }
         end
 
@@ -743,7 +745,7 @@ module Api
           return unless import_record&.status == "previewed" && prefill.present?
 
           submission_id = prefill[:submission_id]
-          extra_rows = Array(prefill[:rows]).select { |row| row[:kind] == "extra_hours" }
+          extra_rows = Array(prefill[:rows]).select { |row| row[:kind].in?(%w[extra_hours paid_leave]) }
           return if extra_rows.empty?
 
           # Take with_import_lock's chain (Organization -> Company -> payroll.firm_ops
@@ -762,6 +764,7 @@ module Api
                 entry["baseline_regular_hours"].to_s == row[:baseline_regular_hours].to_s &&
                 entry["baseline_overtime_hours"].to_s == row[:baseline_overtime_hours].to_s &&
                 entry["saved_paycheck_fingerprint"] == row[:saved_paycheck_fingerprint] &&
+                entry["paid_leave_basis"] == row[:paid_leave_basis] &&
                 entry["baseline_week1_hours"].to_s == row[:baseline_week1_hours].to_s &&
                 entry["baseline_week2_hours"].to_s == row[:baseline_week2_hours].to_s
             end
@@ -781,6 +784,7 @@ module Api
                 "baseline_regular_hours" => row[:baseline_regular_hours].to_s,
                 "baseline_overtime_hours" => row[:baseline_overtime_hours].to_s,
                 "saved_paycheck_fingerprint" => row[:saved_paycheck_fingerprint],
+                "paid_leave_basis" => row[:paid_leave_basis],
                 "baseline_week1_hours" => row[:baseline_week1_hours].to_s,
                 "baseline_week2_hours" => row[:baseline_week2_hours].to_s,
                 "preview_token" => preview_token

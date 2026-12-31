@@ -1,0 +1,485 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# A client's vacation or other paid time off, from the import review to the
+# paycheck: staff type no hours, it lands in pto_hours at the person's regular
+# rate, and nothing a later import does can add it twice or lose it.
+RSpec.describe "A client's paid time off in the import review", type: :request do
+  let!(:company) do
+    create(:company, payroll_intake_source_types: [ "mosa_revel" ],
+      payroll_intake_settings: { "mosa_revel" => { "required_sources" => [ "revel_hours" ] } })
+  end
+  let!(:staff) { create(:user, company: company, role: "admin") }
+  # In the hours report: 40 regular and 2 overtime hours at $10.
+  let!(:avery) { create(:employee, company: company, first_name: "Avery", last_name: "Example", pay_rate: 10) }
+  # Never in the hours report.
+  let!(:blair) { create(:employee, company: company, first_name: "Blair", last_name: "Sample", pay_rate: 20) }
+  let!(:run) { create(:pay_period, company: company) }
+  let!(:period) { PayrollSubmissionPeriod.create!(company: company, pay_period: run, source: "pay_period", start_date: run.start_date, end_date: run.end_date) }
+  let(:client_user) { create(:user, company: company, role: "client") }
+  let(:url) { "/api/v1/admin/pay_periods/#{run.id}" }
+  let(:objects) { {} }
+  let(:storage) do
+    entries = objects
+    Object.new.tap do |store|
+      store.define_singleton_method(:upload) { |key, data, **| entries[key] = data }
+      store.define_singleton_method(:download_with_limit) { |key, max_bytes:| entries.fetch(key).tap { |bytes| raise "too big" if bytes.bytesize > max_bytes } }
+      store.define_singleton_method(:delete) { |key| entries.delete(key) }
+    end
+  end
+
+  before do
+    allow(ClientDocumentScanner).to receive(:adapter).and_return(ClientDocumentScanner::Noop.new)
+    config = create(:annual_tax_config, **AnnualTaxConfig::OFFICIAL_2026_PAYROLL_TAXES, tax_year: run.pay_date.year)
+    create(:filing_status_config, annual_tax_config: config, filing_status: "single", standard_deduction: 8600)
+    [ Api::V1::Admin::PayrollImportsController, Api::V1::Admin::PayrollItemsController, Api::V1::Admin::PayPeriodsController ].each do |controller|
+      stub_portal_user(controller, staff, company)
+    end
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    CompanyWorkweek.create!(company: company, starts_on_weekday: run.start_date.wday, starts_at_minutes: 0,
+      timezone: "Pacific/Guam", effective_on: run.start_date, source: "operator_confirmed", confirmation_status: "confirmed",
+      confirmed_by: staff, confirmed_at: Time.current, notes: "Synthetic confirmed workweek")
+  end
+
+  def leave(person, hours, **extra)
+    { "kind" => "paid_leave", "employee_id" => person.id, "hours" => hours.to_s }.merge(extra.stringify_keys)
+  end
+
+  def extra_hours(person, hours, job: nil, rate: nil)
+    source = job ? { "employee_wage_rate_id" => job.id } : { "rate_source" => "regular" }
+    { "kind" => "extra_hours", "employee_id" => person.id, "wage_rate" => (rate || job&.rate || person.pay_rate).to_s,
+      "hours" => hours.to_s, "regular_hours" => hours.to_s, "overtime_hours" => "0" }.merge(source)
+  end
+
+  def revel(regular: 40, overtime: 2)
+    File.binread(build_revel_pdf([ { name: "Example, Avery", regular_hours: regular, overtime_hours: overtime, regular_pay: 9999 } ],
+      period_start: run.start_date, period_end: run.end_date))
+  end
+
+  def tips_workbook(person, tips: 0, loan: 0)
+    template = PayrollImport::MosaSupplementalTemplate
+    package = Axlsx::Package.new
+    package.workbook.add_worksheet(name: "START HERE") do |sheet|
+      [ [ "Schema version", template::LEGACY_SCHEMA_VERSION ], [ "Company ID", company.id ], [ "Pay period start", run.start_date ],
+        [ "Pay period end", run.end_date ], [ "Pay date", run.pay_date ], [ "Attestation", "Confirmed" ] ].each { |row| sheet.add_row(row) }
+    end
+    package.workbook.add_worksheet(name: template::EMPLOYEE_CHANGES_SHEET) do |sheet|
+      sheet.add_row([ "Employee ID", "Employee" ])
+      sheet.add_row([ person.id, person.full_name, nil, tips, 0, "NO", nil, loan ])
+    end
+    package.workbook.add_worksheet(name: template::DEDUCTIONS_LOANS_SHEET) { |sheet| sheet.add_row([ "Employee ID" ]) }
+    package.to_stream.read
+  end
+
+  # One answer from the client. Every one after the first replaces the last.
+  def client_sends(*changes, pdf: revel, workbook: nil)
+    submission = period.submissions.create!(company: company, revision: period.submissions.maximum(:revision).to_i + 1, submitted_by: staff,
+      submitted_at: Time.current, content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32),
+      change_rows: changes, no_changes: changes.empty?)
+    attach(submission, pdf, "revel_payroll", "revel.pdf", "application/pdf")
+    attach(submission, workbook, "changes_workbook", "changes.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") if workbook
+    period.transition!("submit", actor: client_user, submission: submission)
+    submission
+  end
+
+  def attach(submission, bytes, role, name, mime)
+    key = "synthetic-portal/#{SecureRandom.uuid}/#{name}"
+    objects[key] = bytes
+    document = ClientDocument.create!(company: company, uploaded_by: staff, title: name, file_name: name, file_key: key,
+      content_type: mime, file_size: bytes.bytesize, category: "payroll_source", visible_to_client: true,
+      scan_status: ClientDocumentScanner.adapter.initial_status)
+    submission.submission_documents.create!(company: company, client_document: document, role: role,
+      position: submission.submission_documents.count, sha256: Digest::SHA256.hexdigest(bytes), file_name_snapshot: name, file_size_snapshot: bytes.bytesize)
+  end
+
+  def open_review(submission)
+    last = PayrollIntakeSession.where(pay_period: run).order(:id).last
+    options = last ? { supersedes_package_id: last.package_id, supersession_reason: "Client sent a correction" } : {}
+    post "#{url}/preview_import", params: { submission_id: submission.id, **options }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def proposals(data)
+    data.dig("client_change_prefill", "rows")
+  end
+
+  def answers(data, overrides = {})
+    proposals(data).map do |row|
+      input = { change_index: row["change_index"], preview_token: row["preview_token"] }
+      input.merge!(regular_hours: row["hours"], overtime_hours: "0") if row["kind"] == "extra_hours"
+      input.merge!(hours: row["hours"]) if row["kind"] == "paid_leave"
+      input.merge(overrides.fetch(row["change_index"], {}))
+    end
+  end
+
+  def apply_review(data, overrides: {}, remove: [], remove_extra: [], **options)
+    post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"),
+      confirm_client_changes: true, reviewed_changes: answers(data, overrides), confirmed_paid_leave_removal_employee_ids: remove.map(&:id),
+      confirmed_extra_hours_removal_employee_ids: remove_extra.map(&:id), **options }, as: :json
+  end
+
+  def import!(submission, **options)
+    data = open_review(submission)
+    apply_review(data, **options)
+    expect(response).to have_http_status(:ok), response.body
+    data
+  end
+
+  def paycheck(person)
+    run.payroll_items.reload.find_by(employee: person)
+  end
+
+  def pay(person)
+    item = paycheck(person)
+    [ item.hours_worked, item.overtime_hours, item.pto_hours, item.gross_pay ].map(&:to_f)
+  end
+
+  def refused(message)
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    expect(response.body).to include(message)
+  end
+
+  describe "what staff see" do
+    it "proposes the person, the hours and the rate, and pays them as paid time off" do
+      data = open_review(client_sends(leave(avery, 16)))
+      expect(proposals(data)).to contain_exactly(include("kind" => "paid_leave", "employee_name" => avery.full_name, "hours" => "16",
+        "in_files" => true, "wage_rate_chosen" => true, "wage_rate_options" => [ { "id" => nil, "label" => "Regular pay rate", "rate" => "10.0" } ]))
+      expect(proposals(data).sole).not_to have_key("error")
+      apply_review(data)
+      expect(response).to have_http_status(:ok), response.body
+      # 40 × $10 + 2 × $15 + 16 × $10. The 16 hours never make overtime.
+      expect(pay(avery)).to eq([ 40, 2, 16, 590 ])
+      expect(paycheck(avery).payroll_item_earnings.where(category: "pto").sole).to have_attributes(hours: 16, amount: 160)
+      expect(response.parsed_body["client_change_decisions"]).to contain_exactly(include("kind" => "paid_leave", "decision" => "apply",
+        "reviewed_value" => "16", "gross_pay_delta" => "160.00"))
+    end
+
+    it "can't be applied with a row left undecided" do
+      data = open_review(client_sends(leave(avery, 16), leave(blair, 8)))
+      post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"),
+        confirm_client_changes: true, reviewed_changes: answers(data).first(1) }, as: :json
+      refused("Review every owner-pay, extra-hours and vacation change before applying.")
+      expect(run.payroll_items).to be_empty
+    end
+
+    it "needs a reason to decline or to change the hours" do
+      data = open_review(client_sends(leave(avery, 16)))
+      apply_review(data, overrides: { 0 => { decision: "decline" } })
+      refused("Enter a reason")
+      apply_review(data, overrides: { 0 => { hours: "8" } })
+      refused("Enter a reason")
+      apply_review(data, overrides: { 0 => { hours: "0", reason: "None" } })
+      refused("greater than zero")
+      apply_review(data, overrides: { 0 => { hours: "8", reason: "One day only" } })
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(avery)).to eq([ 40, 2, 8, 510 ])
+    end
+
+    it "leaves the paycheck alone when declined with a reason" do
+      import!(client_sends(leave(avery, 16), leave(blair, 8)), overrides: { 0 => { decision: "decline", reason: "Paid last time" }, 1 => { decision: "decline", reason: "Not due" } })
+      expect(pay(avery)).to eq([ 40, 2, 0, 430 ])
+      expect(paycheck(blair)).to be_nil
+      expect(period.status_events.last.note).to include("Paid last time")
+    end
+
+    it "refuses a review opened before something about the hours changed" do
+      data = open_review(client_sends(leave(avery, 16)))
+      change_compensation!(avery, pay_rate: 12)
+      apply_review(data)
+      refused("Preview again before applying.")
+      expect(run.payroll_items).to be_empty
+    end
+
+    it "refuses more hours than one entry may hold" do
+      apply_review(open_review(client_sends(leave(avery, 16))), overrides: { 0 => { hours: "1600", reason: "Typo" } })
+      refused("between 0 and 1000")
+      expect(run.payroll_items).to be_empty
+    end
+  end
+
+  describe "who it can go to" do
+    it "makes a paycheck for somebody who isn't in the hours report" do
+      import!(client_sends(leave(blair, 16)))
+      expect(pay(blair)).to eq([ 0, 0, 16, 320 ])
+      expect(pay(avery)).to eq([ 40, 2, 0, 430 ])
+    end
+
+    it "pays worked hours and vacation together for somebody not in the report" do
+      import!(client_sends(extra_hours(blair, 40), leave(blair, 16)))
+      expect(pay(blair)).to eq([ 40, 0, 16, 1120 ])
+    end
+
+    it "pays vacation beside extra hours for somebody in the report" do
+      import!(client_sends(leave(avery, 16), extra_hours(avery, 5)))
+      expect(pay(avery)).to eq([ 45, 2, 16, 640 ])
+    end
+
+    it "works for somebody with only a workbook tip or loan" do
+      import!(client_sends(leave(blair, 16), workbook: tips_workbook(blair, tips: 25, loan: 50)))
+      expect(pay(blair)).to eq([ 0, 0, 16, 345 ])
+      expect(paycheck(blair)).to have_attributes(loan_deduction: 50, reported_tips: 25)
+    end
+
+    it "adds several rows for one person into one total" do
+      import!(client_sends(leave(avery, 8, note: "Vacation"), leave(avery, 4.5, note: "Sick day")))
+      expect(pay(avery)).to eq([ 40, 2, 12.5, 555 ])
+      import!(client_sends(leave(avery, 8), leave(avery, 4.5)), overrides: { 1 => { decision: "decline", reason: "Not due" } })
+      expect(pay(avery)).to eq([ 40, 2, 8, 510 ])
+    end
+
+    it "adds nothing for salaried people and says who handles it" do
+      salaried = create(:employee, company: company, first_name: "Sal", last_name: "Sample", employment_type: "salary", pay_rate: 52_000)
+      data = open_review(client_sends(leave(salaried, 16)))
+      expect(proposals(data).sole["error"]).to include("is paid a salary, so no hours are added for time off", "payroll worksheet")
+      apply_review(data)
+      refused("is paid a salary")
+      apply_review(data, overrides: { 0 => { decision: "decline", reason: "Salary covers it" } })
+      expect(response).to have_http_status(:ok), response.body
+      expect(paycheck(salaried)).to be_nil
+    end
+
+    it "adds nothing for 1099 people, hourly or flat fee" do
+      hourly = create(:employee, :contractor, company: company, first_name: "Hollis", last_name: "Sample", contractor_pay_type: "hourly")
+      flat = create(:employee, :contractor, company: company, first_name: "Flynn", last_name: "Sample", contractor_pay_type: "flat_fee")
+      data = open_review(client_sends(leave(hourly, 16), leave(flat, 16)))
+      expect(proposals(data).pluck("error")).to all(include("is a 1099 contractor, so paid time off can’t be added"))
+    end
+
+    it "stops the import when the person's paycheck can't be made" do
+      data = open_review(client_sends(leave(blair, 16)))
+      allow(PayrollReadinessPolicy).to receive(:readiness_blocker_for).and_wrap_original do |original, **args|
+        next original.call(**args) unless args[:employee].id == blair.id
+
+        double(reason: "Tax form is missing.", missing_keys: [ "w4" ])
+      end
+      apply_review(data)
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.dig("details", "row_errors").sole["error"]).to include("paid time off can’t be added", "Tax form is missing.", "Don’t apply this change")
+      expect(run.payroll_items).to be_empty
+    end
+  end
+
+  describe "the rate" do
+    let!(:host) { create(:employee_wage_rate, employee: blair, label: "Host", rate: 15, is_primary: true) }
+    let!(:kitchen) { create(:employee_wage_rate, employee: blair, label: "Kitchen", rate: 18) }
+
+    def last_worked(*jobs)
+      earlier = create(:pay_period, :committed, company: company, start_date: Date.new(run.pay_date.year - 1, 12, 1),
+        end_date: Date.new(run.pay_date.year - 1, 12, 14), pay_date: Date.new(run.pay_date.year - 1, 12, 19))
+      create(:payroll_item, company: company, employee: blair, pay_period: earlier, hours_worked: 40, overtime_hours: 0,
+        custom_columns_data: { "wage_rate_hours" => jobs.map { |job| { employee_wage_rate_id: job.id, label: job.label, rate: job.rate.to_f, regular_hours: 40.0 / jobs.size } } })
+    end
+
+    it "asks staff which job when setup and the last payroll disagree" do
+      last_worked(kitchen)
+      data = open_review(client_sends(leave(blair, 10)))
+      row = proposals(data).sole
+      expect(row).to include("wage_rate_chosen" => false, "wage_rate_options" => match_array([ include("label" => "Host"), include("label" => "Kitchen") ]))
+      expect(row).not_to have_key("selected_wage_rate_id")
+      apply_review(data)
+      refused("Choose which job’s rate pays")
+      apply_review(data, overrides: { 0 => { employee_wage_rate_id: create(:employee_wage_rate, employee: avery, label: "Other", rate: 90).id } })
+      refused("Choose which job’s rate pays")
+      apply_review(data, overrides: { 0 => { employee_wage_rate_id: kitchen.id } })
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(blair)).to eq([ 0, 0, 10, 180 ])
+    end
+
+    it "starts on the job both setup and the last payroll name" do
+      last_worked(host)
+      import!(client_sends(leave(blair, 10)))
+      expect(pay(blair)).to eq([ 0, 0, 10, 150 ])
+    end
+
+    it "pays vacation at one job's rate without changing the worked job" do
+      last_worked(kitchen)
+      import!(client_sends(extra_hours(blair, 20, job: kitchen), leave(blair, 10)), overrides: { 1 => { employee_wage_rate_id: host.id } })
+      expect(pay(blair)).to eq([ 20, 0, 10, 510 ])
+      expect(paycheck(blair).wage_rate_hours).to contain_exactly(
+        include("label" => "Kitchen", "regular_hours" => 20.0, "pto_hours" => 0.0), include("label" => "Host", "regular_hours" => 0.0, "pto_hours" => 10.0))
+      # The next answer drops the vacation: the worked job is as it was.
+      import!(client_sends(extra_hours(blair, 20, job: kitchen)), remove: [ blair ])
+      expect(pay(blair)).to eq([ 20, 0, 0, 360 ])
+      expect(paycheck(blair).wage_rate_hours).to contain_exactly(include("label" => "Kitchen", "regular_hours" => 20.0, "pto_hours" => 0.0))
+    end
+
+    it "uses the only work job when the other one is for vacation" do
+      change_wage_rate!(kitchen, active: false)
+      create(:employee_wage_rate, employee: blair, label: "Vacation", rate: 12)
+      import!(client_sends(leave(blair, 10)))
+      expect(pay(blair)).to eq([ 0, 0, 10, 150 ])
+    end
+
+    it "refuses when worked hours are paid at a rate no job has" do
+      create(:employee_wage_rate, employee: avery, label: "Service", rate: 13, is_primary: true)
+      data = open_review(client_sends(leave(avery, 16)))
+      expect(proposals(data).sole["error"]).to include("worked hours are paid at $10.00", "isn’t the rate of any of their jobs")
+    end
+  end
+
+  describe "importing again" do
+    it "doesn't add the hours twice when the client sends corrected hours" do
+      import!(client_sends(leave(avery, 16), leave(blair, 16)))
+      import!(client_sends(leave(avery, 16), leave(blair, 16), pdf: revel(regular: 38, overtime: 0)))
+      expect(pay(avery)).to eq([ 38, 0, 16, 540 ])
+      expect(pay(blair)).to eq([ 0, 0, 16, 320 ])
+    end
+
+    it "replaces the hours when the client changes them" do
+      import!(client_sends(leave(avery, 16), leave(blair, 16), extra_hours(blair, 40)))
+      data = import!(client_sends(leave(avery, 8), leave(blair, 24), extra_hours(blair, 30)))
+      expect(proposals(data).first).to include("previous_value" => "16")
+      expect(pay(avery)).to eq([ 40, 2, 8, 510 ])
+      expect(pay(blair)).to eq([ 30, 0, 24, 1080 ])
+    end
+
+    it "names each person whose earlier hours come off, and puts the paycheck back as it was" do
+      import!(client_sends(leave(avery, 16), leave(blair, 16), extra_hours(blair, 40)))
+      data = open_review(client_sends(extra_hours(blair, 40)))
+      expect(data.dig("client_change_prefill", "earlier_paid_leave")).to contain_exactly(
+        { "employee_id" => avery.id, "employee_name" => avery.full_name, "hours" => "16" },
+        { "employee_id" => blair.id, "employee_name" => blair.full_name, "hours" => "16" })
+      apply_review(data, remove: [ avery ])
+      refused("Confirm that you want to remove earlier paid time off for #{blair.full_name}")
+      expect(pay(blair)).to eq([ 40, 0, 16, 1120 ])
+      apply_review(data, remove: [ avery, blair ])
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(avery)).to eq([ 40, 2, 0, 430 ])
+      expect(pay(blair)).to eq([ 40, 0, 0, 800 ])
+      expect(paycheck(blair).custom_columns_data).not_to have_key("client_paid_leave")
+    end
+
+    it "takes earlier hours off when the next answer's hours are declined" do
+      import!(client_sends(leave(avery, 16), leave(blair, 16)))
+      data = open_review(client_sends(leave(avery, 24), leave(blair, 24)))
+      decline = [ 0, 1 ].index_with { { decision: "decline", reason: "Balance used up" } }
+      apply_review(data, overrides: decline)
+      refused("Confirm that you want to remove earlier paid time off")
+      apply_review(data, overrides: decline, remove: [ avery, blair ])
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(avery)).to eq([ 40, 2, 0, 430 ])
+      expect(pay(blair)).to eq([ 0, 0, 0, 0 ])
+    end
+
+    it "keeps the vacation when only the extra hours come off" do
+      import!(client_sends(leave(blair, 16), extra_hours(blair, 40)))
+      import!(client_sends(leave(blair, 16)), remove_extra: [ blair ])
+      expect(pay(blair)).to eq([ 0, 0, 16, 320 ])
+    end
+
+    it "adds worked hours to a paycheck that only had vacation" do
+      import!(client_sends(leave(blair, 16)))
+      data = open_review(client_sends(leave(blair, 16), extra_hours(blair, 30)))
+      expect(proposals(data).pluck("error").compact).to eq([])
+      apply_review(data)
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(blair)).to eq([ 30, 0, 16, 920 ])
+    end
+
+    it "keeps tips, a bonus and worked hours staff typed when only the vacation changes" do
+      import!(client_sends(leave(blair, 16)))
+      patch "#{url}/payroll_items/#{paycheck(blair).id}", params: { payroll_item: { reported_tips: 30, bonus: 100, hours_worked: 12 }, auto_calculate: true }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(blair)).to eq([ 12, 0, 16, 690 ])
+      import!(client_sends(leave(blair, 8)))
+      expect(pay(blair)).to eq([ 12, 0, 8, 530 ])
+      expect(paycheck(blair)).to have_attributes(reported_tips: 30, bonus: 100)
+    end
+
+    it "keeps approved vacation when staff import files of their own afterwards" do
+      import!(client_sends(leave(avery, 16)))
+      service = PayrollImport::ImportService.new(run, actor: staff)
+      rows = service.preview(pdf_records: [ { employee_name: "Example, Avery", regular_hours: 30.0, overtime_hours: 0.0, total_hours: 30.0 } ], excel_records: []).fetch(:matched)
+      expect(service.apply!(matched: rows)[:errors]).to eq([])
+      expect(pay(avery)).to eq([ 30, 0, 16, 460 ])
+    end
+  end
+
+  describe "hours staff typed" do
+    it "never replaces them" do
+      import!(client_sends)
+      patch "#{url}/payroll_items/#{paycheck(avery).id}", params: { payroll_item: { pto_hours: 8 }, auto_calculate: true }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      data = open_review(client_sends(leave(avery, 16)))
+      expect(proposals(data).sole["error"]).to include("already has 8 hours of paid time off")
+      apply_review(data)
+      refused("already has 8 hours of paid time off")
+      apply_review(data, overrides: { 0 => { decision: "decline", reason: "Already entered" } })
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(avery)).to eq([ 40, 2, 8, 510 ])
+    end
+
+    it "treats approved hours staff changed as staff's own" do
+      import!(client_sends(leave(avery, 16)))
+      item = paycheck(avery)
+      [ 10, 16 ].each do |hours|
+        patch "#{url}/payroll_items/#{item.id}", params: { payroll_item: { pto_hours: hours }, auto_calculate: true }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+      end
+      data = open_review(client_sends(leave(avery, 24)))
+      expect(data.dig("client_change_prefill", "earlier_paid_leave")).to eq([])
+      expect(proposals(data).sole["error"]).to include("already has 16 hours of paid time off")
+    end
+
+    it "still replaces the client's hours after staff change something else" do
+      import!(client_sends(extra_hours(blair, 40), leave(blair, 16)))
+      patch "#{url}/payroll_items/#{paycheck(blair).id}", params: { payroll_item: { holiday_hours: 8 }, auto_calculate: true }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(blair)).to eq([ 40, 0, 16, 1280 ])
+      item = paycheck(blair)
+      expect(item.custom_columns_data.dig("client_change_evidence", "applied_hours", "pto_hours")).to eq("0.0")
+    end
+
+    it "leaves typed hours alone in an import with no client changes" do
+      service = PayrollImport::ImportService.new(run, actor: staff)
+      rows = -> { service.preview(pdf_records: [ { employee_name: "Example, Avery", regular_hours: 40.0, overtime_hours: 0.0, total_hours: 40.0 } ], excel_records: []).fetch(:matched) }
+      service.apply!(matched: rows.call)
+      paycheck(avery).tap { |item| item.pto_hours = 8 }.calculate!
+      service.apply!(matched: rows.call)
+      expect(pay(avery)).to eq([ 40, 0, 8, 480 ])
+      expect(paycheck(avery).custom_columns_data).not_to have_key("client_paid_leave")
+    end
+  end
+
+  describe "after the import" do
+    it "keeps the hours through Recalculate, and a later answer still replaces them" do
+      import!(client_sends(leave(avery, 16), leave(blair, 16), extra_hours(blair, 40)))
+      post "#{url}/run_payroll", params: { employee_ids: [ avery.id, blair.id ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(avery)).to eq([ 40, 2, 16, 590 ])
+      expect(pay(blair)).to eq([ 40, 0, 16, 1120 ])
+      import!(client_sends(leave(avery, 8), leave(blair, 8), extra_hours(blair, 40)))
+      expect(pay(avery)).to eq([ 40, 2, 8, 510 ])
+      expect(pay(blair)).to eq([ 40, 0, 8, 960 ])
+    end
+
+    it "copies the hours once when the payroll is voided and corrected" do
+      import!(client_sends(leave(avery, 16), leave(blair, 16)))
+      run.reload.update!(status: "approved", approved_by_id: staff.id)
+      run.update!(status: "committed", committed_at: Time.current)
+      why = { actor: staff, reason: "Synthetic correction" }
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: run, **why)
+      PayPeriodCorrectionService.create_correction_run!(source_pay_period: run.reload, **why)
+      items = PayPeriod.where(company: company).where.not(id: run.id).sole.payroll_items
+      expect(items.to_h { |item| [ item.employee_id, item.pto_hours.to_f ] }).to eq(avery.id => 16.0, blair.id => 16.0)
+    end
+  end
+
+  describe "who may open it" do
+    it "refuses another company's staff, a view-only client and an employee" do
+      submission = client_sends(leave(avery, 16))
+      data = open_review(submission)
+      other = create(:company)
+      people = [ [ create(:user, company: other, role: "admin"), other ], [ create(:user, company: company, role: "client"), company ],
+        [ create(:user, company: company, role: "employee"), company ] ]
+      people.each do |person, workspace|
+        stub_portal_user(Api::V1::Admin::PayrollImportsController, person, workspace)
+        apply_review(data)
+        expect(response.status).to be_in([ 403, 404 ]), "#{person.role}: #{response.body}"
+      end
+      expect(run.payroll_items).to be_empty
+    end
+  end
+end
