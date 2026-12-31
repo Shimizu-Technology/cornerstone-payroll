@@ -180,6 +180,40 @@ describe('§7216 consent manager', () => {
     expect(await within(dialog).findByText(/started using that form after the day they signed/)).toBeTruthy();
   });
 
+  it('asks which form was signed when the form changed that day, and records nothing until staff say', async () => {
+    const shared = { purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent for bookkeeping', expiry_days: 365 };
+    mocks.api.listConsentsWithForms.mockResolvedValue({
+      consents: [], firmForms: [
+        { ...shared, id: '31', builtin: false, in_use_from: '2026-06-01T01:00:00Z', in_use_until: null, body_text: 'New sample wording for [firm name].' },
+        { ...shared, id: 'builtin', builtin: true, in_use_from: null, in_use_until: '2026-06-01T01:00:00Z', body_text: 'Old sample wording for [firm name].' },
+      ],
+    });
+    mocks.api.createConsent.mockResolvedValue(consent({ id: 67, purpose_key: 'advisory_cross_service', paper_on_file: true }));
+    render(<TaxConsentManager clientId={5} />);
+    const dialog = await openRecord();
+    const day = within(dialog).getByLabelText('Day signed');
+    await userEvent.clear(day);
+    await userEvent.type(day, '2026-06-01');
+    const which = within(dialog).getByLabelText('Which form did they sign?') as HTMLSelectElement;
+    expect(which.value).toBe('');
+    expect(within(which).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Choose the form they signed', 'Consent for bookkeeping (version 2026.1), used from Jun 1, 2026, 11:00 AM ChST',
+      'Consent for bookkeeping (built-in, version 2026.1), used until Jun 1, 2026, 11:00 AM ChST', 'A different form',
+    ]);
+    expect(within(dialog).getByText('Old sample wording for [firm name].')).toBeTruthy();
+    expect(within(dialog).getByText('New sample wording for [firm name].')).toBeTruthy();
+
+    await userEvent.type(within(dialog).getByLabelText('Client who signed'), 'Sample Taxpayer');
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'In our paper file' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
+    expect(await within(dialog).findByText('Choose the form they signed.')).toBeTruthy();
+    expect(mocks.api.createConsent).not.toHaveBeenCalled();
+
+    await userEvent.selectOptions(which, 'builtin');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
+    await waitFor(() => expect(mocks.api.createConsent.mock.calls[0]?.[1]).toMatchObject({ firm_form_id: 'builtin', firm_form_chosen: true }));
+  });
+
   it('locks the Payroll link to its client-wide Use purpose and tells the panel at once', async () => {
     const onChanged = vi.fn();
     mocks.api.createConsent.mockResolvedValue(consent({ id: 64 }));

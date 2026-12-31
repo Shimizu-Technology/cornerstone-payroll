@@ -11,7 +11,7 @@ import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import {
   CONSENT_PURPOSES, COPY_DELIVERY_LABELS, errorCode, guamDayStart, guamToday, validationMessage,
 } from '@/lib/tax-practice';
-import { formatGuamDate } from '@/lib/utils';
+import { formatGuamDate, formatGuamDateTime } from '@/lib/utils';
 import {
   taxPracticeApi, type TaxConsent, type TaxConsentFirmForm, type TaxConsentKind, type TaxConsentPurpose, type TaxCopyDeliveryChannel,
 } from '@/services/tax-practice';
@@ -69,7 +69,7 @@ interface ConsentForm {
   expiresOn: string;
   copyOn: string;
   copyChannel: TaxCopyDeliveryChannel;
-  /** The id of one of the firm's forms, 'other', or empty for the one in use on the day it was signed. */
+  /** The id of one of the firm's forms, 'other', or empty: the only one in use on the day it was signed, or not chosen yet. */
   firmForm: string;
   version: string;
   wording: string;
@@ -98,14 +98,20 @@ function formsBy(forms: TaxConsentFirmForm[], signedOn: string): TaxConsentFirmF
   return forms.filter((item) => !item.in_use_from || Date.parse(item.in_use_from) <= time);
 }
 
-/** Of those, the one in use that day. */
-function formInUse(forms: TaxConsentFirmForm[], signedOn: string): TaxConsentFirmForm | undefined {
-  const time = signedDayEnd(signedOn);
-  return forms.find((item) => !item.in_use_until || Date.parse(item.in_use_until) > time) ?? forms[0];
+/** Of those, the ones in use at some time that day: more than one when the firm changed its form that day. */
+function formsInUse(forms: TaxConsentFirmForm[], signedOn: string): TaxConsentFirmForm[] {
+  const dayStart = signedDayEnd(signedOn) - 86_399_000;
+  return forms.filter((item) => !item.in_use_until || Date.parse(item.in_use_until) >= dayStart);
 }
 
-function firmFormLabel(form: TaxConsentFirmForm): string {
+/** With `exact`, the time of day too, to tell apart forms that changed on one day. */
+function firmFormLabel(form: TaxConsentFirmForm, exact = false): string {
   const name = `${form.title || 'Our form'} (${form.builtin ? 'built-in, ' : ''}version ${form.version})`;
+  const at = (time: string) => formatGuamDateTime(time, { second: undefined });
+  if (exact) {
+    return [name, form.in_use_from && `used from ${at(form.in_use_from)}`, form.in_use_until && `used until ${at(form.in_use_until)}`]
+      .filter(Boolean).join(', ');
+  }
   if (form.in_use_until) return `${name}, used until ${formatGuamDate(form.in_use_until)}`;
   return `${name}, in use now`;
 }
@@ -117,6 +123,8 @@ function consentProblem(error: unknown, kind: TaxConsentKind): string {
       return `That signed copy already backs a ${kind === 'use' ? 'Disclosure' : 'Use'} consent. Federal rules keep Use and Disclosure consents on separate signed forms, so choose the signed copy of this ${kind === 'use' ? 'Use' : 'Disclosure'} consent instead.`;
     case 'tax_consent_form_unknown':
       return 'That version of your form isn’t available any more. Close this, open it again and choose the form. Nothing was recorded.';
+    case 'tax_consent_form_not_chosen':
+      return 'Your firm changed this form the day they signed. Look at the paper and choose the form they signed. Nothing was recorded.';
     case 'tax_consent_form_too_new':
       return 'Your firm started using that form after the day they signed. Check the day, or choose the form they signed. Nothing was recorded.';
     case 'tax_consent_signature_evidence_required':
@@ -179,7 +187,10 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
   const forms = formsBy(firmForms.filter((item) => item.purpose_key === form.purpose), form.signedOn);
   // A choice that's too new for a changed signing day gives way to the form in use that day.
   const picked = form.firmForm === OTHER_FORM || forms.some((item) => item.id === form.firmForm) ? form.firmForm : '';
-  const chosenForm = picked || formInUse(forms, form.signedOn)?.id || OTHER_FORM;
+  const inUse = formsInUse(forms, form.signedOn);
+  // When several were in use that day only the paper says which one it is, so nothing is chosen for staff.
+  const mustChoose = inUse.length > 1;
+  const chosenForm = picked || (mustChoose ? '' : (inUse[0] ?? forms[0])?.id ?? OTHER_FORM);
   const otherForm = chosenForm === OTHER_FORM;
   const builtinForm = forms.find((item) => item.id === chosenForm)?.builtin === true;
 
@@ -192,6 +203,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
     if (!form.copyOn || form.copyOn < form.signedOn || form.copyOn > guamToday()) found.copyOn = 'Enter the day they got their copy: on or after signing, not in the future.';
     if (form.customExpiry && (!form.expiresOn || form.expiresOn <= form.signedOn)) found.expiresOn = 'Choose an end date after the signing day.';
     if (!purposeInfo.clientWide && form.scope === 'year' && !/^(19|20|21)\d{2}$/.test(form.taxYear)) found.taxYear = 'Enter a four-digit tax year.';
+    if (!chosenForm) found.firmForm = 'Choose the form they signed.';
     if (otherForm && !form.version.trim()) found.version = 'Enter the version or date printed on the form.';
     if (otherForm && !form.wording.trim()) found.wording = 'Paste the wording they signed.';
     if (!form.signedCopy) found.signedCopy = 'Say where the signed paper is.';
@@ -212,7 +224,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
           recipient_name: kind === 'disclosure' ? form.recipient.trim() : null,
           ...(otherForm
             ? { disclosure_version: form.version.trim(), disclosure_text_sha256: await sha256Hex(form.wording.trim()) }
-            : { firm_form_id: chosenForm }),
+            : { firm_form_id: chosenForm, ...(mustChoose ? { firm_form_chosen: true } : {}) }),
           signer_name: form.signer.trim(),
           ...(form.signedCopy === 'paper' ? { paper_on_file: true } : { signature_evidence_document_id: Number(form.evidenceId) }),
           granted_at: guamDayStart(form.signedOn),
@@ -311,12 +323,24 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, fi
         </FieldGroup>
         <FieldGroup title="The form they signed">
           {forms.length > 0 && (
-            <Select label="Which form?" value={chosenForm} onChange={(event) => update({ firmForm: event.target.value })}>
-              {forms.map((item) => <option key={item.id} value={item.id}>{firmFormLabel(item)}</option>)}
+            <Select label={mustChoose ? 'Which form did they sign?' : 'Which form?'} value={chosenForm} error={errors.firmForm} onChange={(event) => update({ firmForm: event.target.value })}>
+              {mustChoose && <option value="">Choose the form they signed</option>}
+              {forms.map((item) => <option key={item.id} value={item.id}>{firmFormLabel(item, mustChoose && inUse.includes(item))}</option>)}
               <option value={OTHER_FORM}>A different form</option>
             </Select>
           )}
-          {!otherForm ? (
+          {mustChoose && (
+            <div className="space-y-2">
+              <p className="text-sm text-neutral-700">Your firm changed this form the day they signed. Compare the paper with the wording here, then choose the one that matches.</p>
+              {inUse.map((item) => (
+                <details key={item.id} className="rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm">
+                  <summary className="min-h-11 cursor-pointer content-center font-semibold text-neutral-950">Read {firmFormLabel(item, true)}</summary>
+                  <p className="max-h-64 overflow-y-auto whitespace-pre-line pb-2 text-neutral-800">{item.body_text}</p>
+                </details>
+              ))}
+            </div>
+          )}
+          {!chosenForm ? null : !otherForm ? (
             <p className="text-sm text-neutral-600">{builtinForm ? 'This is the built-in form' : 'This is your firm’s own form'}, so its wording is already here. Nothing to type.</p>
           ) : (
             <>

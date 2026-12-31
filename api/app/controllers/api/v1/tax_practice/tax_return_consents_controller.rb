@@ -14,8 +14,10 @@ module Api
       # - When the paper is the firm's own form (firm_form_id), its version
       #   and the SHA-256 of its wording come from the firm's template
       #   (TaxReturnConsentForms), never from the request. A form that came
-      #   into use after the day they signed is refused. Only another form
-      #   sends disclosure_version and disclosure_text_sha256.
+      #   into use after the day they signed is refused. When more than one
+      #   was in use that day, staff have to say which one was signed
+      #   (firm_form_chosen: true); a form nobody chose is refused. Only
+      #   another form sends disclosure_version and disclosure_text_sha256.
       # - One record is one kind: a Use or a Disclosure consent. A request that
       #   combines both is refused, as is one without signature evidence, and
       #   one signed document never backs both kinds.
@@ -81,7 +83,8 @@ module Api
 
         # POST /api/v1/tax_practice/clients/:client_id/consents
         # { consent: { consent_kind, purpose_key, tax_year | tax_return_id,
-        #   recipient_name (Disclosure only), firm_form_id, or
+        #   recipient_name (Disclosure only), firm_form_id (with
+        #   firm_form_chosen when several were in use that day), or
         #   disclosure_version and disclosure_text_sha256 for another form,
         #   signer_name, signature_evidence_document_id or paper_on_file,
         #   granted_at, expires_at (optional), copy_delivered_at,
@@ -148,6 +151,12 @@ module Api
               refuse(code: "tax_consent_form_too_new",
                 error: "Your firm started using that form after the day they signed. Choose the form they signed",
                 fields: %w[firm_form_id granted_at])
+              next
+            end
+            if form_not_chosen?(body, form, consent)
+              refuse(code: "tax_consent_form_not_chosen",
+                error: "More than one version of your form was in use the day they signed. Choose the one they signed",
+                fields: %w[firm_form_id])
               next
             end
             unless consent.save
@@ -227,6 +236,15 @@ module Api
           document = id && TaxReturnDocument.for_organization(tax_organization).where(tax_client_id: @client.id).live
             .lock("FOR NO KEY UPDATE").find_by(id: id)
           document if document&.downloadable?
+        end
+
+        # The firm's form is named by staff, or by the page when only one was in
+        # use that day. Another form brings its own version instead.
+        def form_not_chosen?(body, form, consent)
+          return false if body[:firm_form_chosen] == true && form
+          return false if form.nil? && consent.disclosure_version.present?
+
+          TaxReturnConsentForms.several_in_use?(tax_organization, consent.purpose_key, consent.granted_at)
         end
 
         def client_return(value)

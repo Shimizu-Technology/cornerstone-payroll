@@ -257,6 +257,8 @@ export interface TaxConsentFirmForm {
   in_use_from: string | null;
   in_use_until: string | null;
   builtin: boolean;
+  /** Its wording, for comparing with the paper. Blanks are named in brackets. */
+  body_text: string;
 }
 
 /**
@@ -270,6 +272,8 @@ export interface TaxConsentInput {
   tax_return_id?: number | null;
   recipient_name?: string | null;
   firm_form_id?: string;
+  /** Staff said which form was signed; needed when more than one was in use that day. */
+  firm_form_chosen?: boolean;
   disclosure_version?: string;
   disclosure_text_sha256?: string;
   signer_name: string;

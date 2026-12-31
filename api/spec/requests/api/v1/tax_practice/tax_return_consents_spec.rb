@@ -251,7 +251,8 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
       expect(options.pluck("version")).to eq([ "2027.1", TaxComplianceTemplate::DEFAULT_VERSION ])
       expect(options.pluck("builtin")).to eq([ false, true ])
 
-      record!(own_form_consent.merge(firm_form_id: form.id, disclosure_text_sha256: "e" * 64, disclosure_version: "other"))
+      record!(own_form_consent.merge(firm_form_id: form.id, firm_form_chosen: true, disclosure_text_sha256: "e" * 64,
+        disclosure_version: "other"))
       expect(response).to have_http_status(:created), response.body
       expect(response.parsed_body.fetch("consent")).to include("disclosure_version" => "2027.1",
         "disclosure_text_sha256" => form.body_sha256, "paper_on_file" => false)
@@ -300,10 +301,41 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
       expect(response.parsed_body).to include("code" => "tax_consent_form_too_new",
         "error" => "Your firm started using that form after the day they signed. Choose the form they signed")
       # Signed earlier on the day it came into use is fine, and so is the earlier wording.
-      record!(paper.merge(granted_at: day(-10).iso8601, copy_delivered_at: day(-10).iso8601, firm_form_id: own.id))
+      record!(paper.merge(granted_at: day(-10).iso8601, copy_delivered_at: day(-10).iso8601, firm_form_id: own.id,
+        firm_form_chosen: true))
       expect(response).to have_http_status(:created), response.body
       record!(paper.merge(before_it, firm_form_id: "builtin"))
       expect(response).to have_http_status(:created), response.body
+    end
+
+    it "asks which form was signed when more than one was in use that day, and never assumes" do
+      first = firm_form(version: "2027.1", status: "superseded", effective_at: day(-10) + 9.hours, superseded_at: day(-5) + 14.hours)
+      second = firm_form(version: "2027.2", effective_at: day(-5) + 14.hours)
+      get consents_path, headers: tax_sign_in(preparer)
+      options = response.parsed_body.fetch("firm_forms").select { |row| row["purpose_key"] == "payroll_entity_link" }
+      # Enough to tell them apart: when each was used, and what it says.
+      expect(options.pluck("in_use_from")).to eq([ second.effective_at.iso8601, first.effective_at.iso8601, nil ])
+      expect(options.first.fetch("body_text")).to end_with("Form 2027.2")
+
+      paper = own_form_consent.except(:signature_evidence_document_id).merge(paper_on_file: true)
+      on = ->(offset) { { granted_at: day(offset).iso8601, copy_delivered_at: day(offset).iso8601 } }
+      { -5 => first, -10 => first }.each do |offset, form|
+        record!(paper.merge(on.call(offset), firm_form_id: form.id))
+        expect(response).to have_http_status(:unprocessable_content), response.body
+        expect(response.parsed_body).to include("code" => "tax_consent_form_not_chosen",
+          "error" => "More than one version of your form was in use the day they signed. Choose the one they signed")
+        record!(paper.merge(on.call(offset), firm_form_id: form.id, firm_form_chosen: true))
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.fetch("consent")).to include("disclosure_version" => form.version)
+      end
+      # One form that day needs no question.
+      record!(paper.merge(on.call(-7), firm_form_id: first.id))
+      expect(response).to have_http_status(:created), response.body
+      record!(paper.merge(on.call(-4), firm_form_id: second.id))
+      expect(response).to have_http_status(:created), response.body
+      # Saying nothing at all on such a day gets the same question.
+      record!(paper.merge(on.call(-5)))
+      expect(response.parsed_body).to include("code" => "tax_consent_form_not_chosen")
     end
 
     it "still asks for the wording of a different form" do

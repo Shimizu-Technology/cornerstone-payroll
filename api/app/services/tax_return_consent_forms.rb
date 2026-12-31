@@ -16,17 +16,20 @@ module TaxReturnConsentForms
   module_function
 
   # [{ id, purpose_key, version, title, expiry_days, in_use_from, in_use_until,
-  #    builtin }], the form in use first, for each purpose. The built-in
-  # wording was in use until the firm's first own form.
+  #    builtin, body_text }], the form in use first, for each purpose. The
+  # built-in wording was in use until the firm's first own form. body_text is
+  # for comparing with the paper, its blanks named in brackets.
   def options(organization)
     TaxComplianceTemplate::CONSENT_KEYS.flat_map do |key|
       forms = templates(organization, key)
       first_own = forms.filter_map(&:effective_at).min
       forms.map do |template|
         builtin = !template.persisted?
+        until_at = used_until(template, first_own)
         { id: builtin ? BUILTIN_ID : template.id.to_s, purpose_key: key, version: template.version, title: template.title,
           expiry_days: template.default_expiry_days, in_use_from: template.effective_at&.iso8601,
-          in_use_until: (builtin ? first_own : template.superseded_at)&.iso8601, builtin: builtin }
+          in_use_until: until_at&.iso8601, builtin: builtin,
+          body_text: template.body_text.gsub(/\{\{([a-z_]+)\}\}/) { "[#{Regexp.last_match(1).tr('_', ' ')}]" } }
       end
     end
   end
@@ -35,6 +38,24 @@ module TaxReturnConsentForms
     return unless TaxComplianceTemplate::CONSENT_KEYS.include?(purpose_key.to_s)
 
     templates(organization, purpose_key.to_s).find { |template| (template.id || BUILTIN_ID).to_s == id.to_s }
+  end
+
+  # Whether more than one form was in use on the (Guam) day it was signed.
+  # Then only the person holding the paper can say which one it is.
+  def several_in_use?(organization, purpose_key, signed_at)
+    return false unless signed_at && TaxComplianceTemplate::CONSENT_KEYS.include?(purpose_key.to_s)
+
+    signed_on = PayrollBusinessClock.date_for(signed_at)
+    forms = templates(organization, purpose_key.to_s)
+    first_own = forms.filter_map(&:effective_at).min
+    forms.many? do |template|
+      until_at = used_until(template, first_own)
+      !too_new?(template, signed_at) && (until_at.nil? || PayrollBusinessClock.date_for(until_at) >= signed_on)
+    end
+  end
+
+  def used_until(template, first_own)
+    template.persisted? ? template.superseded_at : first_own
   end
 
   # Whether the form came into use only after the (Guam) day it was signed.
