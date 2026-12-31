@@ -281,7 +281,8 @@ RSpec.describe "Raises the client asked for", type: :request do
     end
 
     it "follows a test workspace's own access, for the names and for the buttons" do
-      company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox", migration_rehearsal_status: "ready")
+      company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox", migration_rehearsal_status: "ready",
+        migration_source_company_id: create(:company, organization: org).id)
       CompanyAssignment.where(user_id: [ staff.id, accountant.id ]).update_all(workspace_access_level: "operator")
       create(:user, company: company, organization: org, role: "admin", name: "Bea Admin")
       lead = create(:user, company: create(:company, organization: org), organization: org, role: "manager", name: "Wes Lead")

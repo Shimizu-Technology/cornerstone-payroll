@@ -28,6 +28,37 @@ export const raiseBasisText = (row: ChangeRow, person: PickerEmployee): string =
 /** What was typed, as a plain number: "$1,250.00" is 1250.00. */
 export const cleanPay = (text?: string): string => (text || '').replace(/[$,\s]/g, '');
 
+/** A typed pay that no raise can be: letters, quote marks, or nothing above zero. */
+export const badPay = (text?: string): boolean => Boolean(cleanPay(text)) && !((parseDecimalHundredths(cleanPay(text)) ?? 0) > 0);
+
+/**
+ * How well a name answers what was typed in the search, best first: their whole
+ * first name, a first name starting with it, a last name, then anywhere else.
+ */
+export function nameRank(name: string, typed: string): number {
+  const [full, text] = [name.toLowerCase(), typed.trim().toLowerCase().replace(/\s+/g, ' ')];
+  if (full === text || full.startsWith(`${text} `)) return 0;
+  if (full.startsWith(text)) return 1;
+  return full.includes(` ${text}`) ? 2 : 3;
+}
+
+/** The name in pieces, the ones the search found marked. A word's start is preferred to its middle. */
+export function nameParts(name: string, words: string[]): { text: string; found: boolean }[] {
+  const lower = name.toLowerCase();
+  const marked = name.split('').map(() => false);
+  words.forEach(word => {
+    const at = lower.startsWith(word) ? 0 : lower.includes(` ${word}`) ? lower.indexOf(` ${word}`) + 1 : lower.indexOf(word);
+    if (at >= 0) marked.fill(true, at, at + word.length);
+  });
+  const parts: { text: string; found: boolean }[] = [];
+  name.split('').forEach((letter, index) => {
+    const last = parts.at(-1);
+    if (last && last.found === marked[index]) last.text += letter;
+    else parts.push({ text: letter, found: marked[index] });
+  });
+  return parts;
+}
+
 /** An empty pay box: no raise for that person, so nothing is sent for them. */
 export const blankRaise = (row: ChangeRow): boolean => row.kind === 'wage_change' && !cleanPay(row.new_wage);
 

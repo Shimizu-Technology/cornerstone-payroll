@@ -29,7 +29,9 @@ describe('employee future payment default', () => {
     expect(screen.queryByText(/bank numbers/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Change how they’re paid from now on' }));
     await user.selectOptions(screen.getByLabelText('How they’re paid from now on'), 'direct_deposit');
-    expect(screen.getByText('There are no bank numbers to enter here. The transfer is sent outside this app.')).toBeTruthy();
+    const note = screen.getByText('There are no bank numbers to enter here. The transfer is sent outside this app.');
+    // Under Save, so choosing it never moves the button.
+    expect(screen.getByRole('button', { name: 'Save payment method' }).compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it('disables saving an unchanged reviewed default', async () => {
     const user = userEvent.setup();

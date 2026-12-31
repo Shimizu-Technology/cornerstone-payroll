@@ -77,6 +77,14 @@ it('goes to the client’s change that still needs an answer before the box can 
   expect(apply().disabled).toBe(false);
 });
 
+it('goes to the week buttons when the hours are filled in and only the week is missing', () => {
+  const hours = { change_index: 0, kind: 'extra_hours', employee_id: 1, employee_name: 'Avery Server', hours: '6.5', extra_hours_mode: 'workweek', employee_wage_rate_id: 7, wage_rate_label: 'Primary', wage_rate: '20.0',
+    workweeks: [{ index: 1, start_date: '2026-06-14', end_date: '2026-06-20', label: 'Jun 14–20' }, { index: 2, start_date: '2026-06-21', end_date: '2026-06-27', label: 'Jun 21–27' }] } as const;
+  open(preview({ client_change_prefill: { submission_id: 20, revision: 2, rows: [{ ...hours, workweeks: [...hours.workweeks] }] } }));
+  fireEvent.click(goToIt());
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Week 1 (Jun 14–20)' }));
+});
+
 it('says what was decided about each raise, and uses plain words for the client’s files', () => {
   open(preview());
   const list = screen.getByRole('region', { name: 'Portal change checklist' });

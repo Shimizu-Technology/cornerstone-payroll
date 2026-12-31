@@ -84,6 +84,7 @@ describe('ClientRaises', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Decline the raise for Avery Sample' }));
     const save = screen.getByRole('button', { name: 'Decline this raise' });
     expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Their pay stays as it is. If you agree on it later, change it on their page, or the client can ask again with a different amount or start date.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/The client reads this/), { target: { value: 'Check the amount' } });
     expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
     api.declineRaise.mockRejectedValueOnce(new Error('No connection'));

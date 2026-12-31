@@ -653,6 +653,18 @@ it('pressing Replace again on a file that already has a new one goes to its Remo
   await waitFor(() => expect(document.activeElement).toBe(within(form).getByRole('button', { name: 'Remove revel-new.pdf' })));
 });
 
+it('offers Edit on an every-payday entry only while it’s for the same person and job', async () => {
+  const entry = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 8, employee_name: 'Avery Sample', employee_wage_rate_id: 3, label: 'Avery Sample · Office' };
+  const page = (now: object) => ({ data: period({ standing_changes: [{ ...entry, ...now }], submissions: [{ ...revision(2, true), changes: [...revision(2, true).changes, { ...entry, hours: '8' }] }] }) });
+  const edits = async () => { await screen.findByRole('button', { name: 'Edit Vacation or time off for Sam Worker' }); return screen.getAllByRole('button', { name: /^Edit / }).length; };
+  for (const [now, count] of [[{}, 2], [{ employee_id: 9, employee_name: 'Blake Sample' }, 1], [{ employee_wage_rate_id: 4 }, 1]] as const) {
+    mocks.get.mockResolvedValue(page(now));
+    renderAt('client');
+    expect(await edits()).toBe(count);
+    cleanup();
+  }
+});
+
 describe('something the client said they’d send later', () => {
   const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 8, employee_name: 'Avery Sample', employee_wage_rate_id: 3, wage_rate_label: 'Office', wage_rate: '15.0', label: 'Avery Sample · Office', required: true };
   const waiting = () => period({ still_needed: [{ standing_change_id: 5, kind: 'extra_hours', employee_name: 'Avery Sample', text: 'hours for Avery Sample' }], standing_changes: [standing] });

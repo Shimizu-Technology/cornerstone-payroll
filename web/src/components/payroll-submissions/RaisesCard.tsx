@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatCurrency } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
-import { blankRaise, raiseBasisChanged, raiseBasisText, raiseNewPayLabel, raisePayText } from '@/lib/raisePay';
+import { badPay, blankRaise, nameParts, nameRank, raiseBasisChanged, raiseBasisText, raiseNewPayLabel, raisePayText } from '@/lib/raisePay';
 import { byShownName, type ChangeRow, type PickerEmployee } from '@/services/payrollSubmissions';
 
 export type RaiseRow = ChangeRow & { key: string };
@@ -24,7 +24,8 @@ function sharedStart(rows: RaiseRow[], fallback: string): string {
 /**
  * Everyone getting new pay this payday. Open, it's every person with what
  * they're paid now and an empty box for the new pay: type, press Tab or Enter,
- * and the next box is ready. Folded, it's only the people with a raise. One
+ * and the next box is ready. From a list of names: search, Enter, pay, Enter,
+ * and the search is ready for the next name. Folded, it's only the people with a raise. One
  * start date for all, with a different one for anybody who needs it. Each
  * raise is one wage_change row, as before.
  */
@@ -43,8 +44,15 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
   const [ownDate, setOwnDate] = useState<ReadonlySet<string>>(() => new Set(rows.filter(row => (row.effective_date || defaultStart) !== sharedStart(rows, defaultStart)).map(row => row.key)));
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
+  // Only the people who had a pay typed when "Show them" was pressed, so
+  // emptying a box doesn't take its line away.
+  const [only, setOnly] = useState<ReadonlySet<string> | null>(null);
+  // The line whose pay is being typed: nothing is said about it until they leave the box.
+  const [typing, setTyping] = useState<string | null>(null);
+  const searchHint = useId();
+  const searchEntered = useRef(false);
   const sectionRef = useRef<HTMLElement>(null);
-  const move = useRef<'search' | 'heading' | { row: string } | null>(null);
+  const move = useRef<'search' | 'heading' | 'list' | { row: string } | null>(null);
 
   // Drawn open at once, with nobody hidden by a search, so a problem or the
   // box somebody asked for is on the page before focus goes looking for it.
@@ -53,7 +61,7 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
   const due = employeeState === 'loading' ? seen.jump : jump;
   if (seen.errors !== errors || seen.jump !== due) {
     setSeen({ errors, jump: due });
-    if (Object.keys(errors).length || (due && seen.jump !== due)) { setOpen(true); setSearch(''); }
+    if (Object.keys(errors).length || (due && seen.jump !== due)) { setOpen(true); setSearch(''); setOnly(null); }
   }
   useEffect(() => { if (due) focusPay(due.key); }, [due]);
   function focusPay(key: string): void {
@@ -67,6 +75,7 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     move.current = null;
     if (to === 'search') sectionRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
     else if (to === 'heading') sectionRef.current?.querySelector<HTMLElement>('h4')?.focus();
+    else if (to === 'list') sectionRef.current?.querySelector('[data-raise-list]')?.scrollIntoView?.({ block: 'nearest' });
     else if (to) focusPay(to.row);
   });
 
@@ -87,7 +96,9 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
   const raises = lines.filter((line): line is Line & { row: RaiseRow } => Boolean(line.row && !blankRaise(line.row)));
   const wanted = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (line: Line): boolean => wanted.every(word => line.name.toLowerCase().includes(word));
-  const shown = lines.filter(matches);
+  // The closest match first, so Enter goes to the person they mean.
+  const shown = only ? lines.filter(line => only.has(line.id))
+    : wanted.length ? lines.filter(matches).sort((a, b) => nameRank(a.name, search) - nameRank(b.name, search)) : lines;
   const hidden = raises.filter(line => !matches(line)).length;
 
   const moveAll = (date: string): void => {
@@ -98,7 +109,8 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     setOwnDate(keys => { const next = new Set(keys); if (on) next.add(row.key); else next.delete(row.key); return next; });
     if (!on) onUpdate(row.key, { effective_date: start || undefined });
   };
-  const type = ({ person, row }: Line, text: string): void => {
+  const type = ({ id, person, row }: Line, text: string): void => {
+    setTyping(id);
     const now = person?.pay_now;
     if (!row) {
       if (person && text) onAdd({ employee_id: person.id, new_wage: text, effective_date: start || undefined, wage_unit: now?.unit || 'hourly', wage_per: now?.per });
@@ -111,17 +123,20 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     onUpdate(row.key, { new_wage: text, ...(now && !otherBasis ? { wage_unit: now.unit, wage_per: now.per } : {}) });
   };
   const boxes = (): HTMLInputElement[] => Array.from(sectionRef.current?.querySelectorAll<HTMLInputElement>('input[data-new-pay]') || []);
-  // Enter goes on to the next box, and never sends the form.
+  // Enter goes on to the next box, or back to the search that found this
+  // person, and never sends the form. A pay that isn't a number stays put.
   const next = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key !== 'Enter') return;
     event.preventDefault();
+    if (badPay(event.currentTarget.value)) { setTyping(null); event.currentTarget.select(); return; }
+    if (wanted.length) { setSearch(''); move.current = 'search'; return; }
     const list = boxes();
     const to = list[list.indexOf(event.currentTarget) + 1]
-      ?? sectionRef.current?.querySelector<HTMLInputElement | HTMLButtonElement>(wanted.length ? 'input[type="search"]' : 'button[data-raises-done]');
+      ?? sectionRef.current?.querySelector<HTMLButtonElement>('button[data-raises-done]');
     to?.focus();
     if (to instanceof HTMLInputElement) to.select();
   };
-  const openOn = (to: 'search' | { row: string }): void => { setSearch(''); setOpen(true); move.current = to; };
+  const openOn = (to: 'search' | { row: string }): void => { setSearch(''); setOnly(null); setOpen(true); move.current = to; };
   // Opened before everyone is loaded, the list would grow and push what's under it.
   const loading = employeeState === 'loading' && !employees.length;
   const link = 'inline-flex min-h-11 items-center text-left text-sm font-semibold text-primary-800 underline disabled:opacity-60';
@@ -136,12 +151,19 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
     </div>
     {open ? <>
       {startDate}
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" aria-hidden />
-        <Input type="search" aria-label="Search people" placeholder="Search people" autoComplete="off" className="pl-9" value={search} onChange={event => setSearch(event.target.value)}
-          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); boxes()[0]?.focus(); } }} />
+      <div className="space-y-1">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" aria-hidden />
+          {/* Going back to it selects the last name, ready to type over; the click that got there must not undo that. */}
+          <Input type="search" aria-label="Search people" aria-describedby={searchHint} placeholder="Search people" autoComplete="off" className="pl-9" value={search} onChange={event => { setSearch(event.target.value); setOnly(null); }}
+            onFocus={event => { event.currentTarget.select(); searchEntered.current = true; }}
+            onClick={event => { const box = event.currentTarget; if (searchEntered.current && box.selectionStart === box.selectionEnd) box.select(); searchEntered.current = false; }}
+            onKeyDown={event => { searchEntered.current = false; if (event.key === 'Enter') { event.preventDefault(); const [first] = boxes(); first?.focus(); first?.select(); } }} />
+        </div>
+        {/* A phone's number pad has no Enter. */}
+        <p id={searchHint} className="text-sm text-neutral-600 pointer-coarse:hidden">Enter goes to their pay, then back here for the next name.</p>
       </div>
-      <div className="overflow-clip rounded-lg border border-neutral-200 bg-white">
+      <div data-raise-list className="scroll-mt-24 overflow-clip rounded-lg border border-neutral-200 bg-white">
         <div aria-hidden className="flex justify-between gap-3 border-b border-neutral-200 px-3 py-2 text-xs font-medium text-neutral-600"><span>Person and pay now</span><span className="w-32 sm:w-40">New pay ($)</span></div>
         {employeeState === 'loading' && !listed.length ? <p className="p-3 text-sm text-neutral-600">Loading employees…</p>
           : <ul aria-label="Everyone’s pay" className="divide-y divide-neutral-200">
@@ -152,19 +174,22 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
               const otherBasis = Boolean(row && raiseBasisChanged(row, person));
               const lower = Boolean(now && !otherBasis && typed > 0 && typed < Number(now.amount));
               const problems = row ? errors[row.key] : undefined;
+              // Said on leaving the box; the full words come with Send and once the list is folded.
+              const bad = badPay(row?.new_wage) && typing !== line.id && !problems?.length && !otherBasis;
               return <li key={line.id} data-raise={row?.key} data-person={person?.id} className="min-w-0 px-3 py-2">
                 <div className="flex min-w-0 items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="break-words text-sm font-medium text-neutral-950">{name}</p>
+                    <p className={`break-words text-sm text-neutral-950 ${wanted.length ? '' : 'font-medium'}`}>{wanted.length ? nameParts(name, wanted).map((part, index) => part.found ? <strong key={index} className="font-bold">{part.text}</strong> : part.text) : name}</p>
                     {/* Said on the line that's already there, so typing never moves the next box. */}
-                    <p className="text-sm tabular-nums text-neutral-600">{now ? raisePayText(now.amount, now.per) : person ? 'Pay not shown' : 'Not on the employee list now'}
+                    {bad ? <p id={`raise-problem-${row!.key}`} role="alert" className="text-sm font-medium text-danger-700">Not a number</p>
+                    : <p className="text-sm tabular-nums text-neutral-600">{now ? raisePayText(now.amount, now.per) : person ? 'Pay not shown' : 'Not on the employee list now'}
                       {lower && <span className="font-medium text-warning-800"> · less than now</span>}
                       {row && ownDate.has(row.key) && !blankRaise(row) && row.effective_date && <span> · starts {formatDate(row.effective_date)}</span>}
-                    </p>
+                    </p>}
                   </div>
-                  <div className="w-32 shrink-0 sm:w-40"><Input data-new-pay aria-label={raiseNewPayLabel(row?.wage_per ?? (otherBasis ? undefined : now?.per), name)} inputMode="decimal" autoComplete="off" enterKeyHint="next" className="scroll-mb-24 scroll-mt-24"
-                    value={row?.new_wage || ''} aria-invalid={problems?.length ? 'true' : 'false'} aria-describedby={row && (problems?.length || otherBasis) ? `raise-problem-${row.key}` : undefined}
-                    onKeyDown={next} onChange={event => type(line, event.target.value)} /></div>
+                  <div className="w-32 shrink-0 sm:w-40"><Input data-new-pay aria-label={raiseNewPayLabel(row?.wage_per ?? (otherBasis ? undefined : now?.per), name)} inputMode="decimal" autoComplete="off" enterKeyHint="next" className="scroll-mb-[calc(6rem+var(--send-bar,0px))] scroll-mt-24"
+                    value={row?.new_wage || ''} aria-invalid={problems?.length || bad ? 'true' : 'false'} aria-describedby={row && (problems?.length || otherBasis || bad) ? `raise-problem-${row.key}` : undefined}
+                    onKeyDown={next} onBlur={() => setTyping(null)} onChange={event => type(line, event.target.value)} /></div>
                 </div>
                 {row && (Boolean(problems?.length) || otherBasis) && <div className="flex flex-col items-start pt-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   {problems?.length ? <p id={`raise-problem-${row.key}`} role="alert" data-field-error className="text-sm text-danger-700">{problems.join(' ')}</p>
@@ -176,10 +201,12 @@ export function RaisesCard({ rows, employees, employeeState, defaultStart, firm,
             })}
             {!shown.length && <li className="p-3 text-sm text-neutral-600">{lines.length ? `No one named “${search.trim()}”.` : 'No one to list yet.'}</li>}
           </ul>}
-        <div className="sticky bottom-0 flex min-h-16 items-center justify-between gap-3 border-t border-neutral-200 bg-white p-3">
+        {/* Above the form's own bar when an update has one. */}
+        <div className="sticky bottom-[var(--send-bar,0px)] flex min-h-16 items-center gap-3 border-t border-neutral-200 bg-white p-3">
           {/* A raise typed before a search still counts, so say it's there. */}
-          <p role="status" className="min-w-0 text-sm text-neutral-700">{raises.length ? `${raises.length} ${raises.length === 1 ? 'raise' : 'raises'}` : 'No raises yet'}{hidden ? ` (${hidden} not shown by this search)` : ''}</p>
-          <Button type="button" data-raises-done aria-label="Done with raises" className="shrink-0" onClick={() => { setSearch(''); setOpen(false); move.current = 'heading'; }}>Done</Button>
+          <p role="status" className="min-w-0 text-sm text-neutral-700">{raises.length ? `${raises.length} ${raises.length === 1 ? 'raise' : 'raises'}` : 'No raises yet'}{hidden ? <span className="max-sm:sr-only">{` (${hidden} not shown by this search)`}</span> : ''}</p>
+          {(raises.length > 0 || only) && <button type="button" className={`${link} shrink-0`} onClick={() => { setOnly(only ? null : new Set(raises.map(line => line.id))); setSearch(''); move.current = 'list'; }}>{only ? 'Show everyone' : raises.length === 1 ? 'Show it' : 'Show them'}</button>}
+          <Button type="button" data-raises-done aria-label="Done with raises" className="ml-auto shrink-0" onClick={() => { setSearch(''); setOnly(null); setOpen(false); move.current = 'heading'; }}>Done</Button>
         </div>
       </div>
       {employees.some(person => person.pay_now === null) && <p className="text-sm text-neutral-600">Someone whose pay you give us each payday isn’t listed. Put their pay in with this payday’s entries.</p>}

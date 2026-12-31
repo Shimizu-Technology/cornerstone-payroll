@@ -7,7 +7,7 @@ require "ostruct"
 # flexible payroll fields/deductions into 401(k) buckets when an explicit
 # reporting_group is present or the source is already retirement/401(k)-specific.
 class QuickbooksPayrollReportData
-  Line = Struct.new(:label, :amount, :hours, :source, keyword_init: true)
+  Line = Struct.new(:label, :amount, :hours, :source, :rate, keyword_init: true)
   DeductionContributionEntry = Struct.new(
     :item,
     :employee_name,
@@ -138,7 +138,7 @@ class QuickbooksPayrollReportData
       hours = earnings.reject { |earning| PayrollItemEarning.units_only?(earning, item) }.sum { |earning| earning.hours.to_f }
       next if amount.zero? && hours.zero?
 
-      lines << Line.new(label: label, amount: amount, hours: hours.nonzero? ? hours : nil,
+      lines << Line.new(label: label, amount: amount, hours: hours.nonzero? ? hours : nil, rate: earnings.map(&:rate).uniq.then { |rates| rates.first if rates.one? },
         source: earnings.all? { |earning| earning.category == "bonus" } ? "one_time" : "saved_earning")
     end
     categories = remaining.map(&:category)

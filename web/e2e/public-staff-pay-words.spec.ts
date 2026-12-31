@@ -23,6 +23,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
   test(`raise names, how someone is paid, and a stopped deduction at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
     let active = true;
+    let decides = false;
     await page.route('**/api/v1/**', async route => {
       const path = new URL(route.request().url()).pathname;
       let body: unknown = { data: [], meta: { total_pages: 1, current_page: 1, total_count: 0 } };
@@ -30,7 +31,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       else if (path.endsWith('/companies')) body = { companies: [{ id: 1, organization_id: 1, name: 'Harbor Finch Kitchen', active: true, payroll_environment: 'live', pay_frequency: 'biweekly', client_portal_enabled: true, portal_payroll_files_enabled: true,
         payroll_intake_source_types: ['mosa_revel'], client_capabilities: ['payroll_operations', 'manage_client_configuration', 'manage_employee_status'] }], can_manage_clients: false, can_switch_company: false, current_company_id: 1 };
       else if (path.endsWith('/payroll_submission_periods/88')) body = { data: period };
-      else if (path.endsWith('/payroll_submission_periods/88/raises')) body = { data: raises };
+      else if (path.endsWith('/payroll_submission_periods/88/raises')) body = { data: { ...raises, can_decide: decides } };
       else if (path.endsWith('/employees/31')) body = { data: employee };
       else if (path.endsWith('/admin/payroll_fields')) body = { payroll_fields: [field] };
       else if (/\/employees\/31\/payroll_fields/.test(path)) {
@@ -52,6 +53,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await expect(asked.getByText(/to decide these/)).toBeVisible({ timeout: 15_000 });
     if (!before) await expect(asked).toContainText('Ask Dana Lead, Eli Lead, Fran Lead or another admin to decide these. Importing waits until they do.');
     await shot('raise-names', asked);
+    if (!before) {
+      decides = true;
+      await page.reload();
+      await asked.getByRole('button', { name: 'Decline the raise for Ana Reyes' }).click({ timeout: 15_000 });
+      const next = asked.getByText('Their pay stays as it is. If you agree on it later, change it on their page, or the client can ask again with a different amount or start date.');
+      await expect(next).toBeVisible();
+      await shot('decline-a-raise', next);
+    }
 
     await page.goto('/companies/1/employees/31/pay-setup');
     const method = page.locator('#payment-method');
@@ -60,6 +69,16 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(method).toContainText('There are no bank numbers to enter here. The transfer is sent outside this app.');
     }
     await shot('payment-method', method);
+    if (!before) {
+      // Choosing one or the other never moves Save.
+      await method.getByRole('button', { name: 'Change how they’re paid from now on' }).click();
+      const save = method.getByRole('button', { name: 'Save payment method' });
+      const at = async (): Promise<number> => (await save.boundingBox())!.y - (await method.boundingBox())!.y;
+      const withDeposit = await at();
+      await method.getByLabel('How they’re paid from now on').selectOption('paper_check');
+      await expect(method.getByRole('note')).toHaveCount(0);
+      expect(await at()).toBe(withDeposit);
+    }
 
     await page.goto('/companies/1/employees/31/edit#employee-pay-items');
     const item = page.getByTestId('pay-item-70');

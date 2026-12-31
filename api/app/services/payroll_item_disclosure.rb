@@ -15,7 +15,8 @@ class PayrollItemDisclosure
     source_labels = PayrollSourceEarningLabel.new(@item) if @item.import_source.to_s.start_with?("time_tracking:") ||
       @item.wage_rate_hours.any? { |entry| entry["source_lines"].present? }
     {
-      earnings: lines(@report.earnings_lines_for(@item).drop(1)).map do |line|
+      earnings: @report.earnings_lines_for(@item).drop(1).map do |entry|
+        line = lines([ entry ]).first.merge(hours_and_rate(entry))
         display_label = source_labels&.call(line[:label])
         display_label ? line.merge(display_label: display_label) : line
       end,
@@ -45,6 +46,15 @@ class PayrollItemDisclosure
   end
 
   private
+
+  # What an hours line was paid on, only where the saved hours and rate make
+  # the saved amount (to the cent), so the two never disagree on screen.
+  def hours_and_rate(entry)
+    return {} if entry.hours.blank? || entry.rate.blank? || !entry.hours.to_d.positive?
+    return {} if (entry.hours.to_d * entry.rate.to_d - entry.amount.to_d).abs > 0.01.to_d
+
+    { hours: entry.hours.to_f, rate: entry.rate.to_f }
+  end
 
   def lines(entries)
     entries.map { |entry| { label: entry.label, amount: entry.amount, source: entry.source } }

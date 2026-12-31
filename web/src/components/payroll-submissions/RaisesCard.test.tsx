@@ -47,9 +47,31 @@ async function openList() {
   fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [new File(['%PDF'], 'revel.pdf', { type: 'application/pdf' })] } });
   fireEvent.click(screen.getByLabelText('No tips or loans this period'));
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
-  fireEvent.click(screen.getByRole('button', { name: 'Add raises' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add raises' }));
   await waitFor(() => expect(payBox('Avery Sample')).toBeTruthy());
 }
+
+it('waits for the people before it opens, so the list never grows under the finger', async () => {
+  let arrive: (list: PickerEmployee[]) => void = () => {};
+  mocks.employees.mockReturnValue(new Promise(resolve => { arrive = resolve; }));
+  const before: ChangeRow = { kind: 'wage_change', employee_id: 1, employee_name: 'Avery Sample', new_wage: '18.00', wage_unit: 'hourly', wage_per: 'hour', effective_date: '2026-12-14' };
+  render(<SubmissionForm period={period} current={sent([before])} onSent={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: 'Loading people…' })).toHaveProperty('disabled', true);
+  expect(raise('Avery Sample').getByRole('button', { name: 'Change the raise for Avery Sample' })).toHaveProperty('disabled', true);
+  arrive(people);
+  expect(await screen.findByRole('button', { name: 'Add more raises' })).toHaveProperty('disabled', false);
+  expect(raise('Avery Sample').getByRole('button', { name: 'Change the raise for Avery Sample' })).toHaveProperty('disabled', false);
+});
+
+it('keeps people no longer listed in name order with everybody else', async () => {
+  const line = (employee_id: number, employee_name: string): ChangeRow => ({ kind: 'wage_change', employee_id, employee_name, new_wage: '18.00', wage_unit: 'hourly', wage_per: 'hour', effective_date: '2026-12-14' });
+  render(<SubmissionForm period={period} current={sent([line(77, 'Bo Gone'), line(2, 'Blake Sample'), line(1, 'Avery Sample')])} onSent={vi.fn()} />);
+  const names = (list: HTMLElement) => within(list).getAllByRole('listitem').map(item => item.querySelector('p')!.textContent);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add more raises' }));
+  expect(names(everyone())).toEqual(['Avery Sample', 'Blake Sample', 'Bo Gone', 'Casey Salary']);
+  done();
+  expect(names(screen.getByRole('list', { name: 'Raises' }))).toEqual(['Avery Sample', 'Blake Sample', 'Bo Gone']);
+});
 
 it('lists everyone once, first name first, with what they’re paid now and an empty box', async () => {
   mocks.employees.mockResolvedValue([...people].reverse());
@@ -93,13 +115,98 @@ it('goes from one pay box to the next with Enter, never sending the form, and en
   expect(everyone().querySelectorAll('button, a, select')).toHaveLength(0);
 });
 
+it('goes search, Enter, pay, Enter, and is ready for the next name', async () => {
+  await openList();
+  const search = screen.getByRole('searchbox', { name: 'Search people' }) as HTMLInputElement;
+  expect(document.getElementById(search.getAttribute('aria-describedby')!)!.textContent).toBe('Enter goes to their pay, then back here for the next name.');
+  for (const [name, person, pay] of [['bla', 'Blake Sample', '18'], ['casey', 'Casey Salary', '51000']]) {
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: name } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(document.activeElement).toBe(payBox(person));
+    type(person, pay);
+    expect(fireEvent.keyDown(payBox(person), { key: 'Enter' })).toBe(false);
+    expect(search.value).toBe('');
+  }
+  expect(document.activeElement).toBe(search);
+  expect(within(everyone()).getAllByRole('textbox')).toHaveLength(3);
+  expect(payBox('Blake Sample').value).toBe('18');
+  // Tapped into with a name still there, the name is selected to type over.
+  fireEvent.change(search, { target: { value: 'casey' } });
+  search.blur(); search.focus(); search.setSelectionRange(2, 2);
+  fireEvent.click(search);
+  expect([search.selectionStart, search.selectionEnd]).toEqual([0, 5]);
+  // A second click puts the cursor where they pressed.
+  search.setSelectionRange(2, 2);
+  fireEvent.click(search);
+  expect([search.selectionStart, search.selectionEnd]).toEqual([2, 2]);
+});
+
+it('puts the closest name first and marks what matched', async () => {
+  mocks.employees.mockResolvedValue(['Abel Rios', 'Mario Zed', 'Rio Ogo', 'Riona Ash'].map((name, index) => hourly(index + 1, name, '15.00')));
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add raises' }));
+  const search = screen.getByRole('searchbox', { name: 'Search people' });
+  const found = (text: string) => { fireEvent.change(search, { target: { value: text } }); return within(everyone()).getAllByRole('listitem').map(item => { const name = item.querySelector('p')!; return [name.textContent, name.querySelector('strong')!.textContent]; }); };
+  expect(found('rio')).toEqual([['Rio Ogo', 'Rio'], ['Riona Ash', 'Rio'], ['Abel Rios', 'Rio'], ['Mario Zed', 'rio']]);
+  expect(found('Rio o')[0][0]).toBe('Rio Ogo');
+  fireEvent.change(search, { target: { value: 'rio' } });
+  fireEvent.keyDown(search, { key: 'Enter' });
+  expect(document.activeElement).toBe(payBox('Rio Ogo'));
+});
+
+it('shows only the people with a pay typed, and everyone again, losing nothing', async () => {
+  await openList();
+  expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
+  type('Blake Sample', '18');
+  expect(screen.getByRole('button', { name: 'Show it' })).toBeTruthy();
+  type('Casey Salary', '51000');
+  const boxes = () => within(everyone()).getAllByRole('textbox').map(box => (box as HTMLInputElement).value);
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search people' }), { target: { value: 'avery' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
+  expect(boxes()).toEqual(['18', '51000']);
+  // Emptying one keeps its line, to type again.
+  type('Blake Sample', '');
+  expect(boxes()).toEqual(['', '51000']);
+  type('Blake Sample', '19');
+  fireEvent.click(screen.getByRole('button', { name: 'Show everyone' }));
+  expect(boxes()).toEqual(['', '19', '51000']);
+  fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
+  // A search is for everyone, not only the people already typed.
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search people' }), { target: { value: 'avery' } });
+  expect(payBox('Avery Sample')).toBeTruthy();
+});
+
+it('says a pay isn’t a number as soon as the box is left', async () => {
+  await openList();
+  payBox('Avery Sample').focus();
+  type('Avery Sample', '“17”');
+  expect(personRow('Avery Sample').queryByRole('alert')).toBeNull();
+  fireEvent.blur(payBox('Avery Sample'));
+  expect(personRow('Avery Sample').getByRole('alert').textContent).toBe('Not a number');
+  expect(payBox('Avery Sample').getAttribute('aria-invalid')).toBe('true');
+  type('Avery Sample', '17');
+  fireEvent.blur(payBox('Avery Sample'));
+  expect(personRow('Avery Sample').queryByRole('alert')).toBeNull();
+  // Enter stays on it, with the search that found them.
+  const search = screen.getByRole('searchbox', { name: 'Search people' });
+  fireEvent.change(search, { target: { value: 'blake' } });
+  payBox('Blake Sample').focus();
+  type('Blake Sample', '18x');
+  fireEvent.keyDown(payBox('Blake Sample'), { key: 'Enter' });
+  expect(document.activeElement).toBe(payBox('Blake Sample'));
+  expect(personRow('Blake Sample').getByRole('alert').textContent).toBe('Not a number');
+  expect(search).toHaveProperty('value', 'blake');
+});
+
 it('narrows the list by name, keeps a raise the search hides, and says it’s there', async () => {
   await openList();
   type('Avery Sample', '17');
   const search = screen.getByRole('searchbox', { name: 'Search people' });
   fireEvent.change(search, { target: { value: 'sample bl' } });
   expect(within(everyone()).getAllByRole('textbox')).toHaveLength(1);
-  expect(screen.getByText('1 raise (1 not shown by this search)')).toBeTruthy();
+  expect(screen.getByText('1 raise').textContent).toBe('1 raise (1 not shown by this search)');
   type('Blake Sample', '18');
   fireEvent.keyDown(payBox('Blake Sample'), { key: 'Enter' });
   expect(document.activeElement).toBe(search);

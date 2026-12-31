@@ -37,9 +37,12 @@ export function BlankSheetLinks({ slot, periodRef, payday, excelOnly }: {
       notify({ tone: 'error', message: err instanceof Error ? err.message : `The blank ${name} did not download. Try again.` });
     } finally { setDownloading(null); }
   };
-  return <div className="flex flex-wrap gap-2 py-1">
+  // A sheet for hours says so itself; one without them is where people look for a place to type them.
+  const hoursHere = !slot.provides?.some(field => field.endsWith('_hours'));
+  return <div className="flex flex-wrap items-center gap-x-4 gap-y-2 py-1">
     {formats.map(format => <Button key={format} type="button" size="sm" variant="outline" wrap className="text-left" disabled={downloading !== null} loading={downloading === format} loadingLabel="Downloading…" onClick={() => void download(format)}>
       <Download className="mr-1.5 h-4 w-4 shrink-0" aria-hidden="true" />Download a blank {name}{formats.length > 1 ? ` (${format === 'xlsx' ? '.xlsx' : 'CSV'})` : ''}
     </Button>)}
+    {hoursHere && <p className="text-sm text-neutral-600">Hours, vacation and raises go on this page, not in the sheet.</p>}
   </div>;
 }

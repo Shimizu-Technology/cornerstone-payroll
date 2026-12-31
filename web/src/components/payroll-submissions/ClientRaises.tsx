@@ -253,6 +253,7 @@ function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticke
             {plan.jobs.length > 0 && <RaiseJobs plan={plan} selectedIds={jobIds} disabled={busy || checking} onSelect={onJob} />}
           </> : <>
             <LabeledTextarea label={`Why is ${name}’s raise declined? The client reads this.`} rows={3} maxLength={REASON_LIMIT} value={reason} onChange={event => onReason(event.target.value)} />
+            <p className="text-neutral-700">Their pay stays as it is. If you agree on it later, change it on their page, or the client can ask again with a different amount or start date.</p>
             <Button variant="outline" disabled={!reason.trim() || busy} loading={declining} loadingLabel="Declining…" onClick={onDecline}>Decline this raise</Button>
           </>}
         </div>}

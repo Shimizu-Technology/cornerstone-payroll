@@ -124,6 +124,7 @@ it('downloads a blank sheet under the name the page uses, and exposes no CSV cop
 
   expect(screen.queryByRole('button', { name: /CSV/ })).toBeNull();
   const slot = screen.getByRole('group', { name: '2. Tips & loans Excel file' });
+  expect(within(slot).getByText('Hours, vacation and raises go on this page, not in the sheet.')).toBeTruthy();
   fireEvent.click(within(slot).getByRole('button', { name: /^Download a blank tips & loans Excel file/ }));
 
   await waitFor(() => expect(click).toHaveBeenCalledOnce());
@@ -161,6 +162,8 @@ it('offers only this period’s Excel hours template, explains tips per whole ro
   render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR }} onSent={onSent} />);
 
   expect(screen.getByRole('button', { name: /^Download a blank hours workbook \(Excel\)/ })).toBeTruthy();
+  // This one is for the hours, so nothing sends people away from it.
+  expect(screen.queryByText(/not in the sheet/)).toBeNull();
   expect(screen.queryByRole('button', { name: /CSV/ })).toBeNull();
   expect((screen.getByLabelText('Hours workbook (Excel)') as HTMLInputElement).accept).toBe('.xlsx');
   expect(screen.getByText(/^Tips Already Paid is about the whole Tips amount on that row\. YES = the whole amount was already paid/).textContent)
@@ -1808,8 +1811,9 @@ it('opens each kind of change with one press, on its first box, in the words the
 
 it('says how to split hours wherever regular and overtime are both asked for, and nowhere else', async () => {
   const hint = 'Count each week on its own. Only hours past 40 in one week are overtime.';
+  const split = { mode: 'split' as const, overtime_mode: 'source_reports', workweeks: [] };
   mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', hourly: true, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }, { id: 174, name: 'Casey Contract', hourly: true, contractor: true, wage_rates: [{ id: 8, label: 'Yard', rate: '20' }] }]);
-  const standing: PeriodDetail = { ...period, standing_changes: [{ kind: 'extra_hours', standing_change_id: 1, employee_id: 173, employee_wage_rate_id: 7, label: 'Jordan maintenance hours', wage_rate: '17.50' }] };
+  const standing: PeriodDetail = { ...period, extra_hours_config: { ...split, overtime_past_40_only: true }, standing_changes: [{ kind: 'extra_hours', standing_change_id: 1, employee_id: 173, employee_wage_rate_id: 7, label: 'Jordan maintenance hours', wage_rate: '17.50' }] };
   render(<SubmissionForm period={standing} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
   const box = screen.getByLabelText('Overtime hours: Jordan maintenance hours');
@@ -1821,6 +1825,14 @@ it('says how to split hours wherever regular and overtime are both asked for, an
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '174' } });
   expect(screen.queryByLabelText('Overtime hours')).toBeNull();
   expect(screen.getAllByText(hint)).toHaveLength(1);
+
+  // A lower weekly limit, or a daily one: no number, in either place.
+  cleanup();
+  render(<SubmissionForm period={{ ...standing, extra_hours_config: { ...split, overtime_past_40_only: false } }} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  add(/^Hours not in/);
+  expect(screen.getAllByText('Count each week on its own, using your usual overtime rule.')).toHaveLength(2);
+  expect(screen.queryByText(/40/)).toBeNull();
 });
 
 it('keeps the pay rate line while an entry is left for later or none', async () => {
@@ -1834,6 +1846,21 @@ it('keeps the pay rate line while an entry is left for later or none', async () 
   expect(screen.getByText('Cook · $17.50/hr')).toBeTruthy();
   fireEvent.click(screen.getByLabelText('None this period: Jordan cook hours'));
   expect(screen.getByText('Cook · $17.50/hr')).toBeTruthy();
+});
+
+it('keeps Send at the bottom of the screen for an update, unless something beside it must be read first', async () => {
+  mocks.employees.mockResolvedValue([]);
+  const bar = () => screen.getByRole('button', { name: /^Send (update|to )/ }).closest('[data-send-bar]');
+  const sentOne = { id: 1, revision: 1, current: true, superseded: false, submitted_at: '2026-11-17T02:00:00Z', no_changes: false, workbook_choice: 'none', documents: [], changes: [{ kind: 'paid_leave', employee_id: 1, employee_name: 'Avery Sample', hours: '8' }] } as unknown as SubmissionRevision;
+  const first = render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  expect(bar()).toBeNull();
+  first.unmount();
+  render(<SubmissionForm period={period} current={sentOne} onCancel={vi.fn()} onSent={vi.fn()} />);
+  expect(within(bar() as HTMLElement).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+  expect(screen.getByText(/You answered No, so this change you sent last time is/)).toBeTruthy();
+  expect(bar()).toBeNull();
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
 });
 
 describe('Edit on a sent change', () => {
@@ -1855,6 +1882,12 @@ describe('Edit on a sent change', () => {
   ])('opens the update on line %i', async (index, box) => {
     show(index);
     await waitFor(() => expect(document.activeElement).toBe(box()));
+  });
+
+  it.each([['person', { employee_id: 2 }], ['job', { employee_wage_rate_id: 8 }]])('never opens an every-payday entry that is now for another %s', async (_, now) => {
+    mocks.employees.mockResolvedValue(people);
+    render(<SubmissionForm period={{ ...standing, standing_changes: [{ ...standing.standing_changes![0], ...now }] }} current={before} edit={{ index: 1, seq: 1 }} onSent={vi.fn()} />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Send an update' })));
   });
 
   it('goes to the heading when that change was taken off, or for a whole update', async () => {

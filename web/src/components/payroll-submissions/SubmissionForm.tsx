@@ -24,6 +24,9 @@ import { employeesPath } from '@/lib/routes';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
 type DraftRow = ChangeRow & { key: string };
+// The height of the Send bar an update keeps at the bottom of the screen (its
+// border, padding and button), and room for it under any box that gets focus.
+const PINNED_FORM = '[--send-bar:calc(57px+max(0.75rem,env(safe-area-inset-bottom)))] [&_:is(input:not([data-new-pay]),select,textarea,button)]:scroll-mb-[calc(var(--send-bar)+1rem)]';
 const blankRow = (kind: ChangeKind): DraftRow => ({ key: crypto.randomUUID(), kind, ...(kind === 'new_hire' || kind === 'wage_change' ? { wage_unit: 'hourly' } : {}) });
 // Everything in a change, as one string to compare: every field the client
 // can set (a field added later included), with blanks left out. Only the
@@ -589,6 +592,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   const autoPicked = useRef(new Set<string>());
   // Send couldn't look at the list again: nothing goes until it can.
   const [recheckFailed, setRecheckFailed] = useState<string | null>(null);
+  const recheckRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (recheckFailed) recheckRef.current?.scrollIntoView?.({ block: 'center' }); }, [recheckFailed]);
   const employeeSelect = (row: DraftRow, label: string): ReactElement => (
     <Select label={label} value={row.employee_id ? String(row.employee_id) : ''} disabled={!!row.standing_change_id} onChange={e => {
       const employeeId = e.target.value ? Number(e.target.value) : undefined;
@@ -857,9 +862,11 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
 
   // One-off changes from the last send, left as they were: answering No takes them back.
   const takenBack = current && noChanges ? rows.filter(row => !row.standing_change_id && carriedRows.get(row.key) === rowContent(row)) : [];
+  // Not while something beside Send has to be read before it's pressed.
+  const pinned = Boolean(current) && !takenBack.length && !recheckFailed && !hoursWarning;
   const changeErrors = Object.entries(details).filter(([key]) => key.startsWith('changes') && key !== 'changes_link_url').flatMap(([, messages]) => messages);
   return (
-    <form ref={formRef} onSubmit={submit} aria-labelledby="send-files-title" noValidate>
+    <form ref={formRef} onSubmit={submit} aria-labelledby="send-files-title" noValidate className={pinned ? PINNED_FORM : undefined}>
       <fieldset disabled={busy} data-form-lock className="min-w-0 space-y-5">
       <h3 id="send-files-title" tabIndex={-1} className="scroll-mt-28 text-lg font-semibold text-neutral-950 focus:outline-none">{replacedDocs.length === 1 ? `Replace ${replacedDocs[0].file_name}` : replacedDocs.length > 1 ? 'Replace files' : current ? 'Send an update' : 'Send this payday’s files'}</h3>
       {/* "Sent again as it was" only while it's true; otherwise name the files that won't go, on every way in (Replace too). */}
@@ -1152,11 +1159,12 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
         </ul>
         <p className="mt-1">To keep {takenBack.length === 1 ? 'it' : 'them'}, answer Yes.</p>
       </div>}
-      {recheckFailed && <div role="alert" className="flex flex-col gap-2 rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
+      {recheckFailed && <div ref={recheckRef} role="alert" className="flex flex-col gap-2 rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
         <p>We couldn’t check {recheckFailed}’s jobs. Try again.</p>
         <Button type="button" variant="outline" disabled={busy} onClick={() => formRef.current?.requestSubmit()}>Try again</Button>
       </div>}
-      <div className="flex flex-col gap-2 sm:flex-row">
+      {/* On an update the change is often far up the form, so Send stays in reach at the bottom of the screen. */}
+      <div data-send-bar={pinned ? '' : undefined} className={pinned ? 'sticky bottom-0 z-10 -mx-4 flex flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3' : 'flex flex-col gap-2 sm:flex-row'}>
         <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
       </div>
