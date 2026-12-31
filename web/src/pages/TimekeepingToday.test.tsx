@@ -212,6 +212,20 @@ describe('TimekeepingToday', () => {
     expect(within(breakList).queryByText(/Meal break/)).toBeNull();
   });
 
+  it.each([
+    ['a firm owner', true, "You can see who's working. To approve hours, you need to be added as a reviewer."],
+    ['other staff', false, "To see who's working and approve hours here, ask a firm owner or admin to add you as a reviewer."],
+  ])('tells %s in no review group what they can see and who can add them', async (_who, wholeTeam, says) => {
+    const payload = makePayload({ scope: 'staff', review_groups_assigned: false });
+    payload.whos_working = { ...payload.whos_working, review_groups_assigned: false, whole_team: wholeTeam,
+      working: wholeTeam ? payload.whos_working.working.map((row) => ({ ...row, view_only: true })) : [] };
+    render(<MemoryRouter><TimekeepingToday audience="staff" todayApi={{ getToday: vi.fn().mockResolvedValue(payload), getWhosWorking: vi.fn() }} /></MemoryRouter>);
+    expect(await screen.findByText(says)).toBeTruthy();
+    expect(Boolean(screen.queryByRole('link', { name: 'See where reviewers are added' }))).toBe(wholeTeam);
+    expect(Boolean(screen.queryByText('Ana Cruz'))).toBe(wholeTeam);
+    expect(screen.queryByRole('button', { name: /clock out/i })).toBeNull();
+  });
+
   it("names a break the company configured by its own name on Who's working (WG-Fix-2)", async () => {
     const payload = makePayload({ scope: 'supervisor' });
     payload.whos_working.working[1] = { ...payload.whos_working.working[1], break_type_label: 'Dinner' };

@@ -9,7 +9,7 @@ RSpec.describe PayrollSubmissions::CreateRevision, :postgres_concurrency do
 
   let!(:organization) { Organization.create!(name: "Submission concurrency #{SecureRandom.hex(4)}") }
   let!(:company) { create(:company, organization: organization, payroll_intake_source_types: [ "mosa_revel" ]) }
-  let!(:clients) { Array.new(2) { create(:user, company: company, organization: organization, role: "client") } }
+  let!(:clients) { Array.new(2) { create(:user, company: company, organization: organization, role: "client").tap { |user| CompanyAssignment.create!(user: user, company: company) } } }
   let!(:pay_period) { create(:pay_period, company: company, start_date: Date.new(2026, 11, 2), end_date: Date.new(2026, 11, 15), pay_date: Date.new(2026, 11, 20)) }
 
   before { travel_to Time.zone.parse("2026-11-17 02:00:00 UTC") }
@@ -25,6 +25,7 @@ RSpec.describe PayrollSubmissions::CreateRevision, :postgres_concurrency do
     with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     ClientDocument.where(company_id: company.id).delete_all
     PayPeriod.where(company_id: company.id).delete_all
+    CompanyAssignment.where(user_id: clients.map(&:id)).delete_all
     User.where(id: clients.map(&:id)).delete_all
     Company.where(id: company.id).delete_all
     Organization.where(id: organization.id).delete_all

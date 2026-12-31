@@ -1,18 +1,18 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 
-// Piece 2e: a login that can only look is never invited to write, and is told
-// who to call instead: the firm's phone and email, printed beside Call and
-// Email. Every API call is mocked with a made-up firm and restaurant.
+// Piece 2e, then p2.49: a view-only login can message the firm in words, and
+// is offered nothing else the server refuses it. The firm's phone and email
+// stay beside Messages. Every API call is mocked with a made-up firm and restaurant.
 //
 // The sweep opens every client page as a view-only login (the sidebar's own
 // links included, so a new page is covered too) and fails on any control the
-// server refuses a viewer: a message box, a file picker, or a button that
-// sends, saves, uploads, approves or changes something.
+// server refuses a viewer: a message box outside Messages, a file picker, or a
+// button that sends, saves, uploads, approves or changes something.
 //
-// Set CAPTURE_EVIDENCE=1 to write screenshots to evidence/firm-contact-for-viewers/
+// Set CAPTURE_EVIDENCE=1 to write screenshots to evidence/view-only-access/
 // (CAPTURE_PREFIX=before- with this spec run against main's screens only
 // takes the pictures).
-const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? '../evidence/firm-contact-for-viewers';
+const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? '../evidence/view-only-access';
 const PREFIX = process.env.CAPTURE_PREFIX ?? 'after-';
 const after = PREFIX !== 'before-';
 const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 900 }];
@@ -79,7 +79,7 @@ const thread = {
   messages: [
     { id: 9, thread_id: 8, body: 'Rosa shows 12 overtime hours. Can you check her Dec 20 shift?', author_id: 51, author_name: 'Wren Example',
       author_audience: 'client', created_at: '2026-12-28T00:00:00Z' },
-    { id: 10, thread_id: 8, kind: 'file_request', body: 'Please send her timesheet for Dec 20.', author_name: 'Dafne Example',
+    { id: 10, thread_id: 8, kind: 'file_request', body: 'Please send her timesheet for Dec 20.', author_name: 'Tess Example',
       author_audience: 'staff', created_at: '2026-12-28T01:00:00Z', file_request: request },
   ],
 };
@@ -90,7 +90,7 @@ const quietThread = {
   messages: [
     { id: 13, thread_id: 12, body: 'Is Dec 31 still the pay date with the holiday?', author_id: 51, author_name: 'Wren Example',
       author_audience: 'client', created_at: '2026-12-27T00:00:00Z' },
-    { id: 14, thread_id: 12, body: 'Yes, Dec 31 stays.', author_name: 'Dafne Example', author_audience: 'staff', created_at: '2026-12-27T01:00:00Z' },
+    { id: 14, thread_id: 12, body: 'Yes, Dec 31 stays.', author_name: 'Tess Example', author_audience: 'staff', created_at: '2026-12-27T01:00:00Z' },
   ],
 };
 const employee = {
@@ -189,10 +189,12 @@ async function mockClient(page: Page, { level = 'viewer', contact = BOTH, practi
 const WRITE_CONTROL = new RegExp('^(new conversation|hide new conversation|start conversation|send( message| the file| requested files| payroll files| it)?|reply|'
   + 'write a message instead|upload.*|choose (the )?file|add( .*)?|new( .*)?|save( .*)?|approve( .*)?|request changes|request a change|ask for a login change|'
   + 'delete|remove|archive|edit( .*)?|invite( .+)?|terminate|rehire|someone.s leaving|mark (as )?resolved|resolve|reopen|ask again|withdraw|accept|'
-  + 'start (this|a) .*conversation.*|send .*files.*)$', 'i');
-// Words that invite a viewer to write.
+  + 'send .*files.*)$', 'i');
+// On Messages a viewer writes and sends words, so these are theirs there.
+const MESSAGE_CONTROL = /^control "(new conversation|hide new conversation|send)"$|^textarea box$/i;
+// Words that invite a viewer to do what only a manager can.
 const INVITATION = new RegExp([
-  'Start this period’s conversation', 'Ask a question', 'Send a message', 'Write a message', 'Select or start a conversation', 'A new message reopens it',
+  'send a file your payroll team asked for', 'Write a message or attach', 'You send the file below',
   // Page descriptions and empty states that tell a viewer to do the work.
   'Send timesheets', 'Manage employees', 'Upload and store', "Manage your company's departments", 'Get started by creating',
   'To ask for a change', 'When you add an employee', 'Review address requests', 'Add and update employee', 'Store company and employee',
@@ -249,7 +251,7 @@ test.describe('A view-only login is never offered what the server refuses', () =
     test.setTimeout(240_000);
     await mockClient(page, { practice });
     await page.goto('/app');
-    await expect(page.getByText(`Your login can look but not change anything. A manager at ${COMPANY} can.`)).toBeVisible();
+    await expect(page.getByText(`Your login can look and send messages, but not change anything. A manager at ${COMPANY} can.`)).toBeVisible();
     const pages = Array.from(new Set([...CLIENT_PAGES, ...(await sidebarLinks(page))]));
     expect(pages.length).toBeGreaterThan(CLIENT_PAGES.length - 1);
 
@@ -277,7 +279,10 @@ test.describe('A view-only login is never offered what the server refuses', () =
         console.log(`CONTROLS ${path} :: ${Array.from(new Set(names)).join(' | ')}`);
       }
       if (OWN_SETTINGS.some((own) => path.startsWith(own))) continue;
-      for (const control of await refusedControls(page)) problems.push(`${path}: ${control}`);
+      for (const control of await refusedControls(page)) {
+        if (path.startsWith('/messages') && MESSAGE_CONTROL.test(control)) continue;
+        problems.push(`${path}: ${control}`);
+      }
     }
     expect(problems, problems.join('\n')).toEqual([]);
   });
@@ -295,94 +300,96 @@ for (const viewport of VIEWPORTS) {
       await expect(scope.getByRole('link', { name: `Email ${FIRM}` })).toHaveAttribute('href', `mailto:${EMAIL}`);
     }
 
-    test('a viewer reads Messages and a file request, with the firm’s phone and email instead of a message box', async ({ page }) => {
+    test('a viewer starts a conversation and answers one by keyboard, in words only', async ({ page }) => {
+      const sent: { path: string; body: Record<string, unknown> }[] = [];
       await mockClient(page);
+      await page.route('**/api/v1/client/portal_threads**', async (route) => {
+        if (route.request().method() !== 'POST' || /mark_read/.test(route.request().url())) return route.fallback();
+        sent.push({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() as Record<string, unknown> });
+        return json(route, { data: quietThread }, 201);
+      });
       await page.goto('/messages');
       await expect(page.getByRole('button', { name: /Why is Rosa’s overtime high/ }).first()).toBeVisible();
-      if (after) {
-        await expect(page.getByRole('button', { name: /New conversation|^Send$/ })).toHaveCount(0);
-        await expect(page.getByText('Ask a question, reply, or send a file')).toHaveCount(0);
-        const box = page.getByTestId('who-to-call').filter({ hasText: 'Questions about anything here?' });
-        await expect(box).toContainText(`Call or email ${FIRM}`);
-        await expectContact(box);
-        // Said once, at the top: the login can look but not write, and who can.
-        await expect(page.getByText(/can look but not change anything/)).toHaveCount(1);
-      }
       await shot(page, 'viewer-messages', viewport.width);
+      if (after) {
+        // Said once, at the top: what this login can do, and who does the rest.
+        await expect(page.getByText(/can look and send messages, but not change anything/)).toHaveCount(1);
+        await expect(page.getByText('Ask a question or reply. A manager at your company sends any files.')).toBeVisible();
+        await expectContact(page.getByTestId('who-to-call'));
+        if (phone) {
+          await page.getByRole('button', { name: 'New conversation' }).focus();
+          await page.keyboard.press('Enter');
+        }
+        const form = page.locator('#portal-new-conversation');
+        const box = form.getByRole('textbox', { name: /^Message / });
+        await box.focus();
+        await page.keyboard.type('Is the office open on Friday?');
+        await expect(form.getByRole('button', { name: /attach|file/i })).toHaveCount(0);
+        await shot(page, 'viewer-new-message', viewport.width);
+        await page.keyboard.press('Tab');
+        await expect(form.getByRole('button', { name: 'Send', exact: true })).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect.poll(() => sent.length).toBe(1);
+        expect(sent[0]).toMatchObject({ path: '/api/v1/client/portal_threads', body: { body: 'Is the office open on Friday?' } });
 
-      await page.getByRole('button', { name: /Why is Rosa’s overtime high/ }).first().click();
+        await page.goto('/messages?thread_id=12');
+        await expect(page.getByText('Yes, Dec 31 stays.')).toBeVisible();
+        const reply = page.getByPlaceholder(/^Reply /);
+        await reply.focus();
+        await page.keyboard.type('Thank you.');
+        await shot(page, 'viewer-conversation', viewport.width);
+        await page.keyboard.press('Tab');
+        await page.keyboard.press('Enter');
+        await expect.poll(() => sent.length).toBe(2);
+        expect(sent[1]).toMatchObject({ path: '/api/v1/client/portal_threads/12/messages', body: { body: 'Thank you.' } });
+        for (const { body } of sent) expect(body).not.toHaveProperty('document_ids');
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      } else {
+        await page.getByRole('button', { name: /Is the Dec 31 pay date firm/ }).first().click();
+        await expect(page.getByText('Yes, Dec 31 stays.')).toBeVisible();
+        await shot(page, 'viewer-conversation', viewport.width);
+      }
+    });
+
+    test('a viewer reads a file request: a manager sends the file, the viewer can still answer in words', async ({ page }) => {
+      await mockClient(page);
+      await page.goto('/messages?thread_id=8');
       const card = page.getByRole('region', { name: /File request: Rosa’s Dec 20 timesheet/ });
       await expect(card).toBeVisible();
       if (after) {
         await expect(card.getByText(`A manager at ${COMPANY} sends requested files.`)).toBeVisible();
-        await expectContact(card);
-        await expect(page.locator('main textarea')).toHaveCount(0);
-        await expect(page.getByRole('button', { name: /^(Send|Choose the file|Send the file)$/ })).toHaveCount(0);
+        await expect(page.getByPlaceholder(/^Reply /)).toBeVisible();
+        await expect(page.locator('main input[type="file"]')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /Choose the file|Send the file|Upload and attach|Choose existing file/ })).toHaveCount(0);
       }
       await card.scrollIntoViewIfNeeded();
       await shot(page, 'viewer-file-request', viewport.width);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     });
 
-    test('a viewer opening a conversation with no file request sees who to call below it, never an empty box', async ({ page }) => {
-      await mockClient(page);
-      await page.goto('/messages');
-      await page.getByRole('button', { name: /Is the Dec 31 pay date firm/ }).first().click();
-      await expect(page.getByText('Yes, Dec 31 stays.')).toBeVisible();
-      if (after) {
-        const footer = page.getByTestId('who-to-call').filter({ hasText: 'Questions about this conversation?' });
-        if (phone) {
-          // The list (and its box) is hidden while a conversation is open on a phone.
-          await expect(footer).toBeVisible();
-          await expectContact(footer);
-        } else {
-          // Beside the list, which already shows who to call: no second box, no empty footer.
-          await expect(footer).toBeHidden();
-          await expect(page.getByTestId('who-to-call').filter({ hasText: 'Questions about anything here?' })).toBeVisible();
-        }
-        await expect(page.locator('main textarea')).toHaveCount(0);
-      }
-      await page.getByText('Yes, Dec 31 stays.').scrollIntoViewIfNeeded();
-      if (phone) await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      await shot(page, 'viewer-conversation', viewport.width);
-    });
-
-    test('a viewer’s payday page and draft payroll say who to call, never “start a conversation”', async ({ page }) => {
+    test('a viewer’s payday page and draft payroll lead to a message, never to approving', async ({ page }) => {
       await mockClient(page);
       await page.goto('/payroll-files/9');
-      const messages = page.getByRole('region', { name: 'Messages' }).or(page.locator('section[aria-labelledby="period-conversation-link"]'));
+      const messages = page.locator('section[aria-labelledby="period-conversation-link"]');
       await expect(messages).toBeVisible();
-      if (after) {
-        await expect(page.getByText(/Start this period’s conversation/)).toHaveCount(0);
-        await expect(messages).toContainText('Questions about this payday?');
-        await expectContact(messages);
-      }
       await messages.scrollIntoViewIfNeeded();
       await shot(page, 'viewer-payday', viewport.width);
+      if (after) {
+        await messages.getByRole('link', { name: /Start this period’s conversation in Messages/ }).click();
+        await expect(page).toHaveURL(/\/messages\?/);
+        await expect(page.locator('#portal-new-conversation').getByRole('textbox', { name: /^Message / })).toBeVisible();
+      }
 
       await page.goto('/companies/97/pay-runs/702');
       await expect(page.getByRole('heading', { name: 'Draft payroll' })).toBeVisible();
       if (after) {
         await expect(page.getByText(`A manager at ${COMPANY} approves this payroll or asks for a change.`)).toBeVisible();
-        const box = page.getByTestId('who-to-call').filter({ hasText: 'Questions about this draft?' });
-        await expectContact(box);
+        await expect(page.getByRole('link', { name: `Send ${FIRM} a message` })).toHaveAttribute('href', /^\/messages/);
         await expect(page.getByRole('button', { name: /Approve this payroll|Request changes/ })).toHaveCount(0);
       }
       await page.getByRole('heading', { name: 'Draft payroll' }).scrollIntoViewIfNeeded();
       await shot(page, 'viewer-draft-payroll', viewport.width);
       if (phone) expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    });
-
-    test('with no phone or email set, a viewer is told to ask a manager at the company, with no dead links', async ({ page }) => {
-      await mockClient(page, { contact: NONE });
-      await page.goto('/messages');
-      await expect(page.getByRole('button', { name: /Why is Rosa’s overtime high/ }).first()).toBeVisible();
-      if (after) {
-        await expect(page.getByText(`Questions about anything here? Ask a manager at ${COMPANY}.`)).toBeVisible();
-        await expect(page.getByRole('link', { name: new RegExp(`^(Call|Email) ${FIRM}$`) })).toHaveCount(0);
-        await expect(page.locator('a[href^="tel:"], a[href^="mailto:"]')).toHaveCount(0);
-      }
-      await shot(page, 'viewer-messages-no-contact', viewport.width);
     });
 
     test('a manager still writes in Messages, with the phone and email small, for when it’s urgent', async ({ page }) => {
@@ -394,7 +401,7 @@ for (const viewport of VIEWPORTS) {
         await expect(line).toHaveCount(1);
         await expect(line).toContainText(`Urgent? Call or email ${FIRM}:`);
         await expectContact(line);
-        await expect(page.getByText(/can look but not change anything/)).toHaveCount(0);
+        await expect(page.getByText(/but not change anything/)).toHaveCount(0);
         // The new-message form has its own Send (the reply box has another).
         if (!phone) {
           const newMessage = page.locator('#portal-new-conversation');
@@ -471,7 +478,7 @@ for (const viewport of VIEWPORTS) {
 
       await page.getByRole('link', { name: 'Add them under Who clients call' }).click();
       await expect(page).toHaveURL(/tab=client-contact/);
-      await expect(page.getByText(/Client managers see it small on Messages/)).toBeVisible();
+      await expect(page.getByText(/see beside Messages, for urgent questions/)).toBeVisible();
       await page.getByLabel('Phone number').fill(PHONE);
       await page.getByLabel('Email').fill(EMAIL);
       await page.getByRole('button', { name: 'Save' }).click();

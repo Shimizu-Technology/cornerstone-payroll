@@ -4,7 +4,7 @@ require "rails_helper"
 
 RSpec.describe PayrollSubmissions::CreateRevision do
   let(:company) { create(:company, payroll_intake_source_types: [ "mosa_revel" ]) }
-  let(:client) { create(:user, company: company, role: "client") }
+  let(:client) { create(:user, company: company, role: "client").tap { |user| CompanyAssignment.create!(user: user, company: company) } }
   let!(:run) { create(:pay_period, company: company, start_date: Date.new(2026, 10, 19), end_date: Date.new(2026, 11, 1), pay_date: Date.new(2026, 11, 5)) }
   let(:catalog) { PayrollSubmissions::Catalog.new(company: company, today: Date.new(2026, 11, 14)) }
 

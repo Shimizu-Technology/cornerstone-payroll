@@ -6,9 +6,9 @@ import { Select } from '@/components/ui/select';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import { supportToken } from '@/support/grant';
 import type { PayrollItem } from '@/types';
 import { messageDraftScope, startDraft } from './messageDrafts';
 import { WhoToCall } from './WhoToCall';
@@ -97,7 +97,8 @@ function paymentLines(item: PayrollItem, payday: Payday, firm: string, today: st
 /**
  * "A check didn't arrive?" on a finished payday: how one person's pay was sent
  * and its date, and a message to the firm already about that person and payday. The
- * message opens in Messages unsent. View-only people are told who can write.
+ * message opens in Messages unsent, for view-only people too. Where messages
+ * can't be sent, it shows the firm's phone and email instead.
  * It shows nothing the payday page doesn't already have: no check numbers and
  * no bank details.
  */
@@ -111,7 +112,7 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
   const firm = useFirmName();
   const auth = useOptionalAuth();
   const { activeCompanyId } = useCompany();
-  const viewOnly = auth?.isClientViewer === true || Boolean(supportToken);
+  const blocked = useMessageFirmBlock();
   const selectId = useId();
   const people = [...(payday.payroll_items ?? [])].sort((a, b) => (a.employee_name ?? '').localeCompare(b.employee_name ?? ''));
   const [chosenId, setChosenId] = useState<number | null>(null);
@@ -154,17 +155,22 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
               {lines.date && <p className="text-sm text-neutral-700">{lines.date}</p>}
             </div>
             {lines.note && <p className="text-sm text-neutral-800">{lines.note}</p>}
-            {canTell && (viewOnly ? (
-              <p className="text-sm text-neutral-700">
-                Your access is view-only, so you can&apos;t send messages. A manager at your company (someone who can send files and approve payroll) can tell {firm} from Messages.
-              </p>
+            {canTell && (blocked ? (
+              <div className="space-y-2">
+                {blocked === 'support_session' && (
+                  <p className="text-sm text-neutral-700">
+                    This is a support visit, so you can&apos;t send messages from here.
+                  </p>
+                )}
+                <WhoToCall question="Questions about this pay?" />
+              </div>
             ) : (
               <div className="space-y-1">
                 <Button type="button" onClick={tellFirm} disabled={!conversationKnown}>Tell {firm}</Button>
                 <p className="text-xs text-neutral-600">This opens a message about {chosen.employee_name || 'this person'} and this payday in Messages. Nothing is sent until you press Send.</p>
               </div>
             ))}
-            {canTell && <WhoToCall quiet />}
+            {canTell && !blocked && <WhoToCall quiet />}
           </div>
         )}
       </CardContent>

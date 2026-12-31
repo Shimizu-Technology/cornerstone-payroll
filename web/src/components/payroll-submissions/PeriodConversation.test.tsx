@@ -35,14 +35,12 @@ it('asks the client for a requested file, then shows it as under review once sen
   expect(screen.queryByRole('link', { name: 'Send it in Messages' })).toBeNull();
 });
 
-it('shows a client viewer a failed load, with the view-only note instead of the message form', async () => {
-  auth.isClientViewer = true;
+it('shows a failed load above the message form', async () => {
   const api = { ...clientPayrollSubmissionsApi, threads: { ...clientPayrollSubmissionsApi.threads, get: vi.fn().mockRejectedValue(new Error('Could not load the conversation')), markRead: vi.fn() } } as unknown as PayrollSubmissionsApi;
   render(<MemoryRouter><PeriodConversation api={api} periodRef="7" threadId={5} onThreadCreated={vi.fn()} /></MemoryRouter>);
 
   expect((await screen.findByRole('alert')).textContent).toBe('Could not load the conversation');
-  expect(screen.getByText('A manager at your company can do this.')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Send message' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeTruthy();
 });
 
 it('counts a message being written as unsaved until it is sent, and keeps it when sending fails', async () => {

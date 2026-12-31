@@ -6,6 +6,7 @@ import { notifyTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { ApiError } from '@/services/api';
 import type { WhosWorkingBoardData, WhosWorkingShiftRow } from '@/services/timekeeping-today';
 import { WhosInNowSection, WhosInNowStrip } from './WhosInNow';
+import { WhosWorkingBoard } from './WhosWorkingBoard';
 
 const row = (id: string, full_name: string, status: 'working' | 'on_break' = 'working'): WhosWorkingShiftRow => ({
   employee_id: Number(id), full_name, shift_id: id, status, clocked_in_at: '2026-12-17T08:00:00+10:00', elapsed_seconds: 7200,
@@ -41,6 +42,29 @@ describe("Who's in now", () => {
     act(() => notifyTimekeepingLiveChange('clock_out'));
     await waitFor(() => expect(strip.textContent).toContain('1 working · 0 on break'));
     expect(strip.textContent).not.toContain('Ben Santos');
+  });
+
+  it('shows a firm owner in no review group who is in, and nothing to anyone else in none', async () => {
+    const owner = render(<MemoryRouter><WhosInNowStrip load={vi.fn().mockResolvedValue(board([{ ...row('1', 'Ana Cruz'), view_only: true }], { review_groups_assigned: false, whole_team: true }))} todayPath="/today" /></MemoryRouter>);
+    expect((await screen.findByTestId('whos-in-now-strip')).textContent).toContain('Ana Cruz');
+    owner.unmount();
+    const other = render(<MemoryRouter><WhosInNowStrip load={vi.fn().mockResolvedValue(board([], { review_groups_assigned: false }))} todayPath="/today" /></MemoryRouter>);
+    await waitFor(() => expect(other.container.textContent).toBe(''));
+  });
+
+  it("tells a firm owner in no review group who's on a break, not which one, and claims nothing about who's late", () => {
+    const viewOnly = (id: string, name: string, status: 'working' | 'on_break') => ({ employee_id: Number(id), full_name: name, shift_id: id, status,
+      clocked_in_at: '2026-12-17T08:00:00+10:00', elapsed_seconds: 7200, work_category_name: 'Line cook', view_only: true });
+    const data = board([viewOnly('1', 'Ana Cruz', 'working'), viewOnly('2', 'Ben Santos', 'on_break')], { review_groups_assigned: false, whole_team: true, scheduled_not_clocked_in: [] });
+    const view = render(<WhosWorkingBoard data={data} />);
+    expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)).toEqual(['Working now', 'On break']);
+    expect(screen.queryByText(/Late or not in|Everyone scheduled/)).toBeNull();
+    const ben = screen.getByText('Ben Santos').closest('li')!;
+    expect(ben.textContent).toContain('In for 2h');
+    expect(ben.textContent).not.toMatch(/break|lunch/i);
+
+    view.rerender(<WhosWorkingBoard data={{ ...data, review_groups_assigned: true }} />);
+    expect(screen.getByText('Late or not in counts your review groups only.')).toBeTruthy();
   });
 
   it.each([404, 403])('shows nothing when the board is not available here (%s)', async (status) => {

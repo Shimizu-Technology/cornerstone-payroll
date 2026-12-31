@@ -39,7 +39,7 @@ interface WhosInNowStripProps extends WhosInNowProps {
 export function WhosInNowStrip({ load, refreshToken, todayPath }: WhosInNowStripProps) {
   const inRouter = useInRouterContext();
   const { data, failed, unavailable, refresh } = useWhosWorking(load, refreshToken);
-  if (unavailable || data?.review_groups_assigned === false) return null;
+  if (unavailable || (data?.review_groups_assigned === false && !data.whole_team)) return null;
 
   const onBreak = data?.working.filter((row) => row.status === 'on_break').length ?? 0;
   const working = (data?.working.length ?? 0) - onBreak;

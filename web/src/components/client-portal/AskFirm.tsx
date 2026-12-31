@@ -4,18 +4,16 @@ import { MessageSquare } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import { useFirmName } from '@/hooks/useFirmName';
-import { coworkerAccessBlock, PORTALS_MODULE } from '@/lib/coworker-access';
-import { useSupportSession } from '@/lib/support-session';
+import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { messageDraftScope, offerDraft } from './messageDrafts';
 import { WhoToCall } from './WhoToCall';
 
 /**
  * A way to ask the payroll firm something only it can answer. Where this
  * person can message the firm, the button writes the question into a new
- * message and opens it in Messages, unsent. Everyone else (view-only, a
- * practice copy, no messages on the plan, staff signed in as the client)
+ * message and opens it in Messages, unsent. View-only people can too.
+ * Everyone else (a practice copy, no messages on the plan, staff signed in as the client)
  * gets the firm's phone and email instead.
  */
 export function AskFirm({ question, subject, body, className = '' }: {
@@ -27,13 +25,9 @@ export function AskFirm({ question, subject, body, className = '' }: {
 }): ReactElement | null {
   const firm = useFirmName();
   const auth = useOptionalAuth();
-  const { activeCompany, activeCompanyId } = useCompany();
-  const supportSession = useSupportSession();
-  const { permitsCompanyModule } = useOptionalEntitlements();
+  const { activeCompanyId } = useCompany();
   const navigate = useNavigate();
-  const blocked = coworkerAccessBlock(activeCompany, {
-    isClientViewer: auth?.isClientViewer === true, supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
-  });
+  const blocked = useMessageFirmBlock();
   // Until the company is known there's no conversation to put the question in.
   if (activeCompanyId == null) return null;
   if (blocked) return <WhoToCall question={question} className={className} />;

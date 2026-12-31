@@ -11,7 +11,9 @@ RSpec.describe "Client portal entitlement inside the company lock" do
   let(:company) { create(:company, organization: organization, client_payroll_approval_required: true) }
   let(:owner) { create(:user, company: company, organization: organization, role: "super_admin") }
   let(:staff) { create(:user, company: company, organization: organization, role: "org_admin") }
-  let(:client) { create(:user, company: company, organization: organization, role: "client") }
+  let(:client) do
+    create(:user, company: company, organization: organization, role: "client").tap { |user| CompanyAssignment.create!(user: user, company: company) }
+  end
   let(:assigner) { PlatformEntitlements::InitialAssigner.new(actor: owner, reason: "Assign the spec plan") }
 
   def assign_company!(plan_key, mode: "enforced")
@@ -27,6 +29,14 @@ RSpec.describe "Client portal entitlement inside the company lock" do
       expect(OrganizationLock).to receive(:lock_all!).with([ organization.id ], hash_including(mode: "FOR KEY SHARE")).and_call_original
       locked = described_class.with_portal_write_locks(company, actor: staff, expected_organization_id: organization.id) { |locks| locks[:company] }
       expect(locked).to eq(company)
+    end
+
+    it "refuses a client who can't open the company any more" do
+      assign_company!("portals_hr")
+      CompanyAssignment.where(user: client).delete_all
+      client.update_columns(explicit_company_assignments: true)
+      expect { described_class.with_portal_write_locks(company, actor: client, expected_organization_id: organization.id) { flunk } }
+        .to raise_error(UserCompanyAccessLocks::ClientAccessChanged)
     end
 
     it "takes Organization FOR SHARE for a client write that is entitled" do
@@ -77,7 +87,6 @@ RSpec.describe "Client portal entitlement inside the company lock" do
   describe PayrollReview::RevisionService do
     before do
       ensure_verified_test_tax_years(2024, 2026)
-      CompanyAssignment.create!(user: client, company: company)
     end
 
     let!(:employee) { create(:employee, company: company) }

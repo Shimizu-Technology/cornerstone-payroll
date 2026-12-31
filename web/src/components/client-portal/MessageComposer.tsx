@@ -38,6 +38,8 @@ type Props = {
   /** True from the moment Send is pressed until it worked or failed. */
   onSendingChange?: (sending: boolean) => void;
   onSend: (payload: ComposerSend) => Promise<ComposerSent>;
+  /** Text only, for a view-only login: no file buttons, and files left in an old draft are never sent. */
+  textOnly?: boolean;
   /** Put the cursor in the message box when it first shows (a "Send a message" link). */
   autoFocus?: boolean;
 };
@@ -47,12 +49,14 @@ function uploadMessage(error: unknown): string {
   return 'Upload failed. Check your connection and try again.';
 }
 
+const withoutFiles = (draft: MessageDraft): MessageDraft => (draft.attachments.length ? { ...draft, attachments: [], sendKey: undefined } : draft);
+
 // Text plus files from the device or the library, sent together. Device
 // files upload first through the safe document upload, each with a retry key;
 // the message is then sent with its own retry key. A failure at either step
 // keeps the text and every file that already uploaded, and a retry reuses
 // both keys, so nothing is saved twice.
-export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, sentMessage = 'Message sent.', onSendingChange, onSend, autoFocus = false }: Props): ReactElement {
+export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, sentMessage = 'Message sent.', onSendingChange, onSend, textOnly = false, autoFocus = false }: Props): ReactElement {
   const { notify } = useFeedback();
   const statusId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -64,7 +68,8 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
     noteRef.current?.focus({ preventScroll: true });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [draft, setDraft] = useState<MessageDraft>(() => readDraft(draftKey));
+  const [savedDraft, setDraft] = useState<MessageDraft>(() => readDraft(draftKey));
+  const draft = textOnly ? withoutFiles(savedDraft) : savedDraft;
   const keyRef = useRef(draftKey);
   const [sending, setSending] = useState(false);
   // Set at once, so a double tap in one render cannot send twice.
@@ -159,10 +164,11 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
     event.preventDefault();
     if (inFlight.current || disabled) return;
     const key = draftKey;
+    if (textOnly) writeDraft(key, withoutFiles(readDraft(key)));
     const current = readDraft(key);
     const body = current.body.trim();
     if (requireAttachment && !current.attachments.length) { setError('Attach the requested file first.'); return; }
-    if (!body && !current.attachments.length && !(withSubject && current.subject.trim())) { setError('Write a message or attach a file.'); return; }
+    if (!body && !current.attachments.length && !(withSubject && current.subject.trim())) { setError(textOnly ? 'Write a message first.' : 'Write a message or attach a file.'); return; }
     inFlight.current = true;
     setSending(true);
     onSendingChange?.(true);
@@ -194,7 +200,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
       else notify({ tone: 'success', message: sentMessage });
     } catch (err) {
       setStatus('');
-      notify({ tone: 'error', message: `${err instanceof Error && err.message ? err.message : 'Your message was not sent.'} Your text and files are kept, so you can try again.` });
+      notify({ tone: 'error', message: `${err instanceof Error && err.message ? err.message : 'Your message was not sent.'} Your text ${textOnly ? 'is' : 'and files are'} kept, so you can try again.` });
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -234,24 +240,24 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
           ))}
         </ul>
       )}
-      <input ref={fileInput} type="file" multiple hidden accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx"
-        onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
+      {!textOnly && <input ref={fileInput} type="file" multiple hidden accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx"
+        onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />}
       {error && <p role="alert" className="whitespace-pre-line text-sm text-danger-700">{error}</p>}
       <p id={statusId} role="status" aria-live="polite" className="text-sm text-neutral-600">{status}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => fileInput.current?.click()}>
+        {!textOnly && <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => fileInput.current?.click()}>
           <Paperclip className="mr-2 h-4 w-4" aria-hidden />{uploadLabel}
-        </Button>
-        {!uploadOnly && <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => setPickerOpen(true)}>
+        </Button>}
+        {!uploadOnly && !textOnly && <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => setPickerOpen(true)}>
           <FolderOpen className="mr-2 h-4 w-4" aria-hidden />Choose existing file
         </Button>}
         {/* Answering a request: Send sits right after the file, so it is on screen with it. */}
         {uploadOnly ? <>{send}{actions}</> : <>{actions}{send}</>}
       </div>
       {uploadOnly && noteField}
-      <FilePickerDialog open={pickerOpen} onOpenChange={setPickerOpen} api={documentsApi}
+      {!textOnly && <FilePickerDialog open={pickerOpen} onOpenChange={setPickerOpen} api={documentsApi}
         selectedIds={draft.attachments.flatMap(item => item.kind === 'document' ? [item.document.id] : [])}
-        maxSelectable={room} onChoose={addDocuments} />
+        maxSelectable={room} onChoose={addDocuments} />}
     </form>
   );
 }

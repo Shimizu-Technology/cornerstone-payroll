@@ -22,7 +22,7 @@ export function SupportAccessLogs() {
   const blocked = coworkerAccessBlock(activeCompany, {
     isClientViewer, supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
   });
-  // View-only people can't send messages, so they go through their company's manager.
+  // A manager asks for a coworker's login, so view-only people go through theirs.
   const howToAdd = blocked === 'view_only'
     ? `To give a coworker access, ask your company’s manager to contact ${firm}.`
     : blocked === 'practice' || blocked === 'no_writes' || blocked === 'no_messages' ? `To give a coworker access, contact ${firm}.` : null;

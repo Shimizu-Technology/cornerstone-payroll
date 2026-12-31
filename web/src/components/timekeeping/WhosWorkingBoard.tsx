@@ -77,9 +77,11 @@ interface ClockedInRowProps {
 }
 
 /** One row; `receivedAtMs` is when the answer (made at `asOf`) arrived, so its times count on from there. */
-function ClockedInRow({ row, asOf, receivedAtMs, onClockOut }: ClockedInRowProps) {
+function ClockedInRow({ row, asOf, receivedAtMs, onClockOut: clockOut }: ClockedInRowProps) {
+  const onClockOut = row.view_only ? undefined : clockOut;
   const place = [row.site_name, row.work_category_name].filter(Boolean).join(' · ');
-  const onBreak = row.status === 'on_break';
+  // A view-only row says "On break" (its group's name) and nothing about the break.
+  const onBreak = row.status === 'on_break' && !row.view_only;
   return (
     <li className="space-y-0.5 py-2 text-sm">
       <div className="flex items-start justify-between gap-2">
@@ -106,7 +108,7 @@ function ClockedInRow({ row, asOf, receivedAtMs, onClockOut }: ClockedInRowProps
         </span>
       </div>
       {onBreak && row.on_break_since && (
-        <p className="text-neutral-700">{formatBreakLabel(row.break_type, row.break_type_label)} since {formatGuamTime(row.on_break_since)}</p>
+        <p className="text-neutral-700">{formatBreakLabel(row.break_type ?? null, row.break_type_label)} since {formatGuamTime(row.on_break_since)}</p>
       )}
       <p className="break-words text-neutral-600">
         In since {formatGuamTime(row.clocked_in_at)}
@@ -114,7 +116,7 @@ function ClockedInRow({ row, asOf, receivedAtMs, onClockOut }: ClockedInRowProps
       </p>
       {(row.stale || row.attendance) && (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {row.stale && <Badge variant="danger">{formatStaleReason(row.stale_reason)}</Badge>}
+          {row.stale && <Badge variant="danger">{formatStaleReason(row.stale_reason ?? null)}</Badge>}
           <AttendanceBadge attendance={row.attendance} />
         </div>
       )}
@@ -160,6 +162,8 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
   const notInYet = data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming');
   const later = data.scheduled_not_clocked_in.filter((row) => row.state === 'upcoming');
   const notIn = notInYetCount(data);
+  // Who's late or not in is for reviewers. Without a group there's nothing to say, not "everyone is in".
+  const showsNotIn = data.review_groups_assigned !== false;
   // Each poll is a new answer: its elapsed times are as of now, and the rows count on from here.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a new `data` is the new reading
   const receivedAtMs = useMemo(() => monotonicNowMs(), [data]);
@@ -167,7 +171,7 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
   const counts = [
     { label: 'Working now', value: working.length, tone: working.length > 0 ? GROUP_TONES.working : GROUP_TONES.quiet },
     { label: 'On break', value: onBreak.length, tone: onBreak.length > 0 ? GROUP_TONES.break : GROUP_TONES.quiet },
-    { label: 'Late or not in', value: notIn, tone: notIn > 0 ? GROUP_TONES.late : GROUP_TONES.quiet },
+    ...(showsNotIn ? [{ label: 'Late or not in', value: notIn, tone: notIn > 0 ? GROUP_TONES.late : GROUP_TONES.quiet }] : []),
   ];
 
   return (
@@ -183,13 +187,11 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
         )}
       </CardHeader>
       <CardContent className="space-y-4">
-        {data.review_groups_assigned === false ? (
-          <p className="text-sm text-neutral-600">
-            You are not assigned to a timekeeping review group for this company yet, so live team shifts are hidden.
-          </p>
+        {data.review_groups_assigned === false && !data.whole_team ? (
+          <p className="text-sm text-neutral-600">Names show here once you&apos;re a reviewer.</p>
         ) : (
           <>
-            <dl className="grid grid-cols-3 gap-2 lg:gap-6">
+            <dl className={cn('grid gap-2 lg:gap-6', showsNotIn ? 'grid-cols-3' : 'grid-cols-2')}>
               {counts.map((count) => (
                 <div key={count.label} className={cn('flex flex-col-reverse justify-end rounded-xl border px-3 py-2', count.tone)}>
                   <dt className="text-xs font-medium">{count.label}</dt>
@@ -200,7 +202,10 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
             {data.working.length === 0 && (
               <p className="text-sm text-neutral-600 lg:hidden">Nobody is clocked in right now.</p>
             )}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:gap-6">
+            {data.whole_team && showsNotIn && (
+              <p className="text-sm text-neutral-600">Late or not in counts your review groups only.</p>
+            )}
+            <div className={cn('grid grid-cols-1 gap-4 lg:gap-6', showsNotIn ? 'lg:grid-cols-3' : 'lg:grid-cols-2')}>
               <BoardGroup
                 label="Working now"
                 emptyText="Nobody is working right now."
@@ -211,11 +216,11 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
                 emptyText="Nobody is on break."
                 rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} onClockOut={onClockOut} />)}
               />
-              <BoardGroup
+              {showsNotIn && <BoardGroup
                 label="Late or not in"
                 emptyText="Everyone scheduled by now is in."
                 rows={notInYet.map((row) => <ScheduledRow key={row.scheduled_shift.id} row={row} />)}
-              />
+              />}
             </div>
             {later.length > 0 && (
               <p className="border-t border-neutral-200 pt-3 text-sm text-neutral-600">

@@ -92,6 +92,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
       ClientPortalMessage.where(id: @portal_message.id).delete_all if @portal_message
       ClientPortalThread.where(id: @portal_thread.id).delete_all if @portal_thread
       ClientDocument.where(company_id: @company.id).delete_all if @company
+      CompanyAssignment.where(user_id: @actor.id).delete_all if @actor
       User.where(id: @actor.id).delete_all if @actor
       Company.where(id: @company.id).delete_all if @company
       if @organization
@@ -2080,6 +2081,9 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
   end
 
   it "serializes client portal destroy and opened lock paths without deadlock against raw SQL client_documents UPDATE + payroll_filing_records INSERT" do
+    # The client document endpoints only write for a client login of this company.
+    @actor.update!(role: :client, client_access_level: "manager")
+    CompanyAssignment.create!(user: @actor, company: @company)
     opened_doc = create(
       :client_document,
       company: @company,
