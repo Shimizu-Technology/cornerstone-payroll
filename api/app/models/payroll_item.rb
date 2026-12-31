@@ -179,6 +179,18 @@ class PayrollItem < ApplicationRecord
     data["imported_hours"] if data["imported_hours"].is_a?(Hash)
   end
 
+  # A later import finds hours staff typed by comparing the paycheck with these.
+  # A paycheck whose import had no hours of its own keeps saying so.
+  def record_replaced_import_hours(saved)
+    recorded = imported_hours_snapshot
+    return if recorded.nil? || recorded.values_at("regular_hours", "overtime_hours").all? { |hours| hours.to_d.zero? }
+
+    replaced = saved.to_h { |field, hours| [ field == "hours_worked" ? "regular_hours" : field, hours.to_d.to_s("F") ] }
+    self.custom_columns_data = custom_columns_data.to_h.merge(
+      "imported_hours" => recorded.merge(replaced), "mosa_imported_hours" => recorded.merge(replaced)
+    )
+  end
+
   def missing_source_hours?
     data = custom_columns_data.to_h
     return data["mosa_missing_revel_hours"] == true if data.key?("mosa_missing_revel_hours")

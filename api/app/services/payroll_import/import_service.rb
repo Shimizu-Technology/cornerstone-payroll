@@ -263,6 +263,35 @@ module PayrollImport
       apply_imported_components!(payroll_item, row[:payroll_components])
     end
 
+    def saved_hours?(item)
+      item.wage_rate_hours.any? { |job| hours_on?(job) } ||
+        [ item.hours_worked, item.overtime_hours, item.holiday_hours, item.pto_hours ].any? { |hours| hours.to_d.nonzero? }
+    end
+
+    def hours_on?(job)
+      PayrollWageRateInput::HOUR_ATTRIBUTES.any? { |field| job[field].to_d.nonzero? }
+    end
+
+    # Staff may move hours that are all on one job by choosing another in the
+    # review. The review's own suggestion never moves them, and one job can't
+    # stand for hours split over several.
+    def job_changed_in_review?(item, employee, row)
+      return false if row[:selected_wage_rate_id].blank? || item.wage_rate_hours.many? { |job| hours_on?(job) }
+
+      suggested = WageRateChoice.new(employee: employee, pay_period: pay_period).preview[:selected_wage_rate_id]
+      row[:selected_wage_rate_id].to_s != suggested.to_s
+    end
+
+    # After a raise, the same hours and jobs are paid at the new rates, as
+    # Calculate does on the worksheet. Returns whether there was one.
+    def reprice_after_raise!(item)
+      return false unless PayrollCompensationImpact.recalculation_required?(item) && PayrollCompensationImpact.applies_to?(item)
+
+      PayrollWageRateInput.prepare_for_recalculation!(item, pay_period)
+      PayrollWageRateInput.reprice_saved!(item) if item.wage_rate_hours.any?
+      true
+    end
+
     # What an earlier import wrote, or no hours at all when none did.
     def hours_imported_before(payroll_item)
       recorded = payroll_item.imported_hours_snapshot
@@ -406,6 +435,7 @@ module PayrollImport
               # release. A direct #apply! with row errors still invalidates the
               # run below; apply_reviewed_import! rolls the whole apply back.
               release_frozen_lines!
+              saved_rate = payroll_item.pay_rate
               apply_employment!(payroll_item, employee)
               apply_period_pay!(payroll_item, employee, row)
 
@@ -416,27 +446,35 @@ module PayrollImport
                 payroll_item.overtime_hours = row[:overtime_hours].to_f if row[:overtime_hours]
               end
               restored = row[:workbook_only] && !row[:client_extra_hours] && restore_client_hours_baseline!(payroll_item)
-              # Preserve workbook-only worksheet splits, including one just
-              # restored from before the client's hours. Extra hours belong
-              # only to their submitted job, not to every existing allocation.
+              # A workbook-only row says nothing about saved hours: tips or a
+              # loan leave them, their jobs and their rates alone, unless staff
+              # chose another job in the review. Extra hours belong only to
+              # their submitted job, not to every allocation.
               retained_hours = row[:workbook_only] && PayrollWageRateInput.source_locked?(payroll_item)
-              preserve_split = (row[:client_extra_hours] || restored || retained_hours) &&
-                row[:workbook_only] && payroll_item.wage_rate_hours.present?
-              apply_wage_rate_choice!(payroll_item, employee, row) unless preserve_split
-              apply_client_hours!(payroll_item, employee, row) if row[:client_extra_hours]
-              missing_hours = row[:missing_revel_hours_with_deductions] == true
+              client_hours_changed = row[:client_extra_hours] || restored
+              keep_saved_hours = row[:workbook_only] &&
+                (client_hours_changed ? payroll_item.wage_rate_hours.any? : saved_hours?(payroll_item)) &&
+                (client_hours_changed || retained_hours || !job_changed_in_review?(payroll_item, employee, row))
+              if !keep_saved_hours
+                apply_wage_rate_choice!(payroll_item, employee, row)
+              elsif !client_hours_changed
+                keep_saved_rates = !reprice_after_raise!(payroll_item)
+                payroll_item.pay_rate = saved_rate if keep_saved_rates
+              end
+              # The file's own hours. A later import compares them with the
+              # saved row, less the client's extra hours, to find hours staff
+              # changed by hand. A workbook-only row keeps the hours staff
+              # entered, so they are not recorded and a later Revel PDF asks.
               recorded_hours = row[:workbook_only] ? hours_imported_before(payroll_item) : {
                 "regular_hours" => payroll_item.hours_worked.to_d.to_s("F"),
                 "overtime_hours" => payroll_item.overtime_hours.to_d.to_s("F")
               }
+              apply_client_hours!(payroll_item, employee, row) if row[:client_extra_hours]
+              missing_hours = row[:missing_revel_hours_with_deductions] == true
               payroll_item.custom_columns_data = payroll_item.custom_columns_data.to_h.merge(
                 "missing_source_hours" => missing_hours,
                 "mosa_missing_revel_hours" => missing_hours,
                 "client_change_evidence" => row[:client_change_evidence],
-                # The hours this import left on the row. A later import compares
-                # them with the saved row to find hours staff changed by hand.
-                # A workbook-only row keeps the hours staff entered, so they are
-                # not recorded as imported and a later Revel PDF asks first.
                 "imported_hours" => recorded_hours,
                 "mosa_imported_hours" => recorded_hours
               )
@@ -447,7 +485,7 @@ module PayrollImport
 
               # Calculate payroll (taxes, deductions, net pay)
               put_on_client_paid_leave!(payroll_item, row, kept_leave)
-              payroll_item.calculate!(preserve_entered_pay_rates: preserve_split == true)
+              payroll_item.calculate!(preserve_entered_pay_rates: keep_saved_hours == true && keep_saved_rates != false)
               if new_paycheck && row[:payroll_setup_only] && !row[:client_extra_hours] && !row[:period_pay]
                 PayrollIntake::ClientPaidLeave.record_only_reason!(payroll_item)
               end

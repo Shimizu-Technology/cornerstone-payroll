@@ -282,6 +282,10 @@ module PayrollIntake
       # This lookup only explains an unmatched row; it must never populate the
       # payable employee_id. Only active workers participate in ImportService.
       def unmatched_employee_error(raw_row, name, code, fallback)
+        if (people = equally_good_matches(raw_row, name)).any?
+          return error(code, equal_matches_message(raw_row, name, people))
+        end
+
         @non_active_employees ||= company.employees.where(status: EmployeeStatusTransitionService::REACTIVATABLE_STATUSES).to_a
         @non_active_matcher ||= PayrollImport::NameMatcher.new(@non_active_employees)
         match = if raw_row[:source_employee_id].present?
@@ -299,6 +303,26 @@ module PayrollIntake
         # needs someone who can rehire), then matches the same files again.
         error(code, "#{employee.full_name} is #{employee.status} in Cornerstone.")
           .merge(employee_id: employee.id, employee_name: employee.full_name, employee_status: employee.status)
+      end
+
+      # Active people this row's name fits equally well, so none was chosen.
+      def equally_good_matches(raw_row, name)
+        return [] if raw_row[:source_employee_id].present?
+
+        @active_matcher ||= PayrollImport::NameMatcher.new(company.employees.active.order(:id).to_a)
+        return @active_matcher.equal_pdf_matches(name) if raw_row[:row_kind] == "unmatched_revel"
+
+        @active_matcher.equal_excel_matches(raw_row[:source_last_name], raw_row[:source_first_name])
+      end
+
+      def equal_matches_message(raw_row, name, people)
+        named = people.map { |person| "#{person.full_name} (ID #{person.id})" }.to_sentence
+        next_step = if raw_row[:row_kind] == "unmatched_revel"
+          "Choose Excluded for this row with a reason, then type these hours on the payroll worksheet for the right person."
+        else
+          "Put the right person’s employee ID in the tips and loans workbook from Cornerstone, then upload it again."
+        end
+        "“#{name}” could be #{named}, so nobody was chosen. #{next_step}"
       end
 
       def round(value)

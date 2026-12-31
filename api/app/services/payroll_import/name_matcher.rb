@@ -10,6 +10,9 @@ module PayrollImport
   # 1. Exact last name match (or prefix match for multi-word last names)
   # 2. First name: exact → first-token → nickname → fuzzy (Levenshtein ≤ 2)
   # 3. Combined confidence from last + first name match quality
+  #
+  # When several people match equally well, the one whose whole name it is
+  # wins. Otherwise nobody does, and staff decide (equal_*_matches names them).
   class NameMatcher
     CONFIDENCE_THRESHOLD = 0.6
 
@@ -141,7 +144,22 @@ module PayrollImport
       find_best_match(normalize(last_name), normalize(first_name))
     end
 
+    # The people a name fits equally well, or none when it has one best match.
+    def equal_pdf_matches(full_name)
+      parsed = parse_pdf_name(full_name)
+      parsed ? equal_matches(parsed[:last_name], parsed[:first_name]) : []
+    end
+
+    def equal_excel_matches(last_name, first_name)
+      equal_matches(normalize(last_name), normalize(first_name))
+    end
+
     private
+
+    def equal_matches(input_last, input_first)
+      people, = best_matches(input_last, input_first)
+      people.many? ? people : []
+    end
 
     def parse_pdf_name(full_name)
       return nil if full_name.blank?
@@ -156,11 +174,24 @@ module PayrollImport
       { last_name: last_name, first_name: first_name }
     end
 
-    # Score each employee and return the best match above threshold
+    # The one best match above threshold, or nil when there is none or a tie
     def find_best_match(input_last, input_first)
-      return nil if input_last.blank?
+      people, score = best_matches(input_last, input_first)
+      return nil unless people.one?
 
-      best = nil
+      best = people.first
+      {
+        employee_id: best.id,
+        confidence: score,
+        matched_name: best.full_name
+      }
+    end
+
+    # Score each employee. Returns everybody with the best score, and the score.
+    def best_matches(input_last, input_first)
+      return [ [], 0.0 ] if input_last.blank?
+
+      best = []
       best_score = 0.0
 
       employees.each do |emp|
@@ -173,19 +204,27 @@ module PayrollImport
         # Weight: last name 40%, first name 60% (first name differentiates more)
         combined = (last_score * 0.4 + first_score * 0.6).round(2)
 
-        if combined > best_score
-          best_score = combined
-          best = emp
-        end
+        next if combined < best_score
+
+        best = [] if combined > best_score
+        best_score = combined
+        best << emp
       end
 
-      return nil unless best && best_score >= CONFIDENCE_THRESHOLD
+      return [ [], 0.0 ] if best_score < CONFIDENCE_THRESHOLD
 
-      {
-        employee_id: best.id,
-        confidence: best_score,
-        matched_name: best.full_name
-      }
+      whole = best.many? ? best.select { |emp| whole_name?(emp, input_last, input_first) } : []
+      [ whole.one? ? whole : best, best_score ]
+    end
+
+    # The name as saved, with the middle name or its initial when there is one.
+    def whole_name?(emp, input_last, input_first)
+      return false unless normalize(emp.last_name) == input_last
+
+      first = normalize(emp.first_name)
+      middle = normalize(emp.try(:middle_name))
+      names = middle.blank? ? [ first ] : [ "#{first} #{middle}", "#{first} #{middle[0]}" ]
+      names.include?(input_first)
     end
 
     # Score last name match (0.0 - 1.0)

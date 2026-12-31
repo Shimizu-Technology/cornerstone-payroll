@@ -223,6 +223,10 @@ module Api
           # When every client-owned component changed (or on ordinary regular-hours
           # edits with no client changes), write explicit nil matching main's JSON shape.
           @payroll_item.custom_columns_data = @payroll_item.custom_columns_data.to_h.merge("client_change_evidence" => nil) if clear_client_hours_evidence
+          # Staff typed over hours the client added, so what they replaced was the
+          # import's hours and the client's together.
+          replaced = { "hours_worked" => client_owns_regular, "overtime_hours" => client_owns_overtime }.select { |field, client_owns| client_owns && changed_hours.include?(field) }
+          @payroll_item.record_replaced_import_hours(saved_hours.slice(*replaced.keys)) if replaced.any?
           allocations_changed = saved_allocations != @payroll_item.wage_rate_hours
           # Non-client hours (and any component staff took over) can also arrive only through job allocations.
           refresh_client_hours_evidence = has_client_extra_hours && !clear_client_hours_evidence && (changed_hours.any? || allocations_changed)

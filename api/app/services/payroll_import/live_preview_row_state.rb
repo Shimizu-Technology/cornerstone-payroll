@@ -129,9 +129,8 @@ module PayrollImport
       return unless imported.is_a?(Hash)
 
       saved = { "regular_hours" => item.hours_worked.to_d, "overtime_hours" => item.overtime_hours.to_d }
-      edited = saved.any? { |key, value| value != imported[key].to_d }
       incoming = { "regular_hours" => row["regular_hours"].to_d, "overtime_hours" => row["overtime_hours"].to_d }
-      return unless edited && incoming != saved
+      return unless incoming != saved && typed_hours?(item, saved, imported)
 
       {
         "employee_id" => item.employee_id,
@@ -141,6 +140,22 @@ module PayrollImport
         "source_regular_hours" => incoming["regular_hours"].to_s("F"),
         "source_overtime_hours" => incoming["overtime_hours"].to_s("F")
       }
+    end
+
+    # The recorded hours are the file's alone. A client's approved extra hours
+    # sit on top of them and nobody typed those, so while they are still on the
+    # paycheck as applied, what counts is the hours beneath them.
+    def self.typed_hours?(item, saved, imported)
+      client = item.custom_columns_data.to_h["client_change_evidence"].to_h
+      beneath = saved
+      if client["kind"] == "extra_hours" && client.key?("baseline_regular_hours")
+        applied, beneath = %w[applied baseline].map do |stage|
+          { "regular_hours" => client["#{stage}_regular_hours"].to_d,
+            "overtime_hours" => client.fetch("#{stage}_overtime_hours", saved["overtime_hours"]).to_d }
+        end
+        return true if saved != applied
+      end
+      beneath.any? { |key, hours| hours != imported[key].to_d }
     end
 
     # Rows imported before the import recorded its hours fall back to the
