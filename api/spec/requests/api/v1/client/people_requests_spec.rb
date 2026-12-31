@@ -417,6 +417,30 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(response.body).not_to include("Private job")
     end
 
+    it "shows managers only the raised jobs on the employee page and keeps pay private for viewers" do
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: DATES[:future],
+        wage_rate_edits: [ { label: "Future counter", rate: 15 } ]).call!
+      id = pending_raise!
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "applied_raise_jobs").pluck("label")).to include("Future counter")
+
+      get "/api/v1/client/employees/#{employee.id}"
+      expect(response).to have_http_status(:ok), response.body
+      visible_ids = response.parsed_body.dig("data", "wage_rates").pluck("id")
+      expect(visible_ids).to contain_exactly(main_rate.id, joint.id, vacation.id)
+
+      get "/api/v1/client/employee_change_requests/#{id}"
+      expect(response).to have_http_status(:ok), response.body
+      manager_jobs = response.parsed_body.dig("data", "direct_changes_applied", "wage_rates")
+      expect(manager_jobs.pluck("id")).to match_array(visible_ids)
+
+      @acting_user = viewer
+      get "/api/v1/client/employee_change_requests/#{id}"
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "direct_changes_applied")).to eq({})
+    end
+
     it "does not expose a job plan or allow approval across company or role boundaries" do
       id = pending_raise!
       admin = Api::V1::Admin::BaseController

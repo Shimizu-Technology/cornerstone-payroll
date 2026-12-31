@@ -4,6 +4,8 @@
 class EmployeeRaisePlan
   class JobConflict < EmployeeCompensationChangeService::ConflictError; end
 
+  CLIENT_APPROVAL_REASON = /\AApproved client employee change request #(\d+)\z/
+
   attr_reader :employee, :effective_on, :today
 
   def initialize(employee:, pay_rate:, effective_on:, today: PayrollBusinessClock.today, original_main: nil)
@@ -29,7 +31,7 @@ class EmployeeRaisePlan
 
   def jobs
     @jobs ||= if hourly?
-      job_dates.flat_map { |date| rates_on(date).values }.uniq(&:id)
+      planned_job_rates
         .reject { |rate| rate.id == main_today&.id }.map { |rate| job(rate) }.sort_by { |row| row[:label] }
     else
       []
@@ -141,10 +143,20 @@ class EmployeeRaisePlan
   end
 
   def job_dates
+    @job_dates ||= [ today, effective_on, *boundaries.select { |date| date >= effective_on } ].uniq.sort
+  end
+
+  def planned_job_rates
+    rates = job_dates.flat_map { |date| rates_on(date).values }.uniq(&:id)
+    # An ended job matters only if it was active on a past part of an open payroll.
+    earlier_ids = job_timelines.filter_map { |id, versions| id if versions.any?(&:active?) } - rates.map(&:id)
+    return rates if earlier_ids.empty?
+
     covered = boundaries.select do |date|
-      date >= effective_on || open_periods.any? { |period| date.between?(period.start_date, period.end_date) }
+      date < effective_on && open_periods.any? { |period| date.between?(period.start_date, period.end_date) }
     end
-    [ today, effective_on, *open_periods.map(&:start_date), *covered ].uniq.sort
+    dates = (open_periods.map(&:start_date) + covered).uniq.sort
+    rates + dates.flat_map { |date| rates_on(date).values_at(*earlier_ids).compact }.uniq(&:id)
   end
 
   def other_main_rate_on(asked)
@@ -193,20 +205,35 @@ class EmployeeRaisePlan
     return "This job was already closed when the raise starts. Check its pay on any open payroll." unless starts_on
     return "This job can't be changed here because it was the main rate or pay wasn't based on jobs on #{day(starts_on)}." unless selectable
 
-    if starts_on > effective_on || job_timelines.fetch(rate.id, []).first&.effective_on == starts_on
+    versions = job_timelines.fetch(rate.id, [])
+    if reopened_on?(versions, starts_on)
+      "This job is back from #{day(starts_on)}. Its raise starts that day."
+    elsif starts_on > effective_on || versions.first&.effective_on == starts_on
       "This job was added on #{day(starts_on)}. Its raise starts that day."
     end
   end
 
+  def reopened_on?(versions, date)
+    index = versions.index { |version| version.effective_on == date }
+    return false unless index&.positive? && versions.take(index).any?(&:active?)
+
+    previous = versions[index - 1]
+    !previous.active? || (previous.ends_on && previous.ends_on.next_day < date)
+  end
+
   def job_conflict(rate, starts_on)
-    # A first active version is a job's setup. An inactive version ends the
-    # job and stays in place. Later active versions may carry another pay change.
     versions = job_timelines.fetch(rate.id, [])
-    versions = versions.drop(1) unless versions.first&.source == "client_approved"
-    conflict = versions.select do |version|
-      version.active? && !version.source.in?(%w[backfill wage_rate_created]) &&
+    imported = versions.find { |version| !version.historical_correction? }
+    if imported&.source == "backfill" && imported.active? && starts_on < imported.effective_on && cents(imported.rate) != cents(@pay_rate)
+      return "Imported pay for #{rate.label} starts on #{day(imported.effective_on)}. Choose a later Raise starts date or leave this job's rate as it is."
+    end
+
+    conflict = versions.reverse_each.find do |version|
+      next unless version.active? && !version.source.in?(%w[backfill wage_rate_created]) &&
         (version.effective_on >= starts_on || version.effective_on > today)
-    end.last
+
+      version != versions.first || (version.source == "client_approved" && !created_by_client_approval?(version))
+    end
     return unless conflict
 
     date = conflict.effective_on
@@ -214,6 +241,28 @@ class EmployeeRaisePlan
       "#{rate.label} already has a pay change scheduled for #{day(date)}. Review or cancel it, or leave this job's rate as it is."
     else
       "#{rate.label} already has a pay change on #{day(date)}. Choose a later Raise starts date or leave this job's rate as it is."
+    end
+  end
+
+  def created_by_client_approval?(version)
+    id = version.reason.to_s[CLIENT_APPROVAL_REASON, 1]
+    return false unless id
+
+    request = client_job_approvals[id.to_i]
+    return false unless request && !request.raise_request?
+
+    Array(request.proposed_changes["wage_rates"]).grep(Hash).any? do |row|
+      row["id"].blank? && row["label"].to_s.strip.casecmp?(version.label)
+    end
+  end
+
+  def client_job_approvals
+    @client_job_approvals ||= begin
+      ids = job_timelines.values.filter_map do |versions|
+        first = versions.first
+        first.reason.to_s[CLIENT_APPROVAL_REASON, 1] if first.source == "client_approved"
+      end
+      EmployeeChangeRequest.where(id: ids, employee_id: employee.id, company_id: employee.company_id, status: "approved").index_by(&:id)
     end
   end
 
