@@ -545,6 +545,29 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
       expect(paycheck(avery).wage_rate_hours.to_h { |entry| [ entry["label"], entry.values_at("regular_hours", "pto_hours") ] }).to eq("Floor" => [ 38.0, 0.0 ], "Cook" => [ 0.0, 4.0 ])
     end
 
+    it "keeps a raise on the job that only has paid time off" do
+      blair = create(:employee, company: company, first_name: "Blair", last_name: "Sample", pay_rate: 25)
+      cook = create(:employee_wage_rate, employee: blair, label: "Cook", rate: 25, is_primary: true)
+      cashier = create(:employee_wage_rate, employee: blair, label: "Cashier", rate: 20)
+      row = ->(rate, **hours) { { employee_wage_rate_id: rate.id, label: rate.label, rate: rate.rate.to_f, regular_hours: 0, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, is_primary: rate.is_primary, active: true, **hours } }
+      typed = { regular: 38, overtime: 0, holiday: 0, pto: 4, wage_rates: [ row.call(cook, regular_hours: 38), row.call(cashier, pto_hours: 4) ] }
+      post "#{url}/run_payroll", params: { employee_ids: [ blair.id ], hours: { blair.id.to_s => typed } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      import!(client_sends(extra_hours(blair, 2, job: cook), workbook: tips_workbook(blair, loan: 1)), force_overwrite: true, overwrite_employee_ids: [ blair.id ])
+      expect(pay(blair)).to eq([ 40, 0, 4, 1080 ])
+
+      EmployeeCompensationChangeService.new(employee: blair, actor: staff, source: "spec", effective_on: run.start_date,
+        wage_rates: [ { id: cook.id, label: "Cook", rate: 25, is_primary: true, active: true }, { id: cashier.id, label: "Cashier", rate: 22, is_primary: false, active: true } ]).call!
+      post "#{url}/run_payroll", params: { employee_ids: [ blair.id ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(blair)).to eq([ 40, 0, 4, 1088 ])
+
+      apply_review(open_review(client_sends(workbook: tips_workbook(blair, loan: 1))), remove_extra: [ blair ],
+        force_overwrite: true, overwrite_employee_ids: [ blair.id ])
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay(blair)).to eq([ 38, 0, 4, 1038 ])
+    end
+
     { "Edit paycheck" => :edit_pto!, "the payroll worksheet" => :worksheet! }.each do |place, change|
       it "keeps the new amount when staff change the paid time off in between, from #{place}" do
         add_extra_hours!
