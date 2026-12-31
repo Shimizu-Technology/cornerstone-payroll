@@ -655,6 +655,8 @@ export interface Employee {
   new_hire_approval_state?: 'waiting' | 'not_approved' | null;
   /** Show only: the last day worked recorded with the current separation. */
   last_worked_on?: string | null;
+  /** Their latest pay date that counts; null when never paid. Left out of lists that don't ask for it. */
+  last_paid_on?: string | null;
   current_work_profile?: EmployeeWorkProfile | null;
   guam_minimum_wages?: [effectiveOn: string, amount: string | number][];
   wage_check_work_profiles?: Pick<EmployeeWorkProfile, 'effective_on' | 'ends_on' | 'overtime_status' | 'salary_covers_weekly_hours'>[];
@@ -2832,6 +2834,8 @@ export interface PaginationMeta {
   total_count: number;
   per_page: number;
   needs_contact_details_count?: number;
+  /** Employees page only: how many active people weren't paid in 60 days. */
+  not_paid_recently_count?: number;
 }
 
 export interface PaginatedResponse<T> {

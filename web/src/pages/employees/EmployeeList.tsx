@@ -47,14 +47,20 @@ import { useAuth } from '@/contexts/AuthContext';
 import { canWriteClientEmployeeProfile, canWriteCompany } from '@/lib/company-write-access';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
-import { currentAppPath, employeeContactDetailsPath, employeePath, formsTrackerPath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath, workProfilesPath } from '@/lib/routes';
+import { currentAppPath, employeeContactDetailsPath, employeePath, employeeStatusPath, formsTrackerPath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath, workProfilesPath } from '@/lib/routes';
 import { EmployeeIntakeSettingsPanel } from '@/components/employees/EmployeeIntakeSettingsPanel';
 import { EmployeeBulkImportModal } from '@/components/employees/EmployeeBulkImportModal';
+import { NotPaidRecentlyHelp, type NotPaidRecentlyReader } from '@/components/employees/NotPaidRecentlyHelp';
 import { AddW9ContractorDialog } from '@/components/employees/AddW9ContractorDialog';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { loadOnboardingPermissions, type OnboardingPermissions } from '@/services/onboarding-requests';
+import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { formatDate } from '@/lib/display-date';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
+import { NOT_PAID_YET } from '@/lib/last-paid';
 import type { Employee, Department, EmployeeWageRate, PaginationMeta } from '@/types';
+
+type SortColumn = 'name' | 'department' | 'rate' | 'last_paid' | 'status';
 
 const DEV_COMPANY_ID = parseInt(import.meta.env.VITE_COMPANY_ID || '1', 10);
 
@@ -67,6 +73,12 @@ const TYPE_COLORS: Record<string, string> = {
 
 function wageRateRowKey(employeeId: number, rate: EmployeeWageRate, index: number) {
   return rate.id ? `${employeeId}-wage-rate-${rate.id}` : `${employeeId}-wage-rate-${index}-${rate.label}-${rate.rate}`;
+}
+
+/** The value under "Last paid"; a dash if the server didn't send one. */
+function lastPaidDay(employee: Employee): string {
+  if (employee.last_paid_on === undefined) return '—';
+  return employee.last_paid_on ? formatDate(employee.last_paid_on) : NOT_PAID_YET;
 }
 
 export function EmployeeList() {
@@ -85,11 +97,16 @@ export function EmployeeList() {
     // A viewer can't add anyone in either mode: the server refuses the new-hire request too.
     ? canWriteClientEmployeeProfile(activeCompany) && !isClientViewer && !activeCompany?.client_view_only
     : !readOnlyWorkspace;
+  const viewOnlyClient = isClient && (isClientViewer || activeCompany?.client_view_only === true);
+  const canEndEmployment = useSelectedCompanyCapability('manage_client_configuration', companyId)
+    && !isClient && canWriteCompany(activeCompany, 'manage_client_configuration');
+  const notPaidRecently = searchParams.get('not_paid_recently') === 'true';
   const returnTo = currentAppPath(location.pathname, location.search);
   const openEmployee = (employeeId: number): void => {
-    void navigate(
-      employeePath(companyId, employeeId, 'overview', { returnTo })
-    );
+    // Staff end employment on Edit employee; a client does it on the person's overview.
+    void navigate(notPaidRecently && canEndEmployment
+      ? employeeStatusPath(companyId, employeeId, { returnTo })
+      : employeePath(companyId, employeeId, 'overview', { returnTo }));
   };
   
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -130,7 +147,8 @@ export function EmployeeList() {
 
   const search = searchParams.get('search') || '';
   const needsAttention = clientManaged && searchParams.get('needs_attention') === 'true';
-  const status = searchParams.get('status') ?? (needsAttention ? 'all' : 'active');
+  // "Not paid in 60 days" only ever holds active people.
+  const status = notPaidRecently ? 'active' : searchParams.get('status') ?? (needsAttention ? 'all' : 'active');
   const departmentId = searchParams.get('department_id') || '';
   const employmentType = searchParams.get('employment_type') || '';
   const intakeStatus = searchParams.get('intake_status') || '';
@@ -139,7 +157,7 @@ export function EmployeeList() {
   // Pre-engagement contractors are inactive until Engage, so the W-9 view ignores the status filter.
   const listStatus = w9Intake === 'only' || status === 'all' ? undefined : (status || undefined);
   const configurationReviewStatus = searchParams.get('configuration_review_status') || '';
-  const sortBy = (searchParams.get('sort_by') as 'name' | 'department' | 'rate' | 'status' | null) ?? 'name';
+  const sortBy = (searchParams.get('sort_by') as SortColumn | null) ?? 'name';
   const sortDirection = (searchParams.get('sort_direction') as 'asc' | 'desc' | null) ?? 'asc';
   const page = parseInt(searchParams.get('page') || '1', 10);
 
@@ -170,6 +188,8 @@ export function EmployeeList() {
             group_by: 'employment_type',
             sort_by: sortBy,
             sort_direction: sortDirection,
+            include_last_paid: true,
+            ...(notPaidRecently ? { not_paid_recently: true } : {}),
             ...(needsAttention ? { needs_attention: true } : {}),
             // Someone the manager just added shows on the default list, marked as waiting.
             ...(listStatus === 'active' ? { include_new_hires: true } : {}),
@@ -188,6 +208,8 @@ export function EmployeeList() {
             group_by: 'employment_type',
             sort_by: sortBy,
             sort_direction: sortDirection,
+            include_last_paid: true,
+            ...(notPaidRecently ? { not_paid_recently: true } : {}),
           });
       if (requestId !== employeeRequestIdRef.current || requestedCompanyId !== companyIdRef.current) return;
       setEmployees(payload.data);
@@ -204,7 +226,7 @@ export function EmployeeList() {
         setIsLoading(false);
       }
     }
-  }, [companyId, intakeStatus, configurationReviewStatus, departmentId, employmentType, isClient, listStatus, needsAttention, page, search, setError, sortBy, sortDirection, w9Intake]);
+  }, [companyId, intakeStatus, configurationReviewStatus, departmentId, employmentType, isClient, listStatus, needsAttention, notPaidRecently, page, search, setError, sortBy, sortDirection, w9Intake]);
 
   // Not tied to digital W-9: Engage also works from a paper W-9 or a typed taxpayer ID.
   useEffect(() => {
@@ -299,6 +321,9 @@ export function EmployeeList() {
     } else {
       newParams.delete(key);
     }
+    // One chip is on at a time, and choosing a status leaves "Not paid in 60 days".
+    if (key === 'not_paid_recently') ['w9_intake', 'status'].forEach((other) => newParams.delete(other));
+    if (key === 'w9_intake' || key === 'status') newParams.delete('not_paid_recently');
     if (key !== 'page') {
       newParams.delete('page');
     }
@@ -307,7 +332,7 @@ export function EmployeeList() {
 
   const [searchText, handleSearch] = useUrlSearchText('search');
 
-  const toggleSort = (column: 'name' | 'department' | 'rate' | 'status') => {
+  const toggleSort = (column: SortColumn) => {
     const nextDirection = sortBy === column && sortDirection === 'asc' ? 'desc' : 'asc';
     const newParams = new URLSearchParams(searchParams);
     newParams.set('sort_by', column);
@@ -345,7 +370,11 @@ export function EmployeeList() {
       .map(t => ({ type: t, label: employmentTypeLabels[t] || t, employees: groups[t] }));
   }, [companyEmployees]);
 
-  const hasActiveFilters = !!(search || departmentId || employmentType || configurationReviewStatus || intakeStatus || needsAttention || status !== 'active');
+  const narrowed = !!(search || departmentId || employmentType || configurationReviewStatus || intakeStatus || needsAttention);
+  const hasActiveFilters = narrowed || status !== 'active';
+  const notPaidReader: NotPaidRecentlyReader = isClient
+    ? `${clientManaged ? 'client_managed' : 'client_asks_firm'}${viewOnlyClient ? '_view_only' : ''}`
+    : canEndEmployment ? 'staff' : 'staff_cannot_end';
   const attentionCount = attention?.companyId === companyId ? attention.count : 0;
   const filterAttention = (enabled: boolean) => setSearchParams((previous) => {
     const next = new URLSearchParams(previous);
@@ -525,13 +554,15 @@ export function EmployeeList() {
           </div>
         </div>
 
-        {onboardingPermissions && (
-          <FilterChipRow ariaLabel="W-9 requests" className="-mt-2 mb-6">
-            <FilterChip label="Workers" active={!w9Intake} onClick={() => updateFilter('w9_intake', '')} />
+        <FilterChipRow ariaLabel="People to show" className="-mt-2 mb-6">
+          <FilterChip label="Workers" active={!w9Intake && !notPaidRecently} onClick={() => updateFilter('w9_intake', '')} />
+          <FilterChip label="Not paid in 60 days" active={notPaidRecently} count={companyMeta?.not_paid_recently_count}
+            onClick={() => updateFilter('not_paid_recently', 'true')} />
+          {onboardingPermissions && <>
             <FilterChip label="W-9 requested" active={w9Intake === 'only'} onClick={() => updateFilter('w9_intake', 'only')} />
             <FilterChip label="Everyone" active={w9Intake === 'include'} onClick={() => updateFilter('w9_intake', 'include')} />
-          </FilterChipRow>
-        )}
+          </>}
+        </FilterChipRow>
 
         {/* Error State */}
         {error && (
@@ -567,6 +598,12 @@ export function EmployeeList() {
             <Skeleton className="h-11 w-32" />
             <Card className="px-4 py-1 sm:px-6"><ListRowsSkeleton rows={6} /></Card>
           </LoadingRegion>
+        ) : companyEmployees.length === 0 && notPaidRecently && !narrowed && !error ? (
+          <div className="text-center py-12">
+            <Users className="mx-auto h-12 w-12 text-gray-400" />
+            <h3 className="mt-2 text-sm font-medium text-gray-900">No one to check</h3>
+            <p className="mt-1 text-sm text-gray-500">Everyone active was paid in the last 60 days, or is new.</p>
+          </div>
         ) : companyEmployees.length === 0 ? (
           <div className="text-center py-12">
             <Users className="mx-auto h-12 w-12 text-gray-400" />
@@ -589,6 +626,7 @@ export function EmployeeList() {
           </div>
         ) : (
           <div aria-busy={refreshing || undefined}>
+            {notPaidRecently && <NotPaidRecentlyHelp reader={notPaidReader} firmName={firm} />}
             <div inert={refreshing} className={`space-y-6 transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
               {grouped.map(({ type, label, employees: groupEmployees }) => {
                 const isCollapsed = collapsedGroups.has(type);
@@ -620,7 +658,7 @@ export function EmployeeList() {
                             />
                           ))}
                         </div>
-                        <Card className="hidden sm:block [&_th]:normal-case [&_th]:tracking-normal">
+                        <Card className="hidden sm:block [&_td]:px-4 [&_th]:px-4 [&_th]:normal-case [&_th]:tracking-normal">
                           <Table stickyHeader containerClassName="max-h-[32rem]">
                             <TableHeader>
                             <TableRow>
@@ -650,6 +688,14 @@ export function EmployeeList() {
                                 sentenceCase
                               />
                               <TableHead><span className="inline-flex min-h-11 items-center">Paid by</span></TableHead>
+                              <SortableHead
+                                label="Last paid"
+                                column="last_paid"
+                                activeColumn={sortBy}
+                                direction={sortDirection}
+                                onToggle={toggleSort}
+                                sentenceCase
+                              />
                               <SortableHead
                                 label="Status"
                                 column="status"
@@ -799,6 +845,7 @@ function EmployeeMobileCard({
             <MobileField label="Department" value={deptName || '—'} />
             <MobileField label="Pay" value={payRateLabel} />
             <MobileField label="Paid by" value={showReadiness && paymentMethodMissing(employee.readiness) ? 'Not chosen' : employeePaymentDelivery(employee).label} />
+            <MobileField label="Last paid" value={lastPaidDay(employee)} />
           </div>
           {!showReadiness && !employee.payment_delivery_method && <p className="mt-2 text-xs font-medium text-amber-700">Payment method not reviewed</p>}
           {hasMultipleRates && (
@@ -904,6 +951,9 @@ function EmployeeTableRow({
         {!showReadiness && !employee.payment_delivery_method && <span className="block text-xs text-amber-700">Not reviewed</span>}
       </TableCell>
       <TableCell>
+        <span className="whitespace-nowrap text-sm text-gray-700">{lastPaidDay(employee)}</span>
+      </TableCell>
+      <TableCell>
         <div className="flex flex-col items-start gap-2">
           <Badge variant={status.variant}>{status.label}</Badge>
           {showReadiness && employee.readiness && <EmployeeReadinessBadge status={employee.readiness.status} />}
@@ -937,10 +987,10 @@ function SortableHead({
   sentenceCase = false,
 }: {
   label: string;
-  column: 'name' | 'department' | 'rate' | 'status';
-  activeColumn: 'name' | 'department' | 'rate' | 'status';
+  column: SortColumn;
+  activeColumn: SortColumn;
   direction: 'asc' | 'desc';
-  onToggle: (column: 'name' | 'department' | 'rate' | 'status') => void;
+  onToggle: (column: SortColumn) => void;
   className?: string;
   stickyLeft?: boolean;
   sentenceCase?: boolean;

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Employee } from '@/types';
@@ -25,14 +25,14 @@ vi.mock('@/services/api', async original => ({
 }));
 beforeEach(() => { vi.clearAllMocks(); mocks.capabilities = [...allStaffCapabilities]; mocks.client = false; HTMLElement.prototype.scrollIntoView = vi.fn(); });
 afterEach(cleanup);
-async function view(status: Employee['status']) {
+async function view(status: Employee['status'], hash = '') {
   mocks.get.mockResolvedValue({ data: {
     id: 7, company_id: 1, first_name: 'Avery', last_name: 'Example', status,
     employment_type: 'hourly', pay_rate: 18, hire_date: '2024-01-01',
     termination_date: status === 'terminated' ? '2024-03-15' : null,
     wage_rates: [], default_custom_earnings: [], default_payroll_adjustments: [],
   } });
-  render(<MemoryRouter initialEntries={['/companies/1/employees/7/edit']}><Routes>
+  render(<MemoryRouter initialEntries={[`/companies/1/employees/7/edit${hash}`]}><Routes>
     <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
   </Routes></MemoryRouter>);
   await screen.findByDisplayValue('Avery');
@@ -65,6 +65,13 @@ it('offers managers both Mark inactive and Terminate', async () => {
   await view('active');
   expect(screen.getByRole('button', { name: 'Mark inactive' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Terminate Employee' })).toBeTruthy();
+});
+it('goes to Mark inactive and Terminate when opened from the "Not paid in 60 days" list', async () => {
+  await view('active', '#employee-status');
+  const group = screen.getByRole('group', { name: 'Employment status' });
+  await waitFor(() => expect(document.activeElement).toBe(group));
+  expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts).toContain(group);
+  expect(group.contains(screen.getByRole('button', { name: 'Terminate Employee' }))).toBe(true);
 });
 it('explains when the operator has no access to change status', async () => {
   mocks.capabilities = [];

@@ -88,6 +88,12 @@ export function paperW4EntryPath(companyId: number, employeeId: number, context:
   return path.length <= MAX_APP_URL_LENGTH ? path : `${base}?paper_w4=1#employee-tax`;
 }
 
+export const EMPLOYMENT_STATUS_ID = 'employee-status';
+/** Opens Edit employee where staff mark someone inactive or terminate them. */
+export function employeeStatusPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
+  return `${employeeEditPath(companyId, employeeId, context)}#${EMPLOYMENT_STATUS_ID}`;
+}
+
 export const PAY_ITEMS_ID = 'employee-pay-items';
 /** Opens a person's additions and deductions. */
 export function employeePayItemsPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {

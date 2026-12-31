@@ -5,6 +5,7 @@ module Api
     module Client
       class EmployeesController < BaseController
         include EmployeeContactLoginRejectionGuard
+        include EmployeeLastPaidList
         include ClientBirthDatePrivacy
         SENSITIVE_CHANGE_REQUEST_KEYS = %w[ssn ssn_encrypted contractor_ein sensitive_payload_encrypted].freeze
         CLIENT_VISIBLE_VERIFICATION_METADATA_KEYS = %w[
@@ -35,7 +36,8 @@ module Api
           if client_managed && params[:needs_attention] == "true"
             employees = employees.where(id: EmployeeVerificationItem.where(company_id: current_company_id, status: "returned_to_client").select(:employee_id))
           end
-          employees = apply_filters(employees)
+          not_paid = not_paid_recently(employees) if last_paid_requested?
+          employees = not_paid && not_paid_recently_filter? ? not_paid : apply_filters(employees)
           needs_contact_details_count = employees.needs_contact_details(flagged_emails: contact_context[:flagged_emails]).count
           if needs_contact_details_filter_active?
             employees = employees.needs_contact_details(flagged_emails: contact_context[:flagged_emails])
@@ -49,6 +51,7 @@ module Api
           @listing = true
           # Contact Details never shows new-hire states, so it skips their query (as the admin list does).
           @new_hire_states = NewHireApprovalState.for(page_employees) unless EmployeeContactProjection.requested?(params)
+          load_last_paid_dates(page_employees) if last_paid_requested?
           readiness_by_id = if EmployeeContactProjection.requested?(params)
             {}
           else
@@ -58,7 +61,8 @@ module Api
 
           render json: {
             data: page_employees.map { |employee| contact_page_or_full(employee, contact_context, readiness: readiness_by_id[employee.id]).except(BIRTH_DATE_KEY) },
-            meta: pagination_meta(employees).merge(needs_contact_details_count: needs_contact_details_count)
+            meta: pagination_meta(employees).merge(needs_contact_details_count: needs_contact_details_count,
+              **(not_paid ? { not_paid_recently_count: not_paid.count } : {}))
           }
         end
 
@@ -733,17 +737,19 @@ module Api
           params.require(:employee).permit(:ssn_confirmation)[:ssn_confirmation]
         end
 
-        def apply_filters(scope)
+        def apply_filters(scope, any_status: false)
           scope = scope.intake_incomplete if params[:intake_status] == "incomplete"
           # Pre-engagement contractors (onboarding spec v5 §3.1) are hidden unless
           # asked for: w9_intake=include shows them too, w9_intake=only shows just them.
-          scope = case params[:w9_intake].to_s
+          scope = case any_status ? "include" : params[:w9_intake].to_s
           when "only" then scope.w9_intake
           when "include" then scope
           else scope.not_w9_intake
           end
           scope = scope.where(department_id: params[:department_id]) if params[:department_id].present?
-          scope = if params[:status] == "active" && params[:include_new_hires] == "true"
+          scope = if any_status
+            scope
+          elsif params[:status] == "active" && params[:include_new_hires] == "true"
             # The Employees page's default list also shows new hires the firm hasn't
             # approved yet. Only that page asks; pickers and counts keep plain "active".
             scope.where(status: "active").or(scope.where(status: "inactive", portal_pending_approval: true))
@@ -769,7 +775,7 @@ module Api
         end
 
         def apply_sort(scope)
-          sort_by = params[:sort_by].presence_in(%w[name department rate status]) || "name"
+          sort_by = params[:sort_by].presence_in(%w[name department rate status last_paid]) || "name"
           sort_direction = params[:sort_direction].to_s.downcase == "desc" ? :desc : :asc
 
           if params[:group_by] == "employment_type"
@@ -787,6 +793,8 @@ module Api
             scope.order(pay_rate: sort_direction, last_name: :asc, first_name: :asc)
           when "status"
             scope.order(status: sort_direction, last_name: :asc, first_name: :asc)
+          when "last_paid"
+            EmployeeLastPaid.order(scope, sort_direction, company_id: current_company_id).order(employee_name_sort_clauses(:asc))
           else
             scope.order(employee_name_sort_clauses(sort_direction))
           end
@@ -875,6 +883,7 @@ module Api
           data["new_hire_approval_state"] = new_hire_approval_state(employee)
           # One person's page (show, and every action that returns the person); not lists.
           data["last_worked_on"] = employee.separation_last_worked_on&.iso8601 unless @listing
+          data.merge!(last_paid_field(employee))
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: false)

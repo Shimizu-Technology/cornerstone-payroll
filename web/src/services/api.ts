@@ -902,7 +902,7 @@ export const employeesApi = {
     needs_contact_details?: boolean;
     contact_status?: 'needs_contact_details';
     search?: string;
-    sort_by?: 'name' | 'department' | 'rate' | 'status';
+    sort_by?: 'name' | 'department' | 'rate' | 'status' | 'last_paid';
     sort_direction?: 'asc' | 'desc';
     page?: number;
     per_page?: number;
@@ -911,6 +911,10 @@ export const employeesApi = {
     view?: 'contact';
     /** Pre-engagement contractors are hidden unless asked for (onboarding slice 2). */
     w9_intake?: 'only' | 'include';
+    /** Employees page only: each person's last paid date and how many weren't paid in 60 days. */
+    include_last_paid?: true;
+    /** Only active people not paid in 60 days, whatever the status filter says. */
+    not_paid_recently?: true;
   }, signal?: AbortSignal): Promise<{ data: Employee[]; meta: PaginationMeta }> =>
     api.get<{ data: Employee[]; meta: PaginationMeta }>('/admin/employees', params, { signal }),
   get: (id: number, companyId?: number, statusEffectiveDate?: string, options: { maskTaxIds?: boolean } = {}): Promise<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }> =>
@@ -1157,7 +1161,7 @@ export const clientEmployeesApi = {
     needs_contact_details?: boolean;
     contact_status?: 'needs_contact_details';
     search?: string;
-    sort_by?: 'name' | 'department' | 'rate' | 'status';
+    sort_by?: 'name' | 'department' | 'rate' | 'status' | 'last_paid';
     sort_direction?: 'asc' | 'desc';
     page?: number;
     per_page?: number;
@@ -1166,6 +1170,10 @@ export const clientEmployeesApi = {
     view?: 'contact';
     /** Pre-engagement contractors are hidden unless asked for (onboarding slice 2). */
     w9_intake?: 'only' | 'include';
+    /** Employees page only: each person's last paid date and how many weren't paid in 60 days. */
+    include_last_paid?: true;
+    /** Only active people not paid in 60 days, whatever the status filter says. */
+    not_paid_recently?: true;
     /**
      * Resolve compensation and saved wage rates as of the end date of a
      * currently open payroll submission period (YYYY-MM-DD). Not a general

@@ -76,6 +76,11 @@ describe('ClientEmployeeOverview', () => {
     return renderOverview();
   }
 
+  it.each([['2026-12-31', 'Last paid Dec 31, 2026'], [null, 'Not paid yet']])('shows when they were last paid, view-only logins included (%s)', async (lastPaidOn, words) => {
+    clientManaged({ ...dina, last_paid_on: lastPaidOn }, true);
+    expect(await screen.findByText(words)).toBeTruthy();
+  });
+
   it('engages a pre-engagement contractor while digital W-9 is off, then refreshes the whole page', async () => {
     const contractor = { ...dina, employment_type: 'contractor', contractor_type: 'individual', status: 'inactive', pay_rate: 0 };
     let engaged = false;

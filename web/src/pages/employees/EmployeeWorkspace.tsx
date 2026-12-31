@@ -76,6 +76,7 @@ import { ReadinessOverrideActions } from './ReadinessOverrideActions';
 import { prefetchEmployeeOverview, settleEmployeeOverviewPrefetch } from './prefetchEmployeeOverview';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { employeePaymentDelivery } from '@/lib/employee-payment-delivery';
+import { lastPaidText } from '@/lib/last-paid';
 import { SavedHours } from '@/components/employees/SavedHours';
 import { EmployeeHoursPayroll } from '@/components/employees/EmployeeHoursPayroll';
 import { needsBankPaymentConfirmation, paymentEvidenceLabel, payrollPaymentLabel } from '@/lib/payroll-payment-label';
@@ -383,6 +384,7 @@ export function EmployeeWorkspace(): ReactElement {
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
           {employee.configuration_source === 'quickbooks_history' && <Badge variant={employee.configuration_review_status === 'needs_review' ? 'warning' : 'success'}>{employee.configuration_review_status === 'needs_review' ? 'Imported setup review' : 'Imported setup reviewed'}</Badge>}
           <span className="text-sm font-medium text-neutral-500">{employee.employment_type === 'contractor' ? 'Contractor' : 'Employee'} #{employee.id}</span>
+          {lastPaidText(employee) && <span className="text-sm text-neutral-700">{lastPaidText(employee)}</span>}
         </div>
         <EmploymentEndedDates employee={employee} className="mt-2" />
         {employee.employment_type === 'contractor' && employee.w9_on_file === false && (

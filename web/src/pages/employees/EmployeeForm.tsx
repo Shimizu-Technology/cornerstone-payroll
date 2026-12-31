@@ -58,8 +58,9 @@ import {
   type RowConflictState,
   type RowFieldDrafts,
 } from '@/lib/employee-contact-editor';
-import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, PAY_ITEMS_ID, safeInternalReturnPath } from '@/lib/routes';
+import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, EMPLOYMENT_STATUS_ID, PAY_ITEMS_ID, safeInternalReturnPath } from '@/lib/routes';
 import { filingStatusLabels, formatCurrency } from '@/lib/utils';
+import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
 import { PayChangeEffectiveDate } from '@/components/employees/PayChangeEffectiveDate';
 import {
   emptyPayChangeEffectiveDate,
@@ -304,6 +305,8 @@ export function EmployeeForm() {
   const [contactRecord, setContactRecord] = useState<ContactEmployee | null>(null);
   const [contactDrafts, setContactDrafts] = useState<RowFieldDrafts | undefined>(undefined);
   const [contactConflict, setContactConflict] = useState<RowConflictState | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const employmentStatusRef = useRef<HTMLDivElement>(null);
   const contactConflictRef = useRef<HTMLDivElement>(null);
   const lifecycleContext = loadedEmployee?.lifecycle_edit_context;
   const currentW4 = loadedEmployee?.current_w4_election;
@@ -651,14 +654,18 @@ export function EmployeeForm() {
   useEffect(() => {
     if (isLoading || loadedEmployee?.id !== Number(id)) return;
     const section = location.hash.slice(1);
-    if (section !== CONTRACTOR_W9_FIELD_ID && section !== PAY_ITEMS_ID && (!clientManaged || !['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section))) return;
+    if (section !== CONTRACTOR_W9_FIELD_ID && section !== PAY_ITEMS_ID && section !== EMPLOYMENT_STATUS_ID && (!clientManaged || !['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section))) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(section);
       target?.focus({ preventScroll: true });
-      target?.scrollIntoView?.({ block: section === CONTRACTOR_W9_FIELD_ID ? 'center' : 'start' });
+      if (section !== EMPLOYMENT_STATUS_ID) target?.scrollIntoView?.({ block: section === CONTRACTOR_W9_FIELD_ID ? 'center' : 'start' });
     });
     return () => cancelAnimationFrame(frame);
   }, [clientManaged, id, isLoading, loadedEmployee?.id, location.hash, location.key]);
+  // Near the end of a long form: stay on it while the sections above finish loading.
+  const showEmploymentStatus = isEditing && employeeStatus !== 'terminated' && !isClient && (canChangeEmployeeStatus || canManageClientConfiguration);
+  useScrollToLinkedPayment(employmentStatusRef, pageRef, location.hash === `#${EMPLOYMENT_STATUS_ID}` ? Number(id) : null,
+    showEmploymentStatus && !isLoading && loadedEmployee?.id === Number(id));
 
   // "They gave me a paper W-4" links open here with ?paper_w4=1: start the
   // existing paper W-4 entry once the employee has loaded, then bring it into view.
@@ -1926,7 +1933,7 @@ export function EmployeeForm() {
 
   return (
     // Clears the fixed save bar (and the home indicator) below the form and, when editing, its documents and notes cards.
-    <div className="pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-32">
+    <div ref={pageRef} className="pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-32">
       <Header
         title={isEditing ? `Edit ${form.employment_type === 'contractor' ? 'Contractor' : 'Employee'}` : 'Add Employee / Contractor'}
         description={isEditing ? `Update ${form.employment_type === 'contractor' ? 'contractor' : 'employee'} information` : 'Add a new employee or 1099 contractor'}
@@ -3299,8 +3306,8 @@ export function EmployeeForm() {
           </CardContent>
         </Card>
 
-        {isEditing && employeeStatus !== 'terminated' && !isClient && (canChangeEmployeeStatus || canManageClientConfiguration) && (
-          <div className="flex flex-wrap items-center gap-3">
+        {showEmploymentStatus && (
+          <div ref={employmentStatusRef} id={EMPLOYMENT_STATUS_ID} tabIndex={-1} role="group" aria-label="Employment status" className="flex flex-wrap items-center gap-3">
             {employeeStatus === 'active' && canChangeEmployeeStatus && <>
               <Button type="button" variant="outline" onClick={() => setStatusTransitionMode('deactivate')}>Mark inactive</Button>
             </>}
