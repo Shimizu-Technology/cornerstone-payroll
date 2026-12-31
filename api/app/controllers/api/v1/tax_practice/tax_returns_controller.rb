@@ -359,13 +359,17 @@ module Api
           raise ActiveRecord::RecordInvalid, @tax_return
         end
 
-        # An issued invoice is still owed whatever the return says, so the fee
-        # isn't waived beside it.
+        # An issued invoice is still owed whatever the return says, and a draft
+        # would be once somebody issues it, so the fee isn't waived beside
+        # either. A voided one bills nothing.
         def refuse_waiver_beside_invoice!
           return unless @tax_return.will_save_change_to_payment_status?(to: "waived")
-          return unless TaxReturns::Bill.for(@tax_return).invoice?
 
-          @tax_return.errors.add(:base, "Void the invoice first, then waive the fee.")
+          invoice = TaxReturns::Bill.invoices_for([ @tax_return ])[@tax_return.linked_invoice_id]
+          return if invoice.nil? || invoice.voided?
+
+          @tax_return.errors.add(:base, invoice.draft? ? "This return has a draft invoice. Unlink it under Invoice, then waive the fee." :
+            "Void the invoice first, then waive the fee.")
           raise ActiveRecord::RecordInvalid, @tax_return
         end
 

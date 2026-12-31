@@ -19,7 +19,11 @@ module Api
       # - show reads the link; sync_payment copies the invoice's payments onto
       #   the return (amount_paid_cents, and so payment_status and paid_at);
       #   destroy unlinks, first copying the payments of an invoice that went
-      #   out, so none is lost; the invoice stays tagged and hidden.
+      #   out, so none is lost; the invoice stays tagged and hidden. A credit
+      #   on the invoice has no place on the return, so while one counts the
+      #   invoice stays linked and the refusal says what to do.
+      # - A waived fee and an invoice never go together: create refuses one for
+      #   a waived return, and TaxReturnsController refuses a waiver beside one.
       #
       # Invoices are RLS-exempt Payroll tables, so the work runs in this
       # controller's Tax staff scope without entering a Payroll scope. Every
@@ -87,6 +91,12 @@ module Api
             invoice = linked_invoice(reload: true)&.lock!
             next if invoice && deny_linked_book?(invoice, event_category: "mutation")
 
+            credit = invoice && !invoice.voided? ? invoice.credit_total : 0
+            if credit.positive?
+              refuse_dropping_credit(credit)
+              next
+            end
+
             copy_payments(invoice) if invoice&.issued?
             @tax_return.linked_invoice_id = nil
             @tax_return.save!
@@ -137,6 +147,14 @@ module Api
         def copy_payments(invoice)
           @tax_return.amount_paid_cents = TaxReturns::Bill.cents(invoice.amount_paid)
           @tax_return.paid_at = invoice.paid_at || invoice.active_payments.map(&:received_on).max&.in_time_zone
+        end
+
+        def refuse_dropping_credit(credit)
+          amount = ActiveSupport::NumberHelper.number_to_currency(credit)
+          render_tax_refused(code: "invoice_credit_counts", resource_type: "TaxReturn", metadata: { tax_return_id: @tax_return.id },
+            error: "This invoice has a credit of #{amount}, and unlinking it would make the client owe that again. " \
+              "To unlink it, open the bill and void the credit under Payments and credits first. If they still get the money off, " \
+              "add it here as a discount on the fee.")
         end
 
         def changed_fields
@@ -211,6 +229,10 @@ module Api
           if @tax_return.linked_invoice_id
             return -> { render_tax_refused(code: "invoice_already_linked", resource_type: "TaxReturn",
               error: "This return already has an invoice; unlink it first") }
+          end
+          if @tax_return.payment_status == "waived"
+            return -> { render_tax_refused(code: "invoice_fee_waived", resource_type: "TaxReturn",
+              error: "The fee on this return is waived. Turn off “Waive the fee” and save, then make the invoice.") }
           end
           unless @tax_return.final_fee_cents.positive?
             return -> { render_tax_refused(code: "invoice_fee_missing", resource_type: "TaxReturn",

@@ -30,11 +30,11 @@ const linked = {
   balance_due: '150.0', paid: false, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9,
 };
 
-function renderPanel(onReturnChanged = vi.fn()) {
+function renderPanel(onReturnChanged = vi.fn(), changes: Partial<TaxReturnDetail> = {}) {
   render(
     <MemoryRouter>
       <TaxPracticeContextProvider value={context}>
-        <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={onReturnChanged} />
+        <TaxInvoiceLinkPanel taxReturn={{ ...taxReturn, ...changes }} onReturnChanged={onReturnChanged} />
       </TaxPracticeContextProvider>
     </MemoryRouter>,
   );
@@ -105,6 +105,26 @@ describe('Invoice Center link', () => {
     expect(await screen.findByRole('button', { name: /Make the draft invoice/ })).toBeTruthy();
   });
 
+  it('keeps the invoice linked while a credit counts on it, and says what to do', async () => {
+    const refusal = 'This invoice has a credit of $90.00, and unlinking it would make the client owe that again. To unlink it, open the bill and void the credit under Payments and credits first.';
+    mocks.api.getInvoiceLink.mockResolvedValue(linked);
+    mocks.api.unlinkInvoice.mockRejectedValue(new ApiError(refusal, 422, undefined, { code: 'invoice_credit_counts', error: refusal }));
+    const changed = renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: /Unlink invoice/ }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink invoice' }));
+    expect(await within(dialog).findByText(refusal)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open the bill', hidden: true })).toBeTruthy();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('offers no invoice while the fee is waived, and says how to bill after all', async () => {
+    mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
+    renderPanel(vi.fn(), { payment_status: 'waived' });
+    expect(await screen.findByText(/The fee is waived, so there’s nothing to invoice\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Make the draft invoice/ })).toBeNull();
+  });
+
   it('says when the return’s paid amount is behind the invoice', async () => {
     mocks.api.getInvoiceLink.mockResolvedValue({ ...linked, sent: true });
     render(
@@ -114,7 +134,7 @@ describe('Invoice Center link', () => {
         </TaxPracticeContextProvider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText(/The invoice shows \$100.00 paid, but the returns list still shows \$0.00/)).toBeTruthy();
+    expect(await screen.findByText(/The invoice shows \$100.00 paid, but this return’s own record says \$0.00/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open the bill' })).toBeTruthy();
   });
 

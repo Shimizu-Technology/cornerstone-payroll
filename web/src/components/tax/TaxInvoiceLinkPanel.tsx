@@ -42,6 +42,9 @@ function invoiceProblem(error: unknown): string {
       return 'Add the return’s fee on this tab before invoicing it. Nothing was created.';
     case 'invoice_payments_on_return':
       return 'Payments are already recorded on this return, and an invoice would count them again. Record the rest of the payments here, or remove those payments first and record them on the invoice. Nothing was created.';
+    case 'invoice_credit_counts':
+    case 'invoice_fee_waived':
+      return validationMessage(error, 'The invoice couldn’t be changed. Nothing was changed.');
     case 'invoice_already_linked':
       return 'This return already has an invoice. Unlink it first if you need a new one.';
     case 'invoice_recipient_invalid':
@@ -331,7 +334,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
               : 'Record payments on the invoice. They’re copied to this return.'}
           </p>}
           {behind && (
-            <Alert tone="warning">The invoice shows {dollars(state.link.amount_paid)} paid, but the returns list still shows {formatCents(taxReturn.amount_paid_cents)}. Update the paid amount to match.</Alert>
+            <Alert tone="warning">The invoice shows {dollars(state.link.amount_paid)} paid, but this return’s own record says {formatCents(taxReturn.amount_paid_cents)}. Update the paid amount to match.</Alert>
           )}
           <div className="flex flex-col gap-2 sm:flex-row">
             {state.link.invoice_id && state.link.finance_book_id && (
@@ -349,6 +352,8 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             </Button>
           </div>
         </div>
+      ) : taxReturn.payment_status === 'waived' ? (
+        <p className="text-sm text-neutral-700">The fee is waived, so there’s nothing to invoice. To bill the client after all, turn off “Waive the fee” above and save.</p>
       ) : taxReturn.final_fee_cents && taxReturn.final_fee_cents > 0 ? (
         <form noValidate onSubmit={create} className="space-y-3">
           <Segmented<'client' | 'customer'>

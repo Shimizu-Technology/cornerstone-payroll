@@ -264,6 +264,61 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnInvoiceLinks", type: :request do
       expect(response).to have_http_status(:ok), response.body
     end
 
+    it "refuses to waive a fee beside a draft invoice too, says what to do, and lets it through after that" do
+      post link_path, headers: tax_sign_in(billing_admin), as: :json
+      waive = -> { patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_status: "waived" } }, as: :json }
+      waive.call
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body.fetch("errors")).to eq([ "This return has a draft invoice. Unlink it under Invoice, then waive the fee." ])
+      # Other changes still save.
+      patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_notes: "Sample note" } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+
+      delete link_path, headers: tax_sign_in(billing_admin)
+      waive.call
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "makes no invoice for a waived fee, until the waiver is off" do
+      as_tax_staff(organization) { tax_return.reload.update!(payment_status: "waived") }
+      expect { post link_path, headers: tax_sign_in(billing_admin), as: :json }.not_to change(Invoice, :count)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "invoice_fee_waived",
+        "error" => "The fee on this return is waived. Turn off “Waive the fee” and save, then make the invoice.")
+      patch return_path, headers: tax_sign_in(preparer), params: { tax_return: { payment_status: "unpaid" } }, as: :json
+      post link_path, headers: tax_sign_in(billing_admin), as: :json
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    it "keeps an invoice linked while a credit counts on it, and lets it go by the steps it gives" do
+      invoice = issued_invoice!
+      credit = InvoiceCreditService.issue!(invoice: invoice, actor: billing_admin, amount: "290.00", issue_date: Date.new(2026, 12, 2), reason: "Sample credit")
+      expect(bills).to all(include("balance_cents" => 0))
+
+      delete link_path, headers: tax_sign_in(billing_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "invoice_credit_counts",
+        "error" => "This invoice has a credit of $290.00, and unlinking it would make the client owe that again. " \
+          "To unlink it, open the bill and void the credit under Payments and credits first. If they still get the money off, " \
+          "add it here as a discount on the fee.")
+      expect(linked_invoice_id).to eq(invoice.id)
+      expect(bills).to all(include("balance_cents" => 0))
+
+      # The steps it names, as the same person: void the credit, unlink, then the discount.
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token)
+        .and_return({ "sub" => billing_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+      post "/api/v1/admin/invoices/#{invoice.id}/credit_notes/#{credit.id}/void", as: :json, params: { reason: "Moving it to the return" },
+        headers: tax_sign_in(billing_admin).merge("X-Finance-Book-Id" => book.id.to_s)
+      expect(response).to have_http_status(:ok), response.body
+      delete link_path, headers: tax_sign_in(billing_admin)
+      expect(response).to have_http_status(:ok), response.body
+      patch return_path, headers: tax_sign_in(billing_admin), as: :json,
+        params: { tax_return: { discount_amount_cents: 30_000, discount_reason: "Sample discount" } }
+      expect(response).to have_http_status(:ok), response.body
+      expect(bills).to all(include("source" => "return", "balance_cents" => 0))
+    end
+
     it "keeps a payment the return never copied when the invoice is unlinked" do
       invoice = issued_invoice!
       pay!(invoice, "100.00")
