@@ -835,8 +835,12 @@ export function usePayRunController({
         setSalaryOverrideMap(calculationSalaries);
       } else {
         const previous = hoursMap[String(field.employee_id)];
-        const rows = (previous?.wage_rates || field.saved_wage_rate_hours || []).filter(row => row.employee_wage_rate_id !== field.employee_wage_rate_id);
-        rows.push({ employee_wage_rate_id: field.employee_wage_rate_id!, rate: Number(field.wage_rate), label: field.wage_rate_label || '', regular_hours: value, overtime_hours: 0, holiday_hours: 0, pto_hours: 0 });
+        const savedRows = previous?.wage_rates || field.saved_wage_rate_hours || [];
+        const sameJob = savedRows.find(row => row.employee_wage_rate_id === field.employee_wage_rate_id);
+        const rows = savedRows.filter(row => row.employee_wage_rate_id !== field.employee_wage_rate_id);
+        rows.push({ employee_wage_rate_id: field.employee_wage_rate_id!, rate: Number(field.wage_rate), label: field.wage_rate_label || '', regular_hours: value, overtime_hours: 0,
+          // Only the worked hours are typed here; time off on the same job, such as the client's vacation, stays.
+          holiday_hours: Number(sameJob?.holiday_hours) || 0, pto_hours: Number(sameJob?.pto_hours) || 0 });
         calculationHours = { ...hoursMap, [field.employee_id]: { regular: rows.reduce((sum, row) => sum + Number(row.regular_hours || 0), 0), overtime: rows.reduce((sum, row) => sum + Number(row.overtime_hours || 0), 0), wage_rates: rows } };
         setHoursMap(calculationHours);
       }

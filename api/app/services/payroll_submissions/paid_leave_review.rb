@@ -28,9 +28,10 @@ module PayrollSubmissions
         # Someone without saved jobs has one rate and no job id to choose.
         wage_rate_chosen: rate&.selected.present?,
         wage_rate_source: rate&.source,
-        previous_value: earlier && PayrollIntake::ExtraHoursPolicy.format_hours(earlier["hours"])
+        previous_value: earlier && PayrollIntake::ExtraHoursPolicy.format_hours(earlier["hours"]),
+        **time_off_jobs(employee, item, source)
       }
-      proposal.merge(paid_leave_basis: basis(proposal))
+      proposal.merge(paid_leave_basis: basis(proposal, item))
     end
 
     # Staff's decision on one change, checked and kept until apply_to!.
@@ -84,6 +85,7 @@ module PayrollSubmissions
     # Adds the approved hours to the import's rows. Runs after every other
     # client change has settled them.
     def apply_to!(rows, earlier:, decisions:, confirmed_removal_ids:, source_employee_ids:)
+      refuse_same_time_twice!(decisions)
       no_pay = decisions.select { |decision| decision[:decision] == "no_pay" }.map { |decision| decision[:employee_id].to_i }
       earlier = earlier.reject { |entry| no_pay.include?(entry[:employee_id]) }
       removals = earlier.reject { |entry| @approved.key?(entry[:employee_id]) }
@@ -120,9 +122,97 @@ module PayrollSubmissions
         return "#{name}’s hours come from the time clock. Enter their paid time off in the payroll worksheet."
       end
       typed = typed_hours(item, source)
-      return PayrollIntake::ClientPaidLeave.already_there(name, typed) if typed.positive?
+      jobs = typed_job_hours(item, source)
+      if typed.positive? || jobs.any?
+        message = PayrollIntake::ClientPaidLeave.already_there(name, typed, jobs: jobs)
+        message += " This import replaces hours typed on a job, so if you keep yours, type them again after it." if jobs.any? && file_hours?(source)
+        return message
+      end
 
-      unpriced_job_error(employee, item, source, rate)
+      file_job_error(employee, source) || unpriced_job_error(employee, item, source, rate)
+    end
+
+    # The files bring this person's worked hours, replacing the saved ones.
+    def file_hours?(source)
+      ExtraHoursPaycheck.file_row?(source) && !source[:workbook_only]
+    end
+
+    # Worked hours staff typed on a job kept for time off: paid time off
+    # already there. Not the client's own earlier extra hours, which this
+    # review replaces or takes off, nor hours the last file put there when
+    # this one replaces them.
+    def typed_job_hours(item, source)
+      jobs = PayrollIntake::TimeOffJobs.on_paycheck(PayrollIntake::ClientPaidLeave.without(item))
+      return jobs if jobs.empty?
+
+      date = @period.end_date
+      earlier = item.custom_columns_data.to_h["client_change_evidence"].to_h
+      if earlier["kind"] == "extra_hours"
+        with, before = %w[applied_allocations baseline_allocations].map { |key| PayrollIntake::TimeOffJobs.hours(item.employee, date, earlier[key]) }
+        jobs = jobs.to_h { |label, hours| [ label, hours - [ with.fetch(label, 0) - before.fetch(label, 0), 0 ].max ] }
+      end
+      jobs = jobs.to_h { |label, hours| [ label, hours == last_file_job_hours(item, label) ? 0.to_d : hours ] } if file_hours?(source)
+      jobs.select { |_label, hours| hours.positive? }
+    end
+
+    def last_file_job_hours(item, label)
+      data = item.custom_columns_data.to_h
+      chosen = data["mosa_wage_rate_choice"].to_h["employee_wage_rate_id"]
+      job = chosen && item.wage_rate_hours.find { |entry| entry["employee_wage_rate_id"].to_s == chosen.to_s }
+      return unless job && PayrollIntake::TimeOffJobs.hours(item.employee, @period.end_date, [ job ]).key?(label)
+
+      data["imported_hours"].to_h.values_at("regular_hours", "overtime_hours").sum(0.to_d, &:to_d)
+    end
+
+    # Staff can put the file's worked hours on any job. On a time-off job they
+    # would be the same time off, paid twice.
+    def file_job_error(employee, source)
+      return unless file_hours?(source) && source[:selected_wage_rate_id].present?
+
+      hours = source[:regular_hours].to_d + source[:overtime_hours].to_d
+      job = PayrollIntake::TimeOffJobs.hours(employee, @period.end_date, [ { employee_wage_rate_id: source[:selected_wage_rate_id], regular_hours: hours } ])
+      return if job.empty? || PayrollIntake::TimeOffJobs.only_kind?(employee, @period.end_date)
+
+      "The file’s #{PayrollIntake::TimeOffJobs.named(job)} for #{employee.full_name} would be paid beside this paid time off. " \
+        "Choose their work job for the file’s hours, or choose “Don’t apply this change” and say why."
+    end
+
+    # The jobs whose worked hours count as time off, so the page can say so as
+    # staff choose jobs. For somebody with no other kind of job, a note to
+    # check instead.
+    def time_off_jobs(employee, item, source)
+      return {} unless employee
+
+      date = @period.end_date
+      own = PayrollIntake::ClientPaidLeave.without(item)
+      if PayrollIntake::TimeOffJobs.only_kind?(employee, date, own&.wage_rate_hours)
+        worked = file_hours?(source) ? source[:regular_hours].to_d + source[:overtime_hours].to_d :
+          [ own&.hours_worked, own&.overtime_hours, own&.holiday_hours ].sum(0.to_d) { |hours| hours.to_d }
+        return {} unless worked.positive?
+
+        return { notice: "#{employee.full_name} has no job for regular work, only #{employee.wage_rates_on(date).map(&:label).to_sentence}. " \
+          "This payroll also has #{PayrollIntake::ExtraHoursPolicy.format_hours(worked)} worked hours for them. Make sure those aren’t this same time off." }
+      end
+
+      { time_off_job_ids: employee.wage_rates_on(date).select { |rate| PayrollIntake::TimeOffJobs.time_off?(rate.label) }.map(&:id).presence }
+    end
+
+    # The client can send the same vacation as hours on a time-off job and as
+    # paid time off.
+    def refuse_same_time_twice!(decisions)
+      decisions.each do |decision|
+        next unless decision[:kind] == "extra_hours" && decision[:decision] == "apply" && @approved.key?(decision[:employee_id].to_i)
+
+        employee = Employee.find_by!(id: decision[:employee_id], company_id: @period.company_id)
+        next if PayrollIntake::TimeOffJobs.only_kind?(employee, @period.end_date)
+
+        job = PayrollIntake::TimeOffJobs.hours(employee, @period.end_date,
+          [ { employee_wage_rate_id: decision[:employee_wage_rate_id], label: decision[:wage_rate_label], regular_hours: decision[:applied_value] || decision[:reviewed_value] } ])
+        next if job.empty?
+
+        raise ArgumentError, "The client sent #{PayrollIntake::TimeOffJobs.named(job)} and also paid time off for #{employee.full_name}, so the same time could be paid twice. " \
+          "Choose “Don’t apply this change” for one of them."
+      end
     end
 
     # Paid time off on the paycheck that neither this client nor the last
@@ -221,8 +311,12 @@ module PayrollSubmissions
       raise ArgumentError, "Something about #{change[:employee_name]}’s paid time off changed since this preview was opened. Preview again before applying."
     end
 
-    def basis(proposal)
-      Digest::SHA256.hexdigest(proposal.slice(:hours, :error, :in_files, :wage_rate_options, :selected_wage_rate_id, :previous_value).to_json)
+    # item: worked hours aren't an error for somebody with only time-off jobs,
+    # but a change to them needs a new look.
+    def basis(proposal, item)
+      own = PayrollIntake::ClientPaidLeave.without(item) if proposal[:notice]
+      Digest::SHA256.hexdigest([ proposal.slice(:hours, :error, :in_files, :wage_rate_options, :selected_wage_rate_id, :previous_value),
+        own&.hours_worked, own&.overtime_hours, own&.holiday_hours ].to_json)
     end
 
     def money(value)

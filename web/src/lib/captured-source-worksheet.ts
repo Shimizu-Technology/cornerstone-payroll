@@ -92,7 +92,37 @@ export function worksheetHoursCheck(entry: WorksheetHours, item: PayrollItem | u
   if (worksheetHoursInvalid(entry, item)) return { problem: 'Hours can\'t be below zero. Enter 0 or more.', warning: null };
   const hours = worksheetPaidHours(entry, item);
   const already = savedPaidHours(entry, item);
-  return { problem: tooManyHoursMessage(hours, already, startDate, endDate), warning: highHoursMessage(hours, already, startDate, endDate) };
+  const warning = [highHoursMessage(hours, already, startDate, endDate), clientTimeOffMessage(entry, item, hours)].filter(Boolean).join(' ') || null;
+  return { problem: tooManyHoursMessage(hours, already, startDate, endDate), warning };
+}
+
+/**
+ * Asked before hours are added on a time-off job of a paycheck that has the
+ * client's approved paid time off: both would be paid. The same question as
+ * PayrollIntake::TimeOffJobs on the server, which refuses hours nobody confirmed.
+ */
+function clientTimeOffMessage(entry: WorksheetHours, item: PayrollItem | undefined, hours: PaidHours): string | null {
+  const client = item?.client_paid_time_off;
+  if (!client || !(Number(hours.pto_hours) > 0)) return null;
+  const worked = (row: PaidHours) => [row.hours_worked, row.overtime_hours, row.holiday_hours].reduce<number>((sum, value) => sum + (Number(value) || 0), 0);
+  const jobHours = (rates: PayrollItemWageRateHours[] | undefined, total: number) => {
+    const found = new Map<string, number>();
+    if (!rates?.length) {
+      if (client.only_kind && client.jobs[0]) found.set(client.jobs[0].label, total);
+      return found;
+    }
+    rates.forEach(rate => {
+      const job = client.jobs.find(candidate => (rate.employee_wage_rate_id && candidate.employee_wage_rate_id
+        ? String(candidate.employee_wage_rate_id) === String(rate.employee_wage_rate_id) : candidate.label === rate.label));
+      if (job) found.set(job.label, (found.get(job.label) || 0) + worked({ hours_worked: rate.regular_hours, overtime_hours: rate.overtime_hours, holiday_hours: rate.holiday_hours }));
+    });
+    return found;
+  };
+  const before = jobHours(item.wage_rate_hours, worked(item));
+  const more = [...jobHours(entry.wage_rates, worked(hours))].filter(([label, total]) => roundHours(total) > roundHours(before.get(label) || 0));
+  if (more.length === 0) return null;
+  const added = more.map(([label, total]) => `${roundHours(total)} hours on the ${label} job`).join(' and ');
+  return `This paycheck already has ${client.hours} hours of paid time off from the client. ${added} would be paid too. Only continue if both are owed.`;
 }
 
 export function capturedSourceContext(rate: PayrollItemWageRateHours): string | null {

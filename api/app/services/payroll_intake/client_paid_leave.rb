@@ -8,7 +8,8 @@ module PayrollIntake
   # hours, and comes off first, so everything beneath it reads as if it was
   # never there. That is what keeps a second import, a new client answer or a
   # removal from adding it twice. It only goes on a paycheck with no other
-  # paid time off, so whatever staff typed is never mixed in or replaced; once
+  # paid time off (PTO hours, or worked hours on a time-off job), so whatever
+  # staff typed is never mixed in, paid twice or replaced; once
   # staff change these hours by hand they are staff's (release_changed!).
   module ClientPaidLeave
     KEY = "client_paid_leave"
@@ -26,7 +27,7 @@ module PayrollIntake
       evidence
     end
 
-    # Paid time off on the paycheck, whichever way it is recorded.
+    # PTO hours on the paycheck, on the total or under a job.
     def total(item)
       return 0.to_d unless item
 
@@ -41,7 +42,10 @@ module PayrollIntake
       PayrollItem.find(item.id).tap { |copy| take_off!(copy) }
     end
 
-    # Takes the client's hours off and returns what was there, or nil.
+    # Takes the client's hours off and returns what was there, or nil. Hours
+    # already on a time-off job are noted: staff confirmed those beside the
+    # client's (TimeOffJobs.question), so putting the client's back is no
+    # second payment.
     def take_off!(item)
       evidence = on(item)
       item.custom_columns_data = item.custom_columns_data.except(KEY) if item.custom_columns_data.to_h.key?(KEY)
@@ -49,16 +53,19 @@ module PayrollIntake
 
       take_off_jobs!(item, evidence) if item.wage_rate_hours.any?
       item.pto_hours = 0
-      evidence
+      evidence.merge("beside" => TimeOffJobs.on_paycheck(item))
     end
 
     # entries: [{ change_index:, hours:, employee_wage_rate_id:, label:, rate: }]
-    def put_on!(item, entries:, submission_id:, revision:)
+    # beside: hours on time-off jobs staff already confirmed next to these.
+    def put_on!(item, entries:, submission_id:, revision:, beside: {})
       entries = Array(entries).map { |entry| entry.to_h.deep_stringify_keys }
       return if entries.empty?
 
       name = item.employee.full_name
-      raise ArgumentError, already_there(name, total(item)) if total(item).positive?
+      jobs = TimeOffJobs.on_paycheck(item)
+      jobs = {} if jobs.all? { |label, hours| hours <= beside.fetch(label, 0) }
+      raise ArgumentError, already_there(name, total(item), jobs: jobs) if total(item).positive? || jobs.any?
 
       check_rates!(item, entries)
       hours = entries.sum(0.to_d) { |entry| entry["hours"].to_d }
@@ -86,7 +93,7 @@ module PayrollIntake
 
     # Puts back what take_off! returned.
     def put_back!(item, evidence)
-      put_on!(item, entries: evidence["entries"], submission_id: evidence["submission_id"], revision: evidence["revision"])
+      put_on!(item, entries: evidence["entries"], submission_id: evidence["submission_id"], revision: evidence["revision"], beside: evidence["beside"].to_h)
     end
 
     # Runs before every save. Paid time off changed by anything but an import
@@ -121,9 +128,11 @@ module PayrollIntake
         item.payroll_item_earnings.all? { |line| line.category == "pto" }
     end
 
-    def already_there(name, hours)
-      "#{name}’s paycheck already has #{ExtraHoursPolicy.format_hours(hours)} hours of paid time off that the client’s changes didn’t add. " \
-        "Check them in the payroll worksheet. To use these hours instead, set the worksheet’s hours to 0 and open this review again."
+    # pto: PTO hours. jobs: worked hours on time-off jobs, by label.
+    def already_there(name, pto, jobs: {})
+      where = jobs.any? ? " (#{[ ("#{ExtraHoursPolicy.format_hours(pto)} PTO hours" if pto.positive?), TimeOffJobs.named(jobs) ].compact.to_sentence})" : ""
+      "#{name}’s paycheck already has #{ExtraHoursPolicy.format_hours(pto + jobs.values.sum(0.to_d))} hours of paid time off that the client’s changes didn’t add#{where}. " \
+        "Check them in the payroll worksheet. To use the client’s hours instead, set those hours to 0 there and open this review again."
     end
 
     class << self

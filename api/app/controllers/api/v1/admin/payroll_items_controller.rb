@@ -645,7 +645,9 @@ module Api
         def require_high_hours_confirmation!(employee, attrs, wage_rate_hours, saved_hours:, saved_allocations:)
           entered, already = paycheck_hours_for_limit(attrs, wage_rate_hours, saved_hours, saved_allocations)
           PayrollHoursLimit.require_confirmation!(entered, already, period: @pay_period, employee: employee,
-            confirmation: high_hours_confirmation(employee.id), wage_rates: wage_rate_hours)
+            confirmation: high_hours_confirmation(employee.id), wage_rates: wage_rate_hours,
+            also: PayrollIntake::TimeOffJobs.question(@payroll_item, entries: wage_rate_hours,
+              worked: PayrollHoursLimit.total(entered, PayrollHoursLimit::WORKED_FIELDS), pto: entered["pto_hours"]))
         end
 
         def paycheck_hours_for_limit(attrs, wage_rate_hours, saved_hours, saved_allocations)
@@ -877,7 +879,8 @@ module Api
             # The YTD the paycheck's statement prints, not the calculation snapshot.
             ytd_gross: statement_ytd.call(item).gross,
             ytd_net: statement_ytd.call(item).net,
-            wage_rate_hours: item.wage_rate_hours
+            wage_rate_hours: item.wage_rate_hours,
+            client_paid_time_off: PayrollIntake::TimeOffJobs.for_worksheet(item)
           }
 
           if detailed

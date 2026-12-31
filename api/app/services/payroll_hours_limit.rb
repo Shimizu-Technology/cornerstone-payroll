@@ -42,8 +42,9 @@ module PayrollHoursLimit
   module_function
 
   # Single-paycheck writes use the same confirmation shape as Recalculate.
-  def require_confirmation!(hours, already, period:, employee:, confirmation:, wage_rates: nil)
-    prompt = question(hours, already, period.start_date, period.end_date)
+  # also: another reason to ask about exactly these hours, shown with the first.
+  def require_confirmation!(hours, already, period:, employee:, confirmation:, wage_rates: nil, also: nil)
+    prompt = [ question(hours, already, period.start_date, period.end_date), also ].compact.join(" ").presence
     return unless prompt
 
     paid = { regular: number(hours["hours_worked"]).to_s("F"), overtime: number(hours["overtime_hours"]).to_s("F"),

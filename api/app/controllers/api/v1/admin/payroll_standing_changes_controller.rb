@@ -53,7 +53,8 @@ module Api
           today = PayrollBusinessClock.today
           defaults = PayrollStandingChange.where(company: current_company).ordered
             .preload(employee: %i[employee_compensation_changes employee_wage_rates employee_wage_rate_versions])
-          { regular_pay_rule: { lookback: current_company.regular_pay_lookback, threshold: current_company.regular_pay_threshold },
+          { portal_source_type: current_company.portal_submittable_intake_descriptor&.key,
+            regular_pay_rule: { lookback: current_company.regular_pay_lookback, threshold: current_company.regular_pay_threshold },
             defaults: defaults.map do |item|
               item.as_json(only: %i[id kind employee_id employee_wage_rate_id position active label help_text required allow_none])
                 .merge(availability_error: item.availability_error(rates_on: today))

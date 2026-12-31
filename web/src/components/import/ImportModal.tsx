@@ -844,8 +844,22 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     return map;
   })();
   const extraHoursReviewState = (row: (typeof clientChanges)[number]): ExtraHoursReviewEntry => extraHoursReviewMap.get(row.change_index)!;
-  const paidLeaveReview = paidLeaveStates(clientChanges, { hours: clientChangeDrafts, jobs: clientLeaveJobs },
-    row => !clientDeclines[row.change_index] && !isNoPay(row) && !row.error);
+  const clientChangeCounts = (row: (typeof clientChanges)[number]) => !clientDeclines[row.change_index] && !isNoPay(row) && !row.error;
+  const includedRowIds = new Set(sourceRows.filter(row => row.disposition === 'included').map(row => row.id));
+  const fileJobHours = (previewData?.preview.matched || []).filter(row => !row.workbook_only && includedRowIds.has(row.source_row_id)).map(row => {
+    const jobId = rateChoices[row.employee_id] ?? row.selected_wage_rate_id;
+    return { employeeId: row.employee_id, hours: Number(row.regular_hours || 0) + Number(row.overtime_hours || 0), jobId, jobLabel: row.wage_rate_options?.find(option => option.id === jobId)?.label };
+  });
+  const paidLeaveReview = paidLeaveStates(clientChanges, { hours: clientChangeDrafts, jobs: clientLeaveJobs }, clientChangeCounts, fileJobHours);
+  // The client's hours for one person as staff have them now, for the row that says they aren't in Revel.
+  const clientHoursInReview = (employeeId: number): { worked: number; timeOff: number } => clientChanges.reduce((sum, change) => {
+    if (change.employee_id !== employeeId || !clientChangeCounts(change)) return sum;
+    if (change.kind === 'paid_leave') return { ...sum, timeOff: sum.timeOff + (parseDecimalHundredths(paidLeaveReview.get(change.change_index)!.hoursDraft) || 0) };
+    if (change.kind !== 'extra_hours') return sum;
+    const state = extraHoursReviewState(change);
+    const entered = state.mode === 'split' ? [state.regularDraft, state.overtimeDraft] : [state.hoursDraft];
+    return { ...sum, worked: sum.worked + entered.reduce((total, value) => total + (parseDecimalHundredths(value) || 0), 0) };
+  }, { worked: 0, timeOff: 0 });
   const changeRequiresAdjustmentReason = (row: (typeof clientChanges)[number]) => {
     if (isNoPay(row) || clientDeclines[row.change_index] || fileRowLeftOut(row)) return false;
     if (row.kind === 'owner_pay') {
@@ -1083,9 +1097,17 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     );
   };
 
-  const missingHoursNotice = (row: ImportPreviewRow): ReactElement | null => row.missing_revel_hours_with_deductions ? (
-    <p className="mt-2 max-w-xs whitespace-normal text-xs font-medium text-amber-800">No Revel hours. Enter the hours from the client before calculating. Hours already in the worksheet will be kept.</p>
-  ) : null;
+  // Staff who are told to type hours the client already sent would pay them
+  // twice, so the row says which hours it uses for as long as they apply.
+  const missingHoursNotice = (row: ImportPreviewRow): ReactElement | null => {
+    if (!row.missing_revel_hours_with_deductions) return null;
+    const client = clientHoursInReview(row.employee_id);
+    if (client.worked === 0 && client.timeOff === 0) {
+      return <p className="mt-2 max-w-xs whitespace-normal text-xs font-medium text-amber-800">No Revel hours. Enter the hours from the client before calculating. Hours already in the worksheet will be kept.</p>;
+    }
+    const used = [client.worked > 0 && `${formatCompactHours(client.worked)} hours`, client.timeOff > 0 && `${formatCompactHours(client.timeOff)} hours of paid time off`].filter(Boolean).join(' and ');
+    return <p className="mt-2 max-w-xs whitespace-normal text-xs font-medium text-neutral-700">Not in the Revel report. Uses the client’s {used} above.{client.worked === 0 ? ' Worked hours already in the worksheet will be kept.' : ''}</p>;
+  };
 
   const dispositionControls = (row: EditableSourceRow) => (
     <div className="space-y-2">
@@ -1559,6 +1581,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {leaveState && !change.error && (
                     <div className="space-y-2">
                       {change.note && <p className="break-words text-sm text-neutral-700">Client’s note: {change.note}</p>}
+                      {change.notice && !clientDeclines[change.change_index] && <p className="break-words text-sm font-medium text-warning-900">{change.notice}</p>}
+                      {leaveState.conflict && <p role="alert" className="break-words text-sm text-danger-700">{leaveState.conflict}</p>}
                       <div className="grid gap-2 sm:grid-cols-2">
                         <Input label={`Paid time off hours for ${change.employee_name || 'employee'}`} inputMode="decimal" value={leaveState.hoursDraft} disabled={rowDisabled}
                           onChange={event => { setClientChangeDrafts(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />

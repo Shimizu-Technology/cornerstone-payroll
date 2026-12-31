@@ -3182,6 +3182,10 @@ export type ClientChangePrefillRow = {
   selected_wage_rate_id?: number | null;
   wage_rate_chosen?: boolean;
   wage_rate_source?: string;
+  /** paid_leave: jobs whose worked hours are time off already, so they can't be paid beside it. */
+  time_off_job_ids?: number[];
+  /** paid_leave: something for staff to check first. It doesn't stop the import. */
+  notice?: string;
   note?: string;
   requires_pay_decision?: boolean;
   employee_id?: number;

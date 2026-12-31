@@ -225,8 +225,11 @@ module Api
                 hours_error = "#{employee.full_name}: #{message}"
                 raise ActiveRecord::Rollback
               end
+              saved_item = pay_period.payroll_items.find_by(id: item.id) if item.persisted?
               PayrollHoursLimit.require_confirmation!(entered, saved_hours, period: pay_period, employee: employee,
-                confirmation: high_hours_confirmation(employee.id), wage_rates: item.wage_rate_hours)
+                confirmation: high_hours_confirmation(employee.id), wage_rates: item.wage_rate_hours,
+                also: PayrollIntake::TimeOffJobs.question(saved_item, entries: item.wage_rate_hours,
+                  worked: PayrollHoursLimit.total(entered, PayrollHoursLimit::WORKED_FIELDS), pto: item.pto_hours))
 
               # The paycheck is about to be recalculated, which rewrites
               # scheduled loan lines that an approved run freezes. Each
