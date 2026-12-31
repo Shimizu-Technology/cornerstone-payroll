@@ -79,6 +79,27 @@ export function CallCompany({ variant = 'primary' }: { variant?: 'primary' | 'se
 }
 
 /**
+ * One button under a Help answer that says to tell or ask someone: the first Help contact with a
+ * phone or, with no contacts set, the company's main line when it shows one (its own setting says
+ * "on Help when no contacts are set"). Nothing when there is no number to call.
+ */
+export function CallWho({ contacts: { state } }: { contacts: ReturnType<typeof useHelpContacts> }): ReactElement | null {
+  const brand = useBrand();
+  if (state.status === 'loading') return null;
+  const contacts = state.status === 'ready' ? state.data : [];
+  const person = contacts.find((contact) => contact.phone);
+  const name = person ? person.name : brand.name;
+  const phone = person ? person.phone : contacts.length === 0 && !brand.isFallback ? brand.mainPhone : null;
+  if (!phone) return null;
+  return (
+    <a href={telHref(phone)} className="emp-btn emp-btn-secondary emp-btn-small mt-3" data-testid="call-who">
+      <Phone aria-hidden="true" className="size-5 shrink-0" />
+      <span className="min-w-0 break-words">Call {name}, <span className="whitespace-nowrap">{formatPhone(phone)}</span></span>
+    </a>
+  );
+}
+
+/**
  * The contacts, or the fallback when there are none. `lead` introduces the list.
  * With `fallbackTitle`, the fallback is Help's own card; without it, one line.
  * `hint` shows only when there is a button to press.

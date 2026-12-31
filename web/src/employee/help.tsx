@@ -3,16 +3,16 @@
 // at {company}", plus the company's main phone if there is one. It never falls
 // back to Cornerstone (§8a). The answers follow what the company has turned on
 // (helpAnswers.tsx).
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { askManager } from './brand';
 import { useEmployeeTerms } from './terms';
 import { useBrand, useReadySession } from './contexts';
 import { formatPhone } from '@/lib/display-phone';
 import { telHref } from './format';
-import { helpQuestions } from './helpAnswers';
+import { helpQuestions, type HelpQuestion } from './helpAnswers';
 import { Card, Page } from './ui';
 import { useHelpContacts, whoToTell } from './helpContacts';
-import { ContactsCard } from './whoToTell';
+import { CallWho, ContactsCard } from './whoToTell';
 
 /**
  * Under sign-in and on Welcome: generic, no named contacts before sign-in,
@@ -40,6 +40,20 @@ export function CantSignIn({ phoneOffered }: { phoneOffered: boolean }): ReactEl
   );
 }
 
+/** One question. Its call button is drawn only while it's open, so a closed answer never repeats a number on the page. */
+function Answer({ question: { id, q, a, call }, contacts }: { question: HelpQuestion; contacts: ReturnType<typeof useHelpContacts> }): ReactElement {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="emp-details" data-question={id} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{q}</summary>
+      {typeof a === 'string'
+        ? <p className="pt-2 text-neutral-700">{a}</p>
+        : <div className="pt-2 text-neutral-700">{a}</div>}
+      {call && open && <CallWho contacts={contacts} />}
+    </details>
+  );
+}
+
 export function HelpTab(): ReactElement {
   const { terms } = useEmployeeTerms();
   const brand = useBrand();
@@ -62,14 +76,7 @@ export function HelpTab(): ReactElement {
         </Card>
         <Card title="Common questions">
           <div className="emp-faq">
-            {questions.map(({ id, q, a }) => (
-              <details key={id} className="emp-details" data-question={id}>
-                <summary>{q}</summary>
-                {typeof a === 'string'
-                  ? <p className="pt-2 text-neutral-700">{a}</p>
-                  : <div className="pt-2 text-neutral-700">{a}</div>}
-              </details>
-            ))}
+            {questions.map((question) => <Answer key={question.id} question={question} contacts={contacts} />)}
           </div>
         </Card>
         {terms && (

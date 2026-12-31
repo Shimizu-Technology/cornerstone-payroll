@@ -207,3 +207,66 @@ it('records nothing and says so when the browser blocks the print window', async
   expect(record).toHaveBeenCalledExactlyOnceWith('print');
   expect(screen.queryByRole('alert')).toBeNull();
 });
+
+it('reading mode opens at a size that can be read, zooms by steps and drops the file on close', async () => {
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:form');
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(390);
+  pdfMocks.getPage.mockResolvedValue({
+    getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
+    render: () => ({ promise: Promise.resolve(), cancel: pdfMocks.cancel }),
+  });
+  const artifact = { blob: new Blob(['%PDF-form']), filename: 'form.pdf', title: '2026 W-2GU' };
+  const reader = { startLeft: 0.5 };
+  const onClose = vi.fn();
+  const view = render(<PdfPreview artifact={artifact} onClose={onClose} reader={reader} />);
+
+  expect(screen.getByRole('dialog', { name: '2026 W-2GU' })).toBeTruthy();
+  const page = screen.getByRole('region', { name: /PDF page/ });
+  await waitFor(() => expect(page.querySelector('canvas')?.style.visibility).toBe('visible'));
+  const canvas = page.querySelector('canvas')!;
+  expect(canvas.style.width).toBe('225%');
+  expect(page.scrollLeft).toBe(195);
+  // Drawn at the size on screen, not stretched up to it.
+  expect(Math.abs(canvas.width - 390 * 2.25)).toBeLessThan(2);
+  expect(screen.queryByRole('button', { name: 'Open to print' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+  expect(canvas.style.width).toBe('300%');
+  await waitFor(() => expect(Math.abs(canvas.width - 390 * 3)).toBeLessThan(2));
+  // The page stays up while its sharper copy is drawn.
+  expect(canvas.style.visibility).toBe('visible');
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+  const zoomIn = screen.getByRole('button', { name: 'Zoom in' });
+  expect(zoomIn.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(zoomIn);
+  expect(canvas.style.width).toBe('400%');
+  for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+  expect(canvas.style.width).toBe('100%');
+  expect(screen.getByRole('button', { name: 'Zoom out' }).getAttribute('aria-disabled')).toBe('true');
+
+  // Two fingers moving apart zoom the form.
+  const touches = (gap: number) => [{ clientX: 100, clientY: 100 }, { clientX: 100 + gap, clientY: 100 }];
+  fireEvent.touchStart(page, { touches: touches(100) });
+  fireEvent.touchMove(page, { touches: touches(200) });
+  expect(canvas.style.width).toBe('200%');
+  fireEvent.touchEnd(page, { touches: [] });
+  await waitFor(() => expect(Math.abs(canvas.width - 390 * 2)).toBeLessThan(2));
+
+  expect(create).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(onClose).toHaveBeenCalledOnce();
+  view.rerender(<PdfPreview artifact={null} onClose={onClose} reader={reader} />);
+  expect(revoke).toHaveBeenCalledWith('blob:form');
+});
+
+it('reading mode says plainly when a PDF can\'t be drawn and still offers Download', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:form');
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  pdfMocks.getPage.mockRejectedValue(new Error('Page render failed'));
+  render(<PdfPreview artifact={{ blob: new Blob(['%PDF-form']), filename: 'form.pdf' }} onClose={vi.fn()} reader={{}} />);
+  expect((await screen.findByRole('alert')).textContent).toBe('We couldn’t show this PDF here. Choose Download to open it on your phone or computer.');
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+  expect(click).toHaveBeenCalledOnce();
+});

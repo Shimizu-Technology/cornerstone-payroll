@@ -27,6 +27,8 @@ export interface HelpQuestion {
   id: 'pay-different' | 'stub-wrong' | 'contact-details' | 'w4' | 'w2gu' | '1099' | '1099-name' | 'time-off' | 'clock' | 'bank' | 'new-phone' | 'forgot-password' | 'home-screen';
   q: string;
   a: ReactNode;
+  /** The answer says to tell or ask someone, so Help shows a button to call them under it. */
+  call?: boolean;
 }
 
 export function helpQuestions({ features, contractor, company, who, readOnly, taxFormsDue, phoneSignIn = false }: HelpAnswerInput): HelpQuestion[] {
@@ -36,6 +38,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
   questions.push({
     id: 'pay-different',
     q: 'Why is my pay different this time?',
+    call: !features.stubs,
     a: features.stubs
       ? (contractor
         ? 'Open the pay stub and check each line. The line under take-home pay shows the dollar difference from your last payment when amounts are shown.'
@@ -46,6 +49,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
   questions.push({
     id: 'stub-wrong',
     q: 'Something on my pay stub looks wrong',
+    call: !features.stubs,
     a: features.stubs
       ? <>Open the stub in <To to="/pay">Pay</To>. Under <strong>Something looks wrong?</strong> it shows who to call, text or email, and what to have ready.</>
       : `Tell ${who}. Have the payday ready, and say what looks wrong.`,
@@ -54,6 +58,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
   questions.push({
     id: 'contact-details',
     q: 'My address or phone number changed',
+    call: !(features.profileRequests && canChange),
     a: features.profileRequests && canChange
       ? <>Update your phone, email and emergency contacts in <To to="/my-info">My info</To>. A new home address is sent to {company} to approve.</>
       : `Tell ${who}. Your contact details can't be changed in this app.`,
@@ -64,6 +69,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     questions.push({
       id: 'w4',
       q: 'How do I change the tax taken from my pay?',
+      call: !signing && !readOnly,
       a: signing
         ? <>Fill out a new Form W-4 in the app: <To to={WITHHOLDING_PATH}>Tax forms, Change your W-4</To>.</>
         : readOnly
@@ -83,12 +89,14 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     questions.push({
       id: '1099',
       q: 'When do I get my 1099-NEC?',
+      call: !features.taxForms,
       a: <>{due('form_1099_nec')}{features.taxForms ? 'It goes in Tax forms once it is posted, and a paper copy comes too.' : `It comes on paper. Ask ${who} how it reaches you.`}</>,
     });
     // The 1099-NEC prints the name on the W-9 the company has.
     questions.push({
       id: '1099-name',
       q: 'Can my 1099-NEC be under my business name?',
+      call: true,
       a: `Ask ${who}. Your 1099-NEC uses the name on your W-9, so ${company} will need a new W-9 from you with your business name.`,
     });
   }
@@ -98,6 +106,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     questions.push({
       id: 'time-off',
       q: 'How do I ask for time off?',
+      call: !(features.leaveRequests && canChange),
       a: features.leaveRequests && canChange
         ? <>Use <To to="/leave">Time off</To>. You see the answer there too.</>
         : `Ask ${who}. Time off isn't requested in this app.`,
@@ -109,6 +118,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
     questions.push({
       id: 'clock',
       q: 'I forgot to clock in or out',
+      call: true,
       a: features.phoneClock && canChange
         ? <>Open the <To to="/clock">Time clock</To> and use <strong>Fix a missed punch</strong>. If that day is already approved, ask {who}.</>
         : `Tell ${who} which day it was and the times you worked.`,
@@ -119,6 +129,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
   questions.push({
     id: 'bank',
     q: 'My bank account changed',
+    call: true,
     a: `Bank details can't be changed in this app. Ask ${who} how to update where your pay goes.`,
   });
 
@@ -131,6 +142,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
   questions.push({
     id: 'new-phone',
     q: 'I got a new phone',
+    call: true,
     a: (
       <div className="space-y-2">
         <p><strong>Same phone number:</strong> sign in as usual. Text codes come to your number on the new phone. If you sign in with your email, we may email you a code to check it’s you.</p>
@@ -143,6 +155,7 @@ export function helpQuestions({ features, contractor, company, who, readOnly, ta
   questions.push({
     id: 'forgot-password',
     q: 'I forgot my password',
+    call: true,
     a: (
       <div className="space-y-2">
         <p>On the sign-in screen, choose <strong>Forgot password?</strong> and we’ll email you a code to set a new one.</p>

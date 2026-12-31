@@ -300,7 +300,7 @@ function LaterPaydayNote({ later, contractor }: { later: string; contractor: boo
  * The year's totals as of one stub. A contractor sees one "Paid this year", the same figure the PDF
  * prints under that name (round 1, I1 and I2); an employee sees take-home and pay before taxes.
  */
-function YearTotals({ ytdNet, ytdGross, showMissing = false }: { ytdNet: string | null; ytdGross: string | null; showMissing?: boolean }): ReactElement {
+function YearTotals({ ytdNet, ytdGross, showMissing = false, taxes }: { ytdNet: string | null; ytdGross: string | null; showMissing?: boolean; taxes?: { ytd: string | null } }): ReactElement {
   const contractor = useContractor();
   // Always one row for a contractor, even when the stub has no year totals (a QuickBooks import): review 1, point 6.
   if (contractor) {
@@ -314,6 +314,7 @@ function YearTotals({ ytdNet, ytdGross, showMissing = false }: { ytdNet: string 
     <dl className="emp-totals">
       {(ytdNet || showMissing) && <div><dt>Take-home pay</dt><dd><Money value={ytdNet} /></dd></div>}
       {(ytdGross || showMissing) && <div><dt><GrossLabel /></dt><dd><Money value={ytdGross} /></dd></div>}
+      {taxes && <div data-testid="ytd-taxes"><dt>Total taxes taken out this year</dt><dd><Money value={taxes.ytd} /></dd></div>}
     </dl>
   );
 }
@@ -772,6 +773,9 @@ const SomethingLooksWrong = lazy(() => import('./payProblem').then((m) => ({ def
 // The PDF viewer is pdf.js: loaded only when someone opens a stub's PDF on a phone.
 const PdfDocumentView = lazy(() => import('@/components/documents/PdfPreview').then((m) => ({ default: m.PdfDocumentView })));
 
+/** Opens as wide as the screen, with Zoom in and Zoom out. */
+const STUB_READER = {};
+
 type PdfState = { status: 'loading' } | { status: 'ready'; blob: Blob } | { status: 'error'; kind: DownloadProblem };
 type DownloadProblem = 'failed' | 'offline' | 'network' | 'employee_app_unavailable';
 
@@ -835,7 +839,7 @@ function StubPdfScreen({ id, back, filename, payDate }: { id: string; back: stri
         <>
           <div className="emp-pdf-bleed" data-testid="stub-pdf-view">
             <Suspense fallback={<SkeletonRows rows={6} label="Loading the PDF" />}>
-              <PdfDocumentView blob={pdf.blob} className="min-h-[60dvh]" />
+              <PdfDocumentView blob={pdf.blob} reader={STUB_READER} className="h-[75dvh] min-h-[420px]" />
             </Suspense>
           </div>
           <EmpButton variant="secondary" block className="emp-narrow-button" onClick={() => savePdf(pdf.blob, filename)}>
@@ -1202,7 +1206,8 @@ export function StubDetailView({
         {(contractor ? stub.ytdGross : stub.ytdNet || stub.ytdGross) && (
           <section aria-label="This year so far" className="space-y-2">
             <h3 className="emp-h3">This year so far</h3>
-            <YearTotals ytdNet={stub.ytdNet} ytdGross={stub.ytdGross} />
+            {/* No tax lines, no total. A missing year amount on any line is a dash here too. */}
+            <YearTotals ytdNet={stub.ytdNet} ytdGross={stub.ytdGross} taxes={stub.taxes.length > 0 ? { ytd: stub.ytdTaxes } : undefined} />
             {stub.ytdNote && <p role="status" className="emp-hint">{stub.ytdNote}</p>}
             {stub.laterPaydayOn && <LaterPaydayNote later={stub.laterPaydayOn} contractor={contractor} />}
           </section>
