@@ -47,7 +47,7 @@ RSpec.describe "MoSa import source files and re-import safeguards", type: :reque
 
   def apply(data, **params)
     rows = data.dig("preview", "source_rows").map { |row| { id: row["id"], disposition: row["row_kind"] == "matched" ? "included" : "pending" } }
-    post "#{url}/apply_import", params: { import_id: data["import_id"], rows: rows, **params }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], rows: rows, **params }, as: :json
   end
 
   def sources(data) = data.dig("source_package", "sources").to_h { |source| [ source["role"], source["present"] ] }

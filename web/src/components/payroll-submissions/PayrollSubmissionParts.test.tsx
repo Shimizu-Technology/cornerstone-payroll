@@ -152,3 +152,11 @@ it('recognizes attached workbooks under a custom descriptor linkable portal role
   expect(screen.getByText('No changes listed; see the workbook or link.')).toBeTruthy();
   expect(screen.queryByText(/Legacy revision/)).toBeNull();
 });
+
+it('says under each raise what the firm decided', () => {
+  const raise = (wage: string, answer?: object) => ({ kind: 'wage_change', label: 'Raise', employee_name: 'Avery Sample', new_wage: wage, wage_unit: 'hourly', answer });
+  render(<RevisionCard revision={{ id: 1, revision: 1, current: true, superseded: false, submitted_at: '2026-11-17T02:00:00Z', no_changes: false, documents: [], changes: [raise('18.00', { status: 'approved', starts_on: '2026-11-02' }), raise('19.00', { status: 'declined', reason: 'Please check the amount' }), raise('20.00'), { ...raise('52000.00', { status: 'set_up' }), wage_unit: 'salary', wage_per: 'year' }] } as SubmissionRevision} api={{} as PayrollSubmissionsApi} audience="client" />);
+  expect(screen.getByText('Approved, starting Nov 2, 2026')).toBeTruthy();
+  expect(screen.getByText('Declined: Please check the amount')).toBeTruthy();
+  expect(screen.getByText('Done. Their pay was changed on their page.').closest('li')?.textContent).toContain('new pay $52,000.00 a year');
+});

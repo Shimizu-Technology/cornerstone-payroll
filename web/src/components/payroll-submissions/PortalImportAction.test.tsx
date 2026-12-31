@@ -8,9 +8,9 @@ import type { PeriodDetail } from '@/services/payrollSubmissions';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
-const mocks = vi.hoisted(() => ({ preview: vi.fn(), resolve: vi.fn(), start: vi.fn() }));
+const mocks = vi.hoisted(() => ({ preview: vi.fn(), resolve: vi.fn(), start: vi.fn(), raises: vi.fn() }));
 vi.mock('@/services/api', async original => ({ ...await original<typeof import('@/services/api')>(), payPeriodsApi: { previewPortalSubmission: mocks.preview, resolvePortalSource: mocks.resolve } }));
-vi.mock('@/services/payrollSubmissions', async original => ({ ...await original<typeof import('@/services/payrollSubmissions')>(), adminPayrollSubmissionsApi: { startPayroll: mocks.start } }));
+vi.mock('@/services/payrollSubmissions', async original => ({ ...await original<typeof import('@/services/payrollSubmissions')>(), adminPayrollSubmissionsApi: { startPayroll: mocks.start, raises: mocks.raises } }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false, useOptionalSelectedCompanyCapability: () => false, useOptionalWorkerStatusAccess: () => ({ canReactivate: false, canRehire: false }) }));
 vi.mock('@/components/import/ImportModal', () => ({ ImportModal: ({ initialPreview, onImportComplete, onOpenChange }: { initialPreview: { portal_source: { revision: number } }; onImportComplete: () => void; onOpenChange: (open: boolean) => void }) => <><div role="dialog">Review portal revision {initialPreview.portal_source.revision}</div><button type="button" onClick={onImportComplete}>Finish import</button><button type="button" onClick={() => onOpenChange(false)}>Close after a failed import</button></> }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -288,4 +288,25 @@ it('points staff to payroll after applying and lets them reopen the file control
   expect(screen.queryByRole('button', { name: 'Use the client’s files' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Review the files' }));
   expect(screen.getByRole('button', { name: 'Use the client’s files' })).toBeTruthy();
+});
+
+it('does not open the import by itself while raises wait, and says why', async () => {
+  mocks.raises.mockResolvedValue({ data: { rows: [], removed: [], waiting: 2, can_decide: true } });
+  rtlRender(<MemoryRouter><FeedbackProvider><PortalImportAction autoOpen period={{ ...period, raises_waiting: 2 }} companyId={7} onApplied={vi.fn()} /></FeedbackProvider></MemoryRouter>);
+  expect(await screen.findByRole('heading', { name: 'Raises the client asked for' })).toBeTruthy();
+  expect(screen.getByText(/The import itself waits until all 2 raises above are approved or declined/)).toBeTruthy();
+  expect(mocks.preview).not.toHaveBeenCalled();
+  // Looking through the files is still allowed.
+  expect((screen.getByRole('button', { name: 'Use the client’s files' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('starts a payroll without opening the import while raises wait', async () => {
+  mocks.raises.mockResolvedValue({ data: { rows: [], removed: [], waiting: 1, can_decide: true } });
+  const detail = { ...period, pay_period_id: null, raises_waiting: 1, start_date: '2026-11-02', end_date: '2026-11-15' } as PeriodDetail;
+  mocks.start.mockResolvedValue({ data: { ...detail, pay_period_id: 9 }, pay_period_id: 9, created: true });
+  const onStarted = vi.fn();
+  rtlRender(<MemoryRouter><FeedbackProvider><PortalImportAction period={detail} companyId={7} onApplied={vi.fn()} onStarted={onStarted} /></FeedbackProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: /^Start the / }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalled());
+  expect(mocks.preview).not.toHaveBeenCalled();
 });

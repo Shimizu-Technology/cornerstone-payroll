@@ -54,6 +54,7 @@ module Api
           mappings = Array(params[:mappings])
           return render json: { error: "No mappings provided" }, status: :unprocessable_entity if mappings.empty?
 
+          PayrollSubmissions::Raises.refuse_import_while_waiting!(@pay_period)
           results = { applied: [], skipped: [], errors: [] }
           excluded_employee_ids = @pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
           worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)

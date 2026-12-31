@@ -93,10 +93,13 @@ class EmployeeChangeRequestApprovalCheck
 
   # effective_on: the Raise starts date staff typed, when it differs from the
   # one the client asked for. Leaving and return dates aren't changed by staff.
-  def initialize(request, effective_on: nil)
+  # payday: the client's payday this raise came with, whose dates count even
+  # before it has a pay run (PayrollSubmissions::Raises).
+  def initialize(request, effective_on: nil, payday: nil)
     @request = request
     @employee = request.employee
     @effective_on = effective_on
+    @payday = payday
   end
 
   def raise_plan
@@ -232,8 +235,14 @@ class EmployeeChangeRequestApprovalCheck
     end
     if (period = open_periods.find { |row| row.start_date < start })
       list << warning("mid_period", mid_period_message(period, start), period, period.end_date, start)
+    elsif payday_partway?(start) && !locked.exists?
+      list << warning("mid_period", mid_period_message(@payday, start), "dates-#{@payday.start_date}", @payday.end_date, start)
     end
     list
+  end
+
+  def payday_partway?(start)
+    @payday.present? && @payday.start_date < start && @payday.end_date >= start
   end
 
   # Pay resolves on the payroll's last day, so a raise starting partway

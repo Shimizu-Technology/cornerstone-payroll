@@ -105,7 +105,7 @@ RSpec.describe "Setting up an installment loan from MoSa import review", type: :
     expect(elena.employee_loans.count).to eq(1)
 
     rows = second.dig("preview", "source_rows").map { |row| { id: row["id"], disposition: "included" } }
-    post "#{url}/apply_import", params: { import_id: second["import_id"], rows: rows }, as: :json
+    post "#{url}/apply_import", params: { import_id: second["import_id"], rates_shown: second["rates_shown"], rows: rows }, as: :json
     expect(response).to have_http_status(:ok), response.body
     item = run.payroll_items.find_by!(employee: elena)
     expect(item.payroll_item_deductions.where(employee_loan_id: loan.id).sum(:amount)).to eq(50)

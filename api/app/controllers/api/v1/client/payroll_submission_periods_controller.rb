@@ -4,7 +4,7 @@ module Api
   module V1
     module Client
       class PayrollSubmissionPeriodsController < BaseController
-        before_action :require_payroll_files, only: %i[submissions template check_hours_report]
+        before_action :require_payroll_files, only: %i[submissions answer_later template check_hours_report]
         include PayrollSubmissionPeriodActions
 
         # GET /api/v1/client/payroll_submission_periods/:ref/template?file_format=xlsx|csv
@@ -66,6 +66,20 @@ module Api
           @entry = payroll_catalog.resolve(result.submission.payroll_submission_period_id)
           render json: { data: payroll_serializer.detail(@entry), outcome: result.outcome, notices: result.notices },
             status: result.outcome == :created ? :created : :ok
+        end
+
+        # Fill in one every-payday entry the client said they'd send later. The
+        # files and every other answer go again exactly as they were.
+        def answer_later
+          skip_default_audit_log!
+          answer = params.require(:answer).permit(:standing_change_id, :skipped, :amount, :hours, :regular_hours, :overtime_hours, :workweek, :shown_rate, :note).to_h
+          result = PayrollSubmissions::AnswerLater.new(
+            company: payroll_catalog_company, actor: current_user, entry: @entry, catalog: payroll_catalog, answer: answer,
+            params: params.permit(:idempotency_key, :based_on_revision).to_h,
+            request_context: payroll_request_context, expected_organization_id: authorized_company_organization_id
+          ).call
+          @entry = payroll_catalog.resolve(result.submission.payroll_submission_period_id)
+          render json: { data: payroll_serializer.detail(@entry), outcome: result.outcome }, status: result.outcome == :created ? :created : :ok
         end
 
         # POST /api/v1/client/payroll_submission_periods/:ref/check_hours_report

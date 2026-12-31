@@ -885,6 +885,8 @@ module Api
           if @rates_on && (regular = PayrollSubmissions::RegularPayRate.for(employee, rates_on))
             data["regular_extra_hours_rate"] = regular.rate.to_s("F")
           end
+          # The payroll files page's Raises list: what the person is paid now.
+          data["raise_pay_now"] = PayrollSubmissions::RaisePay.now(employee) if @rates_on
           data["wage_rates"] = employee.wage_rates_on(rates_on).map do |rate|
             {
               id: rate.id,

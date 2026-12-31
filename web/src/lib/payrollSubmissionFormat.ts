@@ -1,5 +1,6 @@
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
+import { raisePayText } from '@/lib/raisePay';
 import type { SubmissionStatus, ChangeRow, PeriodSummary } from '@/services/payrollSubmissions';
 
 export function formatGuam(value?: string | null): string {
@@ -16,8 +17,14 @@ export function statusVariant(status: SubmissionStatus): 'default' | 'success' |
   return 'info';
 }
 
+/** "Still needed: hours for A, pay for B", for entries the client said they'd send later. */
+export function stillNeededText(period: { still_needed?: { text: string }[] }): string | null {
+  return period.still_needed?.length ? `Still needed: ${period.still_needed.map(entry => entry.text).join(', ')}` : null;
+}
+
 export function changeSummary(row: ChangeRow): string {
   const who = row.employee_name || (row.employee_names?.length ? row.employee_names.join(', ') : '');
+  if (row.later) return [who, 'Still to come'].filter(Boolean).join(' · ');
   if (row.skipped) return [who, 'Not this period'].filter(Boolean).join(' · ');
   const parts: string[] = [];
   switch (row.kind) {
@@ -42,7 +49,7 @@ export function changeSummary(row: ChangeRow): string {
     case 'paid_leave': parts.push(`${row.hours} hours`); break;
     case 'owner_pay': parts.push(row.employee_id ? `$${row.amount} for this person` : `$${row.amount} ${row.basis === 'each' ? 'for each owner' : 'total'}`); break;
     case 'new_hire': parts.push(`${row.name}, starting at $${row.starting_wage} ${row.wage_unit === 'salary' ? 'salary' : 'per hour'}`); if (row.start_date) parts.push(`starts ${formatDate(row.start_date)}`); if (row.hours) parts.push(`${row.hours} hours worked this payday`); break;
-    case 'wage_change': parts.push(`new wage $${row.new_wage} ${row.wage_unit === 'salary' ? 'salary' : 'per hour'}`); if (row.effective_date) parts.push(`from ${formatDate(row.effective_date)}`); break;
+    case 'wage_change': parts.push(row.wage_per ? `new pay ${raisePayText(row.new_wage || 0, row.wage_per)}` : `new pay $${row.new_wage} ${row.wage_unit === 'salary' ? 'salary' : 'per hour'}`); if (row.effective_date) parts.push(`from ${formatDate(row.effective_date)}`); break;
     case 'deduction': parts.push(`${row.deduction_action} ${row.description}`); if (row.amount) parts.push(`$${row.amount}`); break;
     case 'direct_deposit_addition': parts.push('add to direct deposit'); break;
   }

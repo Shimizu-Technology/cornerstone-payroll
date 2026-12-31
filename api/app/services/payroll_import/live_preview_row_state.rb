@@ -12,7 +12,37 @@ module PayrollImport
   # Sources applied through PayrollIntake::ApplyService (the universal
   # workbook) refuse only a row another source or a person saved, so with
   # `source_type` the review asks by that rule instead.
+  #
+  # Pay can change after the files were opened too, when a raise in them is
+  # approved: the rates and the job choice shown are the ones payroll has now.
   class LivePreviewRowState
+    RATE_KEYS = %w[pay_rate wage_rate_options selected_wage_rate_id wage_rate_default_source
+      wage_rate_default_pay_period_id wage_rate_needs_review].freeze
+
+    # Saved rows with the rates of the rows on screen; nothing else changes.
+    def self.with_shown_rates(saved, shown)
+      shown = Array(shown).index_by { |row| row["source_row_id"] }
+      Array(saved).map do |row|
+        now = shown[row["source_row_id"]]
+        next row unless now && now["employee_id"] == row["employee_id"]
+
+        # As JSON, the way the saved row holds them.
+        row.except(*RATE_KEYS).merge(now.slice(*RATE_KEYS).as_json)
+      end
+    end
+
+    # The pay rates a review of these files shows, as one value. Apply asks for
+    # it back, so nobody imports at a rate that changed after their review opened.
+    def self.rates_shown(source_package, pay_period)
+      employees = Employee.where(company_id: pay_period.company_id, id: source_package.rows.map(&:employee_id))
+        .includes(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).order(:id)
+      rates = employees.map do |employee|
+        [ employee.id, employee.payroll_rate_on(pay_period.end_date).to_d.to_s,
+          employee.wage_rates_on(pay_period.end_date).map { |rate| [ rate.id, rate.rate.to_d.to_s ] }.sort ]
+      end
+      Digest::SHA256.hexdigest(rates.to_json)[0, 32]
+    end
+
     def initialize(pay_period, source_type: nil)
       @pay_period = pay_period
       @source_type = source_type
@@ -25,10 +55,33 @@ module PayrollImport
 
       items = @pay_period.payroll_items.where(employee_id: employee_ids).index_by(&:employee_id)
       applied_hours = self.class.applied_hours_by_employee(@pay_period)
+      rows = with_current_rates(rows) if @source_type.blank?
       rows.map { |row| refresh_row(row, items[row["employee_id"]], applied_hours) }
     end
 
     private
+
+    def with_current_rates(rows)
+      employees = Employee.where(company_id: @pay_period.company_id, id: rows.pluck("employee_id"))
+        .includes(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
+      rows.map do |row|
+        employee = employees[row["employee_id"]]
+        next row unless employee && row.key?("pay_rate") && rates_changed?(row, employee)
+
+        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period).preview
+        row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f).merge(choice.deep_stringify_keys)
+      end
+    end
+
+    def rates_changed?(row, employee)
+      return true if row["pay_rate"].to_d != employee.payroll_rate_on(@pay_period.end_date).to_d
+
+      saved = Array(row["wage_rate_options"])
+      # No job to choose when the files were opened; there may be one now.
+      return WageRateChoice.new(employee: employee, pay_period: @pay_period).preview.present? if saved.empty?
+
+      saved.to_h { |option| [ option["id"], option["rate"].to_d ] } != employee.wage_rates_on(@pay_period.end_date).to_h { |rate| [ rate.id, rate.rate ] }
+    end
 
     # A source package's rows are applied by ApplyService, which asks only
     # before replacing a row another source or a person saved, or paid time

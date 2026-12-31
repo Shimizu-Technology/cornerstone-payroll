@@ -81,7 +81,8 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
       }} />
     {/* Imported rows replace what was on screen, as after any other import. */}
     <PayRunClientFiles key={`client-files-${payPeriod.id}`} payPeriod={payPeriod} canEdit={sections.roster.canEditPayPeriod && !sections.roster.financialActionsHeld}
-      onApplied={updated => updated ? sections.dialogs.handleImportComplete(updated) : void sections.roster.loadPayPeriod(payPeriod.id, true, true)} />
+      onApplied={updated => updated ? sections.dialogs.handleImportComplete(updated) : void sections.roster.loadPayPeriod(payPeriod.id, true, true)}
+      onRaisesDecided={() => void sections.roster.loadPayPeriod(payPeriod.id, true, true)} />
     <FicaHistoryReviewNotice key={`fica-review-${payPeriod.id}`} payPeriod={payPeriod} showDisclosure />
 
     <Step id="payroll-hours" title="Hours" number={1} current={state.current === 'hours'} summary={payPeriod.status === 'draft' ? state.hoursReason : `${hours.toFixed(2)} h saved · View source and inputs`} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>

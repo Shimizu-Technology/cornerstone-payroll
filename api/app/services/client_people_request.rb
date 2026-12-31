@@ -68,10 +68,7 @@ class ClientPeopleRequest
     raise Refused.new("Choose what you're asking for.", code: "unknown_kind", field: :kind) unless KINDS.include?(kind)
 
     check_mode!
-    if EmployeeProfileIdentity.own_record_for_client_managed?(@employee, @actor)
-      raise Refused.new("This is your own record. Someone else at your company has to ask for this.",
-        code: "own_record", status: :forbidden)
-    end
+    refuse_own_record!
 
     @employee.lock!
     refuse_if_waiting!
@@ -88,7 +85,24 @@ class ClientPeopleRequest
     request
   end
 
+  # The raise as it would be asked for, checked by the same rules as create!
+  # and not saved. The raises list on the payroll files page checks each row
+  # with this when the client sends, and staff approve what it builds
+  # (PayrollSubmissions::Raises). Those files work in every company, so the
+  # employee-settings mode isn't checked here.
+  def build_raise(check_own_record: true)
+    refuse_own_record! if check_own_record
+    build("raise")
+  end
+
   private
+
+  def refuse_own_record!
+    return unless EmployeeProfileIdentity.own_record_for_client_managed?(@employee, @actor)
+
+    raise Refused.new("This is your own record. Someone else at your company has to ask for this.",
+      code: "own_record", status: :forbidden)
+  end
 
   def check_mode!
     mode = CompanyFeatures.for(@company).employee_lifecycle_mode

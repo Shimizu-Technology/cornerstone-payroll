@@ -185,6 +185,9 @@ module Api
               unless pay_period.can_edit?
                 return render json: { error: "Cannot apply to a non-draft pay period" }, status: :unprocessable_entity
               end
+              if (raises_waiting = PayrollSubmissions::Raises.import_refusal(pay_period))
+                return render json: { error: raises_waiting }, status: :unprocessable_entity
+              end
 
               if pay_period.pay_period_excluded_employees.exists?(employee_id: employee.id)
                 return render json: { error: "Employee is excluded from this pay period" }, status: :unprocessable_entity

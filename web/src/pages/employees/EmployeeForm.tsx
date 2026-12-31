@@ -58,7 +58,7 @@ import {
   type RowConflictState,
   type RowFieldDrafts,
 } from '@/lib/employee-contact-editor';
-import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
+import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, PAY_ITEMS_ID, safeInternalReturnPath } from '@/lib/routes';
 import { filingStatusLabels, formatCurrency } from '@/lib/utils';
 import { PayChangeEffectiveDate } from '@/components/employees/PayChangeEffectiveDate';
 import {
@@ -651,7 +651,7 @@ export function EmployeeForm() {
   useEffect(() => {
     if (isLoading || loadedEmployee?.id !== Number(id)) return;
     const section = location.hash.slice(1);
-    if (section !== CONTRACTOR_W9_FIELD_ID && (!clientManaged || !['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section))) return;
+    if (section !== CONTRACTOR_W9_FIELD_ID && section !== PAY_ITEMS_ID && (!clientManaged || !['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section))) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(section);
       target?.focus({ preventScroll: true });

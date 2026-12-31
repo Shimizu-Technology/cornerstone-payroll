@@ -34,6 +34,24 @@ RSpec.describe "B-06 worksheet drafts on an OCR timecard apply", type: :request 
 
   def draft = PayPeriodWorksheetDraft.find_by(pay_period_id: pay_period.id)
 
+  it "waits for a raise on the client's files, from a timecard and from a list of hours" do
+    [ :current_user, :current_company_id ].zip([ admin_user, company.id ]).each do |name, value|
+      allow_any_instance_of(Api::V1::Admin::TimecardImportsController).to receive(name).and_return(value)
+    end
+    files = client_asks_for_raise!(pay_period, employee, sender: create(:user, company: company, role: "client"))
+    list = -> { post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_timecard_import", params: { pay_period_id: pay_period.id, mappings: [ { employee_id: other.id, regular_hours: 40 } ] }, as: :json }
+    [ -> { apply! }, list ].each do |import|
+      import.call
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to include(PayrollSubmissionHelpers::RAISE_STILL_WAITING, employee.full_name)
+    end
+    expect(pay_period.payroll_items).to be_empty
+
+    decline_client_raise!(files, actor: admin_user)
+    [ -> { apply! }, list ].each { |import| import.call.then { expect(response).to have_http_status(:ok), response.body } }
+    expect(pay_period.payroll_items.order(:employee_id).map(&:hours_worked)).to eq([ 5, 40 ])
+  end
+
   it "leaves reviewed punches and payroll untouched until their high total is confirmed" do
     # Reviewed punch hours are the only input to the payroll write.
     allow_any_instance_of(PunchEntry).to receive(:calculated_hours).and_return(170)

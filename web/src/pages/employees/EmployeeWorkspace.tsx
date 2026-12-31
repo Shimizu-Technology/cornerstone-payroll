@@ -63,6 +63,7 @@ import {
   employeePath,
   employeesPath,
   importedPayRunPath,
+  PAYMENT_METHOD_ID,
   payrollItemPath,
   payRunPath,
   safeInternalReturnPath,
@@ -164,7 +165,7 @@ export function EmployeeWorkspace(): ReactElement {
   useEffect(() => {
     if (loading || !employee) return;
     const targetId = location.hash.slice(1);
-    const allowed = activeTab === 'overview' ? ['tipped-occupations'] : ['retirement-plan', 'retirement-year-evidence', 'w4-summary'];
+    const allowed = activeTab === 'overview' ? ['tipped-occupations'] : [PAYMENT_METHOD_ID, 'retirement-plan', 'retirement-year-evidence', 'w4-summary'];
     if (!allowed.includes(targetId)) return;
     const target = document.getElementById(targetId);
     target?.scrollIntoView?.({ block: 'start' });

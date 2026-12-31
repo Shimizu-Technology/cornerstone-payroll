@@ -687,6 +687,7 @@ Rails.application.routes.draw do
           member do
             get :template
             post :submissions
+            post :answer_later
             post :check_hours_report
             post :decision
             post :messages
@@ -1174,6 +1175,11 @@ Rails.application.routes.draw do
             post :messages
             post :seen
             post :start_payroll
+            post :mark_change
+            get :raises
+            post :approve_raises
+            post :decline_raise
+            post :set_up_raise
             patch :firm_deadlines
             get :activity
           end

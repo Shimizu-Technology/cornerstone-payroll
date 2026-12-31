@@ -2,6 +2,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { PAYMENT_METHOD_ID } from '@/lib/routes';
 import { employeesApi } from '@/services/api';
 import { employeePaymentDelivery } from '@/lib/employee-payment-delivery';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -46,7 +47,7 @@ export function EmployeePaymentMethodPanel({ employee, onEmployeeReload }: { emp
     catch { notify({ tone: 'warning', message: 'The future payment method was saved, but the employee screen could not refresh. Reload to see the saved setting.' }); }
   };
 
-  return <Card>
+  return <Card id={PAYMENT_METHOD_ID} tabIndex={-1} className="scroll-mt-28">
     <CardHeader><CardTitle>Payment method</CardTitle><p className="mt-2 text-sm leading-6 text-neutral-600">Choose how future payrolls should be paid. To change a current payroll, use Change payment method in that pay run.</p></CardHeader>
     <CardContent className="space-y-4">
       <p className="font-semibold text-neutral-950">Future default: {employeePaymentDelivery(employee).label}</p>

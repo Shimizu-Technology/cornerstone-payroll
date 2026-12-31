@@ -39,10 +39,11 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       confirmed_by: staff, confirmed_at: Time.current, notes: "Synthetic confirmed workweek")
   end
 
+  # The raise in each revision is what Avery is already paid, so it needs no decision.
   def revision(rev: 1, bytes: nil, workbook: false)
     submission = period.submissions.create!(company: company, revision: rev, submitted_by: staff, submitted_at: Time.current,
       content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32),
-      change_rows: [ { kind: "wage_change", employee_id: employee.id, new_wage: "99.00", wage_unit: "hourly" } ])
+      change_rows: [ { kind: "wage_change", employee_id: employee.id, new_wage: "10.00", wage_unit: "hourly" } ])
     bytes ||= File.binread(build_revel_pdf([ { name: "Example, Avery", regular_hours: 40, overtime_hours: 2, regular_pay: 9999 } ],
       period_start: run.start_date, period_end: run.end_date))
     add_source(submission, bytes, "revel_payroll", "revel.pdf", "application/pdf")
@@ -68,7 +69,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
   end
 
   def apply(data)
-    post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
   end
 
   def workbook_upload
@@ -224,7 +225,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     data = preview(source)
     expect(data.dig("source_package", "sources").find { |entry| entry["role"] == "supplemental_workbook" }).to include("present" => false)
 
-    post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), no_tips_or_loans: true }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id"), no_tips_or_loans: true }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to eq("The client sent a link to the tips & loans workbook. Attach the workbook from the link before applying.")
     expect(run.payroll_items).to be_empty
@@ -277,10 +278,10 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     source = revision
     data = pay_run_preview(source)
     expect(data.dig("pending_portal_source", "submission_id")).to eq(source.id)
-    post "#{url}/apply_import", params: { import_id: data["import_id"] }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"] }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
     expect(run.reload.pending_portal_submission?).to be(true)
-    post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
     expect(response).to have_http_status(:ok), response.body
     selection = source.submission_imports.sole
     expect(selection).to have_attributes(source_route: "pay_run", selected_by: staff, applied_at: be_present)
@@ -295,7 +296,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     data = pay_run_preview(source)
     expect(data.dig("pending_portal_source", "submission_id")).to eq(source.id)
     expect(period.reload.pay_period_id).to be_nil
-    post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(period.reload.pay_period_id).to eq(run.id)
     expect(run.reload.pending_portal_submission?).to be(false)
@@ -316,7 +317,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       source = revision
       period.update!(pay_period: nil, source: "schedule") if schedule_period
       data = pay_run_preview(source)
-      post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id,
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id,
         wage_rate_choices: { employee.id.to_s => 999999 } }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("saved rates")
@@ -326,7 +327,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       get "#{url}/current_import"
       expect(response.parsed_body["portal_source"]).to be_nil
       expect(response.parsed_body.dig("pending_portal_source", "submission_id")).to eq(source.id)
-      post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(source.submission_imports.sole).to have_attributes(source_route: "pay_run", applied_at: be_present)
       expect(period.reload.pay_period_id).to eq(run.id)
@@ -339,7 +340,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     period.update!(pay_period: nil, source: "schedule")
     data = pay_run_preview(source)
     allow_any_instance_of(PayrollIntake::SourcePackageVerifier).to receive(:verify!).and_raise(StandardError, "verification interrupted")
-    post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to include("Import apply failed")
     expect(response.parsed_body["error"]).not_to include("verification interrupted")
@@ -347,7 +348,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     expect(period.reload.pay_period_id).to be_nil
     expect(PayrollImportRecord.find(data["import_id"]).status).to eq("previewed")
     allow_any_instance_of(PayrollIntake::SourcePackageVerifier).to receive(:verify!).and_call_original
-    post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(period.reload.pay_period_id).to eq(run.id)
     expect(source.submission_imports.sole.applied_at).to be_present
@@ -359,14 +360,14 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     data = pay_run_preview(source)
     expect(data["pending_portal_source"]).to include("period_id" => period.id, "workbook_choice" => "link",
       "changes_link_url" => "https://example.test/corrected", "notes" => "Check owner pay and the new hire", "no_changes" => false)
-    expect(data.dig("pending_portal_source", "changes").sole).to include("kind" => "wage_change", "label" => "Wage change", "employee_name" => employee.full_name, "new_wage" => "99.00")
+    expect(data.dig("pending_portal_source", "changes").sole).to include("kind" => "wage_change", "label" => "Raise", "employee_name" => employee.full_name, "new_wage" => "10.00")
   end
 
   it "does not consume a regular client revision after the linked run changes to a special purpose" do
     source = revision
     data = pay_run_preview(source)
     run.update_columns(run_purpose: "bonus")
-    post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to include("matching regular pay run")
     expect(source.submission_imports).to be_empty
@@ -383,7 +384,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     invalid = [ old.id, foreign_period.submissions.create!(company: foreign_company, revision: 1, submitted_at: Time.current, content_fingerprint: "c", request_fingerprint: "r").id,
       other_period.submissions.create!(company: company, revision: 1, submitted_at: Time.current, content_fingerprint: "c", request_fingerprint: "r").id ]
     invalid.each do |id|
-      post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: id }, as: :json
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: id }, as: :json
       expect(response).to have_http_status(:unprocessable_entity), response.body
       expect(PayrollSubmissionImport.count).to eq(0)
       expect(run.reload.pending_portal_submission?).to be(true)
@@ -395,12 +396,12 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     source = revision
     data = pay_run_preview(source)
     allow_any_instance_of(PayrollImport::ImportService).to receive(:apply!).and_return(success: [], skipped: [], errors: [ { error: "row failed" } ])
-    post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
     expect(source.submission_imports).to be_empty
     expect(run.reload.pending_portal_submission?).to be(true)
     allow_any_instance_of(PayrollImport::ImportService).to receive(:apply!).and_call_original
-    post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: source.id }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: source.id }, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(source.submission_imports.sole.applied_at).to be_present
   end
@@ -432,7 +433,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     source = revision(workbook: true)
     data = preview(source)
     expect(response).to have_http_status(:ok), response.body
-    expect(data.dig("portal_source", "changes").first).to include("new_wage" => "99.00", "employee_name" => "Avery Example")
+    expect(data.dig("portal_source", "changes").first).to include("new_wage" => "10.00", "employee_name" => "Avery Example")
     record = PayrollImportRecord.find(data.fetch("import_id"))
     expect(source.payroll_imports).to include(record)
     expect(record.payroll_submissions).to include(source)
@@ -781,7 +782,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       end
       params = case action
       when "preview_import" then { submission_id: source.id }
-      when "apply_import" then { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id") }
+      when "apply_import" then { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), portal_source_id: data.dig("portal_source", "selection_id") }
       else { submission_id: source.id, reason: "Not used" }
       end
       post "#{url}/#{action}", params: params, as: :json
@@ -917,7 +918,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(response.parsed_body.dig("portal_source", "selection_id")).to eq(data.dig("portal_source", "selection_id"))
 
       # Saved owner pay is kept, not replaced, so apply needs no overwrite confirmation.
-      post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(run.payroll_items.find_by!(employee: owner).salary_override).to eq(4500)
       expect(run.reload.pending_portal_submission?).to be(false)
@@ -940,7 +941,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       get "#{url}/current_import"
       rows = response.parsed_body.dig("preview", "matched").select { |row| [ owner.id, second.id ].include?(row["employee_id"]) }
       expect(rows).to all(include("period_pay_missing" => false, "payroll_setup_only" => true))
-      post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true, overwrite_employee_ids: [ owner.id, second.id ] }, as: :json
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true, overwrite_employee_ids: [ owner.id, second.id ] }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(run.payroll_items.find_by!(employee: owner).salary_override).to eq(4500)
       expect(run.payroll_items.find_by!(employee: second).salary_override).to eq(5200)
@@ -1002,7 +1003,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(owner_row(data)).to include("overwrite_required" => false)
       expect(data.dig("client_change_prefill", "rows").sole).to include("employee_id" => owner.id, "overwrite_required" => true,
         "saved_period_pay" => "3000.0", "pay_conflict" => true)
-      reviewed = { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true,
+      reviewed = { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true,
         reviewed_changes: [ { change_index: 0, amount: "4500.00", pay_choice: "client", saved_period_pay: "3000.0" } ] }
 
       post "#{url}/apply_import", params: reviewed.merge(force_overwrite: true), as: :json
@@ -1056,7 +1057,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     end
 
     def reviewed_standing_params(data)
-      { import_id: data.fetch("import_id"), confirm_client_changes: true,
+      { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), confirm_client_changes: true,
         reviewed_changes: [
           { change_index: 0, amount: "4500.00" },
           { change_index: 1, regular_hours: "68", overtime_hours: "0", preview_token: preview_token_for(data, 1) }
@@ -1200,7 +1201,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     end
 
     def apply_standing(data, changes = reviewed_standing_params(data)[:reviewed_changes], removal_ids: [])
-      post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), confirm_client_changes: true,
+      post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), confirm_client_changes: true,
         confirmed_extra_hours_removal_employee_ids: removal_ids, reviewed_changes: changes,
         portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
       expect(response).to have_http_status(:ok), response.body
@@ -1256,7 +1257,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         before_refusal = snapshot.call
         refusal = final.dig("client_change_prefill", "rows", 1, "error")
         expect(refusal).to include(manual_worker.full_name, "payroll worksheet")
-        post "#{url}/apply_import", params: { import_id: final.fetch("import_id"), confirm_client_changes: true,
+        post "#{url}/apply_import", params: { import_id: final.fetch("import_id"), rates_shown: final.fetch("rates_shown"), confirm_client_changes: true,
           reviewed_changes: reviewed, portal_source_id: final.dig("portal_source", "selection_id") }, as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
         expect(response.parsed_body.fetch("error")).to eq(refusal)
@@ -1311,7 +1312,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       reviewed = reviewed_standing_params(data)[:reviewed_changes]
       reviewed.last[:regular_hours] = "32"
       reviewed.last[:overtime_hours] = "0"
-      post "#{url}/apply_import", params: { import_id: data["import_id"], use_submission_id: second.id,
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], use_submission_id: second.id,
         confirm_client_changes: true, reviewed_changes: reviewed }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(second.submission_imports.sole).to have_attributes(source_route: "pay_run", applied_at: be_present)
@@ -1438,7 +1439,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
           source = revision(bytes: two_rows)
           source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
           data = preview(source)
-          post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), confirm_client_changes: true,
+          post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), confirm_client_changes: true,
             reviewed_changes: [ { change_index: 0, amount: "4500.00" } ], rows: keep_row(data, hours),
             portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
 
@@ -1451,7 +1452,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         source = revision(bytes: two_rows)
         source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
         input = ->(data, hours, owner_pay) do
-          { import_id: data.fetch("import_id"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, **owner_pay } ],
+          { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, **owner_pay } ],
             force_overwrite: true, overwrite_employee_ids: [ employee.id, owner.id ], rows: keep_row(data, hours), portal_source_id: data.dig("portal_source", "selection_id") }
         end
         data = preview(source)
@@ -1485,7 +1486,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
         data = preview(source)
         expect(data.dig("preview", "low_confidence_matches").sole).to include("source_name" => "Exmaple, Avery")
-        input = { import_id: data.fetch("import_id"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, amount: "4500.00" } ],
+        input = { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), confirm_client_changes: true, reviewed_changes: [ { change_index: 0, amount: "4500.00" } ],
           portal_source_id: data.dig("portal_source", "selection_id") }
 
         post "#{url}/apply_import", params: input.merge(rows: keep_row(data, 10)), as: :json
@@ -1503,7 +1504,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
           { "kind" => "extra_hours", "employee_id" => employee.id, "employee_wage_rate_id" => job.id, "wage_rate" => "10.0",
             "hours" => "5", "regular_hours" => "5", "overtime_hours" => "0" } ])
         data = preview(source)
-        input = { import_id: data.fetch("import_id"), confirm_client_changes: true,
+        input = { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), confirm_client_changes: true,
           reviewed_changes: [ { change_index: 0, amount: "4500.00" }, { change_index: 1, regular_hours: "5", overtime_hours: "0", preview_token: preview_token_for(data, 1) } ],
           portal_source_id: data.dig("portal_source", "selection_id") }
 
@@ -1795,7 +1796,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         latest = corrected_standing(data, changes)
         expect(latest.dig("client_change_prefill", "earlier_extra_hours")).to contain_exactly(include(
           "employee_id" => manual_worker.id, "employee_name" => manual_worker.full_name, "hours" => "68"))
-        post "#{url}/apply_import", params: { import_id: latest.fetch("import_id"), confirm_client_changes: true,
+        post "#{url}/apply_import", params: { import_id: latest.fetch("import_id"), rates_shown: latest.fetch("rates_shown"), confirm_client_changes: true,
           reviewed_changes: [], portal_source_id: latest.dig("portal_source", "selection_id") }, as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
         expect(response.parsed_body.fetch("error")).to include("Confirm", "remove")
@@ -1816,7 +1817,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         latest = corrected_standing(data, mode == "skipped" ? source.change_rows.map { |row| row.merge("skipped" => true) } : [])
         row = latest.dig("preview", "matched").find { |item| item["employee_id"] == owner.id }
         expect(row).to include("period_pay_missing" => true, "current_period_pay" => nil)
-        post "#{url}/apply_import", params: { import_id: latest["import_id"], portal_source_id: latest.dig("portal_source", "selection_id") }, as: :json
+        post "#{url}/apply_import", params: { import_id: latest["import_id"], rates_shown: latest["rates_shown"], portal_source_id: latest.dig("portal_source", "selection_id") }, as: :json
         expect(response).to have_http_status(:unprocessable_entity)
         expect(response.parsed_body["error"]).to include(owner.full_name)
       end
@@ -1845,7 +1846,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
           change = (data["client_change_prefill"] || data["pending_change_prefill"]).fetch("rows").find { |row| row["employee_id"] == owner.id }
           expect(change).to include("requires_pay_decision" => true)
           expect(change["saved_period_pay"]).to be_nil
-          params = { import_id: data["import_id"], confirm_client_changes: true,
+          params = { import_id: data["import_id"], rates_shown: data["rates_shown"], confirm_client_changes: true,
             confirmed_extra_hours_removal_employee_ids: [ manual_worker.id ],
             portal_source_id: data.dig("portal_source", "selection_id"),
             reviewed_changes: [ { change_index: change["change_index"], decision: "no_pay", reason: "Client confirmed no pay this period" } ] }
@@ -2151,7 +2152,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       second = identical_revision(source, rev: 2, changes: source.change_rows.map { |row| row.merge("skipped" => true) })
       data = preview(second)
       change = data.dig("client_change_prefill", "rows").find { |row| row["employee_id"] == owner.id }
-      post "#{url}/apply_import", params: { import_id: data["import_id"], confirm_client_changes: true, portal_source_id: data.dig("portal_source", "selection_id"),
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], confirm_client_changes: true, portal_source_id: data.dig("portal_source", "selection_id"),
         confirmed_extra_hours_removal_employee_ids: [ manual_worker.id ],
         reviewed_changes: [ { change_index: change["change_index"], decision: "no_pay", reason: "Owner took no pay" } ] }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
@@ -2169,7 +2170,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       second = identical_revision(source, rev: 2, changes: source.change_rows.map { |row| row.merge("skipped" => true) })
       data = preview(second)
       change = data.dig("client_change_prefill", "rows").find { |row| row["employee_id"] == owner.id }
-      post "#{url}/apply_import", params: { import_id: data["import_id"], confirm_client_changes: true, portal_source_id: data.dig("portal_source", "selection_id"),
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], confirm_client_changes: true, portal_source_id: data.dig("portal_source", "selection_id"),
         confirmed_extra_hours_removal_employee_ids: [ manual_worker.id ],
         reviewed_changes: [ { change_index: change["change_index"], decision: "no_pay", reason: "Owner took no pay" } ] }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
@@ -2203,7 +2204,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
       post "#{url}/payroll_items", params: { employee_id: owner.id, salary_override: "4500.00", expected_import_id: data.fetch("import_id") }, as: :json
       expect(response).to have_http_status(:created), response.body
-      post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true, overwrite_employee_ids: [ owner.id ] }, as: :json
+      post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true, overwrite_employee_ids: [ owner.id ] }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(run.payroll_items.find_by!(employee: owner).salary_override).to eq(BigDecimal("4500.00"))
     end
@@ -2254,7 +2255,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(response.parsed_body.fetch("error")).to include("safety check")
 
       # 3. apply (:460)
-      post "#{url}/apply_import", params: { import_id: seeded_import.id }, as: :json
+      post "#{url}/apply_import", params: { import_id: seeded_import.id, rates_shown: seeded.fetch("rates_shown") }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body.fetch("error")).to include("safety check")
       expect(run.payroll_items).to be_empty
@@ -2310,6 +2311,95 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       PayrollImportRecord.find(second.fetch("import_id")).payroll_intake_session.documents.update_all(scan_status: "clean")
       apply(second)
       expect(response).to have_http_status(:ok), response.body
+    end
+  end
+
+  describe "raises on the client's files" do
+    let!(:client) { create(:user, company: company, role: "client", name: "Casey Client") }
+
+    def revision_with(*rows, **options)
+      revision(**options).tap { |submission| submission.update_columns(submitted_by_id: client.id, change_rows: rows.map(&:deep_stringify_keys)) }
+    end
+
+    def raise_to(wage) = { kind: "wage_change", employee_id: employee.id, new_wage: wage, wage_unit: "hourly" }
+
+    def raises = PayrollSubmissions::Raises.new(period: PayrollSubmissionPeriod.find(period.id), actor: staff, pay_run: PayPeriod.find(run.id))
+
+    def approve_raise!
+      row = raises.list[:rows].sole
+      result = raises.approve!(employee_id: row[:employee_id], key: row[:key], starts_on: row[:starts_on], seen_warnings: row[:warnings].pluck(:key),
+        raise_plan_revision: row.dig(:raise_plan, :revision))
+      expect(result).to include(ok: true), result.inspect
+    end
+
+    it "waits for every raise, then pays the new rate once the review is opened again" do
+      revision_with(raise_to("12.00"))
+      apply(preview(period.submissions.first))
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Approve or decline every raise the client asked for before importing. Still to decide: Avery Example.")
+      expect(run.payroll_items).to be_empty
+
+      approve_raise!
+      apply(preview(period.submissions.first))
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole).to have_attributes(pay_rate: 12, hours_worked: 40, overtime_hours: 2, gross_pay: 516)
+    end
+
+    it "goes ahead on the old pay once a raise is declined" do
+      revision_with(raise_to("12.00"))
+      row = raises.list[:rows].sole
+      expect(raises.decline!(employee_id: row[:employee_id], key: row[:key], reason: "Starts next payday")).to include(ok: true)
+      apply(preview(period.submissions.first))
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole.pay_rate).to eq(10)
+    end
+
+    it "shows the new job rates when a review opened before the raise is opened again" do
+      kitchen = create(:employee_wage_rate, employee: employee, label: "Kitchen", rate: 10, is_primary: true)
+      create(:employee_wage_rate, employee: employee, label: "Counter", rate: 10, is_primary: false)
+      source = revision_with(raise_to("12.00"))
+      stale = preview(source)
+      approve_raise!
+      apply(stale)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.body).to include("Open the review again to see the new pay")
+
+      fresh = preview(source)
+      expect(fresh["import_id"]).to eq(stale["import_id"])
+      expect(fresh.dig("preview", "matched", 0)).to include("pay_rate" => 12.0, "regular_hours" => 40.0)
+      expect(fresh.dig("preview", "matched", 0, "wage_rate_options").pluck("rate")).to eq([ 12.0, 12.0 ])
+      apply(fresh)
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole.wage_rate_hours.sole).to include("employee_wage_rate_id" => kitchen.id, "rate" => 12.0)
+    end
+
+    it "never raises anyone again when the client sends a new version and it is imported again" do
+      revision_with(raise_to("12.00"))
+      approve_raise!
+      first = preview(period.submissions.first)
+      apply(first)
+      expect(response).to have_http_status(:ok), response.body
+
+      second = revision_with(raise_to("12.00"), rev: 2, bytes: corrected_revel_bytes)
+      expect(raises.list).to include(waiting: 0)
+      data = preview(second, supersedes_package_id: first.dig("source_package", "package_id"), supersession_reason: "Corrected file")
+      expect { apply(data) }.not_to change { [ EmployeeChangeRequest.count, EmployeeCompensationChange.count ] }
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.sole).to have_attributes(pay_rate: 12, hours_worked: 41)
+    end
+
+    it "takes hours the client sent at the old rate once their raise in the same files is approved" do
+      hours = { kind: "extra_hours", employee_id: employee.id, hours: "3.00", rate_source: "regular", wage_rate: "10.0", wage_rate_label: "Regular pay rate" }
+      source = revision_with(raise_to("12.00"), hours)
+      expect(preview(source).dig("client_change_prefill", "rows").sole).not_to have_key("error")
+      approve_raise!
+      change = preview(source).dig("client_change_prefill", "rows").sole
+      expect(change).to include("wage_rate" => "12.0")
+      expect(change).not_to have_key("error")
+
+      # A rate changed for any other reason still stops for a look.
+      EmployeeCompensationChangeService.new(employee: Employee.find(employee.id), actor: staff, source: "manual", effective_on: run.end_date, pay_rate: 13).call!
+      expect(preview(source).dig("client_change_prefill", "rows").sole["error"]).to include("regular pay rate changed")
     end
   end
 end

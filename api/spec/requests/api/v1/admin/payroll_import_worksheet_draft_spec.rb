@@ -32,7 +32,7 @@ RSpec.describe "B-06 worksheet drafts on a primary payroll file import", type: :
 
   def apply(record, row, extra = {})
     post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-      params: { import_id: record.id, rows: [ { id: row.id, disposition: "included" } ] }.merge(extra), as: :json
+      params: { import_id: record.id, rates_shown: PayrollImport::LivePreviewRowState.rates_shown(record.payroll_intake_session, pay_period), rows: [ { id: row.id, disposition: "included" } ] }.merge(extra), as: :json
   end
 
   def draft = PayPeriodWorksheetDraft.find_by(pay_period_id: pay_period.id)

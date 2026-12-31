@@ -66,7 +66,7 @@ RSpec.describe "Adding a removed worker back restores the import's amounts", typ
 
   def apply!(data, **params)
     rows = data.dig("preview", "source_rows").map { |row| { id: row["id"], disposition: "included" } }
-    post "#{url}/apply_import", params: { import_id: data["import_id"], rows: rows, **params }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], rows: rows, **params }, as: :json
     expect(response).to have_http_status(:ok), response.body
   end
 

@@ -18,7 +18,7 @@ module PayrollSubmissions
       period_config = extra_hours_period_config
       paychecks = lock_paychecks ? @period.payroll_items.lock : @period.payroll_items
       submitted = @submission.change_rows.each_with_index.filter_map do |row, index|
-        next unless %w[owner_pay extra_hours paid_leave].include?(row["kind"]) && !row["skipped"]
+        next unless %w[owner_pay extra_hours paid_leave].include?(row["kind"]) && ChangeRows.answered?(row)
         next if legacy_manual_row?(row)
 
         employee = Employee.find_by(company_id: @period.company_id, id: row["employee_id"])
@@ -267,7 +267,7 @@ module PayrollSubmissions
 
     def restorable_owner_ids
       @submission.change_rows.filter_map do |row|
-        row["employee_id"].to_i if row["kind"] == "owner_pay" && !row["skipped"] && managed_owner_exclusion(row["employee_id"])
+        row["employee_id"].to_i if row["kind"] == "owner_pay" && ChangeRows.answered?(row) && managed_owner_exclusion(row["employee_id"])
       end
     end
 
@@ -478,6 +478,9 @@ module PayrollSubmissions
       unless sent_token.present? && sent_token.bytesize == expected_token.bytesize &&
           ActiveSupport::SecurityUtils.secure_compare(sent_token, expected_token)
         raise ArgumentError, "This preview is out of date for #{change[:employee_name]}. Preview again before applying."
+      end
+      if expected["wage_rate"].present? && expected["wage_rate"].to_d != change[:wage_rate].to_d
+        raise ArgumentError, "#{change[:employee_name]}'s pay rate changed after this review opened. Open the review again to see it."
       end
 
       if change[:saved_paycheck_fingerprint] && change[:saved_paycheck_fingerprint] != expected["saved_paycheck_fingerprint"]
@@ -726,6 +729,15 @@ module PayrollSubmissions
         (row["kind"] == "extra_hours" && !row["employee_wage_rate_id"] && !RegularPayRate.regular?(row))
     end
 
+    # The rate the client saw when they sent the hours, or the one a raise in
+    # the same files moved it to.
+    def expected_rate?(row, rate)
+      return true if rate.rate == row["wage_rate"].to_d
+
+      @raises ||= Raises.new(period: @submission.period, submission: @submission)
+      @raises.explains_rate?(row, rate.rate)
+    end
+
     def availability_error(row, employee, rate = nil)
       if row["standing_change_id"]
         field = PayrollStandingChange.find_by(id: row["standing_change_id"], company_id: @period.company_id)
@@ -745,9 +757,9 @@ module PayrollSubmissions
       if row["kind"] == "extra_hours"
         if RegularPayRate.regular?(row)
           return RegularPayRate.refusal(employee, @period.end_date) ||
-            ("#{employee.full_name}'s regular pay rate changed. Ask the client to check the new rate and send the hours again." if rate.rate != row["wage_rate"].to_d)
+            ("#{employee.full_name}'s regular pay rate changed. Ask the client to check the new rate and send the hours again." unless expected_rate?(row, rate))
         end
-        unless employee.payroll_compensation_on(@period.end_date).hourly_pay_basis? && rate && rate.rate && rate.rate == row["wage_rate"].to_d
+        unless employee.payroll_compensation_on(@period.end_date).hourly_pay_basis? && rate && rate.rate && expected_rate?(row, rate)
           return "Saved job and rate are missing, inactive or changed for #{employee.full_name}. Resolve this client change before applying."
         end
       end

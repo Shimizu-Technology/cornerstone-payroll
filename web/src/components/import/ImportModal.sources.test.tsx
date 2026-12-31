@@ -108,7 +108,7 @@ it('asks what changed before replacing a file the package already has', async ()
 
 it('keeps Apply off until the workbook is added or no tips or loans is confirmed', async () => {
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: { id: 9 } });
-  openReview(preview([pdfSource, workbookMissing]));
+  openReview({ ...preview([pdfSource, workbookMissing]), rates_shown: 'rates-on-this-page' });
 
   expect(applyButton().disabled).toBe(true);
   expect(screen.getByText(/Apply is off: the Tips & loans workbook is missing/)).toBeTruthy();
@@ -118,7 +118,7 @@ it('keeps Apply off until the workbook is added or no tips or loans is confirmed
   fireEvent.click(within(checklist).getByLabelText('No tips or loans this period'));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
-  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ no_tips_or_loans: true }), expect.any(Function)));
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ no_tips_or_loans: true, rates_shown: 'rates-on-this-page' }), expect.any(Function)));
 });
 
 it('adds the workbook from the review and keeps the outcomes already chosen', async () => {

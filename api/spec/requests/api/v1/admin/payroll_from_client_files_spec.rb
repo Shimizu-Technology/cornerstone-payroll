@@ -119,7 +119,7 @@ RSpec.describe "Payroll from the client's files", type: :request do
     expect(response).to have_http_status(:ok), response.body
     data = response.parsed_body
     post "/api/v1/admin/pay_periods/#{run.id}/apply_import",
-      params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
+      params: { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id") }, as: :json
     expect(response).to have_http_status(:ok), response.body
     run.reload
   end

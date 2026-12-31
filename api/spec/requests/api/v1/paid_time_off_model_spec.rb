@@ -116,7 +116,7 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
     approve = nil if row.nil? || row["error"]
     change = row && { change_index: row["change_index"], preview_token: row["preview_token"], hours: (approve || hours).to_s, reason: "Checked",
       employee_wage_rate_id: jobs.fetch(at).id, **(approve ? {} : { decision: "decline" }) }
-    params = { import_id: review["import_id"], portal_source_id: review.dig("portal_source", "selection_id"), confirm_client_changes: true,
+    params = { import_id: review["import_id"], rates_shown: review["rates_shown"], portal_source_id: review.dig("portal_source", "selection_id"), confirm_client_changes: true,
       reviewed_changes: [ change, added && { change_index: added["change_index"], preview_token: added["preview_token"], regular_hours: extra, overtime_hours: 0 } ].compact }
     params[:wage_rate_choices] = { alex.id.to_s => jobs[:floor].id } if source_type == "mosa_revel" && !left_out
     removes = model.owner == :client && approve.nil?
@@ -380,7 +380,7 @@ RSpec.describe "Who owns a paycheck's paid time off, step by step", type: :reque
       review = ok!
       overwrites = review.dig("preview", "matched").any? { |matched| matched["overwrite_required"] }
       expect(overwrites).to eq(model.overwrites?(file)), "overwrite question: #{overwrites}"
-      choosing("replace", "apply_import", import_id: review["import_id"], wage_rate_choices: { alex.id.to_s => jobs[:floor].id },
+      choosing("replace", "apply_import", import_id: review["import_id"], rates_shown: review["rates_shown"], wage_rate_choices: { alex.id.to_s => jobs[:floor].id },
         **(overwrites ? { force_overwrite: true, overwrite_employee_ids: [ alex.id ] } : {}))
       ok!
       @model = model.import(file, hours: worked, source: source_type)

@@ -274,3 +274,18 @@ it('says "Not in this payroll yet" and hides the headline once everyone is answe
   view.rerender(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={answered} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
   expect(screen.queryByTestId('people-in-run')).toBeNull();
 });
+
+it('says the payroll is waiting for the client, and takes None only with a reason', async () => {
+  mocks.post.mockResolvedValue({});
+  const entries = period.expected_entries!;
+  const data = { ...period, expected_entries: { ...entries, fields: [{ ...entries.fields[0], required: false, waiting_label: "Waiting for Avery Sample's hours" }], missing_regulars: [], outstanding: ["Waiting for Avery Sample's hours"] } } as PayPeriod;
+  render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={data} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
+  expect(screen.getByText("Resolve these entries before approval: Waiting for Avery Sample's hours")).toBeTruthy();
+  expect(screen.getByText("Manual hours · Waiting for Avery Sample's hours (optional)")).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'None this period' }));
+  expect(screen.getByRole('alert').textContent).toContain('Write why there’s none');
+  expect(mocks.post).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Why there’s none for Manual hours'), { target: { value: 'Did not work' } });
+  fireEvent.click(screen.getByRole('button', { name: 'None this period' }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/admin/pay_periods/1/entry_resolutions', { employee_id: 7, payroll_standing_change_id: 4, note: 'Did not work' }));
+});

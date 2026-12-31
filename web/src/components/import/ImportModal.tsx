@@ -590,6 +590,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       setError(null);
       const response = await payPeriodsApi.applyImport(payPeriodId, {
         import_id: previewData.import_id,
+        rates_shown: previewData.rates_shown,
         portal_source_id: previewData.portal_source?.selection_id,
         use_submission_id: usePendingRevision ? previewData.pending_portal_source?.submission_id : undefined,
         rows: sourceRows.map((row) => ({

@@ -6,9 +6,9 @@ import { DocumentPreviewModal } from '@/components/documents/DocumentPreviewModa
 import { prepareDocumentPreview, type DocumentPreviewPayload } from '@/lib/documentPreview';
 import type { ClientDocument, PayrollIntakeDescriptor } from '@/services/api';
 import { portalRoleLabel } from '@/lib/importSources';
-import { changeSummary, formatGuam } from '@/lib/payrollSubmissionFormat';
+import { changeSummary, formatDate, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { useFirmName } from '@/hooks/useFirmName';
-import type { PayrollSubmissionsApi, SubmissionRevision } from '@/services/payrollSubmissions';
+import type { ChangeRow, PayrollSubmissionsApi, SubmissionRevision } from '@/services/payrollSubmissions';
 
 type Audience = 'client' | 'staff';
 
@@ -73,6 +73,13 @@ export function FileRow({ label, document, fallbackName, api, audience, onReplac
 }
 
 
+/** What the firm decided about a raise, under the raise. */
+function RaiseAnswer({ answer }: { answer: NonNullable<ChangeRow['answer']> }): ReactElement {
+  if (answer.status === 'approved') return <span className="block font-medium text-success-800">Approved{answer.starts_on ? `, starting ${formatDate(answer.starts_on)}` : ''}</span>;
+  if (answer.status === 'set_up') return <span className="block font-medium text-success-800">Done. Their pay was changed on their page.</span>;
+  return <span className="block whitespace-pre-wrap break-words font-medium text-danger-800">Declined{answer.reason ? `: ${answer.reason}` : ''}</span>;
+}
+
 // Clients read dates, not revision numbers: "What you sent on Dec 28, 3:10 PM".
 // replacedAt: when the client's next update replaced this one.
 // onReplace: on the files in use, for a client who can send.
@@ -114,7 +121,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
       <div>
         <h4 className="text-sm font-semibold text-neutral-900">Changes this period</h4>
         {revision.no_changes && <p className="text-sm text-neutral-700">{client ? 'Nothing else changed.' : 'No changes this period.'}</p>}
-        {revision.changes.length ? <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-800">{revision.changes.map((row, index) => <li key={index} className="break-words"><span className="font-medium">{row.label}:</span> {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
+        {revision.changes.length ? <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-800">{revision.changes.map((row, index) => <li key={index} className="break-words"><span className="font-medium">{row.label}:</span> {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}{row.answer && <RaiseAnswer answer={row.answer} />}</li>)}</ul>
           : !revision.no_changes && <p className="text-sm text-neutral-600">No changes listed{hasAttachedWorkbook || revision.changes_link_url ? '; see the workbook or link.' : '.'}</p>}
         {revision.changes_link_url && <p className="mt-1 break-words text-sm"><a className="font-medium text-primary-800 underline" href={revision.changes_link_url} target="_blank" rel="noreferrer noopener">Payroll template link</a></p>}
       </div>
