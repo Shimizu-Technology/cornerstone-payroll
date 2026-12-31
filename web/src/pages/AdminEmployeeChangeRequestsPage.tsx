@@ -27,6 +27,12 @@ function warningsFrom(request: Pick<EmployeeChangeRequest, 'approval_warnings_fo
   return { forDate: request.approval_warnings_for ?? null, list: request.approval_warnings ?? [], checking: false, raisePlan: request.raise_plan };
 }
 
+function unavailableJobs(previous: EmployeeRaisePlan | undefined, next: EmployeeRaisePlan | undefined, choices: Record<number, boolean>) {
+  const selectable = new Set(next?.jobs.filter((job) => job.selectable).map((job) => job.id));
+  return previous?.jobs.filter((job) => job.selectable && (choices[job.id] ?? job.moves) && !selectable.has(job.id))
+    .map((job) => job.label) ?? [];
+}
+
 export function AdminEmployeeChangeRequestsPage() {
   const [searchParams] = useSearchParams();
   const deepRequestId = Number(searchParams.get('request_id')) || null;
@@ -56,6 +62,7 @@ export function AdminEmployeeChangeRequestsPage() {
   const currentStatusRef = useRef(status);
   const listRequestIdRef = useRef(0);
   const detailRequestIdRef = useRef(0);
+  const jobPicksRequestId = useRef<number | null>(null);
 
   useEffect(() => {
     pendingDeepSelection.current = deepRequestId;
@@ -70,7 +77,9 @@ export function AdminEmployeeChangeRequestsPage() {
   const selectRequest = useCallback(async (id: number) => {
     const requestId = ++detailRequestIdRef.current;
     setSelected(null);
-    setJobPicks({ choices: {}, dropped: [] });
+    const sameRequest = jobPicksRequestId.current === id;
+    jobPicksRequestId.current = id;
+    setJobPicks((previous) => ({ choices: sameRequest ? previous.choices : {}, dropped: [] }));
     setReviewNotes('');
     setError(null);
     try {
@@ -127,14 +136,6 @@ export function AdminEmployeeChangeRequestsPage() {
     .filter((job) => job.selectable && (jobPicks.choices[job.id] ?? job.moves)).map((job) => job.id) ?? [];
   const raiseBlocked = Boolean(raisePlan?.main.refusal || raisePlan?.jobs.some((job) => job.refusal && jobIds.includes(job.id)));
 
-  const changeEffectiveOn = (date: string) => {
-    if (raisePlan) {
-      const choices = Object.fromEntries(raisePlan.jobs.filter((job) => job.selectable).map((job) => [job.id, jobIds.includes(job.id)]));
-      setJobPicks({ choices, dropped: [] });
-    }
-    setEffectiveOn(date);
-  };
-
   // A new Raise starts date has its own warnings (a payroll it starts partway
   // through, a locked one it falls in): fetch them before Approve is allowed.
   useEffect(() => {
@@ -146,14 +147,9 @@ export function AdminEmployeeChangeRequestsPage() {
     const timer = window.setTimeout(() => {
       adminEmployeeChangeRequestsApi.get(selected.id, effectiveOn).then((response) => {
         if (!current) return;
-        setJobPicks((previous) => {
-          const jobs = response.data.raise_plan?.jobs ?? [];
-          const available = new Set(jobs.filter((job) => job.selectable).map((job) => job.id));
-          const choices = Object.fromEntries(Object.entries(previous.choices).filter(([id]) => available.has(Number(id))));
-          const dropped = warnings.raisePlan?.jobs
-            .filter((job) => previous.choices[job.id] && !available.has(job.id)).map((job) => job.label) ?? [];
-          return { choices, dropped };
-        });
+        setJobPicks((previous) => ({
+          ...previous, dropped: unavailableJobs(warnings.raisePlan, response.data.raise_plan, previous.choices),
+        }));
         setWarnings(warningsFrom(response.data));
       }).catch(() => {
         if (!current) return;
@@ -193,8 +189,11 @@ export function AdminEmployeeChangeRequestsPage() {
       const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
       if (detailRequestIdRef.current === detailId && Array.isArray(data?.approval_warnings)) {
         if (data.code === 'raise_plan_changed') {
-          setJobPicks({ choices: {}, dropped: [] });
-          setWarnings(warningsFrom(data as Partial<EmployeeChangeRequest>));
+          const refreshed = warningsFrom(data as Partial<EmployeeChangeRequest>);
+          setJobPicks((previous) => ({
+            ...previous, dropped: unavailableJobs(raisePlan, refreshed.raisePlan, previous.choices),
+          }));
+          setWarnings(refreshed);
         } else if (data.code === 'warnings_changed') {
           setWarnings((previous) => ({ ...previous, ...warningsFrom(data as Partial<EmployeeChangeRequest>), raisePlan: previous.raisePlan }));
         }
@@ -315,7 +314,7 @@ export function AdminEmployeeChangeRequestsPage() {
                       {selected.people_request_kind === 'raise' && selected.requested_effective_on && <span className="block font-normal text-neutral-600">
                         The client asked for {formatDate(selected.requested_effective_on)}.
                       </span>}
-                      <input type="date" required value={effectiveOn} disabled={saving} onChange={(event) => changeEffectiveOn(event.target.value)}
+                      <input type="date" required value={effectiveOn} disabled={saving} onChange={(event) => setEffectiveOn(event.target.value)}
                         className="mt-1 block rounded-md border border-neutral-300 bg-white px-3 py-2" />
                     </label>
                   )}

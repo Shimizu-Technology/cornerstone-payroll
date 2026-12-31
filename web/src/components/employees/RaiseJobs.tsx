@@ -23,7 +23,7 @@ export function RaiseJobs({ plan, selectedIds, disabled, onSelect }: {
         const moves = selectedIds.includes(job.id);
         const oldPay = formatCurrency(job.from_cents / 100);
         const refusal = moves && job.refusal;
-        const hint = refusal || job.note;
+        const hint = [job.note, refusal].filter(Boolean).join(' ');
         const hintId = `raise-job-${job.id}-hint`;
         return (
           <div key={job.id} className="border-t border-gray-200">
