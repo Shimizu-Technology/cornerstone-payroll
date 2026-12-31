@@ -22,7 +22,9 @@ RSpec.describe PayItemWorkflowQaFixture do
 
     expect(fixture).to be_present
     committed = PayPeriod.where(status: "committed").order(:company_id).pluck(:company_id)
-    expect(committed.uniq).to eq(Company.order(:id).pluck(:id))
+    # The restaurant client starts with one draft payroll and no history.
+    expect(committed.uniq).to eq(Company.where.not(id: fixture.dig(:client_hours, :company_id)).order(:id).pluck(:id))
+    expect(committed.uniq.size).to eq(2)
   ensure
     FileUtils.rm_f(output) if output
   end

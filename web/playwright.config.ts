@@ -123,7 +123,7 @@ export default defineConfig({
     {
       name: 'pay-items',
       use: { ...devices['Desktop Chrome'], timezoneId: 'Pacific/Guam' },
-      testMatch: /pay-item-workflow-release\.spec\.ts/,
+      testMatch: /(pay-item-workflow|client-hours)-release\.spec\.ts/,
       retries: 0,
     },
   ],
