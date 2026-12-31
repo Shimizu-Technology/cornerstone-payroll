@@ -348,7 +348,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
       expect(response).to have_http_status(:ok), response.body
       expect(pay(avery)).to eq([ 40, 2, 0, 430 ])
       expect(pay(blair)).to eq([ 40, 0, 0, 800 ])
-      expect(paycheck(blair).custom_columns_data).not_to have_key("client_paid_leave")
+      expect(PayrollIntake::ClientPaidLeave.record(paycheck(blair))).to eq("sent" => "0.0")
     end
 
     it "takes earlier hours off when the next answer's hours are declined" do
@@ -439,7 +439,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
       paycheck(avery).tap { |item| item.pto_hours = 8 }.calculate!
       service.apply!(matched: rows.call)
       expect(pay(avery)).to eq([ 40, 0, 8, 480 ])
-      expect(paycheck(avery).custom_columns_data).not_to have_key("client_paid_leave")
+      expect(PayrollIntake::ClientPaidLeave.record(paycheck(avery))).to eq("owner" => "staff")
     end
   end
 
@@ -457,13 +457,18 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
 
     it "copies the hours once when the payroll is voided and corrected" do
       import!(client_sends(leave(avery, 16), leave(blair, 16)))
+      patch "#{url}/payroll_items/#{paycheck(blair).id}", params: { payroll_item: { pto_hours: 10 }, auto_calculate: true }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      records = [ avery, blair ].to_h { |person| [ person.id, PayrollIntake::ClientPaidLeave.record(paycheck(person)) ] }
+      expect(records[blair.id]).to eq("owner" => "staff", "sent" => "16.0")
       run.reload.update!(status: "approved", approved_by_id: staff.id)
       run.update!(status: "committed", committed_at: Time.current)
       why = { actor: staff, reason: "Synthetic correction" }
       PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: run, **why)
       PayPeriodCorrectionService.create_correction_run!(source_pay_period: run.reload, **why)
       items = PayPeriod.where(company: company).where.not(id: run.id).sole.payroll_items
-      expect(items.to_h { |item| [ item.employee_id, item.pto_hours.to_f ] }).to eq(avery.id => 16.0, blair.id => 16.0)
+      expect(items.to_h { |item| [ item.employee_id, item.pto_hours.to_f ] }).to eq(avery.id => 16.0, blair.id => 10.0)
+      expect(items.to_h { |item| [ item.employee_id, PayrollIntake::ClientPaidLeave.record(item) ] }).to eq(records)
     end
   end
 
@@ -490,6 +495,20 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
 
     def gross(person)
       paycheck(person).gross_pay.to_f
+    end
+
+    # A timecard with five hours of work, replacing hours from anywhere else.
+    def apply_timecard(person = blair, choice: "replace", **options)
+      stub_portal_user(Api::V1::Admin::TimecardsController, staff, company)
+      timecard = Timecard.create!(company: company, pay_period: run, employee_name: person.full_name, ocr_status: "reviewed", reviewed_by_name: "Staff",
+        reviewed_at: Time.current, period_start: run.start_date, period_end: run.end_date)
+      PunchEntry.create!(timecard: timecard, card_day: 1, date: run.start_date, clock_in: "08:00", clock_out: "13:00", confidence: 0.95,
+        review_state: "approved", reviewed_by_name: "Staff")
+      send_it = ->(**more) { post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll", params: { pay_period_id: run.id, employee_id: person.id, **options, **more }, as: :json }
+      send_it.call
+      return unless response.status == 409 && (token = response.parsed_body.dig("hours_source_conflict", "token"))
+
+      send_it.call(hours_source_choices: { person.id.to_s => { token: token, choice: choice } })
     end
 
     # Hours typed in the worksheet for somebody the files don't have.
@@ -670,7 +689,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
 
       it "counts as applied only when the saved check pays the approved cents" do
         import!(client_sends(leave(blair, 1)))
-        approved = paycheck(blair).custom_columns_data.dig("client_paid_leave", "entries").sole.symbolize_keys
+        approved = paycheck(blair).custom_columns_data.dig("paid_time_off", "entries").sole.symbolize_keys
         expect(approved[:amount]).to eq("20.01")
         expect(PayrollIntake::ClientPaidLeave.paid?(paycheck(blair), approved)).to be(true)
         paycheck(blair).payroll_item_earnings.find_by!(category: "pto").update_columns(amount: 20)
@@ -693,19 +712,6 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
     describe "when a timecard replaces the worked hours" do
       let!(:server) { create(:employee_wage_rate, employee: blair, label: "Server", rate: 20, is_primary: true) }
 
-      def apply_timecard(**options)
-        stub_portal_user(Api::V1::Admin::TimecardsController, staff, company)
-        timecard = Timecard.create!(company: company, pay_period: run, employee_name: blair.full_name, ocr_status: "reviewed", reviewed_by_name: "Staff",
-          reviewed_at: Time.current, period_start: run.start_date, period_end: run.end_date)
-        PunchEntry.create!(timecard: timecard, card_day: 1, date: run.start_date, clock_in: "08:00", clock_out: "13:00", confidence: 0.95,
-          review_state: "approved", reviewed_by_name: "Staff")
-        send_it = ->(**choice) { post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll", params: { pay_period_id: run.id, employee_id: blair.id, **options, **choice }, as: :json }
-        send_it.call
-        return unless response.status == 409 && (token = response.parsed_body.dig("hours_source_conflict", "token"))
-
-        send_it.call(hours_source_choices: { blair.id.to_s => { token: token, choice: "replace" } })
-      end
-
       it "keeps the client's approved hours, and a later answer still takes them off" do
         import!(client_sends(leave(blair, 8)))
         apply_timecard
@@ -713,6 +719,25 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
         expect(pay(blair)).to eq([ 5, 0, 8, 260 ])
         import!(client_sends, remove: [ blair ])
         expect(pay(blair)).to eq([ 5, 0, 0, 100 ])
+      end
+
+      it "keeps paid time off, whoever owns it, when a timecard file replaces the worked hours" do
+        stub_portal_user(Api::V1::Admin::TimecardImportsController, staff, company)
+        import!(client_sends(leave(blair, 8), leave(avery, 8)))
+        edit!(avery, pto_hours: 10)
+        # Blair's paycheck no longer exists only for the client's hours.
+        records = -> { [ avery, blair ].map { |person| PayrollIntake::ClientPaidLeave.record(paycheck(person)).except("written_at", "only_reason") } }
+        before = records.call
+        apply = ->(**more) { post "#{url}/apply_timecard_import", params: { pay_period_id: run.id, mappings: [ avery, blair ].map { |person| { employee_id: person.id, regular_hours: 5 } }, **more }, as: :json }
+        choices = [ avery, blair ].each_with_object({}) do |person, answered|
+          apply.call(hours_source_choices: answered)
+          answered[person.id.to_s] = { token: response.parsed_body.dig("hours_source_conflict", "token"), choice: "replace" }
+        end
+        apply.call(hours_source_choices: choices)
+        expect(response).to have_http_status(:ok), response.body
+        recalculate!(avery, blair)
+        expect([ pay(avery), pay(blair) ]).to eq([ [ 5, 0, 10, 150 ], [ 5, 0, 8, 260 ] ])
+        expect(records.call).to eq(before)
       end
 
       it "keeps them on the timecard's own job, and asks before paying the timecard on a time-off job too" do
@@ -806,7 +831,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
         import!(client_sends(leave(blair, 8)), overrides: { 0 => { employee_wage_rate_id: cook.id } })
         edit!(blair, wage_rate_hours: [ job(lead, regular_hours: 10), job(cook, pto_hours: 8) ])
         submission = client_sends(leave(blair, 12))
-        expect(error_for(open_review(submission))).to include("jobs or rates on #{blair.full_name}’s paycheck changed", "set PTO to 0")
+        expect(error_for(open_review(submission))).to include("already has 8 hours of paid time off", "set PTO to 0")
         edit!(blair, wage_rate_hours: [ job(lead, regular_hours: 10), job(cook) ])
         apply_review(open_review(submission), overrides: { 0 => { employee_wage_rate_id: cook.id } })
         expect(response).to have_http_status(:ok), response.body
@@ -873,6 +898,18 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
         expect(notices(open_review(client_sends(leave(blair, 4)))).sole).to include("had_sent" => "0", "sends_now" => "4", "on_paycheck" => "2")
       end
 
+      it "compares the client's new answer with what the client sent, not with what staff approved" do
+        import!(client_sends(leave(avery, 16)), remove: [], confirmed_changed_paid_leave_employee_ids: [ blair.id ],
+          overrides: { 0 => { hours: "8", reason: "Balance used up" } })
+        edit!(avery, pto_hours: 10)
+        expect(gross(avery)).to eq(530)
+        data = open_review(client_sends(leave(avery, 8)))
+        expect(notices(data)).to eq([ { "employee_id" => avery.id, "employee_name" => avery.full_name, "had_sent" => "16", "sends_now" => "8", "on_paycheck" => "10" } ])
+        apply_review(data, overrides: { 0 => { decision: "decline", reason: "Staff entered them" } }, confirmed_changed_paid_leave_employee_ids: [ avery.id ])
+        expect(response).to have_http_status(:ok), response.body
+        expect(gross(avery)).to eq(530)
+      end
+
       it "tells staff when the client changes them, and pays the new hours once staff clear the old" do
         submission = client_sends(leave(blair, 12))
         data = open_review(submission)
@@ -929,6 +966,25 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
         keep_saved!(data, confirmed_changed_paid_leave_employee_ids: [ avery.id ], confirm_hours_overwrite: true, wage_rate_choices: { avery.id.to_s => cook.id })
         expect(response).to have_http_status(:ok), response.body
         expect(gross(avery)).to eq(680)
+        # Settled: a timecard keeps the hours, and the next import neither asks nor takes them off.
+        apply_timecard(avery, wage_rate_id: cook.id)
+        expect(response).to have_http_status(:ok), response.body
+        expect(gross(avery)).to eq(155)
+        data = open_review(client_sends(pdf: revel(regular: 20, overtime: 0)))
+        expect(data["client_change_prefill"]).to include("earlier_paid_leave" => [], "changed_paid_leave" => [])
+        apply_review(data, wage_rate_choices: { avery.id.to_s => cook.id }, force_overwrite: true, overwrite_employee_ids: [ avery.id ])
+        expect(response).to have_http_status(:ok), response.body
+        expect(gross(avery)).to eq(380)
+      end
+
+      it "makes the hours staff's when staff keep the saved hours instead of a timecard's" do
+        paycheck(avery).update_columns(hours_source_key: "mosa_revel")
+        apply_timecard(avery, choice: "keep")
+        expect(response.parsed_body).to eq("kept_saved_hours" => true)
+        expect(pay(avery)).to eq([ 40, 2, 8, 510 ])
+        data = open_review(client_sends)
+        expect(data.dig("client_change_prefill", "earlier_paid_leave")).to eq([])
+        expect(data.dig("client_change_prefill", "changed_paid_leave").sole).to include("had_sent" => "8", "on_paycheck" => "8")
       end
 
       it "still replaces it, at the rate staff approved" do

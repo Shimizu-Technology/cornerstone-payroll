@@ -455,7 +455,7 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
       expect(pay_period.payroll_items.find_by!(employee_id: alice.id).import_source).to be_nil
     end
 
-    it "clears stale manual fields when force overwriting an existing payroll item" do
+    it "clears stale manual fields, and keeps paid time off staff entered, when force overwriting an existing payroll item" do
       # Pay uses the W-4 election in effect on the pay date, not the profile cache.
       alice.employee_w4_elections.create!(
         **EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(additional_withholding: 7),
@@ -512,7 +512,7 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
       expect(item.hours_worked.to_f).to eq(78.0)
       expect(item.overtime_hours.to_f).to eq(2.0)
       expect(item.holiday_hours.to_f).to eq(0.0)
-      expect(item.pto_hours.to_f).to eq(0.0)
+      expect(item.pto_hours.to_f).to eq(4.0)
       expect(item.bonus.to_f).to eq(0.0)
       expect(item.salary_override).to be_nil
       expect(item.non_taxable_pay.to_f).to eq(0.0)

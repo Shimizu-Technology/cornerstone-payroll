@@ -110,13 +110,17 @@ module Api
                 raise ArgumentError, "#{employee.full_name}: #{message}"
               end
 
+              # Paid time off comes off first and goes back on last, whoever owns it.
+              held_leave = PayrollIntake::ClientPaidLeave.hold!(item)
               unless hours_source_write.accept?(item, source: "timecard_ocr")
+                PayrollIntake::ClientPaidLeave.keep_for_staff!(item)
                 results[:skipped] << { employee_id: employee.id, name: employee.full_name, reason: HoursSources::Write::KEPT_SAVED_HOURS }
                 next
               end
 
               item.hours_worked = mapping[:regular_hours].to_f if mapping[:regular_hours].present?
               item.overtime_hours = mapping[:overtime_hours].to_f if mapping[:overtime_hours].present?
+              PayrollIntake::ClientPaidLeave.put_back!(item, held_leave) if held_leave
               item.import_source = "timecard_ocr"
               item.import_origin = "timecard_ocr"
               item.save!

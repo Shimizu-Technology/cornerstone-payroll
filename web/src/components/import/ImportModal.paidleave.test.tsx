@@ -134,12 +134,17 @@ it('holds Apply until all of one person’s time off is on one job', () => {
   expect(confirmation().disabled).toBe(false);
 });
 
-it('names paychecks changed since the client’s hours were added, and holds Apply until staff confirm', async () => {
+it('says so when the client had sent no paid time off', () => {
+  open([], { changed_paid_leave: [{ employee_id: 2, employee_name: 'Sam Cook', had_sent: '0', sends_now: '8', on_paycheck: '10' }] });
+  expect(screen.getByText(/^Sam Cook: the client had sent none and now sends 8\. The paycheck has 10 hours/)).toBeTruthy();
+});
+
+it('names paychecks whose hours staff set, and holds Apply until staff confirm', async () => {
   open([], { changed_paid_leave: [{ employee_id: 2, employee_name: 'Sam Cook', had_sent: '8', sends_now: '0', on_paycheck: '10' }] });
   expect(screen.getByText('Paychecks to check yourself')).toBeTruthy();
-  expect(screen.getByText(/^Sam Cook: the client had sent 8 hours and now sends none\. Somebody changed the paycheck since, and it has 10 hours of paid time off now\. This import leaves that as it is\./)).toBeTruthy();
+  expect(screen.getByText(/^Sam Cook: the client had sent 8 hours and now sends none\. The paycheck has 10 hours of paid time off that staff set\. This import leaves that as it is\./)).toBeTruthy();
   expect(applyButton().disabled).toBe(true);
-  fireEvent.click(screen.getByLabelText(/I’ll check the paychecks that were changed since\./));
+  fireEvent.click(screen.getByLabelText(/I’ll check the listed paychecks myself\./));
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalled());
   expect(mocks.applyImport.mock.calls[0][1]).toMatchObject({ confirm_client_changes: true, confirmed_changed_paid_leave_employee_ids: [2], confirmed_paid_leave_removal_employee_ids: [] });

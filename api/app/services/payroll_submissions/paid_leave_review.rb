@@ -10,11 +10,9 @@ module PayrollSubmissions
   class PaidLeaveReview
     KIND = "paid_leave"
 
-    # source_type: the kind of file being imported.
-    def initialize(submission:, pay_period:, source_type: nil)
+    def initialize(submission:, pay_period:)
       @submission = submission
       @period = pay_period
-      @source_type = source_type
       @approved = {}
     end
 
@@ -73,46 +71,40 @@ module PayrollSubmissions
 
     # Earlier approved paid time off this import can still change. Every one is
     # replaced by this review's or named as a removal.
-    def earlier(source_rows:, lock_paychecks: false)
+    def earlier(lock_paychecks: false)
       paychecks(lock: lock_paychecks).filter_map do |item|
         evidence = PayrollIntake::ClientPaidLeave.on(item)
-        next if evidence.nil? || changed?(item, source_rows)
+        next unless evidence
 
         { employee_id: item.employee_id, employee_name: item.employee.full_name,
           hours: PayrollIntake::ExtraHoursPolicy.format_hours(evidence["hours"]) }
       end
     end
 
-    # Paychecks somebody changed after the client's paid time off was added,
-    # when the client's answer has changed too. This can't tell which hours or
-    # rates are right, so it leaves the pay alone and staff correct it.
-    def changed_by_staff(source_rows:)
-      sent_now = @submission.change_rows.select { |row| row["kind"] == KIND && !row["skipped"] }
-        .group_by { |row| row["employee_id"].to_i }.transform_values { |rows| rows.sum(0.to_d) { |row| row["hours"].to_d } }
+    # Paychecks whose paid time off is staff's while the client's answer isn't
+    # the one staff last dealt with. The import leaves that pay alone, so staff
+    # check it themselves.
+    def changed_by_staff
       paychecks.filter_map do |item|
-        next unless changed?(item, source_rows)
-
-        had_sent = PayrollIntake::ClientPaidLeave.last_answer(item)
+        had_sent = PayrollIntake::ClientPaidLeave.sent(item)
         now = sent_now.fetch(item.employee_id, 0.to_d)
-        on_paycheck = PayrollIntake::ClientPaidLeave.total(item) + typed_job_hours(item).values.sum(0.to_d)
-        next if had_sent == now || on_paycheck.zero?
+        next if had_sent.nil? || had_sent == now || PayrollIntake::ClientPaidLeave.owner(item) != "staff"
 
         { employee_id: item.employee_id, employee_name: item.employee.full_name,
-          **{ had_sent: had_sent, sends_now: now, on_paycheck: on_paycheck }.transform_values { |hours| PayrollIntake::ExtraHoursPolicy.format_hours(hours) } }
+          **{ had_sent: had_sent, sends_now: now, on_paycheck: PayrollIntake::ClientPaidLeave.total(item) }.transform_values { |hours| PayrollIntake::ExtraHoursPolicy.format_hours(hours) } }
       end
     end
 
     # Adds the approved hours to the import's rows. Runs after every other
     # client change has settled them.
-    def apply_to!(rows, earlier:, decisions:, confirmed_removal_ids:, confirmed_changed_ids:, source_rows:, source_employee_ids:)
+    def apply_to!(rows, earlier:, decisions:, confirmed_removal_ids:, confirmed_changed_ids:, source_employee_ids:)
       refuse_same_time_twice!(decisions)
       no_pay = decisions.select { |decision| decision[:decision] == "no_pay" }.map { |decision| decision[:employee_id].to_i }
       earlier = earlier.reject { |entry| no_pay.include?(entry[:employee_id]) }
       removals = earlier.reject { |entry| @approved.key?(entry[:employee_id]) }
       confirm_removals!(removals, confirmed_removal_ids)
-      changed = changed_by_staff(source_rows: source_rows).reject { |entry| no_pay.include?(entry[:employee_id]) }
+      changed = changed_by_staff.reject { |entry| no_pay.include?(entry[:employee_id]) }
       confirm_changed!(changed, confirmed_changed_ids)
-      @confirmed_changed = changed
       @decided = @approved.merge(removals.to_h { |entry| [ entry[:employee_id], [] ] })
 
       @approved.each { |employee_id, entries| add_row!(rows, employee_id, entries, source_employee_ids) }
@@ -121,14 +113,6 @@ module PayrollSubmissions
         found.each { |row| row[:client_paid_leave] = [] }
         rows << { employee_id: entry[:employee_id], client_paid_leave_only: true, client_paid_leave: [] } if found.empty?
       end
-      keep_typed_hours!(rows, decisions, changed)
-    end
-
-    # Staff know about these answers now, so the next import doesn't ask about
-    # them again. Called inside the import's transaction.
-    def record_confirmed_changes!
-      items = @period.payroll_items.where(employee_id: Array(@confirmed_changed).pluck(:employee_id)).index_by(&:employee_id)
-      Array(@confirmed_changed).each { |entry| PayrollIntake::ClientPaidLeave.record_answer!(items.fetch(entry[:employee_id]), entry[:sends_now]) }
     end
 
     # Each person this review decided for: their approved entries, or none for
@@ -137,21 +121,21 @@ module PayrollSubmissions
       @decided || {}
     end
 
+    # Staff have dealt with this answer. Called once the import has saved.
+    def record_sent!
+      @period.payroll_items.find_each { |item| PayrollIntake::ClientPaidLeave.record_sent!(item, sent_now.fetch(item.employee_id, 0.to_d)) }
+    end
+
     private
+
+    def sent_now
+      @sent_now ||= @submission.change_rows.select { |row| row["kind"] == KIND && !row["skipped"] }
+        .group_by { |row| row["employee_id"].to_i }.transform_values { |rows| rows.sum(0.to_d) { |row| row["hours"].to_d } }
+    end
 
     def paychecks(lock: false)
       items = @period.payroll_items.includes(:employee)
       lock ? items.lock : items
-    end
-
-    # The client's paid time off was changed on this paycheck, or the jobs and
-    # rates beside it were and this import may leave those.
-    def changed?(item, source_rows)
-      return false unless PayrollIntake::ClientPaidLeave.record(item)
-      return true if PayrollIntake::ClientPaidLeave.on(item).nil?
-
-      source = source_rows.find { |row| row[:employee_id].to_i == item.employee_id }
-      !replaces_hours?(item, source) && PayrollIntake::ClientPaidLeave.moved_error(item).present?
     end
 
     # Why these hours can't go on this paycheck, before anyone applies them.
@@ -167,24 +151,18 @@ module PayrollSubmissions
       if item && (PayrollWageRateInput.source_locked?(item) || Timekeeping::NativeExactPay.requires_buckets?(item))
         return "#{name}’s hours come from the time clock. Enter their paid time off in the payroll worksheet."
       end
-      # Only a file with PTO of its own replaces what the last one put there.
-      typed = source&.key?(:pto_hours) ? PayrollIntake::ClientPaidLeave.typed(item) : PayrollIntake::ClientPaidLeave.total(PayrollIntake::ClientPaidLeave.without(item))
+      # A file with a PTO column replaces what the last one put there.
+      replaced = PayrollIntake::ClientPaidLeave.owner(item).in?([ nil, "client", *("file" if source&.key?(:pto_hours)) ])
+      other = replaced ? 0.to_d : PayrollIntake::ClientPaidLeave.total(item)
       jobs = file_hours?(source) ? file_job_hours(employee, source) : typed_job_hours(item)
-      return PayrollIntake::ClientPaidLeave.already_there(name, typed, jobs: jobs) if typed.positive? || jobs.any?
+      return PayrollIntake::ClientPaidLeave.already_there(name, other, jobs: jobs) if other.positive? || jobs.any?
 
-      (PayrollIntake::ClientPaidLeave.moved_error(item) unless replaces_hours?(item, source)) ||
-        (saved_job_error(item, rate) unless file_hours?(source)) || unpriced_job_error(employee, item, source, rate)
+      (saved_job_error(item, rate) unless file_hours?(source)) || unpriced_job_error(employee, item, source, rate)
     end
 
     # The files bring this person's worked hours, replacing the saved ones.
     def file_hours?(source)
       ExtraHoursPaycheck.file_row?(source) && !source[:workbook_only]
-    end
-
-    # The files' worked hours surely replace the saved ones. When those came
-    # from somewhere else, staff are asked and may keep them (HoursSources::Write).
-    def replaces_hours?(item, source)
-      file_hours?(source) && (item.nil? || HoursSources::Write.source_for(item).in?([ nil, @source_type, "schedule_allocation" ]))
     end
 
     # Staff can put the file's worked hours on a time-off job.
@@ -283,21 +261,6 @@ module PayrollSubmissions
       row.merge!(client_paid_leave: entries, client_paid_leave_submission: { submission_id: @submission.id, revision: @submission.revision })
     end
 
-    # A payroll file replaces the whole paycheck, so hours staff typed are
-    # carried over it for somebody whose client change they declined, and for
-    # somebody this review just said it wouldn't change.
-    def keep_typed_hours!(rows, decisions, changed)
-      kept = decisions.select { |decision| decision[:kind] == KIND && decision[:decision] == "decline" }.map { |decision| decision[:employee_id].to_i } +
-        changed.pluck(:employee_id)
-      rows.each do |row|
-        employee_id = row[:employee_id].to_i
-        next unless kept.include?(employee_id) && !@approved.key?(employee_id) && row.key?(:pto_hours)
-
-        item = @period.payroll_items.find_by(employee_id: employee_id)
-        row[:keep_typed_paid_leave] = true if item && PayrollIntake::ClientPaidLeave.typed(item).positive?
-      end
-    end
-
     def confirm_removals!(removals, confirmed_ids)
       expected = removals.map { |entry| entry[:employee_id].to_s }.to_set
       confirmed = Array(confirmed_ids).map(&:to_s).to_set
@@ -314,8 +277,8 @@ module PayrollSubmissions
     def confirm_changed!(changed, confirmed_ids)
       return if changed.map { |entry| entry[:employee_id].to_s }.to_set == Array(confirmed_ids).map(&:to_s).to_set
 
-      raise ArgumentError, "The list of paychecks changed since the client’s paid time off was added is different now. Reload this page and check the list again." if changed.empty?
-      raise ArgumentError, "Confirm that you will check the paid time off for #{changed.pluck(:employee_name).to_sentence}. Somebody changed their paycheck, and the client has changed these hours since."
+      raise ArgumentError, "The list of paychecks to check yourself is different now. Reload this page and check the list again." if changed.empty?
+      raise ArgumentError, "Confirm that you will check the paid time off for #{changed.pluck(:employee_name).to_sentence}. Staff set those hours, and the client now sends a different number."
     end
 
     def verify_preview!(change, input, previewed)

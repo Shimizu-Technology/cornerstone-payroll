@@ -207,13 +207,16 @@ module Api
               end
 
               saved_hours = PayrollHoursLimit.hours_of(item)
-              # The timecard replaces the worked hours. The client's approved
-              # paid time off comes off first and goes back on last.
-              client_leave = PayrollIntake::ClientPaidLeave.take_off!(item)
+              # The timecard replaces the worked hours. Paid time off comes off
+              # first and goes back on last, whoever owns it.
+              held_leave = PayrollIntake::ClientPaidLeave.hold!(item)
               kept_saved_hours = !hours_source_write.accept?(item, source: "timecard_ocr")
               # Keeping the saved hours changes nothing, so the run stays
               # approved; the keep choice's audit record still commits.
-              next if kept_saved_hours
+              if kept_saved_hours
+                PayrollIntake::ClientPaidLeave.keep_for_staff!(item)
+                next
+              end
 
               # B-06: only hours change; check before writing so a refusal changes nothing.
               worksheet_touched = { employee.id => PayPeriodWorksheetDrafts::HOURS_FIELDS }
@@ -223,10 +226,10 @@ module Api
               multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
               raise ActiveRecord::Rollback if multi_rate_error
 
-              if client_leave
+              if held_leave
                 begin
                   # Hours staff put on a time-off job are asked about below.
-                  PayrollIntake::ClientPaidLeave.put_back!(item, client_leave.merge("beside" => PayrollIntake::TimeOffJobs.on_paycheck(item)))
+                  PayrollIntake::ClientPaidLeave.put_back!(item, held_leave.merge("beside" => PayrollIntake::TimeOffJobs.on_paycheck(item)))
                 rescue ArgumentError => e
                   hours_error = e.message
                   raise ActiveRecord::Rollback

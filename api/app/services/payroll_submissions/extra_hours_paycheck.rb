@@ -100,7 +100,8 @@ module PayrollSubmissions
         data = attributes.fetch("custom_columns_data")
         next unless data.is_a?(Hash)
 
-        data = data.dup
+        # Who owns the paid time off is no input; the hours are compared above.
+        data = data.except(PayrollIntake::ClientPaidLeave::KEY)
         data.delete("requested_loan_deduction") if data["requested_loan_deduction"] == "0.0"
         if data[PayrollItem::CUSTOM_EARNINGS_SOURCE_KEY] == PayrollItem::EMPLOYEE_DEFAULT_ADJUSTMENTS_SOURCE && attributes["custom_earnings"].blank?
           data.delete(PayrollItem::CUSTOM_EARNINGS_SOURCE_KEY)

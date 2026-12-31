@@ -375,10 +375,10 @@ module PayrollImport
           begin
             applied = PayrollItem.transaction(requires_new: true) do
               new_paycheck = payroll_item.new_record?
-              # The client's approved paid time off comes off first and goes
-              # back on last, so nothing below can count or lose it.
-              refuse_moved_paid_leave!(payroll_item, row) if row[:workbook_only]
-              kept_leave = PayrollIntake::ClientPaidLeave.take_off!(payroll_item)
+              # Paid time off comes off first and goes back on last, so nothing
+              # below can count or lose it. Without new worked hours, only the
+              # client's has to.
+              kept_leave = PayrollIntake::ClientPaidLeave.public_send(row[:workbook_only] ? :take_off! : :hold!, payroll_item)
               if row[:workbook_only]
                 # A workbook can supply adjustments without owning the worked hours.
                 payroll_item.hours_source_key ||= HoursSources::Write.source_for(payroll_item) || "manual"
@@ -388,7 +388,10 @@ module PayrollImport
                   reason: HoursSources::Write::KEPT_SAVED_HOURS }
                 # Keeping the worked hours says nothing about the paid time
                 # off staff approved or took off in the same review.
-                next false unless row.key?(:client_paid_leave)
+                unless row.key?(:client_paid_leave)
+                  PayrollIntake::ClientPaidLeave.keep_for_staff!(payroll_item)
+                  next false
+                end
 
                 change_client_hours_only!(row.slice(:employee_id, :client_paid_leave, :client_paid_leave_submission))
                 next true
@@ -490,7 +493,6 @@ module PayrollImport
     def change_client_hours_only!(row)
       item = pay_period.payroll_items.find_by!(employee_id: row[:employee_id])
       release_frozen_lines!
-      refuse_moved_paid_leave!(item, row)
       only_reason = PayrollIntake::ClientPaidLeave.only_reason?(item)
       kept_leave = PayrollIntake::ClientPaidLeave.take_off!(item)
       if row[:restore_client_hours_only]
@@ -502,21 +504,14 @@ module PayrollImport
       PayrollIntake::ClientPaidLeave.record_only_reason!(item) if only_reason
     end
 
-    # A review that changes the client's hours on a paycheck whose own hours
-    # this import doesn't rewrite.
-    def refuse_moved_paid_leave!(item, row)
-      error = PayrollIntake::ClientPaidLeave.moved_error(item) if row.key?(:client_paid_leave)
-      raise ArgumentError, error if error
-    end
-
     # What this review approved; an import with no client review keeps what an
     # earlier one approved.
     def put_on_client_paid_leave!(item, row, kept_leave)
-      if row.key?(:client_paid_leave)
-        PayrollIntake::ClientPaidLeave.put_on!(item, entries: row[:client_paid_leave], **row.fetch(:client_paid_leave_submission, { submission_id: nil, revision: nil }))
-      elsif kept_leave
-        PayrollIntake::ClientPaidLeave.put_back!(item, kept_leave)
-      end
+      decided = row.key?(:client_paid_leave)
+      PayrollIntake::ClientPaidLeave.put_back!(item, kept_leave) if kept_leave && !(decided && kept_leave["owner"] == "client")
+      return unless decided
+
+      PayrollIntake::ClientPaidLeave.put_on!(item, entries: row[:client_paid_leave], **row.fetch(:client_paid_leave_submission, { submission_id: nil, revision: nil }))
     end
 
     def build_excel_lookup(excel_records, matcher, employees_by_id)

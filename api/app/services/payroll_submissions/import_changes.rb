@@ -11,7 +11,7 @@ module PayrollSubmissions
       @period = pay_period
       @session = session
       @review_decisions = []
-      @paid_leave = PaidLeaveReview.new(submission: submission, pay_period: pay_period, source_type: session&.source_type)
+      @paid_leave = PaidLeaveReview.new(submission: submission, pay_period: pay_period)
     end
 
     def proposals(source_rows: [], extra_hours_source_rows: source_rows, lock_paychecks: false)
@@ -89,14 +89,17 @@ module PayrollSubmissions
       end
     end
 
-    def earlier_paid_leave(source_rows:, lock_paychecks: false)
-      @paid_leave.earlier(source_rows: source_rows, lock_paychecks: lock_paychecks)
+    def earlier_paid_leave(lock_paychecks: false)
+      @paid_leave.earlier(lock_paychecks: lock_paychecks)
     end
 
-    # People whose paycheck was changed after the client's paid time off was
-    # added, when the client has changed those hours too.
-    def changed_paid_leave(source_rows:)
-      @paid_leave.changed_by_staff(source_rows: source_rows)
+    # People whose paid time off is staff's, when the client's answer changed.
+    def changed_paid_leave
+      @paid_leave.changed_by_staff
+    end
+
+    def record_sent_paid_leave!
+      @paid_leave.record_sent!
     end
 
     # What this review decided for each person's vacation or other paid time
@@ -110,7 +113,7 @@ module PayrollSubmissions
       # writers finish. Lock the items too before checking their saved inputs.
       changes = proposals(source_rows: rows, extra_hours_source_rows: source_rows, lock_paychecks: true)
       earlier_hours = earlier_extra_hours(source_rows: source_rows, changes: changes, lock_paychecks: true)
-      earlier_leave = earlier_paid_leave(source_rows: source_rows, lock_paychecks: true)
+      earlier_leave = earlier_paid_leave(lock_paychecks: true)
       @review_decisions = []
       reviewed = Array(reviewed).map { |row| row.to_h.with_indifferent_access }
       previewed_baselines = previewed_baselines.to_h.stringify_keys
@@ -232,7 +235,7 @@ module PayrollSubmissions
       apply_earlier_extra_hours_review!(rows, earlier_hours, confirmed_removal_ids, dispositions)
       @paid_leave.apply_to!(rows, earlier: earlier_leave, decisions: @review_decisions,
         confirmed_removal_ids: confirmed_paid_leave_removal_ids, confirmed_changed_ids: confirmed_changed_paid_leave_ids,
-        source_rows: source_rows, source_employee_ids: source_employee_ids)
+        source_employee_ids: source_employee_ids)
       rows
     end
 
@@ -240,7 +243,6 @@ module PayrollSubmissions
     # exclusion semantics: remove the paycheck item, keep a reasoned roster exclusion.
     def apply_period_decisions!(actor:)
       apply_entry_resolutions!
-      @paid_leave.record_confirmed_changes!
       @review_decisions.each do |decision|
         if decision[:decision] == "no_pay"
           # Keep an exclusion staff already recorded; only one this decision
