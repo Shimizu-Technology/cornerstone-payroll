@@ -226,4 +226,59 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
     expect(response).to have_http_status(:service_unavailable)
     expect(stored_consents.sole.revoked_at).to be_nil
   end
+
+  describe "a consent signed on paper (p2.57)" do
+    def firm_form(version:, status: "active", **attributes)
+      as_tax_staff(organization) do
+        body = "#{TaxComplianceTemplate::DEFAULTS.fetch('payroll_entity_link').fetch(:body_text)}\nForm #{version}"
+        TaxComplianceTemplate.create!({ organization: organization, template_key: "payroll_entity_link", version: version, status: status,
+          title: "Sample form #{version}", change_note: "Spec form", consent_kind: "use", body_text: body,
+          body_sha256: TaxComplianceTemplate.canonical_sha256(body), effective_at: (Time.current unless status == "draft") }.merge(attributes))
+      end
+    end
+
+    let(:own_form_consent) { valid_consent.except(:disclosure_version, :disclosure_text_sha256) }
+
+    it "takes the version and wording from the firm's own form, never from the request" do
+      form = firm_form(version: "2027.1")
+      firm_form(version: "2027.2-draft", status: "draft")
+
+      get consents_path, headers: tax_sign_in(preparer)
+      options = response.parsed_body.fetch("firm_forms").select { |row| row["purpose_key"] == "payroll_entity_link" }
+      expect(options.pluck("version")).to eq([ "2027.1", TaxComplianceTemplate::DEFAULT_VERSION ])
+      expect(options.pluck("builtin")).to eq([ false, true ])
+
+      record!(own_form_consent.merge(firm_form_version: "2027.1", disclosure_text_sha256: "e" * 64, disclosure_version: "other"))
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.fetch("consent")).to include("disclosure_version" => "2027.1",
+        "disclosure_text_sha256" => form.body_sha256, "paper_on_file" => false)
+
+      record!(own_form_consent.merge(firm_form_version: "2027.2-draft"))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "tax_consent_form_unknown")
+    end
+
+    it "accepts the signed paper in the firm's file instead of a scan, says so on the record, and asks for one or the other" do
+      paper = own_form_consent.except(:signature_evidence_document_id).merge(firm_form_version: TaxComplianceTemplate::DEFAULT_VERSION)
+      record!(paper)
+      expect(response.parsed_body).to include("code" => "tax_consent_signature_evidence_required")
+
+      record!(paper.merge(paper_on_file: true, signature_evidence_document_id: evidence.id))
+      expect(response.parsed_body).to include("code" => "tax_consent_invalid")
+
+      record!(paper.merge(paper_on_file: true))
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.fetch("consent")).to include("paper_on_file" => true, "signature_evidence_document_id" => nil,
+        "status" => "active", "signer_name" => "Signer Sample")
+      expect(tax_audit_entries.last.metadata).to include("paper_on_file" => true, "firm_form" => true)
+      expect { as_tax_staff(organization) { TaxReturnConsent.where(paper_on_file: true).update_all(paper_on_file: false) } }
+        .to raise_error(ActiveRecord::StatementInvalid)
+    end
+
+    it "still asks for the wording of a different form" do
+      record!(own_form_consent)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(tax_audit_entries.last.metadata.fetch("invalid_fields")).to include("disclosure_version", "disclosure_text_sha256")
+    end
+  end
 end

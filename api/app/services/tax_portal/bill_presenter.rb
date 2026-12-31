@@ -52,7 +52,7 @@ module TaxPortal
     def status_for(amounts)
       return "paid" unless amounts[:balance_cents].positive?
 
-      amounts[:paid_cents].positive? ? "partly_paid" : "due"
+      amounts[:paid_cents].positive? ? "partially_paid" : "due"
     end
 
     def return_amounts(tax_return)
