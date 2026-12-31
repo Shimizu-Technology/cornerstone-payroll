@@ -273,6 +273,55 @@ RSpec.describe "Client people requests (raise, someone left, bring back)", type:
       expect(employee.reload.wage_rates_on(TODAY).map(&:id)).not_to include(joint.id)
     end
 
+    it "raises a job that reopened at the same rate and pays it at the new rate" do
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY - 7,
+        wage_rate_edits: [ { id: joint.id, remove: true } ]).call!
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "staff", effective_on: TODAY - 1,
+        wage_rate_edits: [ { id: joint.id, active: true } ]).call!
+
+      id = pending_raise!(TODAY - 4)
+      expect(job_plan(id).fetch("jobs")).to include(a_hash_including("id" => joint.id, "moves" => true, "refusal" => nil,
+        "note" => "This job is back from Dec 27, 2026. Its raise starts that day."))
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(calculate_with_jobs!({ employee_wage_rate_id: joint.id, regular_hours: 8 }).gross_pay).to eq(144)
+    end
+
+    it "shows a refusal before an approval could remove earlier imported job pay" do
+      imported_on = TODAY - 4
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "backfill", effective_on: imported_on,
+        wage_rate_edits: [ { label: "Imported job", rate: 15 } ]).call!
+      earlier_dates = [ employee.hire_date, imported_on - 1 ]
+      earlier_rates = -> { earlier_dates.map { |date| employee.wage_rates_on(date).find { |rate| rate.label == "Imported job" }&.rate } }
+      employee.reload
+      expect(earlier_rates.call).to eq([ 15, 15 ])
+
+      id = pending_raise!(imported_on)
+      refusal = "Starting on Dec 24, 2026 would remove earlier imported pay for Imported job. Choose a later Raise starts date or leave this job's rate as it is."
+      expect(job_plan(id).fetch("jobs")).to include(a_hash_including("label" => "Imported job", "moves" => true, "refusal" => refusal))
+      approve!(id)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body.fetch("error")).to include(refusal)
+
+      approve!(id, raise_job_ids: [ joint.id, vacation.id ])
+      expect(response).to have_http_status(:ok), response.body
+      employee.reload
+      expect(earlier_rates.call).to eq([ 15, 15 ])
+      expect(employee.wage_rates_on(TODAY).find { |rate| rate.label == "Imported job" }.rate).to eq(15)
+    end
+
+    it "raises an imported job on the first day of the person's pay history" do
+      start = employee.hire_date
+      EmployeeCompensationChangeService.new(employee: employee, actor: staff, source: "backfill", effective_on: start,
+        wage_rate_edits: [ { label: "Imported job", rate: 15 } ]).call!
+
+      id = pending_raise!(start)
+      expect(job_plan(id).fetch("jobs")).to include(a_hash_including("label" => "Imported job", "moves" => true, "refusal" => nil))
+      approve!(id)
+      expect(response).to have_http_status(:ok), response.body
+      expect(employee.reload.wage_rates_on(start).find { |rate| rate.label == "Imported job" }.rate).to eq(18)
+    end
+
     it "pays hours on Joint at the approved rate when all three jobs started at the same rate" do
       approve!(pending_raise!)
       expect(response).to have_http_status(:ok), response.body

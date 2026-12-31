@@ -186,7 +186,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Ask for a raise' }).click();
       const dialog = page.getByRole('dialog', { name: 'Ask for a raise for Rowan Fixture' });
       await expect(dialog.getByText(`This goes to ${FIRM}. ${FIRM} has it next.`)).toBeVisible();
-      await expect(dialog.getByText(`Jobs paid the same as Rowan's main rate move with it. ${FIRM} checks the other jobs.`)).toBeVisible();
+      await expect(dialog.getByText(`${FIRM} reviews jobs paid the same as Rowan's main rate and chooses which get the raise.`)).toBeVisible();
       const pay = dialog.getByLabel('New pay (per hour)');
       await pay.fill('18.50');
       // Phones get 16px fields so iOS doesn't zoom in when someone taps one.

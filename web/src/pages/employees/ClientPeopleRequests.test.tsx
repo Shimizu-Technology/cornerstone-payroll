@@ -93,7 +93,7 @@ describe('ClientPeopleRequests', () => {
   it('explains how the firm checks other jobs before putting a raise on payroll', () => {
     show(mia, { ...context, main_rate: { label: 'Kitchen', other_rates: 2 } });
     fireEvent.click(screen.getByRole('button', { name: 'Ask for a raise' }));
-    expect(screen.getByText("Jobs paid the same as Mia's main rate move with it. Tasa Practice checks the other jobs.")).toBeTruthy();
+    expect(screen.getByText("Tasa Practice reviews jobs paid the same as Mia's main rate and chooses which get the raise.")).toBeTruthy();
   });
 
   it('keeps a firm with no name lowercase mid-sentence and capitalized at the start', () => {

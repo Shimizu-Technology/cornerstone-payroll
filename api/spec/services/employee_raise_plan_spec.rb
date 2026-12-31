@@ -55,14 +55,15 @@ RSpec.describe EmployeeRaisePlan do
     expect(same_rate.jobs).to include(a_hash_including(label: "Imported job", refusal: nil))
   end
 
-  it "says a job with a break in active history is back from the day it reopened" do
+  it "still refuses a separate pay change after a same-rate reopening" do
     employee.employee_wage_rates.create!(label: "Hourly rate", rate: 15, is_primary: true)
     job = employee.employee_wage_rates.create!(label: "Joint", rate: 15)
     write_job(today - 7, [ { id: job.id, remove: true } ])
     write_job(today - 1, [ { id: job.id, active: true } ])
+    write_job(today + 1, [ { id: job.id, rate: 16 } ])
 
     expect(plan(today - 4).jobs).to include(a_hash_including(id: job.id,
-      note: "This job is back from Dec 27, 2026. Its raise starts that day."))
+      refusal: "Joint already has a pay change scheduled for Dec 29, 2026. Review or cancel it, or leave this job's rate as it is."))
   end
 
   it "plans raises for fifty employees without reads per employee after pay history is preloaded" do

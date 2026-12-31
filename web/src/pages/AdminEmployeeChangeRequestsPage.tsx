@@ -21,15 +21,20 @@ import { adminEmployeeChangeRequestsApi } from '@/services/api';
 import type { EmployeeChangeRequest, EmployeeRaisePlan } from '@/services/api';
 
 type ApprovalWarnings = { forDate: string | null; list: NonNullable<EmployeeChangeRequest['approval_warnings']>; checking: boolean; raisePlan?: EmployeeRaisePlan };
+type JobPicks = { choices: Record<number, boolean>; dropped: Map<number, string> };
 
 function warningsFrom(request: Pick<EmployeeChangeRequest, 'approval_warnings_for' | 'approval_warnings' | 'raise_plan'>): ApprovalWarnings {
   return { forDate: request.approval_warnings_for ?? null, list: request.approval_warnings ?? [], checking: false, raisePlan: request.raise_plan };
 }
 
-function unavailableJobs(previous: EmployeeRaisePlan | undefined, next: EmployeeRaisePlan | undefined, choices: Record<number, boolean>) {
+function unavailableJobs(previous: EmployeeRaisePlan | undefined, next: EmployeeRaisePlan | undefined, picks: JobPicks) {
   const selectable = new Set(next?.jobs.filter((job) => job.selectable).map((job) => job.id));
-  return previous?.jobs.filter((job) => job.selectable && (choices[job.id] ?? job.moves) && !selectable.has(job.id))
-    .map((job) => job.label) ?? [];
+  const dropped = new Map(picks.dropped);
+  for (const id of selectable) dropped.delete(id);
+  for (const job of previous?.jobs ?? []) {
+    if (job.selectable && (picks.choices[job.id] ?? job.moves) && !selectable.has(job.id)) dropped.set(job.id, job.label);
+  }
+  return dropped;
 }
 
 export function AdminEmployeeChangeRequestsPage() {
@@ -48,7 +53,7 @@ export function AdminEmployeeChangeRequestsPage() {
   // A raise, leaving or return: what to check before approving, for one date.
   // Approve waits until these are for the date in Raise starts.
   const [warnings, setWarnings] = useState<ApprovalWarnings>({ forDate: null, list: [], checking: false });
-  const [jobPicks, setJobPicks] = useState<{ choices: Record<number, boolean>; dropped: string[] }>({ choices: {}, dropped: [] });
+  const [jobPicks, setJobPicks] = useState<JobPicks>({ choices: {}, dropped: new Map() });
   // The date whose check failed, so staff can try it again.
   const [failedCheck, setFailedCheck] = useState<string | null>(null);
   const [checkAttempt, setCheckAttempt] = useState(0);
@@ -78,12 +83,13 @@ export function AdminEmployeeChangeRequestsPage() {
     setSelected(null);
     const sameRequest = jobPicksRequestId.current === id;
     jobPicksRequestId.current = id;
-    setJobPicks((previous) => ({ choices: sameRequest ? previous.choices : {}, dropped: [] }));
+    if (!sameRequest) setJobPicks({ choices: {}, dropped: new Map() });
     setReviewNotes('');
     setError(null);
     try {
       const response = await adminEmployeeChangeRequestsApi.get(id);
       if (detailRequestIdRef.current !== requestId) return;
+      setJobPicks((previous) => ({ ...previous, dropped: unavailableJobs(undefined, response.data.raise_plan, previous) }));
       setSelected(response.data);
       setWarnings(warningsFrom(response.data));
       setEffectiveOn(response.data.proposed_compensation_effective_on || '');
@@ -147,7 +153,7 @@ export function AdminEmployeeChangeRequestsPage() {
       adminEmployeeChangeRequestsApi.get(selected.id, effectiveOn).then((response) => {
         if (!current) return;
         setJobPicks((previous) => ({
-          ...previous, dropped: unavailableJobs(warnings.raisePlan, response.data.raise_plan, previous.choices),
+          ...previous, dropped: unavailableJobs(warnings.raisePlan, response.data.raise_plan, previous),
         }));
         setWarnings(warningsFrom(response.data));
       }).catch(() => {
@@ -190,7 +196,7 @@ export function AdminEmployeeChangeRequestsPage() {
         if (data.code === 'raise_plan_changed') {
           const refreshed = warningsFrom(data as Partial<EmployeeChangeRequest>);
           setJobPicks((previous) => ({
-            ...previous, dropped: unavailableJobs(raisePlan, refreshed.raisePlan, previous.choices),
+            ...previous, dropped: unavailableJobs(raisePlan, refreshed.raisePlan, previous),
           }));
           setWarnings(refreshed);
         } else if (data.code === 'warnings_changed') {
@@ -340,8 +346,8 @@ export function AdminEmployeeChangeRequestsPage() {
                         ? 'Approving this request updates the employee’s address and adds it to Changes to confirm.'
                         : 'Approving this request applies the reviewed payroll-sensitive changes.'}
                   </div>}
-                  {warningsCurrent && jobPicks.dropped.length > 0 && <Alert>
-                    You can no longer include {jobPicks.dropped.join(', ')} for this start date.
+                  {warningsCurrent && isRaise && selected.status === 'pending' && jobPicks.dropped.size > 0 && <Alert>
+                    You can no longer include {[...jobPicks.dropped.values()].join(', ')} for this start date.
                   </Alert>}
                   {raisePlan?.main.refusal && <Alert tone="error">{raisePlan.main.refusal}</Alert>}
                   {raisePlan && <RaiseJobs plan={raisePlan} selectedIds={jobIds} disabled={saving || !canReview}
