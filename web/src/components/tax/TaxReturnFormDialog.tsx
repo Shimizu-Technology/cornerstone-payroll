@@ -140,8 +140,15 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
     return () => window.cancelAnimationFrame(frame);
   }, [open, focusDueDate, notice]);
 
+  // The return whose details fill the form, so fresher data for the same return never wipes what's being typed.
+  const filledFrom = useRef<number | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      filledFrom.current = null;
+      return;
+    }
+    if (taxReturn && filledFrom.current === taxReturn.id) return;
+    filledFrom.current = taxReturn?.id ?? null;
     setErrors({});
     setFailure(undefined);
     if (taxReturn) {

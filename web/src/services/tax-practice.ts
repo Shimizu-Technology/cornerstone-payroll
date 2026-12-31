@@ -391,6 +391,8 @@ export interface TaxClientEmailState {
   client_emails: TaxClientEmail[];
   client_emails_off: boolean;
   client_wants_email: boolean;
+  /** The client chose, in the portal, to hear only when there's something to do or the return is ready. */
+  client_wants_action_emails_only?: boolean;
   client_has_email: boolean;
 }
 
@@ -616,7 +618,7 @@ export interface TaxWorkflowStageInput {
 }
 
 export type TaxDocumentCategory =
-  | 'w2' | '1099' | 'id' | 'prior_return' | 'draft_return' | 'final_return' | 'tax_notice' | 'organizer' | 'supporting_statement' | 'other';
+  | 'w2' | '1099_int' | '1099_div' | '1099' | 'id' | 'prior_return' | 'draft_return' | 'final_return' | 'tax_notice' | 'organizer' | 'supporting_statement' | 'other';
 export type TaxScanStatus = 'not_scanned' | 'pending' | 'clean' | 'infected' | 'error';
 
 export interface TaxDocument {
@@ -638,6 +640,49 @@ export interface TaxDocument {
   created_at: string;
   updated_at: string;
 }
+
+export type TaxDocumentRequestStatus = 'needed' | 'received' | 'cancelled';
+
+/** A named document asked of the client on a return. */
+export interface TaxDocumentRequest {
+  id: number;
+  label: string;
+  category: TaxDocumentCategory;
+  note: string | null;
+  needed_by: string | null;
+  status: TaxDocumentRequestStatus;
+  /** Goes up each time something already in (or cancelled) is asked for again. */
+  ask_round: number;
+  asked_at: string;
+  asked_by: TaxPersonReference | null;
+  ask_again_reason: string | null;
+  received_at: string | null;
+  received_via: 'portal' | 'staff_file' | 'paper' | null;
+  received_by: TaxPersonReference | null;
+  document: { id: number; filename: string; scan_status: TaxScanStatus } | null;
+  /** Why a file the client sent put this back to needed; on a cancelled one, why it was closed (the same name was already asked for again). */
+  file_problem: 'infected' | 'error' | null;
+  cancelled_at: string | null;
+  cancelled_by: TaxPersonReference | null;
+}
+
+export interface TaxDocumentRequestState {
+  document_requests: TaxDocumentRequest[];
+  /** Whether asking now emails the client, or why not. */
+  email: TaxClientEmailPreview;
+  /** Whether the client can see and answer these in the portal. */
+  portal: { portal_on: boolean; return_shown: boolean; uploads_on: boolean; client_has_login: boolean };
+}
+
+export interface TaxDocumentAsk {
+  label: string;
+  category: TaxDocumentCategory;
+  note?: string;
+  needed_by?: string;
+}
+
+/** What staff were looking at; the server refuses a change to a request that has moved on since (409). */
+type SeenRequest = Pick<TaxDocumentRequest, 'id' | 'status' | 'ask_round'>;
 
 export interface TaxDocumentPage { documents: TaxDocument[]; nextAfterId: number | null }
 
@@ -908,6 +953,16 @@ export const taxPracticeApi = {
     api.post<{ workflow_stages: TaxWorkflowStage[] }>(`${base}/workflow_stages/reorder`, { stage_ids: stageIds })
       .then((response) => response.workflow_stages),
 
+  listDocumentRequests: (returnId: number, signal?: AbortSignal) =>
+    api.get<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests`, undefined, { signal }),
+  askForDocuments: (returnId: number, requests: TaxDocumentAsk[]) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests`, { requests }),
+  receiveDocumentRequest: (returnId: number, seen: SeenRequest, how: { document_id: number } | { on_paper: true }) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/receive`, { status: seen.status, ask_round: seen.ask_round, ...how }),
+  cancelDocumentRequest: (returnId: number, seen: SeenRequest) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/cancel`, { status: seen.status, ask_round: seen.ask_round }),
+  askAgainForDocument: (returnId: number, seen: SeenRequest, input: { reason?: string; needed_by: string | null }) =>
+    api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/ask_again`, { status: seen.status, ask_round: seen.ask_round, ...input }),
   listDocuments: async (returnId: number, params: { after_id?: number; category?: TaxDocumentCategory; per_page?: number } = {}, signal?: AbortSignal): Promise<TaxDocumentPage> => {
     const response = await api.get<{ documents: TaxDocument[]; meta: { per_page: number; next_after_id: number | null } }>(
       `${returnPath(returnId)}/documents`, params, { signal });
@@ -937,7 +992,7 @@ export const taxPracticeApi = {
   rescanDocument: (returnId: number, id: number) =>
     api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),
   deleteDocument: (returnId: number, id: number) =>
-    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean }>(`${returnPath(returnId)}/documents/${id}`),
+    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean; asked_for_again?: { id: number; label: string }[] }>(`${returnPath(returnId)}/documents/${id}`),
 
   /** Payments received for a return, newest first, with what was paid before they were listed. */
   listPayments: (returnId: number, signal?: AbortSignal) =>

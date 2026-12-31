@@ -8,10 +8,28 @@ RSpec.describe TaxReturns::StageNoticeEmail do
   end
 
   it "picks the email by the stage's default key, then its portal action, then the plain update" do
-    expect(described_class.template_for(stage(platform_default_key: "ready_to_sign"))).to eq("ready_to_sign")
+    expect(described_class.template_for(stage(platform_default_key: "filing"))).to eq("filing")
     expect(described_class.template_for(stage(platform_default_key: "in_review"))).to eq("update")
     expect(described_class.template_for(stage(portal_action_kind: "documents_needed"))).to eq("documents_pending")
     expect(described_class.template_for(stage)).to eq("update")
+  end
+
+  it "sends each standard stage its own email, as shipped" do
+    sent = TaxWorkflowStage::PLATFORM_DEFAULTS.to_h { |default| [ default[:platform_default_key], described_class.template_for(stage(**default)) ] }
+    expect(sent).to eq("intake_received" => "intake_received", "documents_pending" => "documents_pending", "in_preparation" => "update",
+      "in_review" => "update", "ready_to_sign" => "ready_to_sign", "filing" => "filing", "ready_for_pickup" => "ready_for_pickup",
+      "complete" => "update")
+  end
+
+  it "stops asking the client to act once a firm changes what a standard stage asks for in the portal" do
+    %w[documents_pending ready_to_sign ready_for_pickup].each do |key|
+      expect(described_class.template_for(stage(platform_default_key: key, portal_action_kind: "none"))).to eq("update")
+    end
+    expect(described_class.template_for(stage(platform_default_key: "documents_pending", portal_action_kind: "ready_to_sign"))).to eq("ready_to_sign")
+    # Nor does one that only gives news keep saying it once the portal asks for something.
+    %w[intake_received filing].each do |key|
+      expect(described_class.template_for(stage(platform_default_key: key, portal_action_kind: "documents_needed"))).to eq("documents_pending")
+    end
   end
 
   it "renders every preview email, linking the portal only when there is one" do

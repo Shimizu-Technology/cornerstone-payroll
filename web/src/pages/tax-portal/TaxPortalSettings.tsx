@@ -8,6 +8,10 @@ import { isViewOnlyLink, taxPortalApi, type TaxPortalNotificationPreference, typ
 
 const OPTIONS: Record<TaxPortalNotificationPreference, { label: string; detail: string }> = {
   email: { label: 'Email me', detail: 'Get an email when your return moves forward or your tax preparer needs something.' },
+  action_needed: {
+    label: 'Only when I need to do something',
+    detail: 'Get an email when your tax preparer needs something from you, or your return is ready to sign or pick up.',
+  },
   none: { label: 'Don’t email me', detail: 'Check this portal yourself. Your tax preparer may still contact you directly.' },
 };
 

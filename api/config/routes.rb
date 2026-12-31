@@ -211,6 +211,14 @@ Rails.application.routes.draw do
               post :rescan
             end
           end
+          # Documents staff ask the client for (p2.56).
+          resources :document_requests, controller: "tax_document_requests", only: %i[index create] do
+            member do
+              post :receive
+              post :cancel
+              post :ask_again
+            end
+          end
           # §7216-safe Invoice Center link and one-click payment sync (#976).
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
             post :sync_payment

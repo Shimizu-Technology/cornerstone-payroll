@@ -36,7 +36,7 @@ vi.mock('@/services/api', async (importOriginal) => ({
 }));
 
 import { ApiError } from '@/services/api';
-import type { TaxPortalConsentForm, TaxPortalDocument, TaxPortalLink, TaxPortalReturn } from '@/services/tax-portal';
+import type { TaxPortalConsentForm, TaxPortalDocument, TaxPortalDocumentRequest, TaxPortalLink, TaxPortalReturn } from '@/services/tax-portal';
 import { SCAN_POLL_MS } from '@/components/tax-portal/PortalDocuments';
 import TaxPortalApp from './TaxPortalApp';
 
@@ -85,6 +85,25 @@ function document(overrides: Partial<TaxPortalDocument> = {}): TaxPortalDocument
     description: null, scan_status: 'clean', downloadable: true, upload_source: 'staff', uploaded_by_you: false,
     created_at: '2026-12-02T00:00:00Z', ...overrides,
   };
+}
+
+function asked(overrides: Partial<TaxPortalDocumentRequest> = {}): TaxPortalDocumentRequest {
+  return {
+    id: 301, label: '1099-INT', category: '1099_int', note: 'From Sample Bank', needed_by: '2027-01-31', status: 'needed', ask_round: 1,
+    asked_at: '2026-12-10T00:00:00Z', ask_again_reason: null, file_problem: null, received_at: null, on_paper: false, ...overrides,
+  };
+}
+
+/** A return with documents asked for by name, with the page's words as the server sends them. */
+function askedReturn(requests: TaxPortalDocumentRequest[], overrides: Partial<TaxPortalReturn> = {}): TaxPortalReturn {
+  const waiting = requests.filter((item) => item.status === 'needed').length;
+  return taxReturn({
+    document_requests: requests, documents_waiting_count: waiting,
+    action_items: [waiting > 0
+      ? { kind: 'document_requests', count: waiting, upload_allowed: true, message: waiting === 1 ? '1 thing is waiting for you to send.' : `${waiting} things are waiting for you to send.` }
+      : { kind: 'all_documents_received', message: 'You’ve sent everything we asked for. Nothing else is needed from you right now.' }],
+    ...overrides,
+  });
 }
 
 const consentForm: TaxPortalConsentForm = {
@@ -359,7 +378,7 @@ describe('returns and documents', () => {
     await userEvent.upload(camera, photo);
     await userEvent.selectOptions(screen.getByLabelText('What is it?'), 'w2');
     const pending = document({ id: 503, filename: 'photo-of-w2.jpg', content_type: 'image/jpeg', scan_status: 'pending', downloadable: false, uploaded_by_you: true });
-    mocks.portal.upload.mockResolvedValue(pending);
+    mocks.portal.upload.mockResolvedValue({ document: pending });
     mocks.portal.getReturn.mockResolvedValue(taxReturn({ action_items: [{
       kind: 'documents_received', message: 'We received an upload for this return. Your tax preparer can tell you if anything else is needed.', upload_allowed: true,
     }] }));
@@ -403,6 +422,160 @@ describe('returns and documents', () => {
     expect(await screen.findByText('Blocked: virus found')).toBeTruthy();
     expect(await screen.findByText('Upload the documents your tax preparer asked for.')).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Documents update' })).toBeNull();
+  });
+});
+
+describe('documents asked for by name', () => {
+  const photoId = asked({ id: 302, label: 'Photo ID', category: 'id', note: null, needed_by: null });
+
+  beforeEach(() => {
+    mocks.portal.documents.mockResolvedValue({ documents: [], meta: { truncated: false } });
+  });
+
+  it('lists each one, sends a file for it in place, and then says nothing else is needed', async () => {
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked()]));
+    renderPortal('/returns/71?profile=11');
+    const list = await screen.findByRole('list', { name: 'Documents we asked for' });
+    expect(screen.getByText('1 thing is waiting for you to send.')).toBeTruthy();
+    expect(within(list).getByText('Needed by Jan 31, 2027')).toBeTruthy();
+    expect(within(list).getByText('From Sample Bank')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'What you need to do' })).toBeNull();
+
+    await userEvent.click(within(list).getByRole('button', { name: 'Send this: 1099-INT' }));
+    const form = within(list).getByRole('form', { name: 'Send “1099-INT”' });
+    expect(within(form).queryByLabelText('What is it?')).toBeNull();
+    expect(window.document.activeElement).toBe(within(form).getByRole('button', { name: 'Choose a file' }));
+    const file = new File(['%PDF'], 'interest.pdf', { type: 'application/pdf' });
+    await userEvent.upload(within(form).getByLabelText('Choose a file'), file);
+    const received = asked({ status: 'received', received_at: '2026-12-12T00:00:00Z' });
+    mocks.portal.upload.mockResolvedValue({
+      document: document({ id: 510, filename: 'interest.pdf', category: '1099_int', scan_status: 'pending', downloadable: false, uploaded_by_you: true }),
+      document_request: { outcome: 'received', request: received },
+    });
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([received]));
+    await userEvent.click(within(form).getByRole('button', { name: 'Send document' }));
+
+    expect(await within(list).findByText(/^Thanks, we got it · Dec 12, 2026$/)).toBeTruthy();
+    expect(mocks.portal.upload).toHaveBeenCalledWith(11, 71, { file, category: '1099_int', description: undefined, request: { id: 301, ask_round: 1 } });
+    expect(await screen.findByText('You’ve sent everything we asked for. Nothing else is needed from you right now.')).toBeTruthy();
+    expect(screen.getByText('Thanks, we got “1099-INT”. We’re checking the file for viruses now.')).toBeTruthy();
+    expect(within(list).queryByRole('button')).toBeNull();
+    expect(window.document.activeElement).toBe(within(list).getByRole('listitem'));
+    // The file shows below, and there's still a way to send something else.
+    expect(screen.getByText('interest.pdf')).toBeTruthy();
+    expect(screen.getByRole('form', { name: 'Send a document' })).toBeTruthy();
+  });
+
+  it('says why something is needed again', async () => {
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked({ ask_again_reason: 'the picture was blurry', ask_round: 2 }), { ...photoId, file_problem: 'infected' }]));
+    renderPortal('/returns/71?profile=11');
+    expect(await screen.findByText('We need this again: the picture was blurry')).toBeTruthy();
+    expect(screen.getByText(/The file you sent has a virus in it.*Please send a clean copy/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^Send this:/ })).toHaveLength(2);
+  });
+
+  it.each([
+    ['asked_again', /asked for “1099-INT” again while you were sending it/],
+    ['not_needed', /no longer needs “1099-INT”/],
+    ['already_received', /We already had “1099-INT”/],
+  ] as const)('explains a file that crossed with a change by staff (%s)', async (outcome, words) => {
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked()]));
+    renderPortal('/returns/71?profile=11');
+    await userEvent.click(await screen.findByRole('button', { name: 'Send this: 1099-INT' }));
+    const form = screen.getByRole('form', { name: 'Send “1099-INT”' });
+    await userEvent.upload(within(form).getByLabelText('Choose a file'), new File(['%PDF'], 'interest.pdf', { type: 'application/pdf' }));
+    // What the server has now: cancelled is off the list, asked again is on it, already in shows as received.
+    const now = { asked_again: [asked({ ask_round: 2 })], not_needed: [], already_received: [asked({ status: 'received', received_at: '2026-12-12T00:00:00Z' })] }[outcome];
+    mocks.portal.getReturn.mockResolvedValue(askedReturn(now, now.length === 0 ? { action_items: [{ kind: 'nothing_needed', message: 'Nothing is needed from you right now.' }] } : {}));
+    mocks.portal.upload.mockResolvedValue({ document: document({ id: 511, filename: 'interest.pdf' }), document_request: { outcome, request: now[0] ?? null } });
+    await userEvent.click(within(form).getByRole('button', { name: 'Send document' }));
+    await waitFor(() => expect(mocks.portal.getReturn).toHaveBeenCalledTimes(2));
+    if (outcome === 'not_needed') await waitFor(() => expect(screen.queryByRole('list', { name: 'Documents we asked for' })).toBeNull());
+    expect(await screen.findByText(words)).toBeTruthy();
+    expect(window.document.activeElement?.textContent).toMatch(words);
+    expect(screen.queryByText(/Thanks, we got “/)).toBeNull();
+  });
+
+  it('never sends a file chosen before staff asked again as the answer to the new ask', async () => {
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked()]));
+    renderPortal('/returns/71?profile=11');
+    await userEvent.click(await screen.findByRole('button', { name: 'Send this: 1099-INT' }));
+    const form = screen.getByRole('form', { name: 'Send “1099-INT”' });
+    const old = new File(['%PDF'], 'blurry.pdf', { type: 'application/pdf' });
+    await userEvent.upload(within(form).getByLabelText('Choose a file'), old);
+    expect(within(form).getByText('blurry.pdf')).toBeTruthy();
+
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked({ ask_round: 2, ask_again_reason: 'the picture was blurry' })]));
+    act(() => { window.document.dispatchEvent(new Event('visibilitychange')); });
+    expect(await screen.findByText('We need this again: the picture was blurry')).toBeTruthy();
+    expect(within(form).queryByText('blurry.pdf')).toBeNull();
+    expect(within(form).getByText('Your tax preparer asked for this again after you chose a file. Check what they need, then choose the file to send.')).toBeTruthy();
+    await userEvent.click(within(form).getByRole('button', { name: 'Send document' }));
+    expect(mocks.portal.upload).not.toHaveBeenCalled();
+
+    // The same file can still be chosen on purpose, and answers the new ask.
+    await userEvent.click(within(form).getByRole('button', { name: 'Choose a file' }));
+    await userEvent.upload(within(form).getByLabelText('Choose a file'), old);
+    mocks.portal.upload.mockResolvedValue({ document: document({ id: 513, filename: 'blurry.pdf' }), document_request: { outcome: 'received', request: asked({ ask_round: 2, status: 'received' }) } });
+    await userEvent.click(within(form).getByRole('button', { name: 'Send document' }));
+    await waitFor(() => expect(mocks.portal.upload).toHaveBeenCalledWith(11, 71, expect.objectContaining({ file: old, request: { id: 301, ask_round: 2 } })));
+  });
+
+  it('keeps an upload on the page until it settles, so its answer or problem is never lost', async () => {
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked(), photoId]));
+    let fail: (reason: unknown) => void = () => undefined;
+    mocks.portal.upload.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    renderPortal('/returns/71?profile=11');
+    await userEvent.click(await screen.findByRole('button', { name: 'Send this: 1099-INT' }));
+    const form = screen.getByRole('form', { name: 'Send “1099-INT”' });
+    await userEvent.upload(within(form).getByLabelText('Choose a file'), new File(['%PDF'], 'interest.pdf', { type: 'application/pdf' }));
+    await userEvent.click(within(form).getByRole('button', { name: 'Send document' }));
+    const other = screen.getByRole<HTMLButtonElement>('button', { name: 'Send this: Photo ID' });
+    expect(other.disabled).toBe(true);
+    await userEvent.click(other);
+    act(() => fail(new ApiError('Service unavailable', 503)));
+    expect(await within(form).findByText(/Uploads are briefly unavailable/)).toBeTruthy();
+    expect(other.disabled).toBe(false);
+  });
+
+  it('offers what was asked for first in the general form too', async () => {
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked(), photoId]));
+    mocks.portal.upload.mockResolvedValue({ document: document({ id: 512, filename: 'id.jpg' }), document_request: { outcome: 'received', request: { ...photoId, status: 'received' } } });
+    renderPortal('/returns/71?profile=11');
+    const form = await screen.findByRole('form', { name: 'Send a document' });
+    const file = new File(['image'], 'id.jpg', { type: 'image/jpeg' });
+    await userEvent.upload(within(form).getByLabelText('Take a photo'), file);
+    const select = within(form).getByLabelText('What is it?');
+    await userEvent.selectOptions(select, within(within(select).getByRole('group', { name: 'What we asked for' })).getByRole('option', { name: 'Photo ID' }));
+    await userEvent.click(within(form).getByRole('button', { name: 'Send document' }));
+    await waitFor(() => expect(mocks.portal.upload).toHaveBeenCalledWith(11, 71, { file, category: 'id', description: undefined, request: { id: 302, ask_round: 1 } }));
+  });
+
+  it('shows a view-only link the list with no way to send', async () => {
+    mocks.portal.context.mockResolvedValue(context(viewOnlyLink, [viewOnlyLink]));
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked()], { action_items: [{ kind: 'document_requests', count: 1, upload_allowed: false, message: '1 thing is still needed from the taxpayer.' }] }));
+    renderPortal('/returns/71?profile=13');
+    expect(await screen.findByText('1099-INT')).toBeTruthy();
+    expect(screen.getByText('1 thing is still needed from the taxpayer.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
+  });
+
+  it('says how many things are waiting on the returns list, and across returns', async () => {
+    mocks.portal.returns.mockResolvedValue([askedReturn([asked(), photoId]), askedReturn([asked({ id: 303 })], { id: 72, tax_year: 2025 })]);
+    renderPortal('/returns?profile=11');
+    expect(await screen.findByText('3 things are waiting for you to send, on 2 returns.')).toBeTruthy();
+    expect(screen.getByText('2 things are waiting for you to send.')).toBeTruthy();
+    expect(screen.getByText('1 thing is waiting for you to send.')).toBeTruthy();
+  });
+
+  it('looks again when the client comes back to the page', async () => {
+    mocks.portal.getReturn.mockResolvedValueOnce(askedReturn([asked({ status: 'received', received_at: '2026-12-12T00:00:00Z' })]));
+    renderPortal('/returns/71?profile=11');
+    expect(await screen.findByText(/Nothing else is needed from you right now/)).toBeTruthy();
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([asked({ ask_round: 2, ask_again_reason: 'page 2 is missing' })]));
+    act(() => { window.document.dispatchEvent(new Event('visibilitychange')); });
+    expect(await screen.findByText('We need this again: page 2 is missing')).toBeTruthy();
+    expect(screen.queryByText(/Nothing else is needed/)).toBeNull();
   });
 });
 
@@ -547,6 +720,17 @@ describe('preferences', () => {
     expect(await screen.findByText(/Your access is view and download only/)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  it('offers emails only when there is something to do', async () => {
+    const options = ['email', 'action_needed', 'none'];
+    mocks.portal.preferences.mockResolvedValue({ link_id: 11, notification_preference: 'email', options, editable: true });
+    mocks.portal.updatePreferences.mockResolvedValue({ link_id: 11, notification_preference: 'action_needed', options, editable: true });
+    renderPortal('/settings?profile=11');
+    expect(await screen.findAllByRole('radio')).toHaveLength(3);
+    await userEvent.click(screen.getByRole('radio', { name: /Only when I need to do something/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocks.portal.updatePreferences).toHaveBeenCalledWith(11, 'action_needed'));
   });
 
   it('saves the email preference for the acting link', async () => {

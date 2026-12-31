@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
-import { Archive, ArchiveRestore, ArrowLeft, Building2, FilePlus2, FileSignature, FileText, KeyRound, Link2, Mail, Pencil, Tags, UserRound, Users } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, Building2, FilePlus2, FileQuestion, FileSignature, FileText, KeyRound, Link2, Mail, Pencil, Tags, UserRound, Users } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,7 +20,7 @@ import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
 import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import {
   CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, isReturnLate, JURISDICTION_LABELS,
-  RETURN_TYPE_LABELS, errorCode, taxClientPath, taxReturnPath, validationMessage,
+  RETURN_TYPE_LABELS, askForDocumentPath, errorCode, taxClientPath, taxReturnPath, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -79,8 +79,8 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
         <>
           <ul className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
             {returns.map((item) => (
-              <li key={item.id}>
-                <Link to={taxReturnPath(item.id)} className="flex flex-col gap-1 px-4 py-3 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:flex-row sm:items-center sm:justify-between">
+              <li key={item.id} className="flex flex-col sm:flex-row sm:items-center">
+                <Link to={taxReturnPath(item.id)} className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-3 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:flex-row sm:items-center sm:justify-between">
                   <span className="min-w-0">
                     <span className="block font-semibold text-primary-800">
                       {item.tax_year} {RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}{item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}
@@ -95,6 +95,15 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
                     <Badge variant={item.stage?.is_terminal ? 'success' : 'info'}>{item.stage?.name ?? 'No stage yet'}</Badge>
                   </span>
                 </Link>
+                {!item.stage?.is_terminal && (
+                  <Link
+                    to={askForDocumentPath(item.id)}
+                    aria-label={`Ask for a document: ${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}`}
+                    className="inline-flex min-h-11 items-center px-4 pb-2 text-sm font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:pb-0"
+                  >
+                    <FileQuestion aria-hidden="true" className="mr-1.5 h-4 w-4" />Ask for a document
+                  </Link>
+                )}
               </li>
             ))}
           </ul>
@@ -152,7 +161,12 @@ function LatestReturnCard({ clientId }: { clientId: number }): ReactElement | nu
         </div>
         <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
           {latest ? (
-            <Link to={taxReturnPath(latest.id)} className={secondaryLink}>Open return</Link>
+            <>
+              <Link to={askForDocumentPath(latest.id)} className={secondaryLink}>
+                <FileQuestion aria-hidden="true" className="mr-2 h-4 w-4" />Ask for a document
+              </Link>
+              <Link to={taxReturnPath(latest.id)} className={secondaryLink}>Open return</Link>
+            </>
           ) : (
             <Link to={clientReturnsPipelinePath(clientId, 'return')} className={secondaryLink}>
               <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
@@ -316,7 +330,7 @@ export function TaxClientDetail(): ReactElement {
               {!business && <DetailItem label="Spouse" value={client.spouse_name || 'None on file'} />}
               <DetailItem label="Email" value={client.email || 'None on file'} />
               <DetailItem label="Phone" value={client.phone || 'None on file'} />
-              <DetailItem label="Status emails" value={client.notification_preference === 'email' ? 'Emailed when a return moves' : 'Don’t email this client'} />
+              <DetailItem label="Status emails" value={client.notification_preference === 'email' ? 'Emailed when a return moves or you ask for something' : 'Don’t email this client'} />
               <DetailItem label="Mailing address" value={<span className="whitespace-pre-line">{client.mailing_address || 'None on file'}</span>} />
               <DetailItem label="New client this year" value={yesNo(client.is_new_client)} />
               <DetailItem label="Last year’s return on file" value={yesNo(client.has_prior_year_return)} />

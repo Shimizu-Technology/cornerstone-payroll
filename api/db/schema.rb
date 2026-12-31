@@ -8406,7 +8406,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_133700) do
     t.check_constraint "authorization_notes IS NULL OR char_length(authorization_notes) <= 2000", name: "tax_client_account_links_authorization_notes_check"
     t.check_constraint "invite_token_digest IS NULL OR invite_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tax_client_account_links_invite_token_digest_check"
     t.check_constraint "invited_email IS NULL OR char_length(btrim(invited_email::text)) >= 1 AND char_length(btrim(invited_email::text)) <= 320", name: "tax_client_account_links_invited_email_check"
-    t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying::text, 'none'::character varying::text])", name: "tax_client_account_links_notification_preference_check"
+    t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying::text, 'action_needed'::character varying::text, 'none'::character varying::text])", name: "tax_client_account_links_notification_preference_check"
     t.check_constraint "relationship::text = 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text = 'self'::text) OR relationship::text <> 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text <> 'self'::text)", name: "tax_client_account_links_relationship_basis_alignment_check"
     t.check_constraint "relationship::text = ANY (ARRAY['self'::character varying::text, 'spouse'::character varying::text, 'parent'::character varying::text, 'authorized_representative'::character varying::text, 'business_owner'::character varying::text])", name: "tax_client_account_links_relationship_check"
     t.check_constraint "replaced_invite_token_digest IS NULL OR replaced_invite_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tax_client_account_links_replaced_invite_token_digest_check"
@@ -8577,6 +8577,49 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_133700) do
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_dependents_legacy_source_id_check"
     t.check_constraint "months_lived_with_client IS NULL OR months_lived_with_client >= 0 AND months_lived_with_client <= 12", name: "tax_dependents_months_check"
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
+  end
+
+  create_table "tax_document_requests", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "tax_return_id", null: false
+    t.string "label", null: false
+    t.string "category", default: "other", null: false
+    t.string "note"
+    t.date "needed_by"
+    t.string "status", default: "needed", null: false
+    t.integer "ask_round", default: 1, null: false
+    t.timestamptz "asked_at", null: false
+    t.bigint "asked_by_id"
+    t.string "ask_again_reason"
+    t.timestamptz "received_at"
+    t.string "received_via"
+    t.bigint "received_by_id"
+    t.bigint "tax_return_document_id"
+    t.string "file_problem"
+    t.timestamptz "cancelled_at"
+    t.bigint "cancelled_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "tax_return_id, lower(btrim((label)::text))", name: "idx_tax_document_requests_one_open_label", unique: true, where: "((status)::text = 'needed'::text)"
+    t.index ["asked_by_id", "organization_id"], name: "idx_tax_document_requests_asked_by", where: "(asked_by_id IS NOT NULL)"
+    t.index ["cancelled_by_id", "organization_id"], name: "idx_tax_document_requests_cancelled_by", where: "(cancelled_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_tax_document_requests_tenant_key", unique: true
+    t.index ["organization_id", "tax_return_id", "id"], name: "idx_tax_document_requests_org_return"
+    t.index ["received_by_id", "organization_id"], name: "idx_tax_document_requests_received_by", where: "(received_by_id IS NOT NULL)"
+    t.index ["tax_client_id", "organization_id"], name: "idx_tax_document_requests_client"
+    t.index ["tax_return_document_id", "tax_return_id", "organization_id"], name: "idx_tax_document_requests_document", where: "(tax_return_document_id IS NOT NULL)"
+    t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_document_requests_return_client"
+    t.check_constraint "(status::text = 'cancelled'::text) = (cancelled_at IS NOT NULL) AND (cancelled_by_id IS NULL OR cancelled_at IS NOT NULL)", name: "tax_document_requests_cancelled_check"
+    t.check_constraint "(status::text = 'received'::text) = (received_at IS NOT NULL) AND (received_at IS NULL) = (received_via IS NULL)", name: "tax_document_requests_received_check"
+    t.check_constraint "\nCASE\n    WHEN received_via IS NULL THEN tax_return_document_id IS NULL AND received_by_id IS NULL\n    WHEN received_via::text = 'portal'::text THEN tax_return_document_id IS NOT NULL AND received_by_id IS NULL\n    WHEN received_via::text = 'staff_file'::text THEN tax_return_document_id IS NOT NULL\n    WHEN received_via::text = 'paper'::text THEN tax_return_document_id IS NULL\n    ELSE false\nEND", name: "tax_document_requests_received_via_check"
+    t.check_constraint "ask_again_reason IS NULL OR char_length(ask_again_reason::text) <= 300", name: "tax_document_requests_ask_again_reason_check"
+    t.check_constraint "ask_round >= 1 AND ask_round <= 1000", name: "tax_document_requests_ask_round_check"
+    t.check_constraint "category::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, '1099_int'::character varying::text, '1099_div'::character varying::text, 'id'::character varying::text, 'prior_return'::character varying::text, 'tax_notice'::character varying::text, 'organizer'::character varying::text, 'supporting_statement'::character varying::text, 'other'::character varying::text])", name: "tax_document_requests_category_check"
+    t.check_constraint "char_length(btrim(label::text)) >= 1 AND char_length(btrim(label::text)) <= 120", name: "tax_document_requests_label_check"
+    t.check_constraint "file_problem IS NULL OR (file_problem::text = ANY (ARRAY['infected'::character varying::text, 'error'::character varying::text])) AND status::text <> 'received'::text", name: "tax_document_requests_file_problem_check"
+    t.check_constraint "note IS NULL OR char_length(note::text) <= 500", name: "tax_document_requests_note_check"
+    t.check_constraint "status::text = ANY (ARRAY['needed'::character varying::text, 'received'::character varying::text, 'cancelled'::character varying::text])", name: "tax_document_requests_status_check"
   end
 
   create_table "tax_intake_submissions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -8915,6 +8958,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_133700) do
     t.index ["deleted_by_id", "organization_id"], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_return_documents_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_client_tenant_key", unique: true
+    t.index ["id", "tax_return_id", "organization_id"], name: "idx_tax_return_documents_return_tenant_key", unique: true
     t.index ["id"], name: "idx_tax_return_documents_clean_cursor", where: "(((scan_status)::text = 'clean'::text) AND (deleted_at IS NULL))"
     t.index ["organization_id", "id"], name: "idx_tax_return_documents_pending_scan", where: "(((scan_status)::text = 'pending'::text) AND (deleted_at IS NULL))"
     t.index ["organization_id", "legacy_source_id"], name: "idx_tax_return_documents_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
@@ -8926,7 +8970,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_133700) do
     t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_return_client"
     t.index ["uploaded_by_id", "organization_id"], name: "idx_tax_return_documents_uploaded_by", where: "(uploaded_by_id IS NOT NULL)"
     t.check_constraint "byte_size >= 1 AND byte_size <= 52428800", name: "tax_return_documents_byte_size_check"
-    t.check_constraint "category::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, 'id'::character varying::text, 'prior_return'::character varying::text, 'draft_return'::character varying::text, 'final_return'::character varying::text, 'tax_notice'::character varying::text, 'organizer'::character varying::text, 'supporting_statement'::character varying::text, 'other'::character varying::text])", name: "tax_return_documents_category_check"
+    t.check_constraint "category::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, '1099_int'::character varying::text, '1099_div'::character varying::text, 'id'::character varying::text, 'prior_return'::character varying::text, 'draft_return'::character varying::text, 'final_return'::character varying::text, 'tax_notice'::character varying::text, 'organizer'::character varying::text, 'supporting_statement'::character varying::text, 'other'::character varying::text])", name: "tax_return_documents_category_check"
     t.check_constraint "char_length(btrim(filename::text)) >= 1 AND char_length(btrim(filename::text)) <= 255 AND filename::text !~ '[/\\\\[:cntrl:]]'::text", name: "tax_return_documents_filename_check"
     t.check_constraint "checksum_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "tax_return_documents_checksum_check"
     t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying::text, 'image/png'::character varying::text, 'image/jpeg'::character varying::text, 'image/webp'::character varying::text, 'text/plain'::character varying::text, 'text/csv'::character varying::text, 'application/msword'::character varying::text, 'application/vnd.ms-excel'::character varying::text, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'::character varying::text, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'::character varying::text])", name: "tax_return_documents_content_type_check"
@@ -9079,6 +9123,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_133700) do
     t.boolean "client_emails_off", default: false, null: false
     t.boolean "bill_shared", default: false, null: false
     t.date "bill_due_on"
+    t.timestamptz "stage_changed_at"
     t.index ["id", "organization_id"], name: "idx_tax_returns_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index ["linked_invoice_id"], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
@@ -13727,6 +13772,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_133700) do
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
   add_foreign_key "tax_dependents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "organizations", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_document_requests_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "tax_return_documents", column: ["tax_return_document_id", "tax_return_id", "organization_id"], primary_key: ["id", "tax_return_id", "organization_id"], name: "fk_tax_document_requests_document_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "tax_returns", column: ["tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_document_requests_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_document_requests_tax_return_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "users", column: ["asked_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_document_requests_asked_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "users", column: ["cancelled_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_document_requests_cancelled_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_document_requests", "users", column: ["received_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_document_requests_received_by_tenant", on_delete: :restrict
   add_foreign_key "tax_intake_submissions", "organizations", on_delete: :restrict
   add_foreign_key "tax_intake_submissions", "tax_clients", column: ["matched_tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_intake_submissions_matched_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_intake_submissions", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_intake_submissions_tax_client_tenant", on_delete: :restrict

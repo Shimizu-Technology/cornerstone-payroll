@@ -22,6 +22,8 @@ RSpec.describe TaxReturns::PreparerPacketOrder do
     expect(described_class.group_key(doc(9, "tax_notice", "letter.pdf"))).to eq("other")
     expect(described_class.group_key(doc(10, "id", "W-2 photo.jpg"))).to eq("id")
     expect(described_class.group_key(doc(11, "mystery", "x.pdf"))).to eq("other")
+    expect(described_class.group_key(doc(12, "1099_int", "scan.pdf"))).to eq("1099")
+    expect(described_class.group_key(doc(13, "1099_div", "W-2 letter.pdf"))).to eq("1099")
   end
 
   it "reads a 1099's type from its name or description" do
@@ -32,6 +34,8 @@ RSpec.describe TaxReturns::PreparerPacketOrder do
     expect(described_class.form_1099_type(doc(5, "1099", "1099-Bank statement.pdf"))).to be_nil
     expect(described_class.form_1099_type(doc(6, "1099", "brokerage.pdf"))).to be_nil
     expect(described_class.form_1099_type(doc(7, "1099", "1099.pdf", description: "1099-INT Sample Bank"))).to eq("INT")
+    expect(described_class.form_1099_type(doc(8, "1099_int", "photo.jpg"))).to eq("INT")
+    expect(described_class.form_1099_type(doc(9, "1099_div", "1099-B.pdf"))).to eq("DIV")
   end
 
   it "sorts IDs, wages, 1099s by type, 1098s, 1095s, prior-year, then other, oldest first in a group, without drafts" do

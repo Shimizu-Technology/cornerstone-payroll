@@ -12,7 +12,10 @@ module Api
       #   It's refused on a return that doesn't take documents
       #   (documents_upload_disabled) and for view-only links
       #   (portal_view_only_link), both 403, and when no real scanner or Tax
-      #   storage is configured (503).
+      #   storage is configured (503). With document_request_id and ask_round
+      #   it answers that request (TaxPortal::DocumentRequestAnswer); the
+      #   response says what happened to it. A request that isn't on this
+      #   return is a 404 and nothing is stored.
       # - download returns a short-lived signed link to a clean file only; any
       #   other scan status is refused (409, as for staff) with no link.
       #
@@ -47,13 +50,30 @@ module Api
               reason: "Document uploads are turned off for this return")
           end
 
+          answer = requested_answer
+          outcome = request = nil
           document = ::TaxPortal::DocumentUploadService.new(tax_return: @tax_return, user: current_user, file: params[:file],
             category: params[:category], description: params[:description]).call do |saved|
+            outcome, request = answer.settle!(saved) if answer
             record_tax_audit!("upload", resource: saved, metadata: { tax_return_id: @tax_return.id, category: saved.category,
               byte_size: saved.byte_size, content_type: saved.content_type, upload_source: saved.upload_source,
-              scan_status: saved.scan_status })
+              scan_status: saved.scan_status, tax_document_request_id: request&.id, request_outcome: outcome }.compact)
+            next unless outcome == "received"
+
+            record_tax_audit!("mutation", action: "api/v1/tax_portal/document_requests#received", resource: request,
+              metadata: { tax_return_id: @tax_return.id, tax_return_document_id: saved.id, status: request.status,
+                ask_round: request.ask_round, changed_fields: %w[received_at received_via status tax_return_document_id] })
           end
-          render json: { document: ::TaxPortal::DocumentPayload.summary(document, user: current_user) }, status: :created
+          body = { document: ::TaxPortal::DocumentPayload.summary(document, user: current_user) }
+          if answer
+            body[:document_request] = { outcome: outcome,
+              request: (::TaxPortal::DocumentRequestPayload.summary(request) unless request.cancelled?) }
+          end
+          render json: body, status: :created
+        rescue ::TaxPortal::DocumentRequestAnswer::NotFound
+          render_tax_denied(:not_found, event_category: "upload", resource_type: "TaxDocumentRequest",
+            code: "document_request_not_found", reason: "Document request not found on this return",
+            metadata: { tax_return_id: @tax_return.id })
         rescue ::TaxPortal::DocumentUploadService::Refused => error
           record_tax_audit!("upload", outcome: "denied", http_status: 422, reason: error.message, resource_type: "TaxReturnDocument",
             metadata: { tax_return_id: @tax_return.id, code: error.code, invalid_fields: error.fields.presence }.compact)
@@ -119,6 +139,14 @@ module Api
 
           render_tax_denied(:not_found, event_category: denial_category, resource_type: "TaxReturn",
             reason: "Tax return not found or not published")
+        end
+
+        # The request this upload answers, or nil for a general one.
+        def requested_answer
+          return nil if params[:document_request_id].blank?
+
+          ::TaxPortal::DocumentRequestAnswer.find!(tax_return: @tax_return, id: portal_record_id(params[:document_request_id]),
+            ask_round: portal_record_id(params[:ask_round]))
         end
 
         def listed_documents

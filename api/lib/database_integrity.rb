@@ -68,6 +68,7 @@ require_relative "../db/migrate/support/check_non_clearing_proof_guards"
 require_relative "../db/migrate/support/employee_document_tax_form_guards"
 require_relative "../db/migrate/support/tax_portal_invite_batch_guards"
 require_relative "../db/migrate/support/tax_bill_sharing_guards"
+require_relative "../db/migrate/support/tax_document_request_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -122,7 +123,8 @@ module DatabaseIntegrity
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES,
-    EmployeeDocumentTaxFormGuards::FUNCTION_NAME => EmployeeDocumentTaxFormGuards::FUNCTION_ATTRIBUTES
+    EmployeeDocumentTaxFormGuards::FUNCTION_NAME => EmployeeDocumentTaxFormGuards::FUNCTION_ATTRIBUTES,
+    **TaxDocumentRequestGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxDocumentRequestGuards::TRIGGER_FUNCTION_ATTRIBUTES ] }
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -267,7 +269,8 @@ module DatabaseIntegrity
       EmployeeTinMatchResultGuards.schema_sql +
       EmployeeDocumentTaxFormGuards.schema_sql +
       TaxPortalInviteBatchGuards.schema_sql +
-      TaxBillSharingGuards.schema_sql(schema)
+      TaxBillSharingGuards.schema_sql(schema) +
+      TaxDocumentRequestGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

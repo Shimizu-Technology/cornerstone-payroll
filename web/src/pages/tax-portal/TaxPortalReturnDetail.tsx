@@ -5,12 +5,24 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { PortalBill } from '@/components/tax-portal/PortalBill';
+import { PortalDocumentRequests } from '@/components/tax-portal/PortalDocumentRequests';
 import { PortalDocuments } from '@/components/tax-portal/PortalDocuments';
 import { PortalReturnStepper } from '@/components/tax-portal/PortalReturnStepper';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
-import { JURISDICTION_LABELS, PORTAL_RETURNS_PATH, parseProfileId, portalPath, returnTitle } from '@/lib/tax-portal';
+import { isDoneItem, JURISDICTION_LABELS, PORTAL_RETURNS_PATH, parseProfileId, portalPath, returnTitle } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
-import { taxPortalApi, type TaxPortalReturn } from '@/services/tax-portal';
+import { taxPortalApi, type TaxPortalActionItem, type TaxPortalReturn, type TaxPortalUploadResult } from '@/services/tax-portal';
+
+function isRequestItem(item: TaxPortalActionItem): boolean {
+  return item.kind === 'document_requests' || item.kind === 'all_documents_received';
+}
+
+/** The return with the request the file was for as the server now has it. */
+function withAnswer(taxReturn: TaxPortalReturn, { document_request: answer }: TaxPortalUploadResult): TaxPortalReturn {
+  const answered = answer?.request;
+  if (!answered) return taxReturn;
+  return { ...taxReturn, document_requests: taxReturn.document_requests?.map((item) => (item.id === answered.id ? answered : item)) };
+}
 
 export function TaxPortalReturnDetail(): ReactElement {
   const link = useActingLink();
@@ -22,6 +34,7 @@ export function TaxPortalReturnDetail(): ReactElement {
   const [attempt, setAttempt] = useState(0);
   const refreshReturn = useCallback(() => setAttempt((value) => value + 1), []);
   const taxReturn = loaded?.id === returnId ? loaded : undefined;
+  const [sent, setSent] = useState<TaxPortalUploadResult>();
 
   useEffect(() => {
     if (!returnId) return undefined;
@@ -34,6 +47,13 @@ export function TaxPortalReturnDetail(): ReactElement {
       });
     return () => controller.abort();
   }, [link.id, returnId, attempt]);
+
+  // Coming back to the page (from the camera, or another day) shows what is needed now.
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') refreshReturn(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [refreshReturn]);
 
   const back = (
     <Link to={portalPath(PORTAL_RETURNS_PATH, link.id)} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-neutral-700 hover:text-neutral-950">
@@ -70,6 +90,10 @@ export function TaxPortalReturnDetail(): ReactElement {
     );
   }
 
+  const requests = taxReturn.document_requests ?? [];
+  // The line about the requests sits on their own list, so it isn't said twice.
+  const actions = taxReturn.action_items.filter((item) => requests.length === 0 || !isRequestItem(item));
+
   return (
     <div className="space-y-6">
       {back}
@@ -87,14 +111,14 @@ export function TaxPortalReturnDetail(): ReactElement {
         <PortalReturnStepper steps={taxReturn.progress} />
       </section>
 
-      {taxReturn.action_items.length > 0 && (
+      {actions.length > 0 && (
         <section aria-labelledby="portal-actions-title" className="space-y-2">
           <h2 id="portal-actions-title" className="text-lg font-bold text-neutral-950">
-            {taxReturn.action_items.every((item) => item.kind === 'documents_received') ? 'Documents update' : 'What you need to do'}
+            {actions.every(isDoneItem) ? 'Documents update' : 'What you need to do'}
           </h2>
           <ul className="space-y-2">
-            {taxReturn.action_items.map((item) => {
-              const received = item.kind === 'documents_received';
+            {actions.map((item) => {
+              const received = isDoneItem(item);
               const Icon = received ? CircleCheck : CircleAlert;
               return (
                 <li key={item.kind} className={`flex gap-3 rounded-xl border p-4 text-sm leading-6 ${received ? 'border-neutral-200 bg-white text-neutral-800' : 'border-warning-200 bg-warning-50 text-warning-950'}`}>
@@ -110,9 +134,22 @@ export function TaxPortalReturnDetail(): ReactElement {
         </section>
       )}
 
+      <PortalDocumentRequests
+        link={link}
+        taxReturn={taxReturn}
+        requests={requests}
+        status={taxReturn.action_items.find(isRequestItem)}
+        onUploaded={(result) => {
+          setSent(result);
+          // The row says so at once; the refresh brings the rest of the page along.
+          setLoaded((current) => current && withAnswer(current, result));
+          refreshReturn();
+        }}
+      />
+
       {taxReturn.bill && <PortalBill bill={taxReturn.bill} firmName={branding?.name ?? 'your tax preparer'} />}
 
-      <PortalDocuments link={link} taxReturn={taxReturn} onDocumentsChanged={refreshReturn} />
+      <PortalDocuments link={link} taxReturn={taxReturn} sent={sent} onDocumentsChanged={refreshReturn} />
     </div>
   );
 }

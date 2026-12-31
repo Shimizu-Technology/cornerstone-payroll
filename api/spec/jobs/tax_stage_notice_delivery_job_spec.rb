@@ -257,4 +257,202 @@ it "is picked up by the sweep, after its grace, when its delivery job was lost" 
       expect { TaxStageNoticeSweepJob.perform_now }.to have_enqueued_job(described_class).with(organization.id, notice.id)
     end
   end
+
+  describe "asking for a document" do
+    def ask!(*labels)
+      notice = nil
+      as_tax_staff(organization) do
+        TaxReturns::DocumentRequests.new(tax_return: TaxReturn.find(tax_return.id), actor: preparer)
+          .ask!(labels.map { |label| { label: label, category: "other", note: "A private note" } }) { |_requests, sent| notice = sent }
+      end
+      notice
+    end
+
+    def requests
+      as_tax_staff(organization) { TaxDocumentRequest.where(tax_return_id: tax_return.id).order(:id).to_a }
+    end
+
+    def finish!(request, status)
+      attributes = status == "cancelled" ? { cancelled_at: Time.current } : { received_at: Time.current, received_via: "paper" }
+      as_tax_staff(organization) { TaxDocumentRequest.find(request.id).update!(status: status, **attributes) }
+    end
+
+    it "sends one email for several asks, naming the return and never the document" do
+      notice = ask!("1099-INT", "Photo ID")
+      expect(ask!("Property tax bill").id).to eq(notice.id)
+      expect(deliver(notice)).to eq(:waiting)
+      travel_to(6.minutes.from_now) { expect(deliver(notice)).to eq(:sent) }
+      email = PortalNotifications::Transport.captured.sole
+      expect(email).to include(to: "avery.sample@example.test", subject: "Please send us something for your 2026 tax return")
+      expect(email[:text]).to include("To keep working on your 2026 tax return, we need something from you.", "Please call us")
+      expect("#{email[:text]}#{email[:html]}").not_to match(/1099|Photo|Property|private note/i)
+      expect(reload(notice).attributes.to_json).not_to match(/1099|Photo|Property|private note/i)
+
+      # Once it has gone, the next ask sends its own.
+      expect(ask!("Bank letter").id).not_to eq(notice.id)
+    end
+
+    it "sends nothing when everything came in or was cancelled during the wait" do
+      notice = ask!("1099-INT", "Photo ID")
+      finish!(requests.first, "received")
+      finish!(requests.last, "cancelled")
+      travel_to(6.minutes.from_now) { expect(deliver(notice)).to eq(:skipped) }
+      expect(reload(notice)).to have_attributes(status: "skipped", skip_reason: "nothing_still_needed")
+      expect(PortalNotifications::Transport.captured).to be_empty
+    end
+
+    it "still goes after the return moves to another stage, or has none" do
+      notice = ask!("1099-INT")
+      move!("in_review")
+      as_tax_staff(organization) { TaxReturn.where(id: tax_return.id).update_all(tax_workflow_stage_id: nil) }
+      travel_to(6.minutes.from_now) { expect(deliver(notice)).to eq(:sent) }
+    end
+
+    it "keeps to the client's email choice and the practice's hold when it is sent" do
+      notice = ask!("1099-INT")
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(client_emails_off: true) }
+      travel_to(6.minutes.from_now) { expect(deliver(notice)).to eq(:skipped) }
+      expect(reload(notice).skip_reason).to eq("return_emails_off")
+
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(client_emails_off: false) }
+      second = ask!("Photo ID")
+      ENV["TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS"] = ""
+      travel_to(6.minutes.from_now) { expect(deliver(second)).to eq(:skipped) }
+      expect(reload(second).skip_reason).to eq("email_on_hold")
+      expect(PortalNotifications::Transport.captured).to be_empty
+    end
+
+    it "covers a move to a documents-needed stage, so the client gets one email" do
+      stage_notice = move!("documents_pending")
+      asked = ask!("1099-INT")
+      travel_to(6.minutes.from_now) do
+        expect(deliver(stage_notice)).to eq(:skipped)
+        expect(deliver(asked)).to eq(:sent)
+      end
+      expect(reload(stage_notice).skip_reason).to eq("document_request_covers_it")
+      expect(PortalNotifications::Transport.captured.size).to eq(1)
+
+      # With nothing named still needed, the stage's own email goes.
+      again = nil
+      travel_to(1.hour.from_now) do
+        move!("in_review")
+        finish!(requests.first, "received")
+        again = move!("documents_pending")
+      end
+      travel_to(70.minutes.from_now) { expect(deliver(again)).to eq(:sent) }
+    end
+
+    it "still covers a move confirmed just after that email went, as staff were told" do
+      asked = ask!("1099-INT")
+      travel_to(6.minutes.from_now) { expect(deliver(asked)).to eq(:sent) }
+      moved = travel_to(7.minutes.from_now) { move!("documents_pending") }
+      travel_to(13.minutes.from_now) { expect(deliver(moved)).to eq(:skipped) }
+      expect(reload(moved).skip_reason).to eq("document_request_covers_it")
+      expect(PortalNotifications::Transport.captured.size).to eq(1)
+    end
+
+    it "doesn't cover something put back on the list after that email went" do
+      asked = ask!("1099-INT", "Photo ID")
+      finish!(requests.last, "received")
+      travel_to(6.minutes.from_now) { expect(deliver(asked)).to eq(:sent) }
+      moved = travel_to(7.minutes.from_now) do
+        finish!(requests.first, "received")
+        as_tax_staff(organization) { TaxDocumentRequest.find(requests.last.id).update!(TaxDocumentRequest.needed_again_attributes) }
+        move!("documents_pending")
+      end
+      travel_to(13.minutes.from_now) { expect(deliver(moved)).to eq(:sent) }
+    end
+
+    it "says so before the move too, as delivery will" do
+      stage = ->(key) { stages.fetch(key) }
+      preview = lambda do |key|
+        as_tax_staff(organization) do
+          TaxReturns::StageNotice.preview(TaxReturn.find(tax_return.id), to: stage.call(key), organization: organization)
+        end
+      end
+      expect(preview.call("documents_pending")).to have_attributes(will_email: true, skip_reason: nil)
+      asked = ask!("1099-INT")
+      expect(preview.call("documents_pending")).to have_attributes(will_email: false, skip_reason: "document_request_covers_it",
+        skip_label: "The email asking for documents already covers this")
+      expect(preview.call("ready_to_sign")).to have_attributes(will_email: true)
+
+      # Once that email has gone, a later move to the stage emails again; and one for something already in covers nothing.
+      travel_to(6.minutes.from_now) { deliver(asked) }
+      travel_to(7.minutes.from_now) { expect(preview.call("documents_pending")).to have_attributes(will_email: false) }
+      travel_to(12.minutes.from_now) do
+        expect(preview.call("documents_pending")).to have_attributes(will_email: true)
+        ask!("Photo ID")
+        requests.each { |request| finish!(request, "received") }
+        expect(preview.call("documents_pending")).to have_attributes(will_email: true)
+      end
+    end
+
+    it "sends no stage email either once everything asked for is in, as the portal says" do
+      asked = ask!("1099-INT")
+      stage_notice = move!("documents_pending")
+      travel_to(1.minute.from_now) { finish!(requests.sole, "received") }
+      travel_to(6.minutes.from_now) do
+        expect(deliver(asked)).to eq(:skipped)
+        expect(deliver(stage_notice)).to eq(:skipped)
+      end
+      expect(reload(stage_notice)).to have_attributes(status: "skipped", skip_reason: "nothing_still_needed")
+      expect(PortalNotifications::Transport.captured).to be_empty
+    end
+
+    it "sends no stage email for something staff no longer need" do
+      stage_notice = move!("documents_pending")
+      ask!("1099-INT")
+      travel_to(1.minute.from_now) { finish!(requests.sole, "cancelled") }
+      travel_to(6.minutes.from_now) { expect(deliver(stage_notice)).to eq(:skipped) }
+      expect(reload(stage_notice).skip_reason).to eq("nothing_still_needed")
+    end
+
+    it "sends a new email, not an old one's retry, for something asked for after a send failed" do
+      first = ask!("1099-INT")
+      second = nil
+      travel_to(6.minutes.from_now) do
+        allow(PortalNotifications::Transport).to receive(:deliver).and_raise(Timeout::Error)
+        expect(deliver(first)).to eq(:retry)
+        allow(PortalNotifications::Transport).to receive(:deliver).and_call_original
+        second = ask!("Photo ID")
+        expect(second.id).not_to eq(first.id)
+        expect(second.deliver_after).to be_within(1.second).of(5.minutes.from_now)
+        expect(reload(first)).to have_attributes(status: "skipped", skip_reason: "replaced_by_later_ask")
+        expect(deliver(first)).to eq(:gone)
+      end
+      travel_to(12.minutes.from_now) { expect(deliver(second)).to eq(:sent) }
+      expect(PortalNotifications::Transport.captured.sole).to include(idempotency_key: "tax-stage-notice-#{second.id}")
+    end
+
+    it "sends no stage email when the client sent something in the meantime, and still sends one when only some of it is in" do
+      stage_notice = move!("documents_pending")
+      travel_to(1.minute.from_now) do
+        as_tax_staff(organization) do
+          key = TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: organization.id,
+            tax_return_id: tax_return.id, filename: "sample.pdf")
+          TaxReturnDocument.create!(organization: organization, tax_return: tax_return, tax_client_id: client.id, category: "other",
+            filename: "sample.pdf", content_type: "application/pdf", byte_size: 10, checksum_sha256: "a" * 64, client_visible: true,
+            scan_status: "pending", upload_source: "portal", quarantine_key: key)
+        end
+      end
+      travel_to(6.minutes.from_now) { expect(deliver(stage_notice)).to eq(:skipped) }
+      expect(reload(stage_notice).skip_reason).to eq("documents_came_in")
+
+      travel_to(1.hour.from_now) do
+        move!("in_review")
+        asked = ask!("1099-INT", "Photo ID")
+        as_tax_staff(organization) { TaxReturns::StageNotice.skip!(reload(asked)) }
+        stage_notice = move!("documents_pending")
+        finish!(requests.first, "received")
+      end
+      travel_to(70.minutes.from_now) { expect(deliver(stage_notice)).to eq(:sent) }
+    end
+
+    it "is picked up by the sweep when its job was lost" do
+      notice = ask!("1099-INT")
+      travel_to(1.hour.from_now) do
+        expect { TaxStageNoticeSweepJob.perform_now }.to have_enqueued_job(described_class).with(organization.id, notice.id)
+      end
+    end
+  end
 end

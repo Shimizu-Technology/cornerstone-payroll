@@ -19,7 +19,9 @@ class TaxReturnDocument < ApplicationRecord
 
   MAX_MB = 50
   MAX_BYTES = MAX_MB.megabytes
-  CATEGORIES = %w[w2 1099 id prior_return draft_return final_return tax_notice organizer supporting_statement other].freeze
+  CATEGORIES = %w[
+    w2 1099 1099_int 1099_div id prior_return draft_return final_return tax_notice organizer supporting_statement other
+  ].freeze
   SCAN_STATUSES = ClientDocument::SCAN_STATUSES
   DOWNLOADABLE_STATUS = "clean"
   UPLOAD_SOURCES = %w[staff portal public_intake legacy_import].freeze

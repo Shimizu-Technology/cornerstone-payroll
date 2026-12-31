@@ -59,6 +59,7 @@ class TaxReturn < ApplicationRecord
   has_many :documents, class_name: "TaxReturnDocument", dependent: :restrict_with_error
   # Payments recorded on the return itself; TaxReturns::PaymentLedger writes them.
   has_many :payments, class_name: "TaxReturnPayment", dependent: :restrict_with_error
+  has_many :document_requests, class_name: "TaxDocumentRequest", dependent: :restrict_with_error
 
   attr_readonly :tax_client_id, :legacy_source_id
 
@@ -193,6 +194,8 @@ class TaxReturn < ApplicationRecord
     if stage&.requests_signature_on_entry && signature_status == "not_needed"
       self.signature_status = "requested"
     end
+    # Empty until the first move: what came in since counts (TaxReturns::DocumentsIn).
+    self.stage_changed_at = Time.current if persisted?
     self.completed_at = stage&.is_terminal ? (completed_at || Time.current) : nil
   end
 

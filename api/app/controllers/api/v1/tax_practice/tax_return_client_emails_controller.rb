@@ -34,7 +34,7 @@ module Api
         def skip
           notice = TaxPracticeNotification.for_organization(tax_organization)
             .find_by(id: tax_record_id(params[:id]), tax_return_id: @tax_return.id)
-          unless notice && TaxReturns::StageNotice.stage_notice?(notice)
+          unless notice && TaxReturns::StageNotice.client_email?(notice)
             return render_tax_refused(code: "client_email_not_found", resource_type: "TaxPracticeNotification",
               error: "That email isn't on this return")
           end
@@ -86,10 +86,12 @@ module Api
 
         def state_payload(emails)
           client = @tax_return.tax_client
+          choice = TaxReturns::StageNotice.portal_email_choice(client)
           {
             client_emails: emails.map { |notice| TaxReturns::StageNotice.payload(notice) },
             client_emails_off: @tax_return.client_emails_off,
-            client_wants_email: client.notification_preference != "none" && !TaxReturns::StageNotice.portal_emails_off?(client),
+            client_wants_email: client.notification_preference != "none" && choice != "none",
+            client_wants_action_emails_only: choice == "action_needed",
             client_has_email: client.email.present?
           }
         end

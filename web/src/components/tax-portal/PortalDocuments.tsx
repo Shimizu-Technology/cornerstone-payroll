@@ -1,44 +1,23 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Camera, Download, FileUp, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { Download, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Select } from '@/components/ui/select';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
-import { formatBytes, PORTAL_CATEGORY_LABELS, PORTAL_SCAN_LABELS, PORTAL_UPLOAD_ACCEPT } from '@/lib/tax-portal';
+import { formatBytes, PORTAL_CATEGORY_LABELS, PORTAL_SCAN_LABELS, portalApiCode } from '@/lib/tax-portal';
 import { safeExternalUrl } from '@/lib/safe-url';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  isViewOnlyLink, TAX_PORTAL_UPLOAD_CATEGORIES, TAX_PORTAL_UPLOAD_MAX_BYTES, taxPortalApi, type TaxPortalDocument, type TaxPortalLink,
-  type TaxPortalReturn,
+  isViewOnlyLink, taxPortalApi, type TaxPortalDocument, type TaxPortalLink, type TaxPortalReturn, type TaxPortalUploadResult,
 } from '@/services/tax-portal';
+import { PortalUploadForm } from './PortalUploadForm';
 
 /** How often a file still being checked for viruses is asked about, and for how long. */
 export const SCAN_POLL_MS = 5_000;
 export const SCAN_POLL_LIMIT = 36;
 
 const WAITING = new Set(['pending', 'not_scanned']);
-
-function apiCode(error: unknown): string | undefined {
-  if (!(error instanceof ApiError) || !error.data || typeof error.data !== 'object') return undefined;
-  const code = (error.data as { code?: unknown }).code;
-  return typeof code === 'string' ? code : undefined;
-}
-
-function uploadProblem(error: unknown): string {
-  switch (apiCode(error)) {
-    case 'documents_upload_disabled': return 'This return isn’t taking documents right now. Nothing was uploaded.';
-    case 'portal_view_only_link': return 'Your access is view and download only, so you can’t upload. Nothing was uploaded.';
-    case 'tax_document_file_invalid': return `${error instanceof Error ? error.message : 'That file can’t be used'}. Try a PDF or a photo.`;
-    case 'tax_document_file_required': return 'Choose a file to upload.';
-    default:
-      if (error instanceof ApiError && error.status === 503) return 'Uploads are briefly unavailable. Nothing was uploaded; try again in a few minutes.';
-      if (error instanceof ApiError && error.status === 0) return error.message;
-      return 'The file couldn’t be uploaded. Nothing was saved; try again.';
-  }
-}
 
 function DocumentRow({ document, onOpen, opening }: { document: TaxPortalDocument; onOpen: (document: TaxPortalDocument) => void; opening: boolean }): ReactElement {
   const scan = PORTAL_SCAN_LABELS[document.scan_status] ?? PORTAL_SCAN_LABELS.pending;
@@ -65,92 +44,12 @@ function DocumentRow({ document, onOpen, opening }: { document: TaxPortalDocumen
   );
 }
 
-function UploadForm({ link, taxReturn, onUploaded }: { link: TaxPortalLink; taxReturn: TaxPortalReturn; onUploaded: (document: TaxPortalDocument) => void }): ReactElement {
-  const formId = useId();
-  const fileRef = useRef<HTMLInputElement>(null);
-  const cameraRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [category, setCategory] = useState('');
-  const [description, setDescription] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string>();
-  const [done, setDone] = useState<string>();
-
-  const pick = (chosen: File | undefined) => {
-    setDone(undefined);
-    setProblem(undefined);
-    if (!chosen) return;
-    if (chosen.size > TAX_PORTAL_UPLOAD_MAX_BYTES) {
-      setFile(null);
-      setProblem(`${chosen.name} is ${formatBytes(chosen.size)}. Files can be up to 50 MB.`);
-      return;
-    }
-    if (chosen.size === 0) {
-      setFile(null);
-      setProblem(`${chosen.name} is empty. Choose another file.`);
-      return;
-    }
-    setFile(chosen);
-  };
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    if (!file) return setProblem('Choose a file or take a photo first.');
-    if (!category) return setProblem('Choose what kind of document this is.');
-    setBusy(true);
-    setProblem(undefined);
-    try {
-      const saved = await taxPortalApi.upload(link.id, taxReturn.id, { file, category, description: description.trim() || undefined });
-      onUploaded(saved);
-      setDone(`${saved.filename} was sent. We’re checking it for viruses now.`);
-      setFile(null);
-      setCategory('');
-      setDescription('');
-      if (fileRef.current) fileRef.current.value = '';
-      if (cameraRef.current) cameraRef.current.value = '';
-    } catch (error) {
-      setProblem(uploadProblem(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form noValidate aria-labelledby={`${formId}-title`} onSubmit={(event) => { void submit(event); }} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
-      <div>
-        <h3 id={`${formId}-title`} className="text-base font-bold text-neutral-950">Send a document</h3>
-        <p className="mt-1 text-sm text-neutral-600">PDFs, photos, Word or Excel files, up to 50 MB each.</p>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Button type="button" variant="outline" className="w-full" onClick={() => fileRef.current?.click()} disabled={busy}>
-          <FileUp aria-hidden="true" className="mr-2 h-4 w-4" />Choose a file
-        </Button>
-        <Button type="button" variant="outline" className="w-full" onClick={() => cameraRef.current?.click()} disabled={busy}>
-          <Camera aria-hidden="true" className="mr-2 h-4 w-4" />Take a photo
-        </Button>
-        <input ref={fileRef} type="file" accept={PORTAL_UPLOAD_ACCEPT} className="sr-only" tabIndex={-1} aria-label="Choose a file" onChange={(event) => pick(event.target.files?.[0])} />
-        <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="sr-only" tabIndex={-1} aria-label="Take a photo" onChange={(event) => pick(event.target.files?.[0])} />
-      </div>
-      {file && <p className="break-words text-sm text-neutral-800 [overflow-wrap:anywhere]">Ready to send: <span className="font-semibold">{file.name}</span> ({formatBytes(file.size)})</p>}
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Select label="What is it?" value={category} onChange={(event) => setCategory(event.target.value)}>
-          <option value="" disabled>Choose one</option>
-          {TAX_PORTAL_UPLOAD_CATEGORIES.map((value) => <option key={value} value={value}>{PORTAL_CATEGORY_LABELS[value]}</option>)}
-        </Select>
-        <Input label="Note for your tax preparer (optional)" value={description} maxLength={500} onChange={(event) => setDescription(event.target.value)} />
-      </div>
-      {problem && <Alert tone="error">{problem}</Alert>}
-      {done && <Alert tone="success">{done}</Alert>}
-      <Button type="submit" className="w-full sm:w-auto" loading={busy} loadingLabel="Sending…">Send document</Button>
-    </form>
-  );
-}
-
 /** The return's documents the client may see, and (when allowed) a way to send more. */
-export function PortalDocuments({ link, taxReturn, onDocumentsChanged }: {
+export function PortalDocuments({ link, taxReturn, sent, onDocumentsChanged }: {
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
+  /** The last file sent from a request above, to show here at once. */
+  sent?: TaxPortalUploadResult;
   onDocumentsChanged: () => void;
 }): ReactElement {
   const [documents, setDocuments] = useState<TaxPortalDocument[]>();
@@ -179,6 +78,12 @@ export function PortalDocuments({ link, taxReturn, onDocumentsChanged }: {
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [load, attempt]);
+
+  const add = useCallback((saved: TaxPortalDocument) => {
+    polls.current = 0;
+    setDocuments((current) => [saved, ...(current ?? []).filter((document) => document.id !== saved.id)]);
+  }, []);
+  useEffect(() => { if (sent && sent.document.tax_return_id === taxReturn.id) add(sent.document); }, [sent, add, taxReturn.id]);
 
   // Live scan status: while a file is still being checked, ask again every few seconds.
   const waiting = documents?.some((document) => WAITING.has(document.scan_status)) ?? false;
@@ -213,7 +118,7 @@ export function PortalDocuments({ link, taxReturn, onDocumentsChanged }: {
       if (!url) throw new Error('unsafe link');
       window.location.assign(url);
     } catch (error) {
-      if (apiCode(error) === 'tax_document_not_clean') {
+      if (portalApiCode(error) === 'tax_document_not_clean') {
         const status = (error as ApiError).data as { scan_status?: TaxPortalDocument['scan_status'] };
         if (status.scan_status) {
           setDocuments((current) => current?.map((item) => (item.id === document.id ? { ...item, scan_status: status.scan_status!, downloadable: false } : item)));
@@ -254,11 +159,17 @@ export function PortalDocuments({ link, taxReturn, onDocumentsChanged }: {
       ) : !taxReturn.documents_enabled ? (
         <Alert tone="info">This return isn’t taking documents right now. If your tax preparer asked you for something, contact them.</Alert>
       ) : null}
-      {uploadAllowed && <UploadForm link={link} taxReturn={taxReturn} onUploaded={(saved) => {
-        polls.current = 0;
-        setDocuments((current) => [saved, ...(current ?? [])]);
-        onDocumentsChanged();
-      }} />}
+      {uploadAllowed && (
+        <PortalUploadForm
+          link={link}
+          taxReturn={taxReturn}
+          requests={(taxReturn.document_requests ?? []).filter((request) => request.status === 'needed')}
+          onUploaded={(result) => {
+            add(result.document);
+            onDocumentsChanged();
+          }}
+        />
+      )}
     </section>
   );
 }
