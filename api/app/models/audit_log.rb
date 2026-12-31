@@ -81,7 +81,9 @@ class AuditLog < ApplicationRecord
       # login) never matches, because its role and email differ.
       user = current_user
     end
-    organization_id ||= Current.organization_id || user&.organization_id || Company.where(id: company_id).pick(:organization_id)
+    # An entry about a client is filed under that client's own firm, whoever
+    # acted: a platform admin's own firm never sees another firm's history.
+    organization_id = (firm_of(company_id) if company_id) || organization_id || Current.organization_id || user&.organization_id
 
     if actor.nil? && Rails.env.production?
       message = "[AuditLog] Missing actor for #{action}"
@@ -121,6 +123,14 @@ class AuditLog < ApplicationRecord
     log
   end
 
+  # The firm a client belongs to, looked up once per web request.
+  def self.firm_of(company_id)
+    return Company.where(id: company_id).pick(:organization_id) if Current.request_id.blank?
+
+    firms = Current.client_firms ||= {}
+    firms[company_id.to_i] ||= Company.where(id: company_id).pick(:organization_id)
+  end
+
   private
 
   # The address, device and request id, however the entry is created. A caller
@@ -133,12 +143,16 @@ class AuditLog < ApplicationRecord
       self.user_agent ||= Current.user_agent
       self.request_id ||= Current.request_id
     elsif (origin = Current.audit_origin)
+      # Nothing about a taxpayer reaches this log.
+      return if origin.dig("started_by", "type") == "tax_client"
+
       self.ip_address = origin["ip_address"]
       self.user_agent ||= origin["user_agent"]
-      # The job isn't that request, so its id stays with who started it.
-      add_metadata(STARTED_BY_KEY => { **origin["started_by"].to_h, "request_id" => origin["request_id"] }.compact)
+      add_metadata(STARTED_BY_KEY => AuditRequestOrigin.starter(origin))
+    elsif Current.background_job
+      add_metadata(WRITTEN_FROM_KEY => "background_job")
     elsif PERSON_ACTOR_TYPES.include?(actor_type)
-      add_metadata(WRITTEN_FROM_KEY => Current.background_job ? "background_job" : "operator")
+      add_metadata(WRITTEN_FROM_KEY => "operator")
     end
   end
 
@@ -147,7 +161,10 @@ class AuditLog < ApplicationRecord
   def carry_record_changes
     return unless (changes = Current.audit_changes)
 
-    details, taken = changes.take(company_id: company_id, organization_id: organization_id)
+    firm_id = company_id ? self.class.firm_of(company_id) : organization_id
+    return if organization_id && organization_id != firm_id
+
+    details, taken = changes.take(company_id: company_id, organization_id: firm_id)
     changes.give_back_on_rollback(self.class.current_transaction, taken)
     add_metadata(details) if details.any?
   rescue StandardError => error

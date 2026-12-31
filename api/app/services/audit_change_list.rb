@@ -67,6 +67,10 @@ class AuditChangeList
     "RemittanceSettlement" => "Tax payment", "TaxStaffAccessGrant" => "Tax access", "PayrollReviewPackage" => "Review copy",
     "PayrollLiabilityEntry" => "Tax and deduction amount owed", "PayrollLiabilityPosting" => "Tax and deduction total"
   }.freeze
+  # Whose name is looked up when they started background work, and what the
+  # others are called.
+  LOGIN_STARTERS = %w[staff_user client_user].freeze
+  OTHER_STARTERS = { "employee" => "an employee", "kiosk" => "a shared tablet" }.freeze
   EVENTS = { "created" => "Added", "updated" => "Changed", "deleted" => "Removed" }.freeze
   ACRONYMS = { "w4" => "W-4", "w9" => "W-9", "ssa" => "SSA", "irs" => "IRS", "ytd" => "year-to-date", "fica" => "FICA", "ss" => "Social Security",
     "id" => "number", "fit" => "income tax", "us" => "US", "pto" => "vacation", "hr" => "HR", "tin" => "TIN", "cpa" => "CPA", "zip" => "ZIP" }.freeze
@@ -91,7 +95,7 @@ class AuditChangeList
   def initialize(log, names: {})
     @log = log
     @names = names
-    @metadata = log.metadata.is_a?(Hash) ? log.metadata : {}
+    @metadata = log.metadata.is_a?(Hash) ? AuditPrivateText.clean(log.metadata) : {}
   end
 
   def groups
@@ -133,17 +137,20 @@ class AuditChangeList
 
   # Where the entry came from, in words, when there's more to say than an address.
   def written_from
-    if (starter = @metadata[AuditLog::STARTED_BY_KEY]).is_a?(Hash)
-      "Background work started by #{starter['name'].presence || 'a person'}"
+    if (starter = starter_details)
+      login = @names.dig("User", starter["id"].to_i) if LOGIN_STARTERS.include?(starter["type"])
+      "Background work started by #{login&.name.presence || OTHER_STARTERS.fetch(starter['type'], 'a person')}"
     elsif @metadata[AuditLog::WRITTEN_FROM_KEY] == "operator"
       "Run by an operator, not from the app"
     elsif @metadata[AuditLog::WRITTEN_FROM_KEY] == "background_job"
-      "Background work, not from someone's device"
+      @log.actor_type == "system_job" ? "Automatic" : "Background work, not from someone's device"
     end
   end
 
   def references
-    [ @metadata, *records ].flat_map do |record|
+    starter = starter_details
+    logins = starter && LOGIN_STARTERS.include?(starter["type"]) ? [ [ User, starter["id"].to_i ] ] : []
+    logins + [ @metadata, *records ].flat_map do |record|
       found = [ values(record, "before_values"), values(record, "after_values") ].flat_map do |side|
         side.filter_map { |field, id| [ REFERENCES[field], id.to_i ] if REFERENCES.key?(field) && id.present? }
       end
@@ -152,6 +159,8 @@ class AuditChangeList
   end
 
   private
+
+  def starter_details = @metadata[AuditLog::STARTED_BY_KEY].then { |starter| starter if starter.is_a?(Hash) }
 
   def records
     @records ||= Array(@metadata["record_changes"]).grep(Hash)
@@ -176,11 +185,25 @@ class AuditChangeList
       next if before.key?(field) && after.key?(field) && before[field] == after[field]
 
       was, now = differing(before[field], after[field])
-      was = (text(field, was) if before.key?(field))
-      now = (text(field, now) if after.key?(field))
-      Change.new(label: names[field] || label(field), before: was, after: now, hidden: false) unless was == now
+      change = Change.new(label: names[field] || label(field), before: (text(field, was) if before.key?(field)),
+        after: (text(field, now) if after.key?(field)), hidden: false)
+      change.before == change.after ? told_apart(change, field, was, now) : change
     end
     shown + Array(record["redacted_fields"]).map { |field| Change.new(label: label(field.to_s), before: nil, after: nil, hidden: true) }.uniq
+  end
+
+  # Two values that read the same. The same amount or an empty value written
+  # another way isn't a change; two people with one name are, and so is
+  # anything else that differs.
+  def told_apart(change, field, was, now)
+    return if [ was, now ].all? { |value| value.blank? && value != false } || same_number?(was, now)
+    return change.with(before: "#{change.before} (no. #{was})", after: "#{change.after} (no. #{now})") if REFERENCES.key?(field)
+
+    change.with(before: nil, after: nil, hidden: true)
+  end
+
+  def same_number?(was, now)
+    [ was, now ].all? { |value| value.is_a?(Numeric) || value.to_s.match?(/\A-?\d+(?:\.\d+)?\z/) } && was.to_d == now.to_d
   end
 
   # This entry has always listed the parts turned on and off by key.
@@ -245,12 +268,12 @@ class AuditChangeList
   def scalar(field, value)
     if REFERENCES.key?(field) then lookup(REFERENCES[field], value) || "no. #{value}"
     elsif value.is_a?(Integer) && field.match?(WEEKDAY) then Date::DAYNAMES[value] || value.to_s
-    elsif value.is_a?(Integer) && field.end_with?("_cents") then format("%.2f", value / 100.0)
+    elsif value.is_a?(Integer) && field.end_with?("_cents") then decimal(value.to_d / 100)
     elsif value.is_a?(Integer) && field.end_with?("_seconds") then duration(value)
     elsif value.is_a?(Integer) && field.match?(/(?:start|end|at)(?:_time)?_minutes\z/) then clock(value)
     elsif value.is_a?(Integer) then value.to_s
     elsif value.is_a?(Float) || value.to_s.match?(/\A-?\d+\.\d+\z/) then decimal(value)
-    elsif value.to_s.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:/) then Time.zone.parse(value).in_time_zone("Pacific/Guam").strftime("%b %-d, %Y %-l:%M %p")
+    elsif value.to_s.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:/) then Time.zone.parse(value)&.in_time_zone("Pacific/Guam")&.strftime("%b %-d, %Y %-l:%M %p") || value.to_s
     elsif value.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/) then Date.iso8601(value).strftime("%b %-d, %Y")
     elsif value.to_s.match?(WORD) && !field.match?(TYPED) then words(value)
     else value.to_s
@@ -279,8 +302,8 @@ class AuditChangeList
     record = @names.dig(model.name, id.to_i) or return
     if record.has_attribute?(:company_id) && model != User
       return if record.company_id != @log.company_id
-    elsif record.has_attribute?(:organization_id)
-      return if record.organization_id != @log.organization_id
+    else
+      return if !record.has_attribute?(:organization_id) || record.organization_id != @log.organization_id
     end
 
     record.respond_to?(:full_name) ? record.full_name : record.name

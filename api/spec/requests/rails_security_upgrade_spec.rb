@@ -28,7 +28,8 @@ RSpec.describe "Rails security upgrade request boundaries", type: :request do
     }
   }.each do |label, extra_headers|
     it "uses the canonical client for #{label} in the request, audit context and throttle" do
-      expect(Current).to receive(:ip_address=).with(client_ip).and_call_original
+      recorded = []
+      allow(Current).to receive(:ip_address=).and_wrap_original { |set, ip| set.call(recorded.push(ip).last) }
 
       get "/api/v1/auth/me",
           headers: { "X-Forwarded-For" => client_ip }.merge(extra_headers),
@@ -36,6 +37,8 @@ RSpec.describe "Rails security upgrade request boundaries", type: :request do
 
       expect(response).to have_http_status(:unauthorized)
       expect(response.parsed_body).to include("error" => "Not authenticated")
+      # Set by the controller, and put back once it has answered.
+      expect(recorded).to eq([ client_ip, client_ip ])
       expect(request.remote_ip).to eq(client_ip)
       expect(Rack::Attack.throttle_ip(Rack::Attack::Request.new(request.env))).to eq(client_ip)
       expect(request.env).not_to have_key("HTTP_FORWARDED")

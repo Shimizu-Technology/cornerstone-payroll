@@ -19,16 +19,19 @@ end
 # something in a web request and the activity log kept no IP address for it.
 module ActivityLogOriginGuard
   PEOPLE = %w[staff_user client_user employee kiosk].freeze
-  KEY = :activity_log_origin_guard
+  LOCK = Mutex.new
+  MISSING = []
 
   class << self
-    def missing = (Thread.current[KEY] ||= [])
+    # One list for the example, whichever thread it makes a request from.
+    def missing = LOCK.synchronize { MISSING.dup }
+    def clear = LOCK.synchronize { MISSING.clear }
 
     def watch(log)
       return unless Thread.current[:activity_log_origin_guard_request]
       return unless PEOPLE.include?(log.actor_type) && log.ip_address.blank?
 
-      missing << "#{log.action} (#{log.actor_type})"
+      LOCK.synchronize { MISSING << "#{log.action} (#{log.actor_type})" }
     end
   end
 
@@ -49,7 +52,7 @@ ActionDispatch::Integration::Session.prepend(ActivityLogOriginGuard::Requests)
 RSpec.configure do |config|
   config.include ActivityLogHelpers
   config.before(:suite) { AuditLog.after_create { ActivityLogOriginGuard.watch(self) } }
-  config.before { ActivityLogOriginGuard.missing.clear }
+  config.before { ActivityLogOriginGuard.clear }
   config.after do |example|
     missing = ActivityLogOriginGuard.missing
     next if missing.empty? || example.metadata[:activity_without_ip]

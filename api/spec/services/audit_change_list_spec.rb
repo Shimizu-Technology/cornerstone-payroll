@@ -17,15 +17,15 @@ RSpec.describe AuditChangeList do
   it "says old and new values in plain words" do
     metadata = {
       before_values: { pay_rate: "15.0", tax_outcome_amount_cents: 1000, worked_seconds: 28_800, start_time_minutes: 480, active: true,
-        filing_status: "married_filing_jointly", hire_date: "2026-01-05", clocked_in_at: "2026-01-04T22:00:00Z", rate: "12.3125", memo: nil },
+        filing_status: "married_filing_jointly", hire_date: "2026-01-05", clocked_in_at: "2026-01-04T22:00:00Z", rate: "12.3125", title: nil },
       after_values: { pay_rate: "16.0", tax_outcome_amount_cents: 250_050, worked_seconds: 27_000, start_time_minutes: 810, active: false,
-        filing_status: "single", hire_date: "2026-02-10", clocked_in_at: "2026-01-04T23:30:00Z", rate: "12.5", memo: "vendor_payment" }
+        filing_status: "single", hire_date: "2026-02-10", clocked_in_at: "2026-01-04T23:30:00Z", rate: "12.5", title: "vendor_payment" }
     }
     expect(lines(metadata)).to eq([
       "Pay rate: 15.00 → 16.00", "Tax outcome amount: 10.00 → 2500.50", "Hours worked: 8h 00m → 7h 30m",
       "Start time: 8:00 AM → 1:30 PM", "Active: Yes → No", "Filing status: Married filing jointly → Single",
       "Hire date: Jan 5, 2026 → Feb 10, 2026", "Clock in: Jan 5, 2026 8:00 AM → Jan 5, 2026 9:30 AM", "Rate: 12.3125 → 12.50",
-      "Memo: blank → vendor_payment"
+      "Title: blank → vendor_payment"
     ])
   end
 
@@ -67,8 +67,27 @@ RSpec.describe AuditChangeList do
     expect(lines(metadata)).to eq([ "Settings: A setting: On → A setting: Off", "Pay rates: Regular 15.00 → Regular 16.00" ])
   end
 
+  it "keeps a change between two people with one name, and between values that read the same" do
+    people = create_list(:user, 2, organization: company.organization, company: company, name: "Robin Sample")
+    expect(lines({ before_values: { assigned_to_id: people.first.id }, after_values: { assigned_to_id: people.last.id } }))
+      .to eq([ "Assigned to: Robin Sample (no. #{people.first.id}) → Robin Sample (no. #{people.last.id})" ])
+    changes = list({ before_values: { settings: { group_id: 1 }, amount: "15.0", title: nil }, after_values: { settings: { group_id: 2 }, amount: "15.00", title: "" } })
+    expect(changes.groups.flat_map(&:changes).map(&:to_h)).to eq([ { label: "Settings", before: nil, after: nil, hidden: true } ])
+  end
+
+  it "shows a time it can't read as it was kept" do
+    allow(Time.zone).to receive(:parse).and_return(nil)
+    expect(lines({ before_values: { sent_at: nil }, after_values: { sent_at: "2026-01-04T22:00:00Z" } })).to eq([ "Sent: blank → 2026-01-04T22:00:00Z" ])
+  end
+
+  it "says large and negative cents exactly" do
+    expect(lines({ before_values: { fee_cents: -5 }, after_values: { fee_cents: 9_007_199_254_740_993 } })).to eq([ "Fee: -0.05 → 90071992547409.93" ])
+  end
+
   it "says who started background work and when an operator ran it" do
-    expect(list({ started_by: { name: "Robin Sample" } }).written_from).to eq("Background work started by Robin Sample")
+    starter = create(:user, name: "Robin Sample")
+    expect(list({ started_by: { type: "staff_user", id: starter.id.to_s } }).written_from).to eq("Background work started by Robin Sample")
+    expect(list({ started_by: { type: "kiosk", id: starter.id.to_s } }).written_from).to eq("Background work started by a shared tablet")
     expect(list({ written_from: "operator" }).written_from).to eq("Run by an operator, not from the app")
     expect(described_class.new(build(:audit_log, metadata: {})).written_from).to be_nil
   end

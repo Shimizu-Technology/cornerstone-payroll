@@ -92,7 +92,7 @@ module Auditable
 
     log = AuditLog.record!(
       actor: current_audit_actor,
-      organization_id: controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense") ? current_organization_id : Current.user&.organization_id,
+      organization_id: audit_company_id ? Current.user&.organization_id : audit_organization_id,
       company_id: audit_company_id,
       action: action_label,
       record_type: record_type,
@@ -111,11 +111,16 @@ module Auditable
   end
 
   # Saved changes no entry took: made after the action's own entry, or about
-  # another client. One entry per client, so none describes another's records.
+  # another client or firm. One entry per owner, filed under that owner, so
+  # none describes another's records.
   def record_uncarried_changes
-    Current.audit_changes&.waiting_company_ids.to_a.each do |company_id|
+    changes = Current.audit_changes or return
+    changes.waiting_owners.each do |company_id, organization_id|
+      # An earlier one may have carried its firm's changes already.
+      next unless changes.waiting_for?(company_id, organization_id)
+
       AuditLog.record!(
-        actor: current_audit_actor, company_id: company_id, organization_id: (Current.organization_id unless company_id),
+        actor: current_audit_actor, company_id: company_id, organization_id: organization_id,
         action: @default_audit_action_override.presence || "#{audit_record_type}##{action_name}",
         record_type: audit_record_type, record_id: request.path_parameters[:id],
         metadata: { http_method: request.request_method, path: request.path, response_status: response.status },
@@ -144,6 +149,22 @@ module Auditable
     return nil if organization_scoped_audit_controller?
 
     current_company_id
+  end
+
+  # The firm whose history a firm-wide entry goes in (AuditLog.record! files a
+  # client's entry under the client's firm). A platform admin can work on
+  # another firm's logins and settings, and that is the other firm's history.
+  def audit_organization_id
+    return current_organization_id if controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense")
+
+    audit_owner_organization_id || Current.user&.organization_id
+  end
+
+  # Controllers that know better say so. nil when the changes don't point to
+  # one firm.
+  def audit_owner_organization_id
+    firm_ids = Current.audit_changes&.waiting_owners.to_a.map(&:last).uniq
+    firm_ids.first if firm_ids.one?
   end
 
   def organization_scoped_audit_controller?

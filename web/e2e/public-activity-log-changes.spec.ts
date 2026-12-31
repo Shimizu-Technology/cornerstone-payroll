@@ -37,6 +37,8 @@ const LOGS = [
     user_name: 'Release operator', actor_type: 'operator', actor_role: 'operator', actor_email: null, ip_address: null, user_agent: null, request_id: null,
     written_from: 'Run by an operator, not from the app', created_at: '2026-12-30T21:00:00Z', metadata: {},
     changes: { groups: [{ record: 'Bo Tamura · Schedule and site setup', event: 'Added', changes: [line('Schedule', null, 'Early shift')] }], notes: [] } },
+  { ...base, id: 206, action: 'pay_periods#recalculate', display_action: 'Marisol Owner recalculated payroll', display_subject: 'Dec 13 – Dec 26, 2026', summary: '',
+    record_type: 'pay_periods', ip_address: null, request_id: null, created_at: '2026-12-30T20:00:00Z', metadata: {}, changes: { groups: [], notes: ['Recalculated: 45 paychecks'] } },
 ];
 
 const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -80,6 +82,9 @@ for (const width of [1280, 390]) {
     await expect(entry('processed payroll')).toContainText('Background work started by Marisol Owner · IP 192.0.2.10');
     await expect(entry('processed payroll')).toContainText('Recalculated: 142 paychecks');
     await expect(entry('set up a worker')).toContainText('Run by an operator, not from the app');
+
+    await expect(entry('recalculated payroll')).toContainText('Recalculated: 45 paychecks');
+    await expect(entry('recalculated payroll')).toContainText('Origin not recorded');
 
     // Opening one shows the rest, private values only named.
     await employee.click();

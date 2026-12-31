@@ -60,7 +60,7 @@ RSpec.describe Timekeeping::Retirement::LegacyConnectionPolicy do
     end
     expect(enqueued_jobs).to be_empty
     expect([ ack, publication, event, source ].map { |record| record.reload.attributes }).to eq(originals)
-    expect(audits.pluck(:metadata).tally).to eq({ "disposition" => "pending_work_preserved" } => 3, { "disposition" => "retired" } => 1)
+    expect(audits.pluck(Arel.sql("metadata ->> 'disposition'")).tally).to eq("pending_work_preserved" => 3, "retired" => 1)
   end
 
   it "does not defer a retired job forever while connected payroll is paused, and resumes the same work after restoration" do

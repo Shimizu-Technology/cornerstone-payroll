@@ -32,11 +32,6 @@ module Api
         ACTION_FORMAT = %r{\A[a-z0-9_/#:.-]{1,200}\z}
         RESOURCE_TYPE_FORMAT = /\A[A-Z][A-Za-z0-9:]{0,99}\z/
         CURSOR_FORMAT = /\A(\d{1,20})\.(\d{1,19})\z/
-        # Spreadsheet formula triggers (CWE-1236): a leading control character,
-        # or =, +, - or @ after any whitespace (no-break space included),
-        # control or invisible format characters. Such a cell is written with
-        # a leading apostrophe.
-        FORMULA_PREFIX = /\A(?:[\x00-\x1f]|[\p{Space}\p{Cc}\p{Cf}]*[=+\-@])/
         CSV_COLUMNS = %w[
           id occurred_at occurred_at_chst event_category action outcome http_status actor_type actor_user_id actor_name
           resource_type resource_id tax_client_id tax_client_name reason request_id ip_address metadata
@@ -230,7 +225,7 @@ module Api
           return nil if value.nil?
 
           text = value.to_s
-          text.match?(FORMULA_PREFIX) ? "'#{text}" : text
+          CsvFormula.escape(text)
         end
 
         def export_filename(export_format)

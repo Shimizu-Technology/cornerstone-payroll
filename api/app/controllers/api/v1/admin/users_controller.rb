@@ -908,6 +908,8 @@ module Api
           render json: { error: error, code: refusal.code.to_s, nothing_changed: true, setup: refusal.setup }.compact, status: status
         end
 
+        def audit_owner_organization_id = @user&.organization_id || super
+
         def rls_system_reason
           "Organization user administration and audit"
         end

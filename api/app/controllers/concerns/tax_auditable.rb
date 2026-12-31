@@ -71,7 +71,7 @@ module TaxAuditable
   # response stands.
   def record_uncarried_tax_changes
     changes = Current.audit_changes or return
-    return if changes.waiting_company_ids(tax: true).empty? && (is_a?(Auditable) || changes.waiting_company_ids.empty?)
+    return unless changes.waiting_in_tax?(tax_audit_organization_id, payroll_too: !is_a?(Auditable))
 
     record_tax_audit!("mutation", http_status: response.status, metadata: { after_action: true })
   rescue AuditWriteFailed

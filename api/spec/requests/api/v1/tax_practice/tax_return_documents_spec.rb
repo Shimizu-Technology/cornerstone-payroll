@@ -109,6 +109,9 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments", type: :request do
       TaxAuditLog.where(event_category: "system_scope", action: "tax_document_scan_result").to_a
     end
     expect(results.map { |entry| entry.metadata["result"] }).to eq([ "clean" ])
+    # The scan keeps the uploader's address and request, by id only.
+    expect(results.sole).to have_attributes(ip_address: "127.0.0.1", user_agent: upload_entry.user_agent)
+    expect(results.sole.metadata["started_by"]).to eq("type" => "staff_user", "id" => preparer.id.to_s, "request_id" => upload_entry.request_id)
     expect(payroll_audit_actions.grep(/tax_practice|tax_document/)).to be_empty
   end
 

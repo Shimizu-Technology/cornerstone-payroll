@@ -65,8 +65,8 @@ module Timekeeping
         end
         in_company do
           outcomes == %i[refused refused] && unchanged? && !AirePayrollEvent.exists?(event_id: late_id) &&
-            AuditLog.where(company_id: @company.id, action: Policy::INBOUND_ACTION, record_id: @source.id,
-              metadata: { disposition: "refused", event_sha256: Digest::SHA256.hexdigest(late_id) }).count == 1 &&
+            AuditLog.where(company_id: @company.id, action: Policy::INBOUND_ACTION, record_id: @source.id)
+              .where("metadata @> ?::jsonb", { disposition: "refused", event_sha256: Digest::SHA256.hexdigest(late_id) }.to_json).count == 1 &&
             AuditLog.where(company_id: @company.id, action: Policy::JOB_ACTION, record_type: "AirePayrollEvent", record_id: @event.id).count == 1
         end
       end
@@ -122,7 +122,7 @@ module Timekeeping
       def recorded_once?(record)
         disposition = record == @source ? "retired" : "pending_work_preserved"
         AuditLog.where(company_id: @company.id, record_type: record.class.name, record_id: record.id,
-          action: Policy::JOB_ACTION, metadata: { disposition: disposition }).count == 1
+          action: Policy::JOB_ACTION).where("metadata @> ?::jsonb", { disposition: disposition }.to_json).count == 1
       end
 
       def unchanged?

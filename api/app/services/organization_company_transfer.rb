@@ -276,6 +276,8 @@ class OrganizationCompanyTransfer
   # inside the SECURITY DEFINER function (which also appends an immutable
   # audit_logs#rehomed row).
   def rehome_company!(destination)
+    Current.forget_client_firms
+    ApplicationRecord.current_transaction.after_rollback { Current.forget_client_firms }
     ApplicationRecord.connection.select_value(
       ActiveRecord::Base.sanitize_sql_array([
         "SELECT rehome_company_audit_logs(?::bigint, ?::bigint, ?::bigint)",

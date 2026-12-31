@@ -11,6 +11,7 @@ RSpec.describe "Tax audit log sink", :rls do
   let!(:org_a) { create(:organization) }
   let!(:org_b) { create(:organization) }
   let!(:company_a) { create(:company, organization: org_a) }
+  let!(:archiver) { create(:user, organization: org_a, company: company_a) }
   let(:intake_submission) { SecureRandom.uuid }
 
   before do
@@ -63,6 +64,26 @@ RSpec.describe "Tax audit log sink", :rls do
     yield
   ensure
     connection.execute("SET LOCAL ROLE payroll_app")
+  end
+
+  it "gives a change back when its entry fails, and keeps values out of the SQL log" do
+    client = TenantScope.with_tax_staff(org_a.id) { TaxClient.create!(organization: org_a, first_name: "Avery", last_name: "Sample", filing_status: "single") }
+    Current.set(audit_changes: AuditChanges.new, request_id: "spec-tax", ip_address: "192.0.2.7") do
+      TenantScope.with_tax_staff(org_a.id) do
+        client.update!(filing_status: "head_of_household", archived_at: "2026-03-04 05:06:07 UTC", archived_by_id: archiver.id)
+        expect { append(org_a.id, "a-refused", occurred_at: Time.current) }.to raise_error(ActiveRecord::StatementInvalid, /occurred_at/)
+
+        output = StringIO.new
+        logger, ActiveRecord::Base.logger = ActiveRecord::Base.logger, Logger.new(output)
+        begin
+          append(org_a.id, "a-kept", metadata: { "spec" => "Sensitive detail" })
+        ensure
+          ActiveRecord::Base.logger = logger
+        end
+        expect(output.string).to include("tax_audit_log_append").and(satisfy { |text| !text.match?(/Sensitive detail|head_of_household|record_changes/) })
+        expect(TaxAuditLog.find_by!(action: "a-kept").metadata["record_changes"].sole).to include("after_values" => { "archived_at" => "2026-03-04T05:06:07Z" }, "redacted_fields" => [ "filing_status" ])
+      end
+    end
   end
 
   it "is registered as an isolated Tax table outside every Payroll set" do
@@ -376,8 +397,8 @@ RSpec.describe "Tax audit log sink", :rls do
     end
 
     it "raises a clear error when a duplicate import returns no id" do
-      allow(TaxAuditLog.connection).to receive(:select_value).and_call_original
-      allow(TaxAuditLog.connection).to receive(:select_value).with(/tax_audit_log_append/).and_return(nil)
+      allow(TaxAuditLog.connection).to receive(:exec_query).and_call_original
+      allow(TaxAuditLog.connection).to receive(:exec_query).with(/tax_audit_log_append/, any_args).and_return(ActiveRecord::Result.empty)
       expect { append(org_a.id, "x", outcome: "denied") }.to raise_error(TaxAuditLog::AppendFailed, /no id/)
     end
 

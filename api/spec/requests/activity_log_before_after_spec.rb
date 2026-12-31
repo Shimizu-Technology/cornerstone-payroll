@@ -125,6 +125,33 @@ RSpec.describe "Activity log before and after values", type: :request do
       expect(changes.map { |change| [ change["record_type"], change["event"] ] }).to include([ "CompanyAssignment", "created" ], [ "CompanyAssignment", "deleted" ])
     end
 
+    it "says a paycheck's adjustment changed, and that its notes did, without the notes" do
+      period = create(:pay_period, company: company)
+      adjustment = { label: "Uniform refund", amount: 10, treatment: PayrollAdjustable::ADJUSTMENT_TREATMENTS.first, active: true }
+      item = create(:payroll_item, company: company, pay_period: period, employee: employee, hours_worked: 20, payroll_adjustments: [ adjustment.merge(notes: "Typed first secret") ])
+      send_json(:patch, "pay_periods/#{period.id}/payroll_items/#{item.id}", payroll_item: { payroll_adjustments: [ adjustment.merge(amount: 20, notes: "Typed second secret") ] })
+      expect(activity_changes("payroll_items#update")).to include(a_string_matching(/\APayroll adjustments: .*10.* → .*20/), "Payroll adjustments notes changed")
+
+      item.reload.update_columns(void_reason: "Typed void secret")
+      send_json(:delete, "pay_periods/#{period.id}/payroll_items/#{item.id}")
+      expect(AuditLog.pluck(Arel.sql("metadata -> 'record_changes'")).to_json).to include("Uniform refund").and(satisfy { |text| text.exclude?("Typed") })
+      get "/api/v1/admin/audit_logs", headers: headers
+      expect(response.body).to include("Uniform refund").and(satisfy { |text| text.exclude?("Typed") })
+    end
+
+    it "says a loan's notes changed without the notes, in its own before and after values too" do
+      loan = EmployeeLoan.create!(company: company, employee: employee, name: "Uniform loan", original_amount: 1_000, current_balance: 1_000, opening_balance: 1_000,
+        balance_as_of: "2026-01-01", payment_amount: 20, first_deduction_date: "2026-01-15", status: "active", notes: "Typed first secret")
+      log = Current.set(audit_changes: AuditChanges.new, request_id: "spec-loan", ip_address: "192.0.2.7") do
+        loan.update!(notes: "Typed second secret", payment_amount: 30)
+        AuditLog.record!(user: admin, company_id: company.id, action: "employee_loans#update", record_type: "EmployeeLoan", record_id: loan.id,
+          metadata: { changed_fields: %w[notes payment_amount], before_values: loan.saved_changes.except("updated_at").transform_values(&:first), after_values: loan.saved_changes.except("updated_at").transform_values(&:last) })
+      end
+      expect(activity_changes("employee_loans#update", id: log.id)).to include("Notes changed", a_string_matching(/\APayment amount: .* → 30\.00\z/))
+      get "/api/v1/admin/audit_logs", headers: headers
+      expect(response.body).to include("Payment amount").and(satisfy { |text| text.exclude?("Typed") })
+    end
+
     it "keeps what a deleted file and a deleted check were" do
       document = create(:client_document, company: company, uploaded_by: admin, title: "Spec lease")
       send_json(:delete, "client_documents/#{document.id}")
@@ -213,6 +240,64 @@ RSpec.describe "Activity log before and after values", type: :request do
       expect(record!.metadata.to_json).to include("[number hidden]").and(satisfy { |json| !json.match?(/900-?55-?1234|98-7654321/) })
     end
 
+    it "says a value changed when it reads the same once hidden, shortened or saved twice", :in_request do
+      long = "x" * AuditChanges::TEXT_LIMIT
+      employee.update_columns(zip: "96910-1234", city: "#{long} one")
+      record!("spec#setup")
+      employee.reload.update!(zip: "96910-5678")
+      employee.update!(city: "#{long} two")
+      expect(activity_changes("spec#saved", id: record!.id)).to contain_exactly("ZIP changed", "City changed")
+      expect(AuditLog.pluck(:metadata).to_json).not_to match(/5678|1234/)
+
+      employee.update!(zip: "96911")
+      employee.update!(zip: "96910-9999")
+      expect(activity_changes("spec#saved", id: record!.id)).to eq([ "ZIP changed" ])
+    end
+
+    it "counts calculated totals written straight to a paycheck, and names only its typed text", :in_request do
+      period = create(:pay_period, company: company)
+      items = create_list(:employee, 3, company: company, department: department).map { |person| create(:payroll_item, company: company, pay_period: period, employee: person) }
+      record!("spec#setup")
+      items.each { |item| item.update_columns(ytd_gross: 1000, ytd_net: 800, custom_columns_data: { "spec" => 1 }) }
+      log = record!
+      expect(log.metadata).to include("recalculated" => { "PayrollItem" => 3 })
+      expect(log.metadata).not_to have_key("record_changes")
+
+      items.first.update_columns(ytd_gross: 2000, check_memo: "Typed secret")
+      expect(activity_changes("spec#saved", id: record!.id)).to eq([ "Check memo changed" ])
+    end
+
+    it "keeps room for what stayed when more than a list of records was rolled back", :in_request do
+      record!("spec#setup")
+      Department.transaction(requires_new: true) do
+        (AuditChanges::RECORD_LIMIT + 5).times { |index| create(:department, company: company, name: "Undone #{index}") }
+        raise ActiveRecord::Rollback
+      end
+      employee.update!(zip: "96916")
+      log = record!
+      expect(activity_changes("spec#saved", id: log.id)).to eq([ "ZIP: 96910 → 96916" ])
+      expect(log.metadata).not_to have_key("record_changes_left_out")
+    end
+
+    it "keeps the pay period's own change in a first payroll run for 45 people" do
+      people = create_list(:employee, 45, company: company, department: department, pay_rate: 15, hire_date: "2026-01-01")
+      period = create(:pay_period, company: company, status: "draft", start_date: "2026-08-30", end_date: "2026-09-12", pay_date: "2026-09-18")
+      config = AnnualTaxConfig.find_by(tax_year: 2026) || create(:annual_tax_config, tax_year: 2026)
+      status = config.filing_status_configs.find_by(filing_status: "single") || create(:filing_status_config, annual_tax_config: config, filing_status: "single")
+      create(:tax_bracket, filing_status_config: status, bracket_order: 1, min_income: 0, max_income: nil, rate: 0.10) if status.tax_brackets.none?
+      TaxTable.find_or_create_by!(tax_year: 2026, filing_status: "single", pay_frequency: "biweekly") do |table|
+        table.assign_attributes(ss_rate: 0.062, ss_wage_base: 184_500, medicare_rate: 0.0145, allowance_amount: 192.31,
+          bracket_data: [ { min_income: 0, max_income: 999_999_999, rate: 0.10, base_tax: 0, threshold: 0 } ])
+      end
+
+      send_json(:post, "pay_periods/#{period.id}/run_payroll", employee_ids: people.map(&:id), hours: people.to_h { |person| [ person.id.to_s, { regular: 40, overtime: 0 } ] })
+      expect(PayrollItem.where(pay_period: period).count).to eq(45)
+      log = AuditLog.where("action like 'pay_periods%'").order(:id).last
+      expect(activity_changes(log.action, id: log.id)).to include("Status: Draft → Calculated")
+      expect(log.metadata["recalculated"]).to include("PayrollItem" => 45)
+      expect(log.metadata).not_to have_key("record_changes_left_out")
+    end
+
     it "counts new paychecks from a pay run instead of listing everyone", :in_request do
       period = create(:pay_period, company: company)
       people = create_list(:employee, 12, company: company, department: department)
@@ -269,8 +354,38 @@ RSpec.describe "Activity log before and after values", type: :request do
 
       log = entry("spec#job")
       expect(log).to have_attributes(actor_type: "system_job", ip_address: "192.0.2.9", request_id: nil)
-      expect(AuditChangeList.new(log).written_from).to eq("Background work started by Robin Sample")
-      expect(log.metadata["started_by"]).to include("id" => admin.id.to_s, "request_id" => "spec-click")
+      expect(AuditChangeList.new(log, names: AuditChangeList.preload_names([ log ])).written_from).to eq("Background work started by Robin Sample")
+      expect(log.metadata["started_by"]).to eq("type" => "staff_user", "id" => admin.id.to_s, "request_id" => "spec-click")
+      expect(job.to_json).not_to include("Robin Sample")
+    end
+
+    it "says work nobody started was automatic, also in a job that names its own actor" do
+      stub_const("ActivityScheduledSpecJob", Class.new(ApplicationJob) do
+        self.rls_mode = :system
+        def perform(company_id)
+          Current.with_isolated_actor(AuditActor.system_job(self)) { AuditLog.record!(company_id: company_id, action: "spec#nightly", record_type: "spec") }
+        end
+      end)
+      ActivityScheduledSpecJob.perform_now(company.id)
+      expect(AuditChangeList.new(entry("spec#nightly")).written_from).to eq("Automatic")
+
+      unmarked = AuditLog.record!(actor: AuditActor.system_job("Spec task"), company_id: company.id, action: "spec#task", record_type: "spec")
+      expect(AuditChangeList.new(unmarked).written_from).to be_nil
+    end
+
+    it "keeps nothing about a tax client who started background work" do
+      origin = { "request_id" => "spec-portal", "ip_address" => "192.0.2.44", "user_agent" => "Spec phone", "started_by" => { "type" => "tax_client", "id" => "77" } }
+      log = Current.set(audit_origin: origin, background_job: true) { AuditLog.record!(actor: AuditActor.system_job("Spec"), company_id: company.id, action: "spec#portal", record_type: "spec") }
+      expect(log.attributes.to_json).not_to match(/spec-portal|192\.0\.2\.44|Spec phone|tax_client/)
+    end
+
+    it "is caught by the suite when a request in another thread keeps no address", activity_without_ip: true do
+      log = AuditLog.new(action: "spec#thread", actor_type: "staff_user")
+      Thread.new do
+        Thread.current[:activity_log_origin_guard_request] = true
+        ActivityLogOriginGuard.watch(log)
+      end.join
+      expect(ActivityLogOriginGuard.missing).to eq([ "spec#thread (staff_user)" ])
     end
 
     it "fills the address in when code writes an entry directly", activity_without_ip: true do
@@ -299,6 +414,32 @@ RSpec.describe "Activity log before and after values", type: :request do
       get "/api/v1/admin/audit_logs/export", headers: headers
       line = CSV.parse(response.body, headers: true).find { |data| data["Record ID"] == employee.id.to_s }
       expect(line.to_h).to include("Before" => "Employee Ada Example – Pay rate: 15.00", "After" => "Employee Ada Example – Pay rate: 16.00", "IP address" => "192.0.2.7")
+    end
+
+    it "never lets a cell run as a formula, whatever comes before the sign" do
+      [ " =1+1", "\t+1", "\n-1", "\u00a0@now" ].each_with_index do |typed, index|
+        create(:audit_log, user: admin, company: company, organization: organization, action: "spec#formula", record_type: "spec", record_id: index + 1,
+          metadata: { before_values: { "#{typed} was" => "a" }, after_values: { "#{typed} is" => "b" } })
+      end
+      # A label read from a name people typed: the only text that can start a cell.
+      allow_any_instance_of(AuditChangeList).to receive(:label) { |_, field| field }
+      get "/api/v1/admin/audit_logs/export", headers: headers
+      rows = CSV.parse(response.body, headers: true).select { |row| row["Technical action"] == "spec#formula" }
+      expect(rows.size).to eq(4)
+      expect(rows.flat_map { |row| [ row["Before"], row["After"] ] }).to all(start_with("'"))
+    end
+
+    it "shows an entry's own typed notes only as changed, on the screen and in the file" do
+      older = create(:audit_log, user: admin, company: company, organization: organization, action: "spec#older_notes", record_type: "spec",
+        metadata: { changed_fields: %w[notes], before_values: { notes: "Typed first secret" }, after_values: { notes: "Typed second secret" } })
+      expect(older.reload.metadata.to_json).to include("Typed first secret")
+
+      get "/api/v1/admin/audit_logs", headers: headers
+      row = response.parsed_body["data"].find { |data| data["id"] == older.id }
+      expect(row.dig("changes", "groups", 0, "changes")).to eq([ { "label" => "Notes", "before" => nil, "after" => nil, "hidden" => true } ])
+      expect(response.body).not_to include("Typed")
+      get "/api/v1/admin/audit_logs/export", headers: headers
+      expect(response.body).to include("Notes: changed, not shown").and(satisfy { |text| text.exclude?("Typed") })
     end
 
     it "leaves them out of a record's own activity for people who can't open the log" do

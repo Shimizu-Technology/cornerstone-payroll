@@ -585,7 +585,8 @@ function ChangeSummary({ log }: { log: AuditLogEntry }): ReactElement | null {
   const summary = auditChangeSummary(log);
   // A pay change and a payroll calculation have their own shorter wording.
   const hasOwnWording = log.action === 'employee#compensation_changed' || (log.detail_lines?.length ?? 0) > 0;
-  if (log.changes?.groups.length && !(summary && hasOwnWording)) return <AuditChangeLines log={log} limit={ROW_CHANGE_LIMIT} />;
+  const said = (log.changes?.groups.length ?? 0) + (log.changes?.notes.length ?? 0);
+  if (said > 0 && !(summary && hasOwnWording)) return <AuditChangeLines log={log} limit={ROW_CHANGE_LIMIT} />;
   return summary ? <span className="mt-1 block break-words text-sm text-neutral-800">{summary}</span> : null;
 }
 

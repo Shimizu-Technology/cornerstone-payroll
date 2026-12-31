@@ -246,13 +246,6 @@ module Api
           params[:sort_direction] == "asc" ? :asc : :desc
         end
 
-        def csv_safe(value)
-          return value unless value.is_a?(String)
-          return value unless value.match?(/\A[=+\-@]/)
-
-          "'#{value}"
-        end
-
         # Return an iterable response body so even a complete, multi-year
         # audit export has bounded memory use. The created_at/id cursor keeps
         # ordering stable when multiple events share a timestamp.
@@ -303,8 +296,8 @@ module Api
               log.ip_address,
               changes.written_from,
               log.request_id,
-              FilingFileDigest.redact_audit_metadata(log.action, log.staff_display_metadata(staff_organization_id: staff_organization_id)).to_json
-            ].map { |value| csv_safe(value) })
+              AuditPrivateText.clean(FilingFileDigest.redact_audit_metadata(log.action, log.staff_display_metadata(staff_organization_id: staff_organization_id))).to_json
+            ].map { |value| CsvFormula.escape(value) })
           end
           last = batch.last
           [ lines, [ last.created_at, last.id ] ]

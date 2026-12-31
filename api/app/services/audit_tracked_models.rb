@@ -240,7 +240,7 @@ class AuditTrackedModels
     "NewHireReportSubmission" => %w[submitted_on channel].freeze,
     "NewHireReportSubmissionItem" => %w[first_work_day first_compensated_on result].freeze,
     "NonEmployeeCheck" => %w[
-      amount auto_generated_type check_number check_type confirmation_number due_date memo paid_at payable_to
+      amount auto_generated_type check_number check_type confirmation_number due_date paid_at payable_to
       payee_employee_id payment_date payment_method payment_period_type tax_month tax_quarter tax_year voided
       voided_at issued_outside_app
     ].freeze,
@@ -259,7 +259,7 @@ class AuditTrackedModels
       fit_treatment medicare_treatment reimbursement_treatment retirement_treatment social_security_treatment
       swica_treatment
     ].freeze,
-    "PayPeriod" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("PayPeriod") - %w[pay_frequency notes] + %w[
+    "PayPeriod" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("PayPeriod") - %w[pay_frequency notes pay_date_shift_reason void_reason] + %w[
       cycle voided_at unapproved_at supplemental_withholding_method client_approval_retained primary_hours_source
     ]).freeze,
     "PayPeriodCustomChecklistItem" => %w[label category assignee_id due_on proof_required status completed_at].freeze,
@@ -288,8 +288,8 @@ class AuditTrackedModels
       tips_paid_out week1_hours week1_tips week2_hours week2_tips
     ].freeze,
     "PayrollIntakeSession" => %w[applied_at reviewed_at source_type status].freeze,
-    "PayrollItem" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("PayrollItem") + %w[
-      payment_delivery_method scheduled_hours cash_tips_reported voided voided_at void_reason insurance_payment
+    "PayrollItem" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("PayrollItem") - %w[check_memo] + %w[
+      payment_delivery_method scheduled_hours cash_tips_reported voided voided_at insurance_payment
     ]).freeze,
     "PayrollItemFieldEntry" => %w[
       active amount category employee_paid employer_paid kind label payroll_field_definition_id reporting_group
@@ -450,9 +450,10 @@ class AuditTrackedModels
     ].freeze
   }.freeze
 
-  # Tax Practice records. Only the Tax log describes them, and what someone
-  # typed about a return stays private: only statuses, dates, amounts and yes
-  # or no are kept.
+  # Tax Practice records. Only the Tax log describes them. Its entries can never
+  # be taken back, so a value is kept only for how the work is going and how the
+  # office is set up. Money, anything about a taxpayer or their return, and any
+  # name or text are named as changed, never kept; when in doubt, leave it out.
   TAX_FIELDS = {
     "PracticeClientOperationAssignment" => %w[
       cadence_type cadence_interval cadence_anchor active_from active_until is_active auto_generate
@@ -460,23 +461,20 @@ class AuditTrackedModels
     "PracticeDailyTask" => %w[task_date priority status due_on assigned_to_id completed_at].freeze,
     "PracticeOperationCycle" => %w[category period_start period_end due_on status generation_mode].freeze,
     "PracticeOperationTask" => %w[due_on assigned_to_id status started_at completed_at evidence_required].freeze,
-    "PracticeOperationTemplate" => %w[name category recurrence_type recurrence_interval auto_generate is_active].freeze,
+    "PracticeOperationTemplate" => %w[category recurrence_type recurrence_interval auto_generate is_active].freeze,
     "PracticeOperationTemplateTask" => %w[
-      title due_offset_value due_offset_unit default_assignee_id evidence_required is_active
+      due_offset_value due_offset_unit default_assignee_id evidence_required is_active
     ].freeze,
-    "PracticeServiceTask" => %w[name is_active].freeze,
-    "PracticeServiceType" => %w[name is_active].freeze,
-    "TaxClient" => %w[
-      client_type filing_status has_tax_returns is_new_client has_prior_year_return denied_eic_actc
-      has_crypto_transactions wants_direct_deposit archived_at
-    ].freeze,
-    "TaxClientAccountLink" => %w[user_id status authorization_basis revoked_at last_invited_at].freeze,
-    "TaxClientContact" => %w[role is_primary].freeze,
+    "PracticeServiceTask" => %w[is_active].freeze,
+    "PracticeServiceType" => %w[is_active].freeze,
+    "TaxClient" => %w[archived_at].freeze,
+    "TaxClientAccountLink" => %w[status revoked_at last_invited_at].freeze,
+    "TaxClientContact" => %w[].freeze,
     "TaxClientServiceType" => %w[].freeze,
-    "TaxComplianceTemplate" => %w[consent_kind status title default_expiry_days].freeze,
-    "TaxDependent" => %w[is_student can_be_claimed_by_other].freeze,
+    "TaxComplianceTemplate" => %w[consent_kind status default_expiry_days].freeze,
+    "TaxDependent" => %w[].freeze,
     "TaxDocumentRequest" => %w[needed_by status ask_round received_at received_via cancelled_at].freeze,
-    "TaxIntakeSubmission" => %w[source status submitted_at reviewed_at].freeze,
+    "TaxIntakeSubmission" => %w[status submitted_at reviewed_at].freeze,
     "TaxPortalShareRequest" => %w[status closed_at].freeze,
     "TaxPracticeSetting" => %w[
       default_tax_year notify_on_transmittal_sent notify_on_transmittal_acknowledged hosting_region_policy
@@ -485,19 +483,16 @@ class AuditTrackedModels
       public_intake_abandon_hours infected_file_policy
     ].freeze,
     "TaxReturn" => %w[
-      tax_year return_type form_type jurisdiction source priority due_on tax_workflow_stage_id assigned_to_id
-      filing_status filed_at signature_status tax_outcome_status tax_outcome_amount_cents base_fee_cents
-      discount_amount_cents amount_paid_cents payment_status paid_at portal_visible documents_enabled received_at
-      completed_at notice_received_on client_emails_off bill_shared bill_due_on
+      priority due_on tax_workflow_stage_id assigned_to_id signature_status filed_at received_at completed_at
+      portal_visible documents_enabled
     ].freeze,
-    "TaxReturnConsent" => %w[tax_year consent_kind signature_method granted_at expires_at revoked_at paper_on_file].freeze,
-    "TaxReturnDocument" => %w[category client_visible scan_status upload_source].freeze,
+    "TaxReturnConsent" => %w[granted_at expires_at revoked_at paper_on_file].freeze,
+    "TaxReturnDocument" => %w[client_visible scan_status upload_source].freeze,
     "TaxReturnIncomeSource" => %w[].freeze,
-    "TaxReturnPayment" => %w[amount_cents received_on payment_method removed_at].freeze,
+    "TaxReturnPayment" => %w[].freeze,
     "TaxTransmittal" => %w[status transmittal_date sent_at acknowledged_at].freeze,
     "TaxWorkflowStage" => %w[
-      name notify_client is_active requires_signature_before_entry requests_signature_on_entry is_terminal
-      portal_action_kind
+      notify_client is_active requires_signature_before_entry requests_signature_on_entry is_terminal portal_action_kind
     ].freeze
   }.freeze
 
@@ -505,6 +500,12 @@ class AuditTrackedModels
     HistoricalYtdBridge PayrollItemDeduction PayrollItemEarning PayrollLiabilityCheckAllocation PayrollLiabilityEntry
     PayrollLiabilityPosting PayrollReviewPackage PayrollRunReceipt PayrollSourceSeal PayrollTimeAllocation
   ].freeze
+
+  # Tracked models with no client or firm column of their own belong to
+  # whoever this record belongs to.
+  OWNED_THROUGH = {
+    "InvoiceLineItem" => :invoice, "PortalNotificationPreference" => :user, "QuarterlyComplianceTask" => :quarterly_compliance_packet
+  }.freeze
 
   # Models whose other columns are results: worth counting, not naming.
   WITH_RESULTS = %w[PayrollItem].freeze
@@ -587,6 +588,20 @@ class AuditTrackedModels
   class << self
     def fields(model) = FIELDS[model] || TAX_FIELDS[model]
     def tax?(model) = TAX_FIELDS.key?(model)
+
+    # A Tax record, or an invoice for a taxpayer and what hangs on one, which
+    # Invoice Center keeps from Payroll staff: only the Tax log may say it changed.
+    def for_tax?(record)
+      return true if tax?(record.class.name)
+
+      invoice = record.class.reflect_on_association(:invoice) ? record.invoice : record
+      case invoice
+      when Invoice then invoice.tax_practice_restricted?
+      when InvoiceRecipient then invoice.tax_practice_origin?
+      else false
+      end
+    end
+
     def calculated?(model) = CALCULATED.include?(model)
     def results?(model) = WITH_RESULTS.include?(model)
 
@@ -594,7 +609,7 @@ class AuditTrackedModels
     # they change.
     def hideable(model_class)
       @hideable ||= {}
-      @hideable[model_class.name] ||= if results?(model_class.name) then []
+      @hideable[model_class.name] ||= if results?(model_class.name) then model_class.column_names.select { |name| AuditPrivateText.name?(name) } - fields(model_class.name)
       else
         hidden(model_class, model_class.column_names)
       end

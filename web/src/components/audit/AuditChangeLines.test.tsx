@@ -47,7 +47,9 @@ describe('auditOrigin', () => {
     expect(auditOrigin(log({ ip_address: '192.0.2.1' }))).toBe('IP 192.0.2.1');
     expect(auditOrigin(log({ ip_address: '192.0.2.1', written_from: 'Background work started by Ada Example' }))).toBe('Background work started by Ada Example · IP 192.0.2.1');
     expect(auditOrigin(log({ written_from: 'Run by an operator, not from the app' }))).toBe('Run by an operator, not from the app');
-    expect(auditOrigin(log({}))).toBe('IP not recorded');
-    expect(auditOrigin(log({ user_id: null }))).toBe('Automatic');
+    expect(auditOrigin(log({ user_id: null, written_from: 'Automatic' }))).toBe('Automatic');
+    expect(auditOrigin(log({}))).toBe('Origin not recorded');
+    // An employee, tablet or operator entry from before addresses were kept.
+    expect(auditOrigin(log({ user_id: null }))).toBe('Origin not recorded');
   });
 });

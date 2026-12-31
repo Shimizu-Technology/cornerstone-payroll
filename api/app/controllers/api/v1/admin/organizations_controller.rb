@@ -575,6 +575,8 @@ module Api
 
         private
 
+        def audit_owner_organization_id = @organization&.id || super
+
         def rls_system_reason
           "Organization administration and audit"
         end

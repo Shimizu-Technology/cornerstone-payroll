@@ -27,7 +27,7 @@ class AuditLogSerializer
       company_id: log.company_id,
       company_name: log.company&.name,
       # A year-end filing download never shows an unkeyed file hash (FilingFileDigest).
-      metadata: FilingFileDigest.redact_audit_metadata(log.action, log.staff_display_metadata(staff_organization_id: staff_organization_id))
+      metadata: AuditPrivateText.clean(FilingFileDigest.redact_audit_metadata(log.action, log.staff_display_metadata(staff_organization_id: staff_organization_id)))
         &.then { |details| details.is_a?(Hash) ? details.except(*AuditLog::COLLECTED_KEYS) : details },
       # What changed, in words, and where the entry came from when that isn't
       # only an address. These replace the raw forms left out of metadata.

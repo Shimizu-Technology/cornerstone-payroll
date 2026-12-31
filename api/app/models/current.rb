@@ -19,11 +19,17 @@ class Current < ActiveSupport::CurrentAttributes
   # entries. Set by AuditRequestContext, only on a request that can change
   # something. Isolated actors and jobs start without one.
   attribute :audit_changes
+  # The firm of each client this request has written an activity log entry for
+  # (AuditLog.firm_of), so a batch doesn't ask once per entry.
+  attribute :client_firms
   # In a background job, who started it and from where (AuditRequestOrigin).
   attribute :audit_origin
   # True inside a background job, so an entry with no address isn't mistaken
   # for one an operator wrote from a command line.
   attribute :background_job
+
+  # A client is moving to another firm, or its move was undone.
+  def self.forget_client_firms = self.client_firms = nil
 
   def self.impersonated_session?
     view_as_grant.present? || clerk_impersonated == true
@@ -45,6 +51,7 @@ class Current < ActiveSupport::CurrentAttributes
   # Inline jobs and invoked tasks can share a thread with their caller. Restore
   # that caller's context on exit, including when work raises.
   def self.with_isolated_actor(actor, &block)
-    set(attributes.transform_values { nil }.merge(actor: actor), &block)
+    # Background work stays marked as such, and as whose click started it.
+    set(attributes.transform_values { nil }.merge(actor: actor, background_job: background_job, audit_origin: audit_origin), &block)
   end
 end
