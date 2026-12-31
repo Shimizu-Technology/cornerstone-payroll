@@ -6,7 +6,7 @@ export function ReleasedCheckNumber({ history }: { history: CheckNumberRelease }
     <span className="text-sm text-neutral-700">
       Check #{history.number} · {history.reused_path
         ? <Link className="font-medium text-primary-700 underline" to={history.reused_path}>Reused by another check</Link>
-        : 'Number released'}
+        : 'Given up for reuse'}
     </span>
   );
 }

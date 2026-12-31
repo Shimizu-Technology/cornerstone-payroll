@@ -79,9 +79,9 @@ module Api
           {
             name: "Released Check Numbers",
             rows: [
-              [ "Employee", "Check number", "Status", "Reused by" ],
+              [ "Employee", "Check number", "Status" ],
               *history.map do |row|
-                [ row[:employee_name], row[:number], row[:reused_path] ? "Reused" : "Released", row[:reused_path] ]
+                [ row[:employee_name], row[:number], row[:reused_path] ? "Reused by another check" : "Given up for reuse" ]
               end
             ]
           }

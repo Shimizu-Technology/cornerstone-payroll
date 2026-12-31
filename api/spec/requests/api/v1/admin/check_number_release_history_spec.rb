@@ -98,7 +98,8 @@ RSpec.describe "Released check number history", :check_write_guard, type: :reque
 
     get "/api/v1/admin/check_register/export", headers: headers,
       params: { from: period.start_date.iso8601, to: receiving_period.pay_date.iso8601, q: "1001" }
-    expect(response.body).to include("number reused", "/checks?check=#{receiving.id}")
+    expect(response.body).to include("number reused")
+    expect(response.body).not_to include("/companies/")
 
     receiving.mark_printed!(user: actor)
     receiving.mark_delivered!(user: actor, expected_fingerprint: receiving.issue_fingerprint,
@@ -138,8 +139,13 @@ RSpec.describe "Released check number history", :check_write_guard, type: :reque
         "renumber_event_id" => moved.id, "renumber_audit_id" => audit.id,
         "confirmation" => CheckNumberReleaseHistory::CONFIRMATION, "approval_reference" => "Synthetic prior approval" }
     end
-    repair = ->(input, apply) { CheckNumberReleaseRepair.new(company_id: company.id, actor_id: actor.id, pairs: input, apply:).call }
-    expect { expect(repair.call(pairs, false)[:status]).to eq(:dry_run) }
+    repair = lambda do |input, apply, by = actor|
+      # The guard production runs with: no company scope means no read.
+      RlsSpecContext.strict { CheckNumberReleaseRepair.new(company_id: company.id, actor_id: by.id, pairs: input, apply:).call }
+    end
+    viewer = create(:user, company:, role: "client", client_access_level: "viewer")
+    expect { repair.call(pairs, false, viewer) }.to raise_error(CheckNumberReleaseRepair::Error, /payroll staff/)
+    expect { expect(repair.call(pairs, false)).to include(status: :dry_run, pairs: a_collection_including(hash_including(number: "4010", package_ids: []))) }
       .not_to change { CheckNumberReleaseHistory.releases.count }
     broken = pairs.first(3) + [ pairs.last.merge("void_event_id" => void_event.id) ]
     expect do

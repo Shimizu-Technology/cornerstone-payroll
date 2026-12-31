@@ -91,7 +91,7 @@ function eventLabel(eventType: string): string {
     case 'batch_downloaded': return 'Batch downloaded';
     case 'replaced': return 'Replaced';
     case 'renumbered': return 'Renumbered';
-    case 'number_released': return 'Number released';
+    case 'number_released': return 'Number given up for reuse';
     default: return eventType;
   }
 }

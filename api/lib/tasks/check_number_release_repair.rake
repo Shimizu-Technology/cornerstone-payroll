@@ -8,9 +8,12 @@ namespace :payroll do
     manifest = JSON.parse(File.read(ENV.fetch("MANIFEST")))
     result = CheckNumberReleaseRepair.new(company_id: manifest.fetch("company_id"), actor_id: manifest.fetch("actor_id"),
       pairs: manifest.fetch("pairs"), apply: ENV["APPLY"] == "1").call
-    puts result.fetch(:status).to_s.humanize
-    result.fetch(:pairs).each { |source, recipient| puts "Paycheck #{source} to paycheck #{recipient}" }
-  rescue CheckNumberReleaseRepair::Error, KeyError, JSON::ParserError, SystemCallError
-    abort "The repair stopped. Verify the manifest and recorded evidence before trying again."
+    puts({ dry_run: "Dry run. Nothing saved.", applied: "Repair saved.", already_applied: "This repair was already saved." }.fetch(result.fetch(:status)))
+    result.fetch(:pairs).each do |pair|
+      files = pair[:package_ids].any? ? pair[:package_ids].join(", ") : "none"
+      puts "Check ##{pair[:number]}: voided paycheck #{pair[:source_id]} to paycheck #{pair[:recipient_id]} (check files: #{files})"
+    end
+  rescue CheckNumberReleaseRepair::Error, KeyError, JSON::ParserError, SystemCallError => error
+    abort "The repair stopped and saved nothing. #{error.message}"
   end
 end

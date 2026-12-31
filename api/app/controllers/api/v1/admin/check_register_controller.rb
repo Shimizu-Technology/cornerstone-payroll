@@ -137,25 +137,20 @@ module Api
         end
 
         def generate_csv(payload)
-          includes_release = payload[:rows].any? { |row| row[:number_release] }
           CSV.generate do |csv|
-            headings = [
+            csv << [
               "Register Date", "Check Number", "Payee", "Amount", "Type", "Payment Status",
               "Reconciliation", "Issue Status", "Issued On", "Issued By", "Issuance Method", "Issuance Reference",
               "Evidence Date", "Evidence Type", "Evidence Reference", "Reason", "Previous Check Numbers"
             ]
-            headings << "Reused by" if includes_release
-            csv << headings
             payload[:rows].each do |row|
               event = row[:latest_reconciliation_event]
-              cells = [
+              csv << sanitize_csv_row([
                 row[:register_date], row.dig(:number_release, :number) || row[:check_number], row[:payee], format("%.2f", row[:amount]),
                 type_label(row), released_number_status(row) || row[:status], row[:reconciliation_status], issue_state_label(row), row[:issued_on], row[:issued_by],
                 row[:issuance_method], row[:issuance_reference], event&.dig(:effective_on), event&.dig(:evidence_type),
                 event&.dig(:evidence_reference), event&.dig(:reason), row[:previous_check_numbers].join("; ")
-              ]
-              cells << row.dig(:number_release, :reused_path) if includes_release
-              csv << sanitize_csv_row(cells)
+              ])
             end
           end
         end
