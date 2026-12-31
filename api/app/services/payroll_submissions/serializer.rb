@@ -238,7 +238,7 @@ module PayrollSubmissions
         changes: submission.change_rows.map do |row|
           row.except("availability_error").merge(
             "availability_error" => (@standing_fields[row["standing_change_id"]]&.availability_error(rates_on: submission.period.end_date) if @staff),
-            "label" => row["label"].presence || ChangeRows::LABELS[row["kind"]],
+            "label" => row["label"].presence || ChangeRows.label_for(row["kind"], source_type: portal_source_type),
             "employee_name" => row["employee_id"] && employee_names[row["employee_id"]],
             "employee_names" => row["employee_ids"] && row["employee_ids"].map { |id| employee_names[id] }
           ).compact
@@ -271,6 +271,10 @@ module PayrollSubmissions
         note: event.note, submission_id: event.payroll_submission_id, draft_id: event.payroll_submission_draft_id,
         created_at: event.created_at
       }
+    end
+
+    def portal_source_type
+      @portal_source_type ||= @catalog.company.portal_submittable_intake_descriptor&.key
     end
 
     def serialized_portal_descriptor(entry)

@@ -28,6 +28,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
 import { changeSummary } from '@/lib/payrollSubmissionFormat';
 import { computeExtraHoursPreview, formatCompactHours, parseDecimalHundredths, type ExtraHoursMode } from '@/lib/extraHoursPreview';
+import { paidLeaveStates } from '@/lib/paidLeavePreview';
 import { cn, formatCurrency, formatGuamDateTime } from '@/lib/utils';
 import { acceptMapForDescriptor, carryRowOutcomes, defaultDisposition, fileSha256, importSourceFiles, noticeTitle, pickersForDescriptor, sameSourceFiles } from '@/lib/importSources';
 import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeStatusTransitionDialog';
@@ -93,6 +94,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const [clientAdjustmentReasons, setClientAdjustmentReasons] = useState<Record<number, string>>({});
   const [clientDeclineReasons, setClientDeclineReasons] = useState<Record<number, string>>({});
   const [clientPayChoices, setClientPayChoices] = useState<Record<number, string>>({});
+  const [clientLeaveJobs, setClientLeaveJobs] = useState<Record<number, number>>({});
   const [usePendingRevision, setUsePendingRevision] = useState(false);
   const [duplicateRevision, setDuplicateRevision] = useState<{ id: number; revision: number } | null>(null);
   const [staffWorkbook, setStaffWorkbook] = useState<File | null>(null);
@@ -127,7 +129,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     reviewGeneration.current += 1;
     setStep('upload');
     setUsePendingRevision(false); setStaffWorkbook(null);
-    setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({});
+    setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setClientLeaveJobs({});
     setDuplicateRevision(null);
     setPdfFile(null);
     setExcelFile(null);
@@ -210,7 +212,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   // new review still offers that same revision.
   const openPreview = (data: ImportPreviewResponse, keepOutcomesFrom?: MosaSourceRow[], keepPendingSubmissionId?: number) => {
     setPreviewData(data);
-    setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({});
+    setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setClientLeaveJobs({});
     setUsePendingRevision(keepPendingSubmissionId !== undefined && data.pending_portal_source?.submission_id === keepPendingSubmissionId);
     setRateChoices({});
     setSourceRows(keepOutcomesFrom
@@ -401,7 +403,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const matchAgain = async (current: ImportPreviewResponse, reason: string, employeeId: number, readyStatus: string, attentionStatus: string, recordReason = true) => {
     const previousRows = sourceRows;
     const previousChoices = rateChoices;
-    const previousDrafts = { clientChangeDrafts, clientExtraRegularDrafts, clientExtraOvertimeDrafts, clientExtraWorkweeks, clientDeclines, clientAdjustmentReasons, clientDeclineReasons, clientPayChoices };
+    const previousDrafts = { clientChangeDrafts, clientExtraRegularDrafts, clientExtraOvertimeDrafts, clientExtraWorkweeks, clientDeclines, clientAdjustmentReasons, clientDeclineReasons, clientPayChoices, clientLeaveJobs };
     const previousPrefill = current.client_change_prefill || current.pending_change_prefill;
     const previousDocuments = current.source_package.documents;
     const pendingSubmissionId = usePendingRevision ? current.pending_portal_source?.submission_id : undefined;
@@ -434,6 +436,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         setClientAdjustmentReasons(previousDrafts.clientAdjustmentReasons);
         setClientDeclineReasons(previousDrafts.clientDeclineReasons);
         setClientPayChoices(previousDrafts.clientPayChoices);
+        setClientLeaveJobs(previousDrafts.clientLeaveJobs);
       }
     }
     const ready = data.preview.source_rows.some((row) => row.employee_id === employeeId && row.row_kind === 'matched' && row.errors.length === 0);
@@ -603,6 +606,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         wage_rate_choices: rateChoices,
         ...(reviewClientChanges ? { confirm_client_changes: reviewedClientChanges,
           confirmed_extra_hours_removal_employee_ids: extraHoursRemovals.map(entry => entry.employee_id),
+          confirmed_paid_leave_removal_employee_ids: paidLeaveRemovals.map(entry => entry.employee_id),
           reviewed_changes: clientChanges.map(row => {
             const base = {
               change_index: row.change_index,
@@ -614,6 +618,10 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             }
             if (clientDeclines[row.change_index]) {
               return { ...base, hours: row.hours ?? '' };
+            }
+            if (row.kind === 'paid_leave') {
+              const leave = paidLeaveReview.get(row.change_index)!;
+              return { ...base, hours: leave.hoursDraft, ...(leave.job?.id ? { employee_wage_rate_id: leave.job.id } : {}), ...(row.preview_token ? { preview_token: row.preview_token } : {}) };
             }
             const state = extraHoursReviewState(row);
             const baselineFields = {
@@ -679,12 +687,18 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     const applied = changes.filter(change => change.kind === 'extra_hours' && !clientDeclines[change.change_index] && !fileRowLeftOut(change)).length;
     return !changes.some(isNoPay) && !entry.keep_counts.includes(applied);
   });
-  const removalListKey = JSON.stringify(extraHoursRemovals);
+  // Someone whose earlier paid time off isn't in what the client sent now, or whose new hours staff turned down.
+  const paidLeaveRemovals = (activeChangePrefill?.earlier_paid_leave || []).filter(entry => {
+    const changes = clientChanges.filter(change => change.employee_id === entry.employee_id);
+    return !changes.some(change => isNoPay(change) || (change.kind === 'paid_leave' && !clientDeclines[change.change_index]));
+  });
+  const removals = extraHoursRemovals.length + paidLeaveRemovals.length;
+  const removalListKey = JSON.stringify([extraHoursRemovals, paidLeaveRemovals]);
   const reviewedClientChanges = confirmedClientChangeList === removalListKey;
   useEffect(() => {
     setConfirmedClientChangeList(null);
   }, [removalListKey]);
-  const reviewClientChanges = clientChanges.length > 0 || extraHoursRemovals.length > 0;
+  const reviewClientChanges = clientChanges.length > 0 || removals > 0;
   const noPayReason = (change: (typeof clientChanges)[number]) => sourceRows.find(row => row.employee_id === change.employee_id && row.disposition === 'excluded')?.disposition_reason || clientDeclineReasons[change.change_index] || '';
   const hasPayConflict = (row: (typeof clientChanges)[number]) => row.kind === 'owner_pay' && [row.saved_period_pay, row.workbook_period_pay].some(amount => amount !== undefined && Number(amount) !== Number(clientChangeDrafts[row.change_index] ?? row.amount));
   type ExtraHoursReviewEntry = {
@@ -830,12 +844,15 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     return map;
   })();
   const extraHoursReviewState = (row: (typeof clientChanges)[number]): ExtraHoursReviewEntry => extraHoursReviewMap.get(row.change_index)!;
+  const paidLeaveReview = paidLeaveStates(clientChanges, { hours: clientChangeDrafts, jobs: clientLeaveJobs },
+    row => !clientDeclines[row.change_index] && !isNoPay(row) && !row.error);
   const changeRequiresAdjustmentReason = (row: (typeof clientChanges)[number]) => {
     if (isNoPay(row) || clientDeclines[row.change_index] || fileRowLeftOut(row)) return false;
     if (row.kind === 'owner_pay') {
       const value = clientChangeDrafts[row.change_index] ?? row.amount ?? '';
       return (Number(value) !== Number(row.amount) && !row.requires_pay_decision) || Boolean(clientPayChoices[row.change_index] && clientPayChoices[row.change_index] !== 'client');
     }
+    if (row.kind === 'paid_leave') return !row.error && paidLeaveReview.get(row.change_index)!.adjusted;
     return extraHoursReviewState(row).adjusted;
   };
   const clientChangesInvalid = clientChanges.some(row => {
@@ -849,6 +866,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       const value = clientChangeDrafts[row.change_index] ?? row.amount ?? '';
       return !/^\d+(\.\d{1,2})?$/.test(value) || Number(value) <= 0 || Number(value) > 10_000_000 || (hasPayConflict(row) && !clientPayChoices[row.change_index]);
     }
+    if (row.kind === 'paid_leave') return !paidLeaveReview.get(row.change_index)!.valid;
     return !extraHoursReviewState(row).preview.valid;
   });
   const matched = (previewData?.preview.matched || []).map(row => {
@@ -1155,18 +1173,18 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
           <p className="text-sm">{previewData.pending_portal_source.revision > 1 ? 'The client sent updated files.' : 'The client sent files.'} Confirm that this import uses those files and changes. The choice is recorded only when this import applies successfully.</p>
           <h3 className="font-semibold">{sentenceStart(clientFilesName(previewData.pending_portal_source.revision))} · changes for this period</h3>
           <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.pending_portal_source.period_id}`}>Open retained portal submission</Link>
-          <p className="text-sm">Choose these files to fill owner pay and extra hours for review. Review other changes separately before finalizing payroll.</p>
+          <p className="text-sm">Choose these files to fill owner pay, hours and vacation for review. Review other changes separately before finalizing payroll.</p>
           <p className="text-sm">Workbook choice: {previewData.pending_portal_source.workbook_choice === 'attach' ? 'Attached workbook' : previewData.pending_portal_source.workbook_choice === 'link' ? 'Link sent' : previewData.pending_portal_source.workbook_choice === 'none' ? 'No tips or loans this period' : 'Not recorded'}</p>
           {previewData.pending_portal_source.no_changes && <p className="text-sm">No changes this period.</p>}
           <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.pending_portal_source.changes.map((row, index) => <li className="break-words [overflow-wrap:anywhere]" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
           {previewData.pending_portal_source.notes && <p className="whitespace-pre-wrap break-words text-sm">{previewData.pending_portal_source.notes}</p>}
           {previewData.pending_portal_source.changes_link_url && <a className="break-all text-sm underline" href={previewData.pending_portal_source.changes_link_url} target="_blank" rel="noopener noreferrer">Client’s tips &amp; loans workbook link</a>}
-          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" disabled={loading} checked={usePendingRevision} onChange={e => { setUsePendingRevision(e.target.checked); setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setReviewedOverwrite(false); }} />Use this import for {clientFilesName(previewData.pending_portal_source.revision)}</label>
+          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" disabled={loading} checked={usePendingRevision} onChange={e => { setUsePendingRevision(e.target.checked); setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setClientLeaveJobs({}); setReviewedOverwrite(false); }} />Use this import for {clientFilesName(previewData.pending_portal_source.revision)}</label>
         </section>}
         {previewData?.portal_source && <section aria-label="Portal change checklist" className="min-w-0 space-y-2 rounded-lg border border-primary-200 bg-primary-50 p-4">
           <h3 className="font-semibold">{sentenceStart(clientFilesName(previewData.portal_source.revision))} · changes for this period</h3>
           <Link className="inline-flex min-h-11 items-center text-sm underline" to={`/companies/${companyId}/payroll-submissions/${previewData.portal_source.period_id}`}>Open retained portal submission</Link>
-          <p className="text-sm">Submitted evidence stays unchanged. Owner pay and extra hours are filled below for confirmation; other changes still need staff review before finalizing payroll.</p>
+          <p className="text-sm">Submitted evidence stays unchanged. Owner pay, hours and vacation are filled below for confirmation; other changes still need staff review before finalizing payroll.</p>
           {!previewData.portal_source.current && <p className="text-sm font-semibold">You chose files the client sent earlier, not their latest ones. Reason: {previewData.portal_source.superseded_reason}</p>}
           {previewData.portal_source.no_changes && <p className="text-sm">No changes this period.</p>}
           <ul className="list-disc space-y-1 pl-5 text-sm">{previewData.portal_source.changes.map((row, index) => <li className="break-words" key={index}>{row.label}: {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
@@ -1405,17 +1423,22 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             {reviewClientChanges && <section data-attention="client-changes" tabIndex={-1} aria-label="From the client's changes" className="space-y-3 rounded-lg border border-info-200 bg-info-50 p-4">
               <h3 className="font-semibold">From the client’s changes</h3>
               {clientChanges.length > 0 && <p className="text-sm">Review each person’s figures. You can edit them here before applying. Other submitted changes still need staff review.</p>}
-              {extraHoursRemovals.length > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
-                <p className="font-medium">Extra hours to remove</p>
-                <ul className="mt-1 list-disc space-y-1 pl-5">{extraHoursRemovals.map(entry => <li key={entry.employee_id}>{entry.employee_name}: remove the {entry.hours} extra hours previously sent for this payroll.</li>)}</ul>
+              {removals > 0 && <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">
+                <p className="font-medium">Hours to remove</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  {extraHoursRemovals.map(entry => <li key={entry.employee_id}>{entry.employee_name}: remove the {entry.hours} extra hours previously sent for this payroll.</li>)}
+                  {paidLeaveRemovals.map(entry => <li key={`leave-${entry.employee_id}`}>{entry.employee_name}: remove the {entry.hours} hours of vacation or other paid time off previously sent for this payroll.</li>)}
+                </ul>
               </div>}
               {clientChanges.map(change => {
                 const extraState = change.kind === 'extra_hours' ? extraHoursReviewState(change) : null;
+                const leaveState = change.kind === 'paid_leave' ? paidLeaveReview.get(change.change_index)! : null;
                 const rowDisabled = loading || !!change.error || !!clientDeclines[change.change_index] || isNoPay(change) || fileRowLeftOut(change);
                 return <div key={change.change_index} className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
+                  {change.label && <h4 className="break-words text-sm font-semibold text-neutral-950">{change.label}: {change.employee_name || 'missing employee'}</h4>}
                   {change.requires_pay_decision && <p className="text-sm font-medium text-warning-900">Earlier client pay is no longer selected. Enter new pay for this period, or choose No pay this period and record why. Exclude from payroll below has the same effect: no paycheck for this run.</p>}
                   <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" disabled={loading} checked={isNoPay(change) || !!clientDeclines[change.change_index]} onChange={event => { setClientDeclines(current => ({ ...current, [change.change_index]: event.target.checked })); setConfirmedClientChangeList(null); setReviewedOverwrite(false); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id ? { ...row, disposition: event.target.checked ? 'excluded' : 'included', disposition_reason: event.target.checked ? noPayReason(change) : '' } : row)); }} />{change.requires_pay_decision ? 'No pay this period for' : 'Don’t apply this change for'} {change.employee_name || 'missing employee'}</label>
-                  {fileRowLeftOut(change) && !clientDeclines[change.change_index] && <p className="text-sm">This person’s file row isn’t in this payroll, so their new extra hours can’t be paid here. Include the row, or choose “Don’t apply this change” and say why.</p>}
+                  {fileRowLeftOut(change) && !clientDeclines[change.change_index] && <p className="text-sm">This person’s file row isn’t in this payroll, so their new {change.kind === 'paid_leave' ? 'paid time off' : 'extra hours'} can’t be paid here. Include the row, or choose “Don’t apply this change” and say why.</p>}
                   {change.previous_value && <p className="text-sm text-neutral-600">Previous entry: {change.previous_value} → Now: {change.amount || change.hours || 'None'}</p>}
                   {changeRequiresAdjustmentReason(change) && <Input label={`Reason for changing ${change.employee_name}'s entry`} disabled={loading} value={clientAdjustmentReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientAdjustmentReasons(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />}
                   {(isNoPay(change) || clientDeclines[change.change_index]) && <Input label={`Reason for ${change.requires_pay_decision ? 'no pay for' : 'declining'} ${change.employee_name || 'this change'}`} disabled={loading} value={isNoPay(change) ? noPayReason(change) : clientDeclineReasons[change.change_index] || ''} maxLength={1000} onChange={event => { setClientDeclineReasons(current => ({ ...current, [change.change_index]: event.target.value })); if (change.requires_pay_decision) setSourceRows(current => current.map(row => row.employee_id === change.employee_id && row.disposition === 'excluded' ? { ...row, disposition_reason: event.target.value } : row)); setConfirmedClientChangeList(null); }} />}
@@ -1456,7 +1479,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                       {extraState.mode === 'workweek' && (
                         <>
                           <Input
-                            label={`Extra hours for ${change.employee_name || 'employee'}`}
+                            label={`Hours for ${change.employee_name || 'employee'}`}
                             inputMode="decimal"
                             value={extraState.hoursDraft}
                             disabled={rowDisabled}
@@ -1492,7 +1515,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                       {extraState.mode === 'straight_time' && (
                         <>
                           <Input
-                            label={`Extra hours for ${change.employee_name || 'employee'}`}
+                            label={`Hours for ${change.employee_name || 'employee'}`}
                             inputMode="decimal"
                             value={extraState.hoursDraft}
                             disabled={rowDisabled}
@@ -1533,6 +1556,29 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                       )}
                     </div>
                   )}
+                  {leaveState && !change.error && (
+                    <div className="space-y-2">
+                      {change.note && <p className="break-words text-sm text-neutral-700">Client’s note: {change.note}</p>}
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <Input label={`Paid time off hours for ${change.employee_name || 'employee'}`} inputMode="decimal" value={leaveState.hoursDraft} disabled={rowDisabled}
+                          onChange={event => { setClientChangeDrafts(current => ({ ...current, [change.change_index]: event.target.value })); setConfirmedClientChangeList(null); }} />
+                        {(change.wage_rate_options?.length || 0) > 1 && <Select label={`Job that pays it for ${change.employee_name || 'employee'}`} value={leaveState.job?.id ? String(leaveState.job.id) : ''} disabled={rowDisabled}
+                          onChange={event => { const id = Number(event.target.value); setClientLeaveJobs(current => ({ ...current, [change.change_index]: id })); setConfirmedClientChangeList(null); }}>
+                          <option value="" disabled>Choose a job</option>
+                          {change.wage_rate_options!.map(option => <option key={option.id} value={String(option.id)}>{option.label} · {formatCurrency(option.rate)}/hr</option>)}
+                        </Select>}
+                      </div>
+                      {!clientDeclines[change.change_index] && !fileRowLeftOut(change) && (
+                        leaveState.needsJob ? <p className="text-sm font-medium text-warning-900">Their jobs pay different rates. Choose which job’s rate pays this time off.</p>
+                          : leaveState.error ? <p className="text-sm text-warning-900">{leaveState.error}</p>
+                            : leaveState.job && leaveState.pay !== null && <div role="region" aria-label={`Paid time off for ${change.employee_name || 'employee'}`} className="space-y-0.5 rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-800">
+                              <p>{leaveState.hoursDraft} hours × {formatCurrency(leaveState.job.rate)} ({leaveState.job.label}) = <span className="font-semibold">{formatCurrency(leaveState.pay)}</span></p>
+                              {leaveState.combined && <p>All of {change.employee_name}’s paid time off: {leaveState.combined.hours} hours, {formatCurrency(leaveState.combined.pay)}</p>}
+                              <p className="text-xs text-neutral-600">Goes on the check as paid time off. It never counts toward overtime.</p>
+                            </div>
+                      )}
+                    </div>
+                  )}
                   {change.kind === 'extra_hours' && change.saved_regular_hours !== undefined && <p className="text-xs text-neutral-600">Baseline before client hours: {change.saved_regular_hours} regular hours · {change.saved_overtime_hours || '0'} overtime hours.</p>}
                   {change.kind === 'owner_pay' && (change.saved_period_pay !== undefined || change.workbook_period_pay !== undefined) && <div className="space-y-2 text-sm">
                     {change.saved_period_pay !== undefined && <p>Existing pay: {formatCurrency(change.saved_period_pay)}</p>}
@@ -1544,10 +1590,10 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                       {change.workbook_period_pay !== undefined && <option value="workbook">Use workbook pay</option>}
                     </select></label>}
                   </div>}
-                  <p className="text-xs text-neutral-600">{change.kind === 'owner_pay' ? 'This person only · from the client’s changes' : `${change.wage_rate_label || 'Missing job'} · $${change.wage_rate || '?'} /hr · ${extraState?.mode === 'workweek' ? 'recomputed with 40-hour workweek overtime' : extraState?.mode === 'straight_time' ? 'added as straight-time hours' : 'added to matching regular and overtime buckets'}`}</p>
+                  {change.kind !== 'paid_leave' && <p className="text-xs text-neutral-600">{change.kind === 'owner_pay' ? 'This person only · from the client’s changes' : `${change.wage_rate_label || 'Missing job'} · $${change.wage_rate || '?'} /hr · ${extraState?.mode === 'workweek' ? 'recomputed with 40-hour workweek overtime' : extraState?.mode === 'straight_time' ? 'added as straight-time hours' : 'added to matching regular and overtime buckets'}`}</p>}
                 </div>;
               })}
-              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChanges.length > 0 ? 'I checked the owner pay and extra hours from the client’s changes, including any edits above.' : 'I checked the extra hours listed above.'}{extraHoursRemovals.length > 0 ? ' Remove these hours from this payroll.' : ''}</span></label>
+              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" className="mt-1 shrink-0" disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}{removals > 0 ? ' Remove these hours from this payroll.' : ''}</span></label>
             </section>}
             {missingPeriodPay.length > 0 && (
               <section role="alert" aria-label="Pay needed" data-attention="missing-pay" tabIndex={-1} className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
@@ -1921,7 +1967,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   setOpeningWorker(null);
                   setStep('upload');
                   setUsePendingRevision(false); setStaffWorkbook(null);
-    setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({});
+    setConfirmedClientChangeList(null); setClientChangeDrafts({}); setClientExtraRegularDrafts({}); setClientExtraOvertimeDrafts({}); setClientExtraWorkweeks({}); setClientAdjustmentReasons({}); setClientDeclines({}); setClientDeclineReasons({}); setClientPayChoices({}); setClientLeaveJobs({});
                   setPreviewData(null);
                   setSourceRows([]);
                   setReviewedSuggestedMatches(false);

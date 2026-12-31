@@ -197,7 +197,8 @@ module PayrollSubmissions
         @params[:changes],
         company_id: @company.id,
         rates_on: @entry.end_date,
-        extra_hours_config: extra_hours_config
+        extra_hours_config: extra_hours_config,
+        source_type: portal_descriptor&.key
       )
       raise FileSet::Invalid, { "changes" => [ "You answered No to \"Anything else changed?\". Answer Yes to send these changes, or remove them." ] } if no_changes && rows.any? { |row| !row["skipped"] && !row["standing_change_id"] }
 

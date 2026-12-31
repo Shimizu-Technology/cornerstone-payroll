@@ -249,7 +249,7 @@ it('fills per-owner boxes from client changes, permits edits and requires explic
   expect(applyButton().disabled).toBe(true);
   fireEvent.change(ownerInput(), { target: { value: '4495.00' } });
   fireEvent.change(screen.getByLabelText("Reason for changing Morgan Owner's entry"), { target: { value: 'Client confirmed correction' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
@@ -279,7 +279,7 @@ it('keeps edited hours in the file review when staff go back from a high-hours q
   const hours = screen.getByLabelText('Regular hours for Avery Server') as HTMLInputElement;
   fireEvent.change(hours, { target: { value: '130' } });
   fireEvent.change(screen.getByLabelText("Reason for changing Avery Server's entry"), { target: { value: 'Reviewed with the client' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   fireEvent.click(applyButton());
   expect(await screen.findByText('170 hours in 14 days is more than 12 hours a day.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Go back and fix' }));
@@ -300,7 +300,7 @@ it('offers prefill only after selecting the pending revision on the pay-run rout
   expect(ownerInput().value).toBe('');
   fireEvent.click(screen.getByLabelText(/Use this import for the client’s /));
   expect(ownerInput().value).toBe('4500.00');
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.change(ownerInput(), { target: { value: '4495.00' } });
   fireEvent.change(screen.getByLabelText("Reason for changing Morgan Owner's entry"), { target: { value: 'Client confirmed correction' } });
@@ -333,7 +333,7 @@ it('requires overwrite confirmation for an existing worksheet employee absent fr
   ] };
   open(data);
   expect(screen.getByText('Baseline before client hours: 2.0 regular hours · 0.0 overtime hours.')).toBeTruthy();
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(true);
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
   expect(applyButton().disabled).toBe(false);
@@ -351,7 +351,7 @@ it('requires renewed overwrite confirmation when selecting a revision adds an ex
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(screen.getByLabelText(/Use this import for the client’s /));
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect((screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/) as HTMLInputElement).checked).toBe(false);
   expect(applyButton().disabled).toBe(true);
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
@@ -368,11 +368,11 @@ it('requires a deliberate pay choice when client and existing or workbook pay di
   open(data);
   expect(screen.getByText('Existing pay: $4,500.00')).toBeTruthy();
   expect(screen.getByText('Workbook pay: $4,000.00')).toBeTruthy();
-  expect((screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Pay choice for Morgan Owner'), { target: { value: 'workbook' } });
-  expect((screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Reason for changing Morgan Owner's entry"), { target: { value: 'Verified workbook pay' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
@@ -388,7 +388,7 @@ it('asks before the client’s owner pay replaces saved pay even when the owner�
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
   fireEvent.change(screen.getByLabelText('Pay choice for Morgan Owner'), { target: { value: 'client' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(true);
   expect(screen.getByText('Apply is off: replacing saved entries is not confirmed.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Morgan Owner\./));
@@ -406,7 +406,7 @@ it('names each person once in the replace confirmation', async () => {
   ] };
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Morgan Owner, Jordan Worker\./));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
@@ -422,11 +422,11 @@ it('lets staff decline an invalid client row with a required reason and records 
   ] };
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
-  expect(screen.queryByText('Extra hours to remove')).toBeNull();
+  expect(screen.queryByText('Hours to remove')).toBeNull();
   fireEvent.click(screen.getByLabelText('Don’t apply this change for Jordan Worker'));
-  expect((screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Reason for declining Jordan Worker'), { target: { value: 'Not working this period' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
@@ -461,7 +461,7 @@ it('rechecks the people losing earlier hours when their file or client row decis
       extra_hours_mode: 'split', regular_hours: '70', overtime_hours: '0' },
   ] };
   open(data);
-  const confirmation = () => screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  const confirmation = () => screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement;
   const outcome = () => screen.getAllByLabelText('Outcome for Server, Avery')[0];
   const removal = 'Avery Server: remove the 68 extra hours previously sent for this payroll.';
   expect(screen.queryByText(removal)).toBeNull();
@@ -500,7 +500,7 @@ it('needs an answer about the client’s hours when a finished file row is left 
       extra_hours_mode: 'split', regular_hours: '70', overtime_hours: '0' },
   ] };
   open(data);
-  const confirmation = () => screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  const confirmation = () => screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement;
   fireEvent.click(confirmation());
   expect(applyButton().disabled).toBe(false);
   fireEvent.change(screen.getAllByLabelText('Outcome for Server, Avery')[0], { target: { value: 'excluded' } });
@@ -529,7 +529,7 @@ it.each([true, false])('names a worker with a partial decline and clears confirm
   })) };
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
-  const confirmation = () => screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  const confirmation = () => screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement;
   const removal = 'Jordan Worker: remove the 68 extra hours previously sent for this payroll.';
   const declines = () => screen.getAllByRole('checkbox', { name: 'Don’t apply this change for Jordan Worker' });
   const reasons = () => screen.getAllByLabelText('Reason for declining Jordan Worker');
@@ -573,7 +573,7 @@ it('requires a fresh amount or reasoned no-pay decision for earlier client owner
   expect(applyButton().disabled).toBe(true);
   expect(screen.getByText(/Earlier client pay is no longer selected/)).toBeTruthy();
   fireEvent.change(ownerInput(), { target: { value: '3000' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ reviewed_changes: [{ change_index: -2, amount: '3000' }] }), expect.any(Function)));
@@ -590,7 +590,7 @@ it.each(['no-pay choice', 'row exclusion'])('applies %s as a reasoned no-pay dec
   }
   expect(applyButton().disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Reason for no pay for Morgan Owner'), { target: { value: 'Client confirmed no pay' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
@@ -672,9 +672,9 @@ it('shows live regular/overtime hours and gross pay delta for biweekly workweek 
   expect(previewBox.textContent).toContain('+$195.00');
 
   // Changing the workweek requires an edit reason before confirmation
-  expect((screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Reason for changing Avery Server's entry"), { target: { value: 'Worked in week 1 per timesheet' } });
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
@@ -709,7 +709,7 @@ it('shows live split preview (+$155.00 for 4 reg + 2.5 OT at $20/hr) and blocks 
   open(data);
 
   expect(screen.getByText(/without a regular\/overtime split/)).toBeTruthy();
-  expect((screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement).disabled).toBe(true);
   expect(applyButton().disabled).toBe(true);
 
   fireEvent.change(screen.getByLabelText('Regular hours for Avery Server'), { target: { value: '4' } });
@@ -718,7 +718,7 @@ it('shows live split preview (+$155.00 for 4 reg + 2.5 OT at $20/hr) and blocks 
   expect(previewBox.textContent).toContain('74.00 regular · 4.50 overtime');
   expect(previewBox.textContent).toContain('+$155.00');
 
-  fireEvent.click(screen.getByLabelText(/I checked the owner pay and extra hours/));
+  fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({
@@ -943,7 +943,7 @@ it('clamps single-workweek Apply payload to week 1 and clears client-change conf
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: { id: 9 } });
   open(data);
 
-  const confirmBox = screen.getByLabelText(/I checked the owner pay and extra hours/) as HTMLInputElement;
+  const confirmBox = screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement;
   fireEvent.click(confirmBox);
   expect(confirmBox.checked).toBe(true);
   expect(applyButton().disabled).toBe(false);

@@ -58,7 +58,7 @@ module PayrollSubmissions
         else
           {}
         end
-        { change_index: index, kind: row["kind"], employee_id: row["employee_id"], employee_name: employee&.full_name,
+        { change_index: index, kind: row["kind"], label: label_for(row), employee_id: row["employee_id"], employee_name: employee&.full_name,
           standing_change_id: row["standing_change_id"], revision: @submission.revision,
           previous_value: previous["reviewed_value"], amount: row["amount"], hours: row["hours"], employee_wage_rate_id: row["employee_wage_rate_id"],
           wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"), rate_source: row["rate_source"], error: error,
@@ -280,9 +280,13 @@ module PayrollSubmissions
 
     private
 
+    def label_for(row)
+      ChangeRows.label_for(row["kind"], source_type: @period.company.portal_submittable_intake_descriptor&.key)
+    end
+
     def paid_leave_proposal(row, index, employee, item, files)
       source = files.find { |file_row| file_row[:employee_id].to_s == row["employee_id"].to_s }
-      { change_index: index, kind: row["kind"], employee_id: row["employee_id"], employee_name: employee&.full_name, revision: @submission.revision,
+      { change_index: index, kind: row["kind"], label: label_for(row), employee_id: row["employee_id"], employee_name: employee&.full_name, revision: @submission.revision,
         **@paid_leave.proposal(row, employee: employee, item: item, source: source, availability_error: availability_error(row, employee)) }.compact
     end
 
@@ -382,7 +386,7 @@ module PayrollSubmissions
         # A corrected workbook with this owner's pay supplies the new amount.
         next if pay_state(nil, source_rows.find { |row| row[:employee_id].to_s == item.employee_id.to_s })[:workbook_period_pay]
 
-        { change_index: -item.employee_id, kind: "owner_pay", employee_id: item.employee_id,
+        { change_index: -item.employee_id, kind: "owner_pay", label: ChangeRows::LABELS["owner_pay"], employee_id: item.employee_id,
           employee_name: item.employee.full_name, requires_pay_decision: true,
           overwrite_required: overwrite_required?(item),
           error: availability_error({ "kind" => "owner_pay" }, item.employee) }.compact

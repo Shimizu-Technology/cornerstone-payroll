@@ -30,7 +30,7 @@ const revision = (n: number, current: boolean): SubmissionRevision => ({
   // Each update has its own time: revision 1 on Nov 16, revision 2 on Nov 17 (noon in Guam).
   id: n, revision: n, current, superseded: !current, submitted_at: `2026-11-${15 + n}T02:00:00Z`, submitted_by_name: 'Emma Client',
   acknowledged_at: null, acknowledged_by_name: null, no_changes: n === 1, notes: null, changes_link_url: null,
-  changes: n === 2 ? [{ kind: 'paid_leave' as const, label: 'Paid leave', employee_id: 5, employee_name: 'Sam Worker', hours: '35' }] : [],
+  changes: n === 2 ? [{ kind: 'paid_leave' as const, label: 'Vacation or other paid time off', employee_id: 5, employee_name: 'Sam Worker', hours: '35' }] : [],
   documents: [{ role: 'revel_payroll' as const, file_name: `revel-${n}.pdf`, file_size: 10, document: doc(100 + n, `revel-${n}.pdf`) }],
 });
 const period = (overrides: Partial<PeriodDetail> = {}): PeriodDetail => ({
@@ -64,7 +64,7 @@ it('shows the current revision and keeps the superseded one visible', async () =
   expect(screen.getByText(/Pay date Nov 20, 2026/)).toBeTruthy();
   const current = screen.getByRole('region', { name: 'What you sent on Nov 17, 12:00 PM ChST' });
   expect(within(current).getByText('In use')).toBeTruthy();
-  expect(within(current).getByText(/Sam Worker · 35 hours paid leave/)).toBeTruthy();
+  expect(within(current).getByText(/Sam Worker · 35 hours/)).toBeTruthy();
   expect(within(current).queryByText(/Waiting for/)).toBeNull();
   expect(screen.getByText('Replaced by your Nov 17, 12:00 PM ChST update')).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/[Rr]evision|[Ss]uperseded|opened/);

@@ -16,15 +16,19 @@ module PayrollSubmissions
       "deduction" => { employee: :required, fields: { "deduction_action" => :deduction_action, "description" => :name, "amount" => :optional_money } },
       "direct_deposit_addition" => { employee: :required, fields: {} }
     }.freeze
+    # The words the client and staff both read; use label_for. The send page's
+    # picker has the same ones in web/src/services/payrollSubmissions.ts.
     LABELS = {
-      "extra_hours" => "Extra or manual hours",
+      "extra_hours" => "Hours not in your files",
       "owner_pay" => "Owner pay",
-      "paid_leave" => "Paid leave",
+      "paid_leave" => "Vacation or other paid time off",
       "new_hire" => "New hire",
       "wage_change" => "Wage change",
       "deduction" => "Deduction",
       "direct_deposit_addition" => "Direct deposit addition"
     }.freeze
+    REVEL_SOURCE = "mosa_revel"
+    REVEL_LABELS = { "extra_hours" => "Hours not in the Revel report" }.freeze
     BASES = %w[total each].freeze
     WAGE_UNITS = %w[hourly salary].freeze
     DEDUCTION_ACTIONS = %w[start continue stop].freeze
@@ -41,15 +45,21 @@ module PayrollSubmissions
     # rates_on: the submission period's end date; extra hours are checked
     # against the job rates in effect on it (M3-4).
     # extra_hours_config: { mode: "split" | "workweek", workweeks: [...] }
-    def self.normalize!(rows, company_id:, rates_on: nil, extra_hours_config: nil)
-      new(rows, company_id: company_id, rates_on: rates_on, extra_hours_config: extra_hours_config).normalize!
+    # source_type: the files this client sends, for the words in a refusal.
+    def self.normalize!(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil)
+      new(rows, company_id: company_id, rates_on: rates_on, extra_hours_config: extra_hours_config, source_type: source_type).normalize!
     end
 
-    def initialize(rows, company_id:, rates_on: nil, extra_hours_config: nil)
+    def self.label_for(kind, source_type: nil)
+      (REVEL_LABELS[kind] if source_type == REVEL_SOURCE) || LABELS[kind]
+    end
+
+    def initialize(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil)
       @rows = rows
       @company_id = company_id
       @rates_on = rates_on || PayrollBusinessClock.today
       @extra_hours_config = extra_hours_config
+      @source_type = source_type
       @errors = Hash.new { |hash, key| hash[key] = [] }
     end
 
@@ -69,7 +79,7 @@ module PayrollSubmissions
       @errors["changes"] << "Keep one owner-pay row per employee." if owner_duplicates
       extra_duplicates = normalized.select { |row| row["kind"] == "extra_hours" && !row["skipped"] }
         .group_by { |row| [ row["employee_id"], row["employee_wage_rate_id"], row["workweek"] ] }.values.any?(&:many?)
-      @errors["changes"] << "Keep one extra-hours row per employee, job, and workweek." if extra_duplicates
+      @errors["changes"] << "#{label_for("extra_hours")}: keep one row per employee, job, and workweek." if extra_duplicates
       default_ids = normalized.filter_map { |row| row["standing_change_id"] }
       @errors["changes"] << "Keep one answer per every-period default." if default_ids.uniq.size != default_ids.size
       raise Invalid, @errors.to_h if @errors.any?
@@ -78,6 +88,10 @@ module PayrollSubmissions
     end
 
     private
+
+    def label_for(kind)
+      self.class.label_for(kind, source_type: @source_type)
+    end
 
     def parse_rows
       value = @rows
@@ -128,12 +142,12 @@ module PayrollSubmissions
         if id && @employees.key?(id)
           result["employee_id"] = id
         else
-          @errors[key] << "#{LABELS[kind]}: choose an employee from this company"
+          @errors[key] << "#{label_for(kind)}: choose an employee from this company"
         end
       when :optional_many
         ids = Array(row["employee_ids"]).map { |value| integer(value) }
         if ids.any? { |id| id.nil? || !@employees.key?(id) }
-          @errors[key] << "#{LABELS[kind]}: choose employees from this company"
+          @errors[key] << "#{label_for(kind)}: choose employees from this company"
         else
           result["employee_ids"] = ids.uniq
         end
@@ -171,13 +185,13 @@ module PayrollSubmissions
       spec[:fields].each do |field, type|
         value = coerce(type, row[field])
         if value == :invalid
-          @errors[key] << "#{LABELS[kind]}: #{field_message(field, type)}"
+          @errors[key] << "#{label_for(kind)}: #{field_message(field, type)}"
         elsif !value.nil?
           result[field] = value
         end
       end
       note = row["note"].to_s.strip
-      @errors[key] << "#{LABELS[kind]}: keep the note under #{MAX_TEXT} characters" if note.length > MAX_TEXT
+      @errors[key] << "#{label_for(kind)}: keep the note under #{MAX_TEXT} characters" if note.length > MAX_TEXT
       result["note"] = note if note.present?
       result
     end
@@ -208,7 +222,7 @@ module PayrollSubmissions
     end
 
     def normalize_extra_hours!(row, result, compensation, key)
-      label = LABELS["extra_hours"]
+      label = label_for("extra_hours")
       if compensation.employment_type == "contractor"
         ot_text = row["overtime_hours"].to_s.strip
         if ot_text.present? && BigDecimal(ot_text, exception: false)&.positive?

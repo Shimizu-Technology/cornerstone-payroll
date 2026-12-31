@@ -2458,7 +2458,8 @@ export const payPeriodsApi = {
       wage_rate_choices?: Record<string, number>;
       confirm_client_changes?: boolean;
       confirmed_extra_hours_removal_employee_ids?: number[];
-      reviewed_changes?: { change_index: number; amount?: string; hours?: string; regular_hours?: string; overtime_hours?: string; workweek?: number; baseline_regular_hours?: string; baseline_overtime_hours?: string; preview_token?: string; decision?: string; reason?: string; pay_choice?: string; saved_period_pay?: string; workbook_period_pay?: string }[];
+      confirmed_paid_leave_removal_employee_ids?: number[];
+      reviewed_changes?: { change_index: number; amount?: string; hours?: string; regular_hours?: string; overtime_hours?: string; workweek?: number; employee_wage_rate_id?: number; baseline_regular_hours?: string; baseline_overtime_hours?: string; preview_token?: string; decision?: string; reason?: string; pay_choice?: string; saved_period_pay?: string; workbook_period_pay?: string }[];
     },
     confirmHighHours?: ConfirmHighHours,
   ): Promise<ImportApplyResponse> =>
@@ -3173,7 +3174,15 @@ export type ClientChangePrefillRow = {
   change_index: number;
   in_files?: boolean;
   previous_value?: string;
-  kind: 'owner_pay' | 'extra_hours';
+  /** What this kind of change is called; the client's send page uses the same words. */
+  label?: string;
+  kind: 'owner_pay' | 'extra_hours' | 'paid_leave';
+  // paid_leave: the jobs whose rate can pay it, and the one used unless staff choose.
+  wage_rate_options?: { id?: number | null; label: string; rate: string }[];
+  selected_wage_rate_id?: number | null;
+  wage_rate_chosen?: boolean;
+  wage_rate_source?: string;
+  note?: string;
   requires_pay_decision?: boolean;
   employee_id?: number;
   employee_name?: string;
@@ -3218,6 +3227,7 @@ export type ClientChangePrefill = {
   revision: number;
   manual_review_warnings?: string[];
   earlier_extra_hours?: { employee_id: number; employee_name: string; hours: string; keep_counts: number[] }[];
+  earlier_paid_leave?: { employee_id: number; employee_name: string; hours: string }[];
   rows: ClientChangePrefillRow[];
 };
 

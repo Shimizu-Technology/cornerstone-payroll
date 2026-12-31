@@ -196,12 +196,21 @@ export const STATUS_STEPS: { status: SubmissionStatus; label: string }[] = [
   { status: 'paid', label: 'Paid' },
 ];
 
-export const CHANGE_KINDS: { kind: ChangeKind; label: string; hint: string }[] = [
-  { kind: 'extra_hours', label: 'Extra or manual hours', hint: 'Hours not in your payroll files' },
+// The words for each kind of change. The server writes the same ones on what was
+// sent and on staff's review (api/app/services/payroll_submissions/change_rows.rb).
+const CHANGE_KINDS: { kind: ChangeKind; label: string; hint: string }[] = [
+  { kind: 'extra_hours', label: 'Hours not in your files', hint: 'For someone who worked but isn’t in your files, or hours the files missed' },
   { kind: 'owner_pay', label: 'Owner pay', hint: 'Each person’s pay for this period' },
-  { kind: 'paid_leave', label: 'Paid leave', hint: 'Leave hours to add' },
+  { kind: 'paid_leave', label: 'Vacation or other paid time off', hint: 'Hours to pay for time off' },
   { kind: 'new_hire', label: 'New hire', hint: 'Name, starting wage, and any hours they worked this payday' },
   { kind: 'wage_change', label: 'Wage change', hint: 'New wage for an employee' },
   { kind: 'deduction', label: 'Deduction', hint: 'Start, continue or stop a deduction' },
   { kind: 'direct_deposit_addition', label: 'Direct deposit addition', hint: 'Employee newly on direct deposit. Send bank details on the signed form, not here.' },
 ];
+
+const REVEL_HOURS = { label: 'Hours not in the Revel report', hint: 'For someone who worked but isn’t in Revel, or hours Revel missed' };
+
+/** The kinds of change a client can list, worded for the files they send. */
+export function changeKinds(sourceType?: string | null): typeof CHANGE_KINDS {
+  return sourceType === 'mosa_revel' ? CHANGE_KINDS.map(kind => kind.kind === 'extra_hours' ? { ...kind, ...REVEL_HOURS } : kind) : CHANGE_KINDS;
+}

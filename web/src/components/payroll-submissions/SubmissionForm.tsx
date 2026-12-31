@@ -10,7 +10,7 @@ import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextare
 import { acceptStringForSlot, DEFAULT_MOSA_DESCRIPTOR, templateFormatsForSlot } from '@/lib/importSources';
 import { ClientLoansList } from './ClientLoansList';
 import { parseDecimalHundredths } from '@/lib/extraHoursPreview';
-import { CHANGE_KINDS, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionDocument, type SubmissionRevision } from '@/services/payrollSubmissions';
+import { changeKinds, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionDocument, type SubmissionRevision } from '@/services/payrollSubmissions';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { changeSummary, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
@@ -136,6 +136,14 @@ function missingJobText(row: ChangeRow, employees: PickerEmployee[], firm: strin
   const rated = person.wage_rates.some(rate => rate.rate != null && rate.rate !== '');
   if (noRate) return `The ${noRate.label} job has no pay rate saved for ${name}. ${rated ? 'Choose another job, or remove' : 'Remove'} this row and ${notes}.`;
   return `${job} is no longer one of ${name}’s jobs. ${rated ? 'Choose one of their current jobs, or remove' : 'Remove'} this row and ${notes}.`;
+}
+
+// Only people paid by the hour get their time off added to the paycheck
+// (PayrollSubmissions::PaidLeaveRate); for anyone else the firm decides what to pay.
+function handledByFirm(person: PickerEmployee | undefined, firm: string): string | null {
+  if (!person || (person.hourly !== false && !person.contractor)) return null;
+  const why = person.contractor ? 'is a 1099 contractor' : 'is on a salary';
+  return `${person.name} ${why}, so these hours don’t add pay to their check. You can still send them: ${firm} will handle this one.`;
 }
 
 // The pay rate beside an every-period extra-hours row: the job's rate now,
@@ -282,6 +290,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
   const sentAt = current ? formatGuam(current.submitted_at) : '';
   const explicitDescriptor = period.intake_descriptor ?? null;
   const descriptor = explicitDescriptor ?? DEFAULT_MOSA_DESCRIPTOR;
+  const kinds = changeKinds(explicitDescriptor?.key);
   const extraHoursConfig = resolveExtraHoursConfig(period, descriptor);
   const singleWorkweek = extraHoursConfig.mode === 'workweek' && extraHoursConfig.workweeks.length === 1;
   const portalSlots = descriptor.files.filter((slot): slot is PayrollIntakeFileSlot & { portal_role: string } => Boolean(slot.portal_role));
@@ -755,8 +764,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       const message = invalidRow.kind === 'extra_hours' && extraHoursModeForRow(invalidRow) === 'split'
         ? 'Choose an employee and a pay rate, and enter regular hours and/or overtime hours (at least one greater than zero).'
         : invalidRow.kind === 'extra_hours' && extraHoursModeForRow(invalidRow) === 'workweek'
-          ? 'Choose an employee, a pay rate and a workweek, and enter extra hours greater than zero (up to 168 per week).'
-          : 'Choose an employee and enter a positive amount or hours, with a pay rate for extra hours. Skip any every-period row you do not need.';
+          ? 'Choose an employee, a pay rate and a workweek, and enter hours greater than zero (up to 168 per week).'
+          : 'Choose an employee and enter a positive amount or hours, with a pay rate for hours worked. Skip any every-period row you do not need.';
       block({ changes: [message] });
       return;
     }
@@ -1028,7 +1037,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
         {/* Floated so a highlighted box draws its border around the question, not through it. */}
         <legend className="float-left w-full text-sm font-semibold text-neutral-900">Anything else changed this payday?</legend>
         <p className="clear-left text-sm text-neutral-600">
-          {explicitDescriptor?.key === 'mosa_revel' ? 'Anything not in the Revel report' : 'Anything not in your files'}: a new hire, a raise, extra hours, time off, a deduction, a direct deposit.
+          {explicitDescriptor?.key === 'mosa_revel' ? 'Anything not in the Revel report: hours for someone who isn’t in Revel' : 'Anything not in your files: hours for someone who isn’t in them'}, vacation, a new hire, a raise, a deduction, a direct deposit.
           {rows.some(row => row.standing_change_id) ? ' Your payroll entries above stay as you entered them.' : ''}
         </p>
         <p id="anything-else-ask" role="status" className="text-sm font-medium text-warning-950 empty:hidden">{askAnythingElse && !anythingElse ? 'Answer this, then press Send again.' : ''}</p>
@@ -1057,26 +1066,21 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
           </div>}
           <ul className="space-y-3">
             {rows.filter(row => !row.standing_change_id).map((row, index) => {
-              const meta = CHANGE_KINDS.find(k => k.kind === row.kind)!;
-              const hint = row.kind === 'extra_hours'
-                ? explicitDescriptor?.key === 'mosa_revel'
-                  ? 'Hours not in the Revel report'
-                  : explicitDescriptor?.key === 'cornerstone_workbook'
-                    ? 'Hours not in the uploaded workbook'
-                    : explicitDescriptor?.label
-                      ? `Hours not in ${explicitDescriptor.label}`
-                      : 'Hours not in your payroll files'
-                : meta.hint;
+              const meta = kinds.find(k => k.kind === row.kind)!;
               return <li key={row.key} className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                 <div className="mb-2 flex items-start justify-between gap-2"><p className="font-semibold text-neutral-900">{index + 1}. {meta.label}</p>
                   {!row.standing_change_id && <Button type="button" size="sm" variant="ghost" onClick={() => setRows(list => list.filter(r => r.key !== row.key))} aria-label={`Remove change ${index + 1}, ${meta.label}`}><Trash2 className="h-4 w-4" aria-hidden /></Button>}</div>
                 {row.standing_change_id && <div className="mb-3"><p className="text-xs font-semibold text-neutral-700">Every period · {row.employee_name}</p><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked })} />Not this period</label></div>}
                 {row.availability_error && !row.skipped && <p role="alert" className="mb-2 text-sm text-danger-700">{row.availability_error}</p>}
-                <p className="mb-2 text-xs text-neutral-600">{hint}</p>
+                <p className="mb-2 text-xs text-neutral-600">{meta.hint}</p>
                 {row.kind === 'extra_hours' && !row.standing_change_id && <p className="mb-2 text-xs text-neutral-600">Only people paid by the hour are listed. For someone on a salary or a flat fee, remove this row and write what to pay in “Notes for {firm}” below; if nothing else changed, answer No above. Someone added today who is waiting for {firm}’s approval isn’t listed yet: put their hours on a New hire row.</p>}
                 <fieldset disabled={row.skipped} className="grid min-w-0 gap-3 sm:grid-cols-2">
                   {['owner_pay', 'extra_hours', 'paid_leave', 'wage_change', 'deduction', 'direct_deposit_addition'].includes(row.kind) && employeeSelect(row, 'Employee')}
                   {row.kind === 'paid_leave' && <Input label="Hours" inputMode="decimal" value={row.hours || ''} onChange={e => update(row.key, { hours: e.target.value })} />}
+                  {row.kind === 'paid_leave' && (() => {
+                    const note = handledByFirm(employees.find(employee => employee.id === row.employee_id), firm);
+                    return note && <p role="status" className="text-sm text-warning-800 sm:col-span-2">{note}</p>;
+                  })()}
                   {row.kind === 'extra_hours' && (() => {
                     const chosen = employees.find(employee => employee.id === row.employee_id);
                     const jobs = chosen?.wage_rates || [];
@@ -1175,7 +1179,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
             })}
           </ul>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <div className="sm:w-72"><Select label="Add a change" value={addKind} onChange={e => setAddKind(e.target.value as ChangeKind)}>{CHANGE_KINDS.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</Select></div>
+            <div className="sm:w-72"><Select label="Add a change" value={addKind} onChange={e => setAddKind(e.target.value as ChangeKind)}>{kinds.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}</Select></div>
             <Button type="button" variant="outline" onClick={() => setRows(list => [...list, blankRow(addKind)])}><Plus className="mr-1 h-4 w-4" aria-hidden />Add change</Button>
           </div>
           {/* Someone leaving isn't a change here; it's the existing request on the person's page. A new tab keeps this form. */}
@@ -1207,7 +1211,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, onB
       {takenBack.length > 0 && <div role="status" aria-labelledby="taken-back-title" className="rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-950">
         <p id="taken-back-title" className="font-semibold">You answered No, so {takenBack.length === 1 ? 'this change you sent last time is' : `these ${takenBack.length} changes you sent last time are`} taken back:</p>
         <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Changes taken back">
-          {takenBack.map(row => <li key={row.key} className="break-words"><span className="font-medium">{row.label || CHANGE_KINDS.find(kind => kind.kind === row.kind)?.label}:</span> {changeSummary(row)}{row.kind === 'extra_hours' && row.wage_rate_label ? ` · ${row.wage_rate_label}` : ''}</li>)}
+          {takenBack.map(row => <li key={row.key} className="break-words"><span className="font-medium">{row.label || kinds.find(kind => kind.kind === row.kind)?.label}:</span> {changeSummary(row)}{row.kind === 'extra_hours' && row.wage_rate_label ? ` · ${row.wage_rate_label}` : ''}</li>)}
         </ul>
         <p className="mt-1">To keep {takenBack.length === 1 ? 'it' : 'them'}, answer Yes.</p>
       </div>}

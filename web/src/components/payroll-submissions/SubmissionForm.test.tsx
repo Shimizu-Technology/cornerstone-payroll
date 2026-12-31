@@ -733,7 +733,7 @@ it('says a job has no pay rate, or a person left the list or went on a salary, b
     fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
     expect(await findFieldError()).toBeTruthy();
     expect(mocks.submit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove change 1, Extra or manual hours' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove change 1, Hours not in your files' }));
   }
 });
 
@@ -796,7 +796,7 @@ it('sends a new hire’s hours on the New hire row and tells the client where ho
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   expect(screen.getByText(/waiting for Tasa Bookkeeping’s approval isn’t listed yet: put their hours on a New hire row/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Remove change 1, Extra or manual hours' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove change 1, Hours not in your files' }));
   fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'new_hire' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Paul Sample' } });
@@ -881,7 +881,7 @@ it('still lets No take back a carried change left as it was', async () => {
   // Before Send, the form says plainly which changes No takes back.
   expect(screen.getByText('You answered No, so this change you sent last time is taken back:')).toBeTruthy();
   expect(within(screen.getByRole('list', { name: 'Changes taken back' })).getAllByRole('listitem').map(item => item.textContent))
-    .toEqual([`Extra or manual hours: ${changeSummary(carried)} · ${carried.wage_rate_label}`]);
+    .toEqual([`Hours not in your files: ${changeSummary(carried)} · ${carried.wage_rate_label}`]);
   expect(screen.getByText(/Files you don’t change are sent again as they were\./)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
@@ -890,7 +890,7 @@ it('still lets No take back a carried change left as it was', async () => {
 
 it('keeps the typed notes after a refused send and a refused file', async () => {
   mocks.employees.mockResolvedValue([{ id: 173, name: 'Jordan Worker', wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }]);
-  mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { 'changes.1': ['Extra or manual hours: enter hours greater than zero'] } } }))
+  mocks.submit.mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { 'changes.1': ['Hours not in your files: enter hours greater than zero'] } } }))
     .mockRejectedValueOnce(Object.assign(new Error('Your files were not sent.'), { data: { details: { attachment: ['notes.txt: must be one of: pdf'] } } }));
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
@@ -1239,10 +1239,34 @@ it('formats extra-hours rates with two decimals, uses intake-driven hints, and h
 
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
-  expect(screen.getByText('Hours not in the uploaded workbook')).toBeTruthy();
+  expect(screen.getByText('1. Hours not in your files')).toBeTruthy();
   expect(screen.queryByText(/Revel/)).toBeNull();
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '173' } });
   expect(screen.getByRole('option', { name: 'Cook · $17.50/hr' })).toBeTruthy();
+});
+
+it('names hours and vacation plainly, and says who handles time off for people not paid by the hour', async () => {
+  mocks.employees.mockResolvedValue([
+    { id: 173, name: 'Jordan Worker', hourly: true, contractor: false, wage_rates: [] }, { id: 174, name: 'Sam Salary', hourly: false, contractor: false, wage_rates: [] },
+    { id: 175, name: 'Casey Contract', hourly: true, contractor: true, wage_rates: [] },
+  ]);
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
+  expect(screen.getByText(/Anything not in your files: hours for someone who isn’t in them, vacation, a new hire, a raise/)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect(within(screen.getByLabelText('Add a change')).getAllByRole('option').slice(0, 3).map(option => option.textContent))
+    .toEqual(['Hours not in your files', 'Owner pay', 'Vacation or other paid time off']);
+  fireEvent.change(screen.getByLabelText('Add a change'), { target: { value: 'paid_leave' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
+  expect(screen.getByText('1. Vacation or other paid time off')).toBeTruthy();
+  expect(screen.getByText('Hours to pay for time off')).toBeTruthy();
+  const choose = (id: string) => fireEvent.change(screen.getByLabelText('Employee'), { target: { value: id } });
+  choose('173');
+  expect(screen.queryByText(/will handle this one/)).toBeNull();
+  choose('174');
+  expect(screen.getByText('Sam Salary is on a salary, so these hours don’t add pay to their check. You can still send them: Tasa Bookkeeping will handle this one.')).toBeTruthy();
+  choose('175');
+  expect(screen.getByText(/^Casey Contract is a 1099 contractor, so these hours don’t add pay/)).toBeTruthy();
 });
 
 it('uses neutral payroll-files wording when intake_descriptor is missing and keeps Revel wording for mosa_revel', async () => {
@@ -1251,8 +1275,8 @@ it('uses neutral payroll-files wording when intake_descriptor is missing and kee
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   expect(screen.getByText(/Only list anything not already included in your payroll files\./)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
-  expect(screen.getByText('Hours not in your payroll files')).toBeTruthy();
-  expect(screen.queryByText('Hours not in the Revel report')).toBeNull();
+  expect(screen.getByText('1. Hours not in your files')).toBeTruthy();
+  expect(screen.queryByText(/Revel report/)).toBeNull();
 
   cleanup();
   const revelPeriod: PeriodDetail = {
@@ -1294,7 +1318,7 @@ it('uses neutral payroll-files wording when intake_descriptor is missing and kee
   fireEvent.click(screen.getByLabelText('Yes, add what changed'));
   expect(screen.getByText(/Only list what is different from the Revel report\./)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
-  expect(screen.getByText('Hours not in the Revel report')).toBeTruthy();
+  expect(screen.getByText('1. Hours not in the Revel report')).toBeTruthy();
 });
 
 it('removes a chosen file and clears its problems without a page refresh', async () => {
