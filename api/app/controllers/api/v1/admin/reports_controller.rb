@@ -1307,7 +1307,7 @@ module Api
             .not_voided.reportable
             .joins("INNER JOIN employees ON employees.id = payroll_items.employee_id")
             .select("payroll_items.id, payroll_items.employee_id, payroll_items.check_number, employees.first_name, employees.last_name")
-            .order("employees.last_name ASC, employees.first_name ASC")
+            .order(Arel.sql("LOWER(employees.last_name), LOWER(employees.first_name), payroll_items.id"))
 
           payroll_entries = items.map { |item|
             {

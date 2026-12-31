@@ -91,6 +91,21 @@ RSpec.describe MigrationPromotion::PreparePaymentIssuance, :check_write_guard do
     )
   end
 
+  it "gives the first and last number by number when people were added out of order" do
+    first_item.employee.update!(last_name: "Yatar")
+
+    result = service.call
+
+    expect([ second_item.reload.check_number, first_item.reload.check_number ]).to eq(%w[5001 5002])
+    numbers = { suggested_first_check_number: "5001", suggested_last_check_number: "5002" }
+    expect(result).to include(numbers)
+    # Asked again, it answers the same.
+    expect(described_class.new(pay_period: pay_period.reload, actor: admin, acknowledgement: described_class::ACKNOWLEDGEMENT,
+      starting_check_number: "5001", check_date: "2026-09-24", ip_address: "127.0.0.1").call).to include(numbers.merge(already_prepared: true))
+    expect(AuditLog.find_by!(action: "migration_promotion#payment_prepared").metadata)
+      .to include("assigned_first_check_number" => "5001", "assigned_last_check_number" => "5002")
+  end
+
   it "assigns auditable checks without replaying committed financial effects" do
     employee_ytd = EmployeeYtdTotal.create!(employee: first_item.employee, year: 2026, gross_pay: 1_000, net_pay: 800)
     company_ytd = CompanyYtdTotal.create!(company: company, year: 2026, gross_pay: 1_900, net_pay: 1_500)

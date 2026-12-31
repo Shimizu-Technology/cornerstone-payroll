@@ -15,6 +15,19 @@ RSpec.describe "Frozen posted pay stubs posted by the base revision", type: :req
     @base ||= JSON.parse(Rails.root.join("spec/fixtures/files/parity/base_stub_digests.json").read)
   end
 
+  # The base revision numbered each payroll's checks in the order people were
+  # added; they're numbered by name now. A stub prints its check number, and
+  # one already given out never changes, so these keep the numbers base gave.
+  def number_as_base!
+    fixture.items.values.map(&:reload).select(&:check_number).group_by(&:pay_period_id).each_value do |items|
+      numbers = items.map(&:check_number).sort_by(&:to_i)
+      items.each { |item| item.update_columns(check_number: nil) }
+      items.sort_by { |item| [ item.employee_id, item.id ] }.zip(numbers) { |item, number| item.update_columns(check_number: number) }
+    end
+  end
+
+  before { number_as_base! }
+
   def printed(item)
     statement = PayStubGenerator.new(item.reload, employee_copy: true).statement
     {

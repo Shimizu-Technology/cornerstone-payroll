@@ -162,7 +162,7 @@ module MigrationPromotion
       assigned_numbers = payable_items.filter_map do |item|
         item.reload if reload_items
         item.check_number.presence
-      end
+      end.sort_by(&:to_i)
       preview_numbers = assigned_numbers.presence || available_numbers(starting_number, payable_items.length)
       {
         eligible: blockers.empty?,
@@ -198,7 +198,7 @@ module MigrationPromotion
     end
 
     def audit_prepared!(chosen_check_date, requested_starting_number)
-      assigned_numbers = PayrollItem.where(id: payable_items.map(&:id)).order(:employee_id, :id).pluck(:check_number)
+      assigned_numbers = PayrollItem.where(id: payable_items.map(&:id)).pluck(:check_number).sort_by(&:to_i)
       AuditLog.record!(
         user: actor,
         organization_id: company.organization_id,

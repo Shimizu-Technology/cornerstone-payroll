@@ -287,6 +287,8 @@ class Company < ApplicationRecord
 
   # Assign check numbers to a set of payroll_items (unsaved or without check #).
   # All assignments happen inside a single locked transaction — no collisions.
+  # Numbers follow last name, then first name, like the check list and the pay
+  # stubs, so a printed stack is in order whatever order people were added in.
   # @param items [ActiveRecord::Relation or Array<PayrollItem>] items needing a check #
   # @return [Integer] the number of check numbers assigned
   def assign_check_numbers!(items)
@@ -302,6 +304,9 @@ class Company < ApplicationRecord
       # periods), then the company's current next number.
       CheckWriteLock.lock!(company_id: id, pay_period_ids: items.map(&:pay_period_id))
       reload
+      names = Employee.where(id: items.map(&:employee_id)).pluck(:id, :last_name, :first_name)
+        .to_h { |id, last_name, first_name| [ id, [ last_name.to_s.downcase, first_name.to_s.downcase ] ] }
+      items = items.sort_by { |item| [ *names.fetch(item.employee_id), item.id ] }
       next_number = next_check_number
       window_size = [ items.size * 2, 100 ].max
       window_end = next_number + window_size - 1
