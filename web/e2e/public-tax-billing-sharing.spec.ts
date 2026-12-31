@@ -220,8 +220,8 @@ async function mockStaff(page: Page) {
       return json({
         consents: [...state.consents, ...(state.requests.length || state.invitations.length ? [signed] : [])], meta: { per_page: 100, next_after_id: null },
         firm_forms: [
-          { id: '31', purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent to use tax information for bookkeeping', expiry_days: 365, in_use_from: '2026-06-01T00:00:00Z', in_use_until: null, builtin: false },
-          { id: 'builtin', purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent to use tax information for bookkeeping', expiry_days: 365, in_use_from: null, in_use_until: '2026-06-01T00:00:00Z', builtin: true },
+          { id: '31', purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent to use tax information for bookkeeping', expiry_days: 365, in_use_from: '2026-06-01T00:00:00Z', in_use_until: null, builtin: false, body_text: 'I let [firm name] use my tax return information to keep my books for the coming year.' },
+          { id: 'builtin', purpose_key: 'advisory_cross_service', version: '2026.1', title: 'Consent to use tax information for bookkeeping', expiry_days: 365, in_use_from: null, in_use_until: '2026-06-01T00:00:00Z', builtin: true, body_text: 'I consent to [firm name] using my tax return information for bookkeeping services.' },
         ],
       });
     }
@@ -492,6 +492,29 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByText(/consent is recorded/)).toBeVisible();
       expect(state.consents[0]).toMatchObject({ purpose_key: 'advisory_cross_service', firm_form_id: '31', paper_on_file: true, signer_name: 'Rosa Sample' });
       expect(state.consents[0]).not.toHaveProperty('disclosure_text_sha256');
+      await noSidewaysScroll(page);
+    });
+
+    test('a paper consent signed the day the form changed asks which form it was', async ({ page }) => {
+      const state = await mockStaff(page);
+      await page.goto('/tax/clients/11/consents');
+      await page.getByRole('button', { name: 'Record a signed paper consent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Record a signed paper consent' });
+      await dialog.getByLabel('Client who signed').fill('Rosa Sample');
+      await dialog.getByLabel('Day signed').fill('2026-06-01');
+      await dialog.getByRole('radio', { name: 'In our paper file' }).click();
+      const which = dialog.getByLabel('Which form did they sign?');
+      await expect(which).toHaveValue('');
+      await dialog.getByText(/^Read .*built-in/).click();
+      await expect(dialog.getByText('I consent to [firm name] using my tax return information for bookkeeping services.')).toBeVisible();
+      await shot(page, 'which-form', width, dialog.getByText(/^Read .*built-in/));
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(dialog.getByText('Choose the form they signed.')).toBeVisible();
+      expect(state.consents).toHaveLength(0);
+      await which.selectOption('builtin');
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(page.getByText(/consent is recorded/)).toBeVisible();
+      expect(state.consents[0]).toMatchObject({ firm_form_id: 'builtin', firm_form_chosen: true });
       await noSidewaysScroll(page);
     });
 

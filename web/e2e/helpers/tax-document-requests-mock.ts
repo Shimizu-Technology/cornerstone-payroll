@@ -33,6 +33,13 @@ export class SampleFirm {
   uploads: string[] = [];
   preference = 'email';
   viewOnly = false;
+  /** The fee and what's paid, in cents. None unless a test sets a fee. */
+  fee = 0;
+  paid = 0;
+  /** What staff chose to show the client. */
+  returnShown = true;
+  billShown = false;
+  signature: 'not_needed' | 'requested' | 'signed' = 'not_needed';
   /** Something staff do while the client's file is on its way. */
   duringUpload?: () => void;
   private nextId = 300;
@@ -70,8 +77,29 @@ export class SampleFirm {
         cancelled_at: item.status === 'cancelled' ? '2027-01-12T01:30:00Z' : null, cancelled_by: item.status === 'cancelled' ? STAFF : null,
       })),
       email: { will_email: true, subject: 'Please send us something for your 2026 tax return', skip_reason: null, skip_label: null, hold_minutes: 5 },
-      portal: { portal_on: true, return_shown: true, uploads_on: true, client_has_login: true },
+      portal: { portal_on: true, return_shown: this.returnShown, uploads_on: true, client_has_login: true, shows_bill: this.billShown && this.fee > 0 },
     };
+  }
+
+  private billAmounts(): { fee_cents: number; paid_cents: number; credit_cents: number; overpaid_cents: number; balance_cents: number; due_on: string } {
+    return { fee_cents: this.fee, paid_cents: this.paid, credit_cents: 0, overpaid_cents: 0, balance_cents: this.fee - this.paid, due_on: '2027-02-05' };
+  }
+
+  /** TaxReturnPayload.detail's answer for this return. */
+  private staffReturn(): Json {
+    const bill = this.billAmounts();
+    return {
+      ...STAFF_RETURN, document_count: this.documents.length, signature_status: this.signature, portal_visible: this.returnShown, bill_shared: this.billShown,
+      signature_requested_at: this.signature === 'requested' ? '2027-01-10T00:00:00Z' : null,
+      ...(this.fee > 0 ? {
+        base_fee_cents: this.fee, gross_fee_cents: this.fee, final_fee_cents: this.fee, amount_paid_cents: this.paid, balance_due_cents: bill.balance_cents,
+        payment_status: this.paymentStatus(), bill_due_on: bill.due_on, bill: { source: 'return', ...bill },
+      } : {}),
+    };
+  }
+
+  private paymentStatus(): string {
+    return this.paid >= this.fee ? 'paid' : this.paid > 0 ? 'partially_paid' : 'unpaid';
   }
 
   private portalRequest(item: AskedDocument): Json {
@@ -100,14 +128,26 @@ export class SampleFirm {
     } else if (this.documents.length > 0) {
       action = { kind: 'documents_received', upload_allowed: true, message: 'We received an upload for this return. Your tax preparer can tell you if anything else is needed.' };
     }
+    // Besides documents: a signature, then the bill. With either left, nothing says the client is finished.
+    const owed = this.billShown ? this.fee - this.paid : 0;
+    const other: Json[] = [
+      ...(this.signature === 'requested' ? [{ kind: 'signature_needed', message: 'We still need your signature. Contact your tax preparer to sign.' }] : []),
+      ...(owed > 0 ? [{ kind: 'bill_due', message: `You still owe $${(owed / 100).toFixed(2)} for this return.` }] : []),
+    ];
+    if (other.length > 0 && action.kind === 'all_documents_received') action.message = 'You’ve sent everything we asked for.';
+    const actions = waiting > 0 || action.kind === 'documents_needed' ? [action, ...other]
+      : action.kind === 'nothing_needed' && other.length > 0 ? other : [...other, action];
     return {
-      ...RETURN_BASE,
+      ...RETURN_BASE, signature_status: this.signature,
+      bill: this.billShown && this.fee > 0
+        ? { ...this.billAmounts(), status: owed <= 0 ? 'paid' : this.paid > 0 ? 'partially_paid' : 'due', due_on: owed > 0 ? '2027-02-05' : null, how_to_pay: owed > 0 ? HOW_TO_PAY : null }
+        : null,
       current_stage: { id: 2, ...stage, color: null, portal_action_kind: 'documents_needed', is_terminal: false },
       progress: [
         { id: 1, name: 'Received', color: null, state: 'complete' }, { id: 2, name: stage.name, color: null, state: 'current' },
         { id: 3, name: 'In review', color: null, state: 'upcoming' }, { id: 4, name: 'Ready to sign', color: null, state: 'upcoming' },
       ],
-      action_items: [action], document_requests: listed.map((item) => this.portalRequest(item)), documents_waiting_count: waiting,
+      action_items: actions, document_requests: listed.map((item) => this.portalRequest(item)), documents_waiting_count: waiting,
       documents: { available_count: 0, processing_count: 0, blocked_count: 0 },
     };
   }
@@ -216,7 +256,20 @@ export class SampleFirm {
     if (path === '/tax_practice/workflow_stages') return json({ workflow_stages: [] });
     if (path === '/tax_practice/clients/11') return json({ client: CLIENT });
     if (path === '/tax_practice/returns') return json({ returns: [STAFF_RETURN], meta: { page: 1, per_page: 100, total: 1 } });
-    if (path === '/tax_practice/returns/71') return json({ return: { ...STAFF_RETURN, document_count: this.documents.length } });
+    if (path === '/tax_practice/returns/71') {
+      const changes = (request.method() === 'PATCH' ? input().tax_return : {}) as { portal_visible?: boolean; bill_shared?: boolean };
+      this.returnShown = changes.portal_visible ?? this.returnShown;
+      this.billShown = changes.bill_shared ?? this.billShown;
+      return json({ return: this.staffReturn() });
+    }
+    if (path === '/tax_practice/settings') return json({ settings: { payment_instructions: HOW_TO_PAY } });
+    if (path === '/tax_practice/returns/71/payments') {
+      const staff = this.staffReturn();
+      return json({
+        payments: [], recorded_cents: 0, paid_before_cents: this.paid, amount_paid_cents: staff.amount_paid_cents, final_fee_cents: staff.final_fee_cents, balance_due_cents: staff.balance_due_cents,
+        credit_cents: 0, payment_status: staff.payment_status, payment_notes: null, bill: staff.bill, recorded_on: 'return', payment_instructions_set: true,
+      });
+    }
     if (path === '/tax_practice/returns/71/documents') {
       return json({
         documents: this.documents.map((document) => ({ ...document, tax_client_id: 11, checksum_sha256: 'a'.repeat(64), client_visible: true, scan_status: 'clean', scanned_at: '2027-01-12T01:31:00Z', downloadable: true, uploaded_by: { id: 5, name: 'Avery Sample' }, updated_at: '2027-01-12T01:31:00Z' })),
@@ -255,6 +308,8 @@ export class SampleFirm {
     return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
   }
 }
+
+const HOW_TO_PAY = 'Make checks payable to Sample Tax Firm.\n100 Example Road, Monday to Friday, 8am to 5pm.';
 
 const STAFF_RETURN: Json = {
   ...RETURN_BASE, tax_client_id: 11, client_display_name: 'Avery Sample', source: 'admin_created', priority: 'normal', due_on: '2027-04-15',
