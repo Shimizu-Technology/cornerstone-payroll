@@ -1863,6 +1863,88 @@ it('keeps Send at the bottom of the screen for an update, unless something besid
   await waitFor(() => expect(mocks.employees).toHaveBeenCalled());
 });
 
+it('keeps Send at the bottom of the screen when the hours report has other dates, with a way to the warning', async () => {
+  mocks.checkHoursReport.mockResolvedValue({ data: { start_date: '2026-11-16', end_date: '2026-11-29', matches: false } });
+  const payday = { ...period, start_date: '2026-11-30', end_date: '2026-12-13', pay_date: '2026-12-18' } as PeriodDetail;
+  render(<SubmissionForm period={payday} current={keptRevision} onSent={vi.fn()} />);
+  uploadPdf();
+  const warning = await screen.findByText(/^The hours report you chose/);
+  const bar = screen.getByRole('button', { name: 'Send update' }).closest('[data-send-bar]') as HTMLElement;
+  expect(bar).toBeTruthy();
+  // Read before Send, and said once.
+  expect(warning.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByText(/^The hours report you chose/)).toHaveLength(1);
+  fireEvent.click(within(bar).getByRole('button', { name: 'Check the dates on your hours report' }));
+  expect(document.activeElement).toBe(warning);
+});
+
+it('puts the Excel file button in its own named box, apart from the choices', () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  const box = () => screen.queryByRole('group', { name: 'Tips & loans Excel file to attach' });
+  expect(within(box()!).getByLabelText('Tips & loans Excel file')).toBeTruthy();
+  expect(within(box()!).queryByRole('radio')).toBeNull();
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  expect(box()).toBeNull();
+});
+
+describe('a problem with a change', () => {
+  const people = [{ id: 1, name: 'Avery Sample', hourly: true, wage_rates: [] }];
+  const refusal = (details: Record<string, string[]>) => Object.assign(new Error('Your files were not sent.'), { data: { details } });
+  const change = (at: number) => within(document.querySelectorAll<HTMLElement>('[data-change-row]')[at]);
+  const problems = () => [...document.querySelectorAll('[data-field-error]')].map(node => node.textContent).join(' ');
+  const start = async (kinds: (string | RegExp)[]) => {
+    mocks.employees.mockResolvedValue(people);
+    render(<SubmissionForm period={period} onSent={vi.fn()} />);
+    uploadPdf(); fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+    fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+    kinds.forEach(add);
+    await screen.findAllByRole('option', { name: 'Avery Sample' });
+    document.querySelectorAll('[data-change-row]').forEach((_, at) => {
+      const employee = change(at).queryByLabelText('Employee');
+      if (employee) fireEvent.change(employee, { target: { value: '1' } });
+    });
+  };
+
+  it('goes when that change is edited, leaving the others until they are, and Send checks again', async () => {
+    mocks.submit.mockRejectedValueOnce(refusal({ 'changes.1': ['Vacation or time off: enter hours greater than zero'], 'changes.2': ['Deduction or insurance: enter the deduction'] }));
+    await start(['Vacation or time off', 'Deduction or insurance']);
+    send();
+    await waitFor(() => expect(problems()).toContain('Vacation or time off: enter hours'));
+    // Editing something else leaves both.
+    fireEvent.change(screen.getByLabelText('Notes for Tasa Bookkeeping (optional)'), { target: { value: 'Thanks' } });
+    expect(problems()).toContain('Vacation or time off');
+    fireEvent.change(change(0).getByLabelText('Hours'), { target: { value: '8' } });
+    expect(problems()).toBe('Deduction or insurance: enter the deduction');
+    expect(screen.getByText(/^Your files were not sent/)).toBeTruthy();
+    // Taking a change off settles its problem too, and the message that nothing was sent.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove change 2, Deduction or insurance' }));
+    expect(problems()).toBe('');
+    await waitFor(() => expect(screen.queryByText(/^Your files were not sent/)).toBeNull());
+    mocks.submit.mockRejectedValueOnce(refusal({ 'changes.1': ['Vacation or time off: too many hours'] }));
+    send();
+    await waitFor(() => expect(problems()).toBe('Vacation or time off: too many hours'));
+  });
+
+  it('goes the same way when the form itself found it', async () => {
+    await start([/^Hours not in/]);
+    send();
+    const said = await findFieldError();
+    expect(said.textContent).toMatch(/enter regular hours/);
+    fireEvent.change(change(0).getByLabelText('Regular hours'), { target: { value: '4' } });
+    expect(problems()).toBe('');
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
+  it('leaves the problem with a file where it is', async () => {
+    mocks.submit.mockRejectedValueOnce(refusal({ revel_payroll: ['This file could not be read'], 'changes.1': ['Vacation or time off: enter hours greater than zero'] }));
+    await start(['Vacation or time off']);
+    send();
+    await waitFor(() => expect(problems()).toContain('Vacation'));
+    fireEvent.change(change(0).getByLabelText('Hours'), { target: { value: '8' } });
+    expect(problems()).toBe('This file could not be read');
+  });
+});
+
 describe('Edit on a sent change', () => {
   const people = [{ id: 1, name: 'Avery Sample', hourly: true, pay_now: { amount: '15.00', unit: 'hourly' as const, per: 'hour' as const }, wage_rates: [{ id: 7, label: 'Cook', rate: '17.5' }] }];
   const standing: PeriodDetail = { ...period, start_date: '2026-12-14', standing_changes: [{ kind: 'extra_hours', standing_change_id: 1, employee_id: 1, employee_wage_rate_id: 7, label: 'Avery cook hours', wage_rate: '17.50' }] };

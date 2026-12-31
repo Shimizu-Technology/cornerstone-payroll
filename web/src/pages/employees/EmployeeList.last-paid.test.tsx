@@ -72,6 +72,17 @@ describe('Employee list last paid', () => {
     expect(screen.queryByText('These people may have left')).toBeNull();
   });
 
+  it.each([['staff', () => asStaff()], ['client', () => asClient('approval_first')], ['view-only client', () => asClient('approval_first', true)]])('says Payday for a day that hasn’t come yet on the %s list', async (_, sign) => {
+    sign();
+    const ahead = { data: [person(5, 'Dee', '2999-01-04')], meta: { current_page: 1, total_pages: 1, total_count: 1, per_page: 500, not_paid_recently_count: 0 } };
+    api.staff.mockResolvedValue(ahead);
+    api.client.mockResolvedValue(ahead);
+    open();
+    const [card, cell] = await screen.findAllByText('Jan 4, 2999');
+    expect(card.parentElement!.textContent).toBe('PaydayJan 4, 2999');
+    expect(cell.parentElement!.textContent).toBe('Payday Jan 4, 2999');
+  });
+
   it('filters to people not paid in 60 days with the count, and back, one chip at a time', async () => {
     asStaff();
     open('?status=terminated&page=2');

@@ -95,7 +95,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
         if (before) return;
 
         await expect(page.getByText('Dec 31, 2026').locator('visible=true')).toBeVisible();
-        await expect(page.getByText('Jan 15, 2027').locator('visible=true')).toBeVisible();
+        // That payday hasn't come yet on Jan 5: it says Payday, not that they were paid.
+        const ahead = page.getByText('Jan 15, 2027').locator('visible=true');
+        await expect(ahead).toBeVisible();
+        await expect(ahead.locator('..')).toHaveText(/^Payday\s*Jan 15, 2027$/);
         await expect(page.getByText('Not paid yet').locator('visible=true')).toBeVisible();
         await noSidewaysScroll(page);
         expect(asked.at(-1)?.get('include_last_paid')).toBe('true');
@@ -164,6 +167,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(page.getByRole('region', { name: 'Employee identity' })).toContainText('Last paid Dec 31, 2026');
       await noSidewaysScroll(page);
       await shot(page, 'staff-person', width, false);
+      await page.goto(`${list}/502/overview`);
+      await expect(page.getByRole('region', { name: 'Employee identity' })).toContainText('Payday Jan 15, 2027');
+      await expect(page.getByRole('region', { name: 'Employee identity' })).not.toContainText('Last paid');
+      await noSidewaysScroll(page);
+      await shot(page, 'staff-person-payday-ahead', width, false);
     });
   });
 }

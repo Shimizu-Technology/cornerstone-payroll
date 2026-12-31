@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { webcrypto } from 'node:crypto';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { SubmissionForm } from './SubmissionForm';
@@ -164,6 +165,42 @@ it('goes search, Enter, pay, Enter, and is ready for the next name', async () =>
   search.setSelectionRange(2, 2);
   fireEvent.click(search);
   expect([search.selectionStart, search.selectionEnd]).toEqual([2, 2]);
+});
+
+it('finds the person when their pay was typed into the search, and never lets words pile up there', async () => {
+  await openList();
+  const search = screen.getByRole('searchbox', { name: 'Search people' }) as HTMLInputElement;
+  const enter = (text: string) => { fireEvent.change(search, { target: { value: text } }); fireEvent.keyDown(search, { key: 'Enter' }); };
+  // "Blake", no Enter, then the pay: the list still shows Blake and says where the pay goes.
+  for (const text of ['Blake18.50', 'blake 18', 'Blake $18.']) {
+    fireEvent.change(search, { target: { value: text } });
+    expect(within(everyone()).getAllByRole('textbox')).toHaveLength(1);
+    expect(screen.getByText('Type the new pay in the box beside their name.')).toBeTruthy();
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(document.activeElement).toBe(payBox('Blake Sample'));
+    expect(search.value.toLowerCase()).toBe('blake');
+    // Nothing is filled in for them: a search can match more than one person.
+    expect(payBox('Blake Sample').value).toBe('');
+    search.focus();
+  }
+  // With no name, or nobody by that name, what's typed is selected for the next name to replace.
+  for (const text of ['18.50', 'Zed']) {
+    enter(text);
+    expect(document.activeElement).toBe(search);
+    expect([search.selectionStart, search.selectionEnd]).toEqual([0, text.length]);
+    expect(screen.getByText(`No one named “${text}”.`)).toBeTruthy();
+  }
+});
+
+it('goes to a person’s pay box from the search with Tab, and when their name is pressed', async () => {
+  await openList();
+  const user = userEvent.setup();
+  await user.type(screen.getByRole('searchbox', { name: 'Search people' }), 'blake');
+  await user.tab();
+  expect(document.activeElement).toBe(payBox('Blake Sample'));
+  await user.keyboard('18{Enter}');
+  await user.click(personRow('Casey Salary').getByText('Casey Salary'));
+  expect(document.activeElement).toBe(payBox('Casey Salary'));
 });
 
 it('puts the closest name first and marks what matched', async () => {

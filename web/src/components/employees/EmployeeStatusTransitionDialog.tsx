@@ -20,6 +20,7 @@ import { withholdingLettersApi } from '@/services/w4-withholding-letters';
 import { Alert } from '@/components/ui/alert';
 import { useCompany } from '@/contexts/CompanyContext';
 import { employeesApi } from '@/services/api';
+import { LastDayFields } from './LastDayFields';
 import type { Employee, EmployeeTerminationInput } from '@/types';
 
 interface Props {
@@ -47,6 +48,8 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
   const [effectiveDate, setEffectiveDate] = useState(initialEffectiveDate);
   const { notify } = useFeedback();
   const [lastWorkedOn, setLastWorkedOn] = useState('');
+  // Employment ended on another day than they last worked, so both dates are asked for.
+  const [twoDates, setTwoDates] = useState(false);
   const [reasonCategory, setReasonCategory] = useState<EmployeeTerminationInput['reason_category']>();
   const [internalNotes, setInternalNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -56,6 +59,7 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
     if (!open) return;
     setEffectiveDate(initialEffectiveDate);
     setLastWorkedOn('');
+    setTwoDates(false);
     setReasonCategory(undefined);
     setInternalNotes('');
     setError(null);
@@ -98,10 +102,10 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
   const canSubmit = useMemo(() => {
     if (!effectiveDate || saving || checkingRuns || (mode !== 'reactivate' && approvedRun)) return false;
     if (mode === 'reactivate' && reactivateMin && effectiveDate < reactivateMin) return false;
-    if (mode === 'terminate' && lastWorkedOn && lastWorkedOn > effectiveDate) return false;
+    if (mode === 'terminate' && twoDates && lastWorkedOn && lastWorkedOn > effectiveDate) return false;
     if (mode === 'reactivate' && employee.termination_date && effectiveDate <= employee.termination_date) return false;
     return true;
-  }, [effectiveDate, employee.termination_date, lastWorkedOn, mode, saving, approvedRun, reactivateMin, checkingRuns]);
+  }, [effectiveDate, employee.termination_date, lastWorkedOn, twoDates, mode, saving, approvedRun, reactivateMin, checkingRuns]);
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -113,7 +117,7 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
         : mode === 'terminate'
         ? await employeesApi.terminate(employee.id, {
             effective_date: effectiveDate,
-            last_worked_on: lastWorkedOn || undefined,
+            last_worked_on: (twoDates ? lastWorkedOn : effectiveDate) || undefined,
             reason_category: reasonCategory,
             internal_notes: internalNotes.trim() || undefined,
           })
@@ -146,7 +150,7 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
             </DialogTitle>
             <DialogDescription className="!text-rose-100">
               {mode === 'deactivate' ? `Inactive: not paid until reactivated. ${canTerminate ? 'Use Terminate when employment has ended.' : 'A manager or admin can terminate a worker whose employment has ended.'}` : isTermination
-                ? 'Record when the termination actually took effect. The worker and every prior paycheck remain available for reports and audit history.'
+                ? 'Record the last day they worked. The worker and every prior paycheck remain available for reports and audit history.'
                 : employee.status === 'inactive'
                   ? 'Start a new active period for this worker. The inactive period stays in the immutable status timeline.'
                   : 'Start a new active period for this worker. The prior termination stays in the immutable status timeline.'}
@@ -159,7 +163,7 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
             {isTermination ? <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" /> : <CalendarClock className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />}
             <p>
               {mode === 'deactivate' ? 'The worker is excluded from automatic payroll from this date until reactivated.' : isTermination
-                ? 'This date controls automatic payroll eligibility. A final, correction, or adjustment run can still include the worker explicitly when needed.'
+                ? `${twoDates ? 'The date employment ended' : 'This date'} controls automatic payroll eligibility. A final, correction, or adjustment run can still include the worker explicitly when needed.`
                 : employee.termination_date
                   ? `The reactivation date must be after the recorded termination on ${employee.termination_date}. It does not alter prior payroll.`
                   : 'Use the first day they are working again. It does not alter prior payroll.'}
@@ -177,10 +181,25 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
           </div>))}
           {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
-          <div className={`grid gap-4 ${isTermination ? 'sm:grid-cols-2' : ''}`}>
+          {isTermination ? <LastDayFields
+            lastWorkedOn={twoDates ? lastWorkedOn : effectiveDate}
+            endedOn={twoDates ? effectiveDate : null}
+            onLastWorkedOn={twoDates ? setLastWorkedOn : setEffectiveDate}
+            onEndedOn={(date) => {
+              if (date === null) { setEffectiveDate(lastWorkedOn || effectiveDate); setTwoDates(false); return; }
+              if (!twoDates) setLastWorkedOn(effectiveDate);
+              setTwoDates(true);
+              setEffectiveDate(date);
+            }}
+            min={employee.hire_date || undefined}
+            endedMin={employee.hire_date || undefined}
+            max={todayIsoDate()}
+            lastWorkedRequired={!twoDates}
+            endedError={twoDates && lastWorkedOn && lastWorkedOn > effectiveDate ? 'The date employment ended must be on or after the last day worked.' : undefined}
+          /> : (
             <div>
               <label htmlFor="employee-status-effective-date" className="mb-1 block text-sm font-medium text-neutral-800">
-                {mode === 'deactivate' ? 'Inactive effective date' : isTermination ? 'Termination effective date' : 'Reactivation effective date'} <span className="text-danger-600">*</span>
+                {mode === 'deactivate' ? 'Inactive effective date' : 'Reactivation effective date'} <span className="text-danger-600">*</span>
               </label>
               <Input
                 id="employee-status-effective-date"
@@ -192,20 +211,7 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
                 onChange={(event) => setEffectiveDate(event.target.value)}
               />
             </div>
-            {isTermination && (
-              <div>
-                <label className="mb-1 block text-sm font-medium text-neutral-800">Last day worked <span className="text-xs font-normal text-neutral-500">(optional)</span></label>
-                <Input
-                  type="date"
-                  min={employee.hire_date || undefined}
-                  max={effectiveDate}
-                  value={lastWorkedOn}
-                  onChange={(event) => setLastWorkedOn(event.target.value)}
-                  error={lastWorkedOn && lastWorkedOn > effectiveDate ? 'Last day worked cannot be after termination' : undefined}
-                />
-              </div>
-            )}
-          </div>
+          )}
 
           {mode !== 'reactivate' && (
             <div>
