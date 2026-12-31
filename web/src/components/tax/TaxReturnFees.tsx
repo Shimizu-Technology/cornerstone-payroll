@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FIELD_LABEL, ICON_CONTROL_SIZE } from '@/components/ui/field-styles';
 import { Textarea } from '@/components/ui/textarea';
-import { billOf, centsToDollarsInput, formatCents, parseDollarsToCents, PAYMENT_STATUS_LABELS, validationMessage } from '@/lib/tax-practice';
+import { billOf, centsToDollarsInput, formatCents, hasBillToShow, parseDollarsToCents, PAYMENT_STATUS_LABELS, validationMessage } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
 import { ShareBillOffer } from './TaxBillSharing';
@@ -100,7 +100,7 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
       settle();
       onSaved(next);
       setSavedNote(true);
-      const hidden = !next.bill_shared && (next.final_fee_cents ?? 0) > 0 && next.payment_status !== 'waived';
+      const hidden = !next.bill_shared && hasBillToShow(next) && next.payment_status !== 'waived';
       setOfferShare(hidden ? { portalVisible: next.portal_visible === true } : undefined);
     } catch (error) {
       setFailure(`${validationMessage(error, 'The fees couldn’t be saved.')} Nothing was saved.`);

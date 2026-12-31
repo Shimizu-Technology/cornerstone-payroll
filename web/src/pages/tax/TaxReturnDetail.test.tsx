@@ -406,6 +406,18 @@ describe('Return page', () => {
     renderDetail('/tax/returns/71/fees');
     expect((await screen.findAllByText(/This invoice was voided. Unlink it or make a new one./)).length).toBeGreaterThan(0);
     expect(within(screen.getByTestId('client-bill-preview')).getByText('No bill, because this return’s invoice was voided.')).toBeTruthy();
+    cleanup();
+
+    // Hidden with a voided invoice: showing "the bill" would show the return and no bill.
+    mocks.api.getReturn.mockResolvedValue(record({ ...behind, bill: own, bill_shared: false, portal_visible: false }));
+    renderDetail('/tax/returns/71/fees');
+    expect(await screen.findByText('There’s no bill to show the client, because this return’s invoice was voided.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show this bill to the client' })).toBeNull();
+    // Saving the fee again doesn't offer it either.
+    mocks.api.updateReturn.mockResolvedValue(record({ ...behind, bill: own, bill_shared: false, portal_visible: false }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save fees' }));
+    expect(await screen.findByText('Saved.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show this bill to the client' })).toBeNull();
   });
 
   it('sends payments to the invoice when the return has one, so nothing is counted twice', async () => {

@@ -370,6 +370,16 @@ export function billOf(source: {
   };
 }
 
+/**
+ * Whether the client would get a bill if staff chose to show one, the rule the
+ * portal uses (TaxPortal::BillPresenter): never from a voided invoice, and
+ * otherwise a fee or a waiver.
+ */
+export function hasBillToShow(source: Parameters<typeof billOf>[0] & { payment_status?: string }): boolean {
+  const bill = billOf(source);
+  return bill.source !== 'voided_invoice' && (bill.fee_cents > 0 || source.payment_status === 'waived');
+}
+
 export const INVOICE_VOIDED = 'This invoice was voided. Unlink it or make a new one.';
 
 /** 32 hex characters naming one attempt, so a retry after a lost answer is recorded once. */

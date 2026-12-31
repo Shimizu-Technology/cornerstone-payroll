@@ -5,7 +5,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
-import { billOf, formatCents, INVOICE_VOIDED, SHARE_BILL, TAX_SETTINGS_PATH, validationMessage } from '@/lib/tax-practice';
+import { billOf, formatCents, hasBillToShow, INVOICE_VOIDED, SHARE_BILL, TAX_SETTINGS_PATH, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxReturnInput } from '@/services/tax-practice';
 import { ShowToClient } from './ShowToClient';
 import { useTaxPractice } from './TaxPracticeContext';
@@ -101,14 +101,16 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
         <p className="mt-1 max-w-3xl text-sm text-neutral-600">
           {showing
             ? 'The client sees “Your bill” on this return in their portal.'
-            : 'The client doesn’t see what they owe until you choose to show it.'}
+            : voided
+              ? 'There’s no bill to show the client, because this return’s invoice was voided.'
+              : 'The client doesn’t see what they owe until you choose to show it.'}
         </p>
       </div>
       {!hasFee && !waived && !showing ? (
         <p className="text-sm text-neutral-700">Save a fee above, then you can show the bill to the client.</p>
       ) : (
         <form noValidate onSubmit={submit} className="space-y-4">
-          {!showing && (
+          {!showing && hasBillToShow(taxReturn) && (
             <ShowToClient
               thing="bill" returnShown={taxReturn.portal_visible === true} busy={busy}
               onShow={() => save({ ...SHARE_BILL, ...dueInput }, BILL_SHOWN)}
