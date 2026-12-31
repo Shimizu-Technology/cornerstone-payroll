@@ -54,10 +54,10 @@ describe('Invoice Center link', () => {
     mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
     mocks.api.createInvoiceLink.mockResolvedValue({ ...linked, status: 'draft', amount_paid: '0.0', balance_due: '250.0' });
     const changed = renderPanel();
-    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Make the draft invoice/ }));
     await waitFor(() => expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ invoice_recipient_id: undefined })));
-    expect(await screen.findByText(/Draft invoice INV-0042 was created and linked/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open invoice' }).getAttribute('href')).toBe('/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
+    expect(await screen.findByText(/Draft invoice INV-0042 is made. Nothing has been sent yet/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open the bill to send it' }).getAttribute('href')).toBe('/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
     expect(changed).toHaveBeenCalled();
   });
 
@@ -72,7 +72,7 @@ describe('Invoice Center link', () => {
     // With one open book, customers come from that book, named explicitly.
     expect(mocks.recipients).toHaveBeenCalledWith({ active: true }, { financeBookId: 9, signal: expect.any(AbortSignal) });
     await userEvent.selectOptions(screen.getByLabelText('Invoice Center customer'), '601');
-    await userEvent.click(screen.getByRole('button', { name: /Create invoice/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Make the draft invoice/ }));
     expect(await screen.findByText(/needs their signed Use consent for other firm services covering this return/)).toBeTruthy();
     expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ invoice_recipient_id: 601 }));
   });
@@ -84,8 +84,8 @@ describe('Invoice Center link', () => {
     const changed = renderPanel();
     expect(await screen.findByText('INV-0042')).toBeTruthy();
     expect(screen.getByText('$150.00')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: /Sync payments now/ }));
-    expect(await screen.findByText('Payments synced: $100.00 paid on this return.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Update paid amount/ }));
+    expect(await screen.findByText('This return now shows $100.00 paid, the same as the invoice.')).toBeTruthy();
     expect(changed).toHaveBeenCalledTimes(1);
     // After unlinking, the panel checks again with no book chosen and finds a single, unlinked book.
     mocks.api.getInvoiceLink.mockResolvedValue({ tax_return_id: 71, linked: false });
@@ -93,7 +93,20 @@ describe('Invoice Center link', () => {
     const dialog = screen.getByRole('dialog', { name: 'Unlink the invoice?' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink invoice' }));
     expect(await screen.findByText(/The invoice is unlinked/)).toBeTruthy();
-    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Make the draft invoice/ })).toBeTruthy();
+  });
+
+  it('says when the return’s paid amount is behind the invoice', async () => {
+    mocks.api.getInvoiceLink.mockResolvedValue({ ...linked, sent: true });
+    render(
+      <MemoryRouter>
+        <TaxPracticeContextProvider value={context}>
+          <TaxInvoiceLinkPanel taxReturn={{ ...taxReturn, amount_paid_cents: 0 }} onReturnChanged={vi.fn()} />
+        </TaxPracticeContextProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/The invoice shows \$100.00 paid, but this return shows \$0.00/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open the bill' })).toBeTruthy();
   });
 
   it('explains missing firm billing access without asking the server', async () => {
@@ -111,13 +124,13 @@ describe('Invoice Center link', () => {
     await userEvent.selectOptions(await screen.findByLabelText('Financial book for tax invoices'), '10');
     await waitFor(() => expect(mocks.api.getInvoiceLink).toHaveBeenLastCalledWith(71, 10, expect.any(AbortSignal)));
     expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBe('10');
-    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Make the draft invoice/ })).toBeTruthy();
   });
 
   it('shows nothing for an organization without Firm Operations', () => {
     mocks.user.organization_modules = ['org.tax_practice'];
     renderPanel();
-    expect(screen.queryByRole('heading', { name: 'Invoice Center' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Invoice' })).toBeNull();
     expect(mocks.api.getInvoiceLink).not.toHaveBeenCalled();
   });
 
@@ -155,7 +168,7 @@ describe('Invoice Center link', () => {
     expect(await screen.findByText(/The financial book chosen before can’t bill tax returns for you any more/)).toBeTruthy();
     expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBeNull();
     await userEvent.selectOptions(screen.getByLabelText('Financial book for tax invoices'), '9');
-    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Make the draft invoice/ })).toBeTruthy();
     expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBe('9');
   });
 
@@ -168,7 +181,7 @@ describe('Invoice Center link', () => {
     mocks.api.createInvoiceLink.mockRejectedValue(new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' }));
     mocks.books.mockResolvedValue({ finance_books: [{ id: 9, name: 'Firm book', active: true }, { id: 10, name: 'Second book', active: true }], effective_finance_book_id: 9 });
     renderPanel();
-    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Make the draft invoice/ }));
     expect(await screen.findByLabelText('Financial book for tax invoices')).toBeTruthy();
     expect(screen.getByText(/can’t bill tax returns for you any more/)).toBeTruthy();
     expect(sessionStorage.getItem('tax-practice:3:1:invoice-finance-book')).toBeNull();
@@ -191,7 +204,7 @@ describe('Invoice Center link', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink invoice' }));
     expect(mocks.api.unlinkInvoice).toHaveBeenCalledWith(71, undefined);
     await userEvent.selectOptions(await screen.findByLabelText('Financial book for tax invoices'), '10');
-    expect(await screen.findByRole('button', { name: /Create invoice/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Make the draft invoice/ })).toBeTruthy();
     expect(mocks.api.getInvoiceLink).toHaveBeenLastCalledWith(71, 10, expect.any(AbortSignal));
   });
 
@@ -207,7 +220,7 @@ describe('Invoice Center link', () => {
     });
     mocks.books.mockResolvedValue(twoBooks);
     renderPanel();
-    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Make the draft invoice/ }));
     expect(mocks.api.createInvoiceLink).toHaveBeenCalledWith(71, expect.objectContaining({ finance_book_id: undefined }));
     expect(await screen.findByLabelText('Financial book for tax invoices')).toBeTruthy();
   });
@@ -218,7 +231,7 @@ describe('Invoice Center link', () => {
     mocks.api.createInvoiceLink.mockRejectedValue(new ApiError('Refused', 403, undefined, { code: 'firm_billing_required' }));
     mocks.books.mockResolvedValue({ finance_books: [], effective_finance_book_id: null });
     renderPanel();
-    await userEvent.click(await screen.findByRole('button', { name: /Create invoice/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Make the draft invoice/ }));
     expect((await screen.findAllByText(/needs firm billing access as well as Tax access/)).length).toBeGreaterThan(0);
     expect(screen.queryByLabelText('Financial book for tax invoices')).toBeNull();
   });

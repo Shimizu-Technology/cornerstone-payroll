@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
     createContact: vi.fn(), updateContact: vi.fn(), deleteContact: vi.fn(),
     createDependent: vi.fn(), updateDependent: vi.fn(), deleteDependent: vi.fn(),
     listServiceTypes: vi.fn(), assignServiceType: vi.fn(), removeServiceType: vi.fn(),
-    listClientReturns: vi.fn(), getPayrollLink: vi.fn(), listConsents: vi.fn(),
+    listClientReturns: vi.fn(), getPayrollLink: vi.fn(), listConsentsWithForms: vi.fn(),
   },
 }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
@@ -314,11 +314,11 @@ describe('Client sections', () => {
   });
 
   it('manages client consents on their own tab with §7216 explained inside', async () => {
-    mocks.api.listConsents.mockResolvedValue([]);
+    mocks.api.listConsentsWithForms.mockResolvedValue({ consents: [], firmForms: [] });
     renderDetail('/tax/clients/5/consents');
     expect(await screen.findByRole('heading', { name: 'Client consents' })).toBeTruthy();
     expect(screen.getByText(/IRS §7216/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Record a signed consent/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Record a signed paper consent/ })).toBeTruthy();
     expect(await screen.findByRole('heading', { name: 'Use consents' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Disclosure consents' })).toBeTruthy();
   });

@@ -1956,6 +1956,15 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     return readSidebarSections().find((section) => section.section === 'Tax Practice');
   }
 
+  /** The workspace link, with the section it sits in and the link just before it. */
+  function workspaceLink(): { section: string | undefined; after: string | undefined } | undefined {
+    const section = readSidebarSections().find((item) => item.items.some((link) => link.href === '/tax'));
+    if (!section) return undefined;
+    const position = section.items.findIndex((link) => link.href === '/tax');
+    expect(section.items[position]).toEqual(TAX_PRACTICE_ITEM);
+    return { section: section.section ?? undefined, after: section.items[position - 1]?.label };
+  }
+
   function renderSidebar() {
     return render(
       <MemoryRouter>
@@ -1997,23 +2006,28 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
   });
 
   it.each([
-    { role: 'super_admin', expected: [TAX_PRACTICE_ITEM, TAX_SETUP_ITEM] },
-    { role: 'org_admin', expected: [TAX_PRACTICE_ITEM, TAX_SETUP_ITEM] },
-    { role: 'manager', expected: [TAX_PRACTICE_ITEM] },
-    { role: 'accountant', expected: [TAX_PRACTICE_ITEM] },
-    { role: 'client', expected: null },
-    { role: 'employee', expected: null },
-  ] as const)('opens Tax Practice for granted staff once the workspace is on ($role)', ({ role, expected }) => {
+    { role: 'super_admin', opens: true, setup: true },
+    { role: 'org_admin', opens: true, setup: true },
+    { role: 'manager', opens: true, setup: false },
+    { role: 'accountant', opens: true, setup: false },
+    { role: 'client', opens: false, setup: false },
+    { role: 'employee', opens: false, setup: false },
+  ] as const)('opens Tax Practice with the all-clients links for granted staff once the workspace is on ($role)', ({ role, opens, setup }) => {
     configureScenario(role, 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
     renderSidebar();
-    if (expected === null) {
-      expect(taxSection()).toBeUndefined();
+    const found = workspaceLink();
+    if (opens) {
+      const sections = readSidebarSections().map((section) => section.section ?? undefined);
+      const work = readSidebarSections().find((section) => section.items.some((item) => item.label === 'Inbox'));
+      expect(found?.section).toBe(work?.section ?? undefined);
+      expect(sections.findIndex((section) => section === found?.section)).toBeLessThanOrEqual(1);
     } else {
-      expect(taxSection()).toEqual({ section: 'Tax Practice', items: [...expected] });
+      expect(found).toBeUndefined();
     }
+    expect(taxSection()).toEqual(setup ? { section: 'Tax Practice', items: [TAX_SETUP_ITEM] } : undefined);
   });
 
-  it('places the Tax Practice section below the firm groups, outside the selected client’s frame', () => {
+  it('places Tax Practice setup below the firm groups, outside the selected client’s frame', () => {
     configureScenario('org_admin', 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
     renderSidebar();
     const order = readSidebarSections().map((section) => section.section);

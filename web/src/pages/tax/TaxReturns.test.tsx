@@ -196,7 +196,7 @@ describe('Returns pipeline', () => {
     await userEvent.type(within(dialog).getByLabelText('Tax year'), '2026');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create return' }));
     expect(await within(dialog).findByText(/already has a 2026 individual return/)).toBeTruthy();
-    expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ tax_client_id: 5, tax_year: 2026, return_type: 'individual', jurisdiction: 'guam' }));
+    expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ tax_client_id: 5, tax_year: 2026, return_type: 'individual', jurisdiction: 'both' }));
   });
 
   it('explains a failed load with a way to try again', async () => {

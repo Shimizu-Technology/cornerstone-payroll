@@ -29,7 +29,7 @@ describe('Tax Practice settings', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       render(<TaxPracticeSettings />);
-      expect(await screen.findByRole('heading', { name: 'Transmittals and PDFs' })).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'Transmittals, PDFs and bills' })).toBeTruthy();
       expect(screen.getByRole('heading', { name: 'Compliance policy' })).toBeTruthy();
       expect(screen.getByRole('heading', { name: /Notifications/ })).toBeTruthy();
       expect(screen.getAllByRole('heading', { name: 'This section ran into a problem. Nothing was lost.' })).toHaveLength(1);

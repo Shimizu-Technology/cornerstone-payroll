@@ -9,7 +9,7 @@ import { TaxPayrollLinkPanel } from './TaxPayrollLinkPanel';
 
 const mocks = vi.hoisted(() => ({
   api: {
-    getPayrollLink: vi.fn(), listConsents: vi.fn(), linkPayrollCompany: vi.fn(), unlinkPayrollCompany: vi.fn(), revokeConsent: vi.fn(),
+    getPayrollLink: vi.fn(), listConsents: vi.fn(), listConsentsWithForms: vi.fn(), linkPayrollCompany: vi.fn(), unlinkPayrollCompany: vi.fn(), revokeConsent: vi.fn(),
     createConsent: vi.fn(), listClientReturns: vi.fn(), listDocuments: vi.fn(),
   },
   role: 'org_admin',
@@ -28,6 +28,12 @@ const consent = (overrides: Partial<TaxConsent> = {}): TaxConsent => ({
 
 const refusal = (code: string, status: number) => new ApiError('Refused', status, undefined, { code });
 
+/** The panel checks for an active consent; the consents list below it also gets the firm's own forms. */
+function withConsents(consents: TaxConsent[]) {
+  mocks.api.listConsents.mockResolvedValue(consents);
+  mocks.api.listConsentsWithForms.mockResolvedValue({ consents, firmForms: [] });
+}
+
 function renderPanel() {
   return render(<TaxPayrollLinkPanel clientId={5} clientName="Example Trading LLC" organizationId={1} />);
 }
@@ -41,7 +47,7 @@ afterEach(cleanup);
 describe('Consented Payroll company link', () => {
   it('shows cross-module reads on while the Use consent is active, with a way to unlink', async () => {
     mocks.api.getPayrollLink.mockResolvedValue({ tax_client_id: 5, linked: true, company: { id: 8, name: 'Example Trading Payroll' }, consent: { id: 61, purpose_key: 'payroll_entity_link', consent_kind: 'use', granted_at: '2026-12-01T00:00:00Z', expires_at: '2027-12-01T00:00:00Z' }, returns: [] });
-    mocks.api.listConsents.mockResolvedValue([consent(), consent({ id: 60, purpose_key: 'advisory_cross_service' })]);
+    withConsents([consent(), consent({ id: 60, purpose_key: 'advisory_cross_service' })]);
     mocks.api.unlinkPayrollCompany.mockResolvedValue({ tax_client_id: 5, linked: false });
     renderPanel();
     expect(await screen.findByText('Linked to Example Trading Payroll.')).toBeTruthy();
@@ -56,7 +62,7 @@ describe('Consented Payroll company link', () => {
 
   it('shows a link blocked the moment its consent is revoked, with the next step', async () => {
     mocks.api.getPayrollLink.mockRejectedValue(refusal('tax_consent_required', 403));
-    mocks.api.listConsents.mockResolvedValue([consent({ status: 'revoked', active: false, revoked_at: '2026-12-07T00:00:00Z' })]);
+    withConsents([consent({ status: 'revoked', active: false, revoked_at: '2026-12-07T00:00:00Z' })]);
     renderPanel();
     expect(await screen.findByText('Linked, but blocked.')).toBeTruthy();
     expect(screen.getByText(/record a new signed consent for linking to Payroll below, or unlink/)).toBeTruthy();
@@ -66,7 +72,7 @@ describe('Consented Payroll company link', () => {
 
   it('asks for a signed consent before linking when none is active', async () => {
     mocks.api.getPayrollLink.mockRejectedValue(refusal('payroll_link_missing', 404));
-    mocks.api.listConsents.mockResolvedValue([consent({ status: 'expired', active: false })]);
+    withConsents([consent({ status: 'expired', active: false })]);
     renderPanel();
     expect(await screen.findByText('Not linked.')).toBeTruthy();
     expect(screen.getByText(/the taxpayer must sign a consent/)).toBeTruthy();
@@ -76,7 +82,7 @@ describe('Consented Payroll company link', () => {
 
   it('links to a Payroll company in the same organization while consent is active', async () => {
     mocks.api.getPayrollLink.mockRejectedValueOnce(refusal('payroll_link_missing', 404));
-    mocks.api.listConsents.mockResolvedValue([consent()]);
+    withConsents([consent()]);
     mocks.api.linkPayrollCompany.mockResolvedValue({ tax_client_id: 5, linked: true });
     renderPanel();
     const select = await screen.findByLabelText('Payroll company');
@@ -91,7 +97,7 @@ describe('Consented Payroll company link', () => {
   it('asks a Tax-only login for the Payroll client number, since it can’t list Payroll companies', async () => {
     mocks.role = 'tax_only';
     mocks.api.getPayrollLink.mockRejectedValue(refusal('payroll_link_missing', 404));
-    mocks.api.listConsents.mockResolvedValue([consent()]);
+    withConsents([consent()]);
     mocks.api.linkPayrollCompany.mockRejectedValue(new ApiError('Refused', 422, undefined, { code: 'payroll_company_invalid' }));
     renderPanel();
     await userEvent.type(await screen.findByLabelText('Payroll client number'), '77');
@@ -101,14 +107,14 @@ describe('Consented Payroll company link', () => {
 
   it('blocks the link the moment its consent is revoked here', async () => {
     mocks.api.getPayrollLink.mockResolvedValueOnce({ tax_client_id: 5, linked: true, company: { id: 8, name: 'Example Trading Payroll' }, consent: { id: 61, purpose_key: 'payroll_entity_link', consent_kind: 'use', granted_at: '2026-12-01T00:00:00Z', expires_at: '2027-12-01T00:00:00Z' }, returns: [] });
-    mocks.api.listConsents.mockResolvedValue([consent()]);
+    withConsents([consent()]);
     mocks.api.revokeConsent.mockResolvedValue(consent({ status: 'revoked', active: false, revoked_at: '2026-12-08T00:00:00Z' }));
     renderPanel();
     expect(await screen.findByText('Linked to Example Trading Payroll.')).toBeTruthy();
     // Wait for the consent list to load before the mocks switch to the revoked answers.
     const revoke = await screen.findByRole('button', { name: 'Revoke' });
     mocks.api.getPayrollLink.mockRejectedValue(refusal('tax_consent_required', 403));
-    mocks.api.listConsents.mockResolvedValue([consent({ status: 'revoked', active: false, revoked_at: '2026-12-08T00:00:00Z' })]);
+    withConsents([consent({ status: 'revoked', active: false, revoked_at: '2026-12-08T00:00:00Z' })]);
     await userEvent.click(revoke);
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Revoke this consent?' })).getByRole('button', { name: 'Revoke consent' }));
     expect(await screen.findByText('Linked, but blocked.')).toBeTruthy();

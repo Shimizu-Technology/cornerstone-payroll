@@ -8,7 +8,7 @@ import type { TaxConsent, TaxDocument } from '@/services/tax-practice';
 import { TaxConsentManager } from './TaxConsentManager';
 
 const mocks = vi.hoisted(() => ({
-  api: { listConsents: vi.fn(), createConsent: vi.fn(), revokeConsent: vi.fn(), listClientReturns: vi.fn(), listDocuments: vi.fn() },
+  api: { listConsentsWithForms: vi.fn(), createConsent: vi.fn(), revokeConsent: vi.fn(), listClientReturns: vi.fn(), listDocuments: vi.fn() },
 }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
 
@@ -26,26 +26,30 @@ const signedCopy = (overrides: Partial<TaxDocument> = {}): TaxDocument => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.api.listConsents.mockResolvedValue([
-    consent(),
-    consent({ id: 62, consent_kind: 'disclosure', purpose_key: 'third_party_disclosure', recipient_name: 'Example Lender', tax_year: 2026 }),
-  ]);
+  mocks.api.listConsentsWithForms.mockResolvedValue({
+    consents: [
+      consent(),
+      consent({ id: 62, consent_kind: 'disclosure', purpose_key: 'third_party_disclosure', recipient_name: 'Example Lender', tax_year: 2026 }),
+    ],
+    firmForms: [],
+  });
   mocks.api.listClientReturns.mockResolvedValue({ returns: [{ id: 71, tax_client_id: 5, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', due_on: null, stage: null, filed_at: null }], meta: { total: 1 } });
   mocks.api.listDocuments.mockResolvedValue({ documents: [signedCopy(), signedCopy({ id: 82, filename: 'still-scanning.pdf', scan_status: 'pending', downloadable: false })], nextAfterId: null });
 });
 afterEach(cleanup);
 
 async function openRecord() {
-  await userEvent.click(await screen.findByRole('button', { name: /Record a signed consent/ }));
-  return screen.getByRole('dialog', { name: 'Record a signed client consent' });
+  await userEvent.click(await screen.findByRole('button', { name: /Record a signed paper consent/ }));
+  return screen.getByRole('dialog', { name: 'Record a signed paper consent' });
 }
 
 async function fillCommon(dialog: HTMLElement) {
-  await userEvent.type(within(dialog).getByLabelText('Taxpayer who signed'), 'Sample Taxpayer');
-  await userEvent.type(within(dialog).getByLabelText('Form version'), '2026-1');
-  await userEvent.click(within(dialog).getByLabelText('Consent wording the taxpayer signed'));
+  await userEvent.type(within(dialog).getByLabelText('Client who signed'), 'Sample Taxpayer');
+  await userEvent.type(within(dialog).getByLabelText('Version or date on the form'), '2026-1');
+  await userEvent.click(within(dialog).getByLabelText('The wording they signed'));
   await userEvent.paste('I consent to the use of my tax return information.');
-  await userEvent.selectOptions(await within(dialog).findByLabelText('Signed copy in the client’s documents'), '81');
+  await userEvent.click(within(dialog).getByRole('radio', { name: 'Scanned here' }));
+  await userEvent.selectOptions(await within(dialog).findByLabelText('Scan of the signed form'), '81');
 }
 
 describe('§7216 consent manager', () => {
@@ -62,10 +66,9 @@ describe('§7216 consent manager', () => {
     mocks.api.createConsent.mockResolvedValue(consent({ id: 63, consent_kind: 'disclosure', purpose_key: 'third_party_disclosure', recipient_name: 'Example Lender' }));
     render(<TaxConsentManager clientId={5} />);
     const dialog = await openRecord();
-    await userEvent.click(within(dialog).getByRole('radio', { name: 'Disclosure consent' }));
-    expect(within(dialog).queryByRole('option', { name: /Link this business to its Payroll company/ })).toBeNull();
+    await userEvent.selectOptions(within(dialog).getByLabelText('They agreed to'), 'third_party_disclosure');
     await fillCommon(dialog);
-    const evidence = within(dialog).getByLabelText('Signed copy in the client’s documents');
+    const evidence = within(dialog).getByLabelText('Scan of the signed form');
     expect(within(evidence).queryByRole('option', { name: /still-scanning/ })).toBeNull();
     await userEvent.click(within(dialog).getByRole('radio', { name: 'One tax year' }));
     await userEvent.type(within(dialog).getByLabelText('Tax year'), '2026');
@@ -97,14 +100,49 @@ describe('§7216 consent manager', () => {
     expect(within(dialog).getByText('Choose a different signed copy.')).toBeTruthy();
   });
 
-  it('tells staff to upload the signed copy first when none is ready', async () => {
+  it('says a scan isn’t ready yet, and still records paper kept in the file', async () => {
     mocks.api.listDocuments.mockResolvedValue({ documents: [signedCopy({ scan_status: 'pending', downloadable: false })], nextAfterId: null });
     render(<TaxConsentManager clientId={5} />);
     const dialog = await openRecord();
-    expect(await within(dialog).findByText(/No signed copy is ready yet/)).toBeTruthy();
-    // Nothing to choose, so there is no field to fix: recording is off until a clean signed copy exists.
-    expect((within(dialog).getByRole('button', { name: 'Record consent' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(within(dialog).queryByText(/Fix the highlighted fields/)).toBeNull();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Scanned here' }));
+    expect(await within(dialog).findByText(/No scan is ready yet/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
+    expect(mocks.api.createConsent).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'In our paper file' }));
+    expect(within(dialog).queryByText(/No scan is ready yet/)).toBeNull();
+  });
+
+  it('takes the wording and version from the firm’s own form', async () => {
+    const firmForm = (version: string, from: string | null, until: string | null) => ({
+      purpose_key: 'advisory_cross_service', version, title: 'Consent for bookkeeping', expiry_days: 365, builtin: false, in_use_from: from, in_use_until: until,
+    });
+    mocks.api.listConsentsWithForms.mockResolvedValue({
+      consents: [], firmForms: [firmForm('2', '2026-01-01T00:00:00Z', null), firmForm('1', '2024-01-01T00:00:00Z', '2026-01-01T00:00:00Z')],
+    });
+    mocks.api.createConsent.mockResolvedValue(consent({ id: 66, purpose_key: 'advisory_cross_service', paper_on_file: true }));
+    render(<TaxConsentManager clientId={5} />);
+    const dialog = await openRecord();
+    expect((within(dialog).getByLabelText('Which form?') as HTMLSelectElement).value).toBe('2');
+    expect(within(dialog).queryByLabelText('The wording they signed')).toBeNull();
+    await userEvent.type(within(dialog).getByLabelText('Client who signed'), 'Sample Taxpayer');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
+    expect(await within(dialog).findByText('Say where the signed paper is.')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'In our paper file' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
+    await waitFor(() => expect(mocks.api.createConsent).toHaveBeenCalledTimes(1));
+    const input = mocks.api.createConsent.mock.calls[0][1];
+    expect(input).toMatchObject({ purpose_key: 'advisory_cross_service', firm_form_version: '2', paper_on_file: true, signer_name: 'Sample Taxpayer' });
+    expect(input.disclosure_text_sha256).toBeUndefined();
+    expect(input.signature_evidence_document_id).toBeUndefined();
+
+    // A form signed while the older version was in use starts on that version; another form still asks for its wording.
+    const again = await openRecord();
+    const day = within(again).getByLabelText('Day signed');
+    await userEvent.clear(day);
+    await userEvent.type(day, '2025-06-02');
+    expect((within(again).getByLabelText('Which form?') as HTMLSelectElement).value).toBe('1');
+    await userEvent.selectOptions(within(again).getByLabelText('Which form?'), 'A different form');
+    expect(within(again).getByLabelText('The wording they signed')).toBeTruthy();
   });
 
   it('locks the Payroll link to its client-wide Use purpose and tells the panel at once', async () => {
@@ -113,7 +151,7 @@ describe('§7216 consent manager', () => {
     render(<TaxConsentManager clientId={5} purpose="payroll_entity_link" onChanged={onChanged} />);
     expect(screen.queryByRole('list', { name: 'Disclosure consents' })).toBeNull();
     const dialog = await openRecord();
-    expect(within(dialog).queryByRole('radio', { name: 'Disclosure consent' })).toBeNull();
+    expect(within(dialog).queryByLabelText('They agreed to')).toBeNull();
     expect(within(dialog).getByText(/covers the whole client/)).toBeTruthy();
     await fillCommon(dialog);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Record consent' }));
@@ -140,10 +178,13 @@ describe('§7216 consent manager', () => {
   });
 
   it('on a return, marks consents for another tax year as not covering it', async () => {
-    mocks.api.listConsents.mockResolvedValue([
-      consent({ id: 70, purpose_key: 'advisory_cross_service', tax_year: 2025 }),
-      consent({ id: 71, purpose_key: 'advisory_cross_service', tax_year: 2026, signer_name: 'Current Year Signer' }),
-    ]);
+    mocks.api.listConsentsWithForms.mockResolvedValue({
+      consents: [
+        consent({ id: 70, purpose_key: 'advisory_cross_service', tax_year: 2025 }),
+        consent({ id: 71, purpose_key: 'advisory_cross_service', tax_year: 2026, signer_name: 'Current Year Signer' }),
+      ],
+      firmForms: [],
+    });
     render(<TaxConsentManager clientId={5} returnId={71} returnYear={2026} />);
     const uses = await screen.findByRole('list', { name: 'Use consents' });
     const items = within(uses).getAllByRole('listitem');

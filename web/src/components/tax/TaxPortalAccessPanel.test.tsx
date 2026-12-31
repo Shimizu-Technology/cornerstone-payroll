@@ -4,12 +4,12 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaxClientDetail } from '@/services/tax-practice';
-import type { StaffPortalLink, TaxPortalEmailHold } from '@/services/tax-portal-access';
+import type { StaffPortalLink, TaxPortalEmailHold, TaxPortalShareRequest } from '@/services/tax-portal-access';
 
 // Every person and address here is fictional.
 
 const mocks = vi.hoisted(() => ({
-  access: { list: vi.fn(), invite: vi.fn(), revoke: vi.fn() },
+  access: { list: vi.fn(), invite: vi.fn(), revoke: vi.fn(), shareRequests: vi.fn(), dismissShareRequest: vi.fn() },
   practice: { listClientReturns: vi.fn(), listDocuments: vi.fn(), listConsents: vi.fn() },
   invites: { show: vi.fn() },
 }));
@@ -47,6 +47,7 @@ function renderPanel(portalActive = true) {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.access.list.mockResolvedValue(access([link()]));
+  mocks.access.shareRequests.mockResolvedValue({ share_requests: [], can_invite: true });
   mocks.practice.listClientReturns.mockResolvedValue({ returns: [{ id: 71, tax_year: 2026, return_type: 'individual' }] });
   mocks.practice.listDocuments.mockResolvedValue({ documents: [
     { id: 601, filename: 'signed-form-2848.pdf', category: 'other', downloadable: true },
@@ -108,6 +109,39 @@ describe('Staff Portal Access', () => {
     const ready = await screen.findByRole('dialog', { name: 'Invitation ready' });
     expect((within(ready).getByLabelText('Invitation link') as HTMLInputElement).value).toBe(`https://sample-firm.portal.portal-base.example.test/invite#token=${'e'.repeat(64)}`);
     expect(within(ready).getByText(/It won’t be shown again/)).toBeTruthy();
+  });
+
+  it('starts the invitation from the client’s signed request, and can turn it down', async () => {
+    const request: TaxPortalShareRequest = {
+      id: 81, tax_client_id: 5, client_name: 'Sample Taxpayer', person_name: 'Sample Son', email: 'sample.son@example.test', relationship: 'child',
+      link_relationship: 'authorized_representative', tax_return_consent_id: 44, tax_year: null, consent_expires_at: '2027-12-03T00:00:00Z', requested_at: '2026-12-03T00:00:00Z',
+    };
+    mocks.access.shareRequests.mockResolvedValue({ share_requests: [request], can_invite: true });
+    mocks.practice.listConsents.mockResolvedValue([{
+      id: 44, purpose_key: 'portal_third_party_access', consent_kind: 'disclosure', status: 'active', recipient_name: 'Sample Son', signer_name: 'Sample Taxpayer',
+      granted_at: '2026-12-03T00:00:00Z', expires_at: '2027-12-03T00:00:00Z', tax_year: null, tax_return_id: null,
+    }]);
+    mocks.access.invite.mockResolvedValue({ link: link({ id: 23, relationship: 'authorized_representative', status: 'invited' }), invitation_token: 'e'.repeat(64), invitation_url: null, expires_at: '2026-12-18T00:00:00Z', email: { status: 'not_sent', code: 'held' } });
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: 'Invite Sample' }));
+    const dialog = await screen.findByRole('dialog');
+    expect((within(dialog).getByLabelText('Their email') as HTMLInputElement).value).toBe('sample.son@example.test');
+    expect(within(dialog).getByText(/Filled in from the form Sample Taxpayer signed/)).toBeTruthy();
+    await waitFor(() => expect(mocks.practice.listConsents).toHaveBeenCalled());
+    expect(mocks.access.invite).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    await waitFor(() => expect(mocks.access.invite).toHaveBeenCalledWith(5, {
+      relationship: 'authorized_representative', invited_email: 'sample.son@example.test', authorization_basis: 'sec_7216_disclosure_consent', tax_return_consent_id: 44,
+    }));
+
+    cleanup();
+    mocks.access.dismissShareRequest.mockResolvedValue({ share_request: { id: 81, status: 'dismissed' } });
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: 'Don’t invite' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Don’t invite' }));
+    await waitFor(() => expect(mocks.access.dismissShareRequest).toHaveBeenCalledWith(81));
+    expect(await screen.findByText(/Sample Son won’t be invited/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Waiting for you to invite' })).toBeNull();
   });
 
   it('explains a refusal in plain words', async () => {

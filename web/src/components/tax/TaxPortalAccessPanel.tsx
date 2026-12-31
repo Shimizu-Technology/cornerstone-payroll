@@ -346,7 +346,7 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
     const controller = new AbortController();
     setRequestsFailed(false);
     taxPortalAccessApi.shareRequests(client.id, controller.signal)
-      .then((value) => { if (!controller.signal.aborted) setRequests(value.share_requests); })
+      .then((value) => { if (!controller.signal.aborted) setRequests(value.share_requests ?? []); })
       .catch(() => { if (!controller.signal.aborted) setRequestsFailed(true); });
     return () => controller.abort();
   }, [client.id, attempt]);

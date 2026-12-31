@@ -129,8 +129,8 @@ export function TaxHome(): ReactElement {
     taxPortalAccessApi.shareRequests(undefined, controller.signal)
       .then((response) => {
         if (controller.signal.aborted) return;
-        setShareRequests(response.share_requests);
-        setCanInvite(response.can_invite);
+        setShareRequests(response.share_requests ?? []);
+        setCanInvite(response.can_invite === true);
       })
       .catch(() => undefined);
     return () => controller.abort();

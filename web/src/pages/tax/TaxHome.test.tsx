@@ -22,10 +22,12 @@ const mocks = vi.hoisted(() => ({
   workApi: {
     listDailyTasks: vi.fn(),
   },
+  accessApi: { shareRequests: vi.fn() },
 }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.taxApi }));
 vi.mock('@/services/tax-practice-work', () => ({ taxWorkApi: mocks.workApi }));
+vi.mock('@/services/tax-portal-access', () => ({ taxPortalAccessApi: mocks.accessApi }));
 
 const context = {
   organization_id: 1,
@@ -162,6 +164,7 @@ beforeEach(() => {
     { id: 7, name: 'Sample Reviewer', tax_role: 'admin' },
   ]);
   mocks.taxApi.getReturnsSummary.mockResolvedValue(summaryOf({}));
+  mocks.accessApi.shareRequests.mockResolvedValue({ share_requests: [], can_invite: true });
   mocks.workApi.listDailyTasks.mockResolvedValue({
     daily_tasks: [dailyTask({})],
     meta: { from: '2026-12-11', to: '2026-12-11', scope: 'mine', today: '2026-12-11' },
@@ -223,6 +226,32 @@ describe('Tax Home overview', () => {
     expect(items[0].textContent).toContain('Preparer: Sample Preparer · Reviewer: Sample Reviewer');
     expect(items[1].textContent).toContain('Recent Late Client');
     expect(lateList.textContent).not.toContain('Finished Client');
+  });
+
+  it('lists who clients asked to share with, and links to their invitation', async () => {
+    const request = {
+      id: 81, tax_client_id: 5, client_name: 'Sample Taxpayer', person_name: 'Sample Son', email: null, relationship: 'child', link_relationship: 'authorized_representative',
+      tax_return_consent_id: 44, tax_year: null, consent_expires_at: '2027-12-03T00:00:00Z', requested_at: '2026-12-03T00:00:00Z',
+    };
+    mocks.accessApi.shareRequests.mockResolvedValue({ share_requests: [request], can_invite: true });
+    renderHome();
+    const list = await screen.findByRole('list', { name: 'People to invite' });
+    expect(within(list).getByText('Sample Taxpayer wants to share with Sample Son')).toBeTruthy();
+    expect(within(list).getByRole('link', { name: 'Invite Sample Son' }).getAttribute('href')).toBe('/tax/clients/5/portal');
+
+    // Only a Tax admin sends the invitation; everyone else sees who asked and the signed form.
+    cleanup();
+    mocks.accessApi.shareRequests.mockResolvedValue({ share_requests: [request], can_invite: false });
+    renderHome();
+    expect(await screen.findByText(/A Tax admin sends the invitation/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'See the signed form' }).getAttribute('href')).toBe('/tax/clients/5/consents');
+
+    // Nobody waiting, or a failed check, leaves the page as it was.
+    cleanup();
+    mocks.accessApi.shareRequests.mockRejectedValue(new Error('offline'));
+    renderHome();
+    expect(await screen.findByRole('heading', { name: 'Late returns' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'People to invite' })).toBeNull();
   });
 
   it('opens New client and New return dialogs directly from quick action buttons', async () => {

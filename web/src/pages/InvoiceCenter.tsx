@@ -531,6 +531,11 @@ export function InvoiceCenter() {
     ? linkedReturn.returnId : undefined;
   const selectedReturnId = selected?.manual_delivery_only ? selectedBill?.tax_return?.id ?? linkedReturnId : undefined;
   const openTaxBill = (bill: TaxBill) => {
+    if (bill.finance_book_id === activeBook.id) {
+      void openDetails(bill.invoice_id);
+      return;
+    }
+    // In another book: the link switches to it first.
     setSearchParams({ invoice: String(bill.invoice_id), finance_book_id: String(bill.finance_book_id) }, {
       replace: true, state: bill.tax_return ? { taxInvoice: { invoiceId: bill.invoice_id, returnId: bill.tax_return.id } } : null,
     });

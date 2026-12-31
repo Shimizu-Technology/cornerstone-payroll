@@ -9,7 +9,7 @@ import type { Invoice, InvoiceBillingProfile } from '@/services/api';
 import { InvoiceCenter } from './InvoiceCenter';
 
 const api = vi.hoisted(() => ({
-  invoices: { list: vi.fn(), get: vi.fn(), updateEmail: vi.fn(), create: vi.fn(), update: vi.fn() },
+  invoices: { list: vi.fn(), get: vi.fn(), updateEmail: vi.fn(), create: vi.fn(), update: vi.fn(), recordPayment: vi.fn() },
   recipients: { list: vi.fn() },
   profiles: { list: vi.fn() },
   receivables: { summary: vi.fn() },
@@ -29,7 +29,10 @@ vi.mock('@/services/api', () => ({
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, actions }: { title: string; actions?: ReactNode }) => <div><h1>{title}</h1>{actions}</div>,
 }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1, role: 'admin', organization_name: 'Cornerstone' } }) }));
+const auth = vi.hoisted(() => ({ user: { id: 1, organization_id: 1, role: 'admin', organization_name: 'Cornerstone' } as Record<string, unknown> }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
+const tax = vi.hoisted(() => ({ listBills: vi.fn(), syncInvoicePayment: vi.fn(), updateReturn: vi.fn() }));
+vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: tax }));
 const companyContext = vi.hoisted(() => ({
   activeCompany: { id: 1, name: 'Cornerstone', organization_id: 1 },
   activeOrganizationId: 1,
@@ -165,6 +168,49 @@ describe('InvoiceCenter', () => {
     expect(within(dialog).queryByRole('button', { name: 'Send now' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Schedule email' })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Make recurring' })).toBeNull();
+  });
+
+  describe('tax bills', () => {
+    const PLAIN = auth.user;
+    const bill = {
+      invoice_id: 7, invoice_number: '07052', status: 'open', total: '300.0', amount_paid: '0.0', balance_due: '300.0', due_date: null, invoice_date: '2026-11-30',
+      sent: true, recipient_name: 'Sample Tax Client', finance_book_id: 1,
+      tax_return: { id: 71, tax_client_id: 5, client_name: 'Sample Tax Client', tax_year: 2026, return_type: 'individual', bill_shared: false, portal_visible: true },
+    };
+    beforeEach(() => {
+      Object.values(tax).forEach((mock) => mock.mockReset());
+      auth.user = { ...PLAIN, tax_staff: true, tax_workspace_active: true, organization_modules: ['org.tax_practice', 'org.firm_ops'], capabilities: ['manage_organization'] };
+      tax.listBills.mockResolvedValue({ bills: [bill], truncated: false });
+      api.invoices.list.mockResolvedValue({ invoices: [] });
+      api.invoices.get.mockResolvedValue({ invoice: { ...issuedInvoice(), recipient_name: 'Sample Tax Client', manual_delivery_only: true } });
+    });
+    afterEach(() => { auth.user = PLAIN; });
+
+    it('asks for no tax bills without Tax access', async () => {
+      auth.user = PLAIN;
+      render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      await screen.findByText('No invoices in this view');
+      expect(screen.queryByRole('heading', { name: 'Tax bills' })).toBeNull();
+      expect(tax.listBills).not.toHaveBeenCalled();
+    });
+
+    it('lists tax bills apart from the other invoices, says so, and copies a payment to the return', async () => {
+      const user = userEvent.setup();
+      render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      expect(await screen.findByRole('link', { name: 'Tax bills are in their own list above.' })).toBeTruthy();
+      const list = await screen.findByRole('list', { name: 'Tax bills' });
+      await user.click(within(list).getByRole('button', { name: /Sample Tax Client/ }));
+      const dialog = await screen.findByRole('dialog', { name: /Sample Tax Client/ });
+      expect(within(dialog).getByRole('link', { name: 'Back to Sample Tax Client’s 2026 return' }).getAttribute('href')).toBe('/tax/returns/71/fees');
+      expect(within(dialog).getByRole('button', { name: 'Show this bill to the client' })).toBeTruthy();
+
+      api.invoices.recordPayment.mockResolvedValue({ invoice: { ...issuedInvoice(), manual_delivery_only: true, amount_paid: 100, balance_due: 200 } });
+      tax.syncInvoicePayment.mockResolvedValue({});
+      await user.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await user.click(await within(dialog).findByRole('button', { name: 'Save payment' }));
+      await waitFor(() => expect(tax.syncInvoicePayment).toHaveBeenCalledWith(71, 1));
+      expect(await screen.findByText('Payment recorded. The tax return is updated too.')).toBeTruthy();
+    });
   });
 
   it('never copies a customer\'s non-billable payroll client into the draft', async () => {

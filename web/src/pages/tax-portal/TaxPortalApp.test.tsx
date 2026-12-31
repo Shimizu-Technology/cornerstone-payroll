@@ -295,6 +295,33 @@ describe('returns and documents', () => {
     vi.unstubAllGlobals();
   });
 
+  it('shows the bill the firm shared, and nothing about money when it hasn’t', async () => {
+    renderPortal('/returns/71?profile=11');
+    await screen.findByRole('heading', { name: '2026 Individual return (Form 1040)' });
+    expect(screen.queryByRole('heading', { name: 'Your bill' })).toBeNull();
+    cleanup();
+
+    const bill = { status: 'partially_paid' as const, fee_cents: 40000, paid_cents: 25000, credit_cents: 0, balance_cents: 15000, due_on: '2027-01-31', how_to_pay: 'Make checks payable to Sample Tax Firm.\n100 Example Road' };
+    mocks.portal.getReturn.mockResolvedValue(taxReturn({ bill }));
+    renderPortal('/returns/71?profile=11');
+    const section = (await screen.findByRole('heading', { name: 'Your bill' })).closest('section') as HTMLElement;
+    expect(within(section).getByText('$400.00')).toBeTruthy();
+    expect(within(section).getByText('$250.00')).toBeTruthy();
+    expect(within(section).getByText('$150.00')).toBeTruthy();
+    expect(within(section).getByText('Please pay by Jan 31, 2027')).toBeTruthy();
+    expect(within(section).getByText(/Make checks payable to Sample Tax Firm/)).toBeTruthy();
+    cleanup();
+
+    mocks.portal.getReturn.mockResolvedValue(taxReturn({ bill: { status: 'waived' } }));
+    renderPortal('/returns/71?profile=11');
+    expect(await screen.findByText('Nothing owed')).toBeTruthy();
+    cleanup();
+
+    mocks.portal.returns.mockResolvedValue([taxReturn({ bill })]);
+    renderPortal('/returns?profile=11');
+    expect(await screen.findByText('You owe $150.00')).toBeTruthy();
+  });
+
   it('is read-only when the return takes no documents', async () => {
     mocks.portal.getReturn.mockResolvedValue(taxReturn({ documents_enabled: false, action_items: [] }));
     renderPortal('/returns/71?profile=11');
@@ -407,15 +434,34 @@ describe('consents and account links', () => {
     expect(screen.getByText('Tick the box to show you agree, or choose Don’t sign.')).toBeTruthy();
     expect(mocks.portal.signConsent).not.toHaveBeenCalled();
 
+    expect(screen.getByText('Enter their email, for example name@example.com.')).toBeTruthy();
+    expect(screen.getByText('Choose how they’re related to you.')).toBeTruthy();
     await userEvent.type(screen.getByLabelText('Name of the person who gets access'), 'Sample Helper');
+    await userEvent.type(screen.getByLabelText('Their email'), 'sample.helper@example.test');
+    await userEvent.selectOptions(screen.getByLabelText('How are they related to you?'), 'Son or daughter');
     await userEvent.type(screen.getByLabelText('Type your full name to sign'), 'Sample Taxpayer');
     await userEvent.click(box);
     await userEvent.click(screen.getByRole('button', { name: 'Sign consent' }));
     await waitFor(() => expect(mocks.portal.signConsent).toHaveBeenCalledWith(11, 'portal_third_party_access', {
       typed_signature_name: 'Sample Taxpayer', affirmative_consent: true, disclosure_version: '2026.1', template_sha256: 'a'.repeat(64),
-      recipient_name: 'Sample Helper',
+      recipient_name: 'Sample Helper', recipient_email: 'sample.helper@example.test', recipient_relationship: 'child',
     }));
-    await waitFor(() => expect(currentLocation).toBe('/consents/32?signed=1&profile=11'));
+    await waitFor(() => expect(currentLocation).toBe('/consents/32?signed=share&profile=11'));
+    expect(await screen.findByText(/Sample Tax Firm will invite the person you named/)).toBeTruthy();
+  });
+
+  it('says who the firm still has to invite, under who can see the profile', async () => {
+    const access = await mocks.portal.accountLinks();
+    const asked = { email: 'sample.son@example.test', relationship: 'child', consent_id: 32, requested_at: '2026-12-04T00:00:00Z' };
+    mocks.portal.accountLinks.mockResolvedValue({ ...access, share_requests: [
+      { ...asked, id: 1, person_name: 'Sample Son', status: 'waiting' }, { ...asked, id: 2, person_name: 'Sample Neighbor', status: 'dismissed' },
+      { ...asked, id: 3, person_name: 'Already Invited', status: 'invited' },
+    ] });
+    renderPortal('/consents?profile=11');
+    const waiting = (await screen.findByText('Waiting for Sample Tax Firm to invite Sample Son')).closest('li') as HTMLElement;
+    expect(within(waiting).getByText('They can’t see anything yet.')).toBeTruthy();
+    expect(screen.getByText('Sample Tax Firm didn’t invite Sample Neighbor')).toBeTruthy();
+    expect(screen.queryByText(/Already Invited/)).toBeNull();
   });
 
   it('ends a non-self link’s access after confirming, and never offers it on the taxpayer’s own link', async () => {
