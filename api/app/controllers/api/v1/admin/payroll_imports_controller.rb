@@ -315,10 +315,10 @@ module Api
             if selection
               selection.period.lock! unless selection.new_record?
               selection.validate_current!
-              PayrollSubmissions::Raises.new(period: selection.period).refuse_import_while_waiting!
             elsif @pay_period.pending_portal_submission?
               raise ArgumentError, "Open the pending portal revision in import review or record a source disposition first"
             end
+            PayrollSubmissions::Raises.refuse_import_while_waiting!(@pay_period, *selection&.period)
             source_package = import_record.payroll_intake_session
             unless source_package
               return render json: { error: "This preview predates verified source retention. Preview the files again before applying." }, status: :unprocessable_entity
@@ -329,6 +329,12 @@ module Api
                   "This source package was replaced by a corrected revision. Review and apply the current package." :
                   "Only the current previewed source package can be applied."
               }, status: :unprocessable_entity
+            end
+            unless params[:rates_shown].present?
+              raise ArgumentError, "This review page is out of date. Reload it and review the import again."
+            end
+            unless params[:rates_shown].to_s == PayrollImport::LivePreviewRowState.rates_shown(source_package, @pay_period)
+              raise ArgumentError, "Somebody’s pay rate changed after this review opened. Open the review again to see the new pay, then import."
             end
             revision_id = source_package.evidence_snapshot["payroll_submission_id"]
             if revision_id && selection&.payroll_submission_id != revision_id
@@ -618,6 +624,8 @@ module Api
         def preview_response(import_record, package_result, selection: nil)
           @audit_import_record = import_record
           source_package = package_result.fetch(:session)
+          # Read before the rows, so a rate saved in between asks for a new review.
+          rates_shown = PayrollImport::LivePreviewRowState.rates_shown(source_package, @pay_period)
           preview = preview_from_source_package(source_package, serialize_numbers: true)
           save_current_rates!(import_record, preview[:matched]) unless source_package.source_type == "cornerstone_workbook"
           selection ||= import_record.submission_imports.order(id: :desc).first
@@ -632,6 +640,7 @@ module Api
           {
             import_id: import_record.id, preview: preview, source_package: source_package_json(source_package),
             pay_period: { start_date: @pay_period.start_date, end_date: @pay_period.end_date },
+            rates_shown: rates_shown,
             duplicate: package_result[:duplicate], portal_source: portal_source_json(selection),
             pending_portal_source: pending_portal_source_json,
             loan_setup: loan_setup_access,
@@ -789,6 +798,7 @@ module Api
                 entry["baseline_overtime_hours"].to_s == row[:baseline_overtime_hours].to_s &&
                 entry["saved_paycheck_fingerprint"] == row[:saved_paycheck_fingerprint] &&
                 entry["paid_leave_basis"] == row[:paid_leave_basis] &&
+                entry["wage_rate"] == row[:wage_rate] &&
                 entry["baseline_week1_hours"].to_s == row[:baseline_week1_hours].to_s &&
                 entry["baseline_week2_hours"].to_s == row[:baseline_week2_hours].to_s
             end
@@ -809,6 +819,7 @@ module Api
                 "baseline_overtime_hours" => row[:baseline_overtime_hours].to_s,
                 "saved_paycheck_fingerprint" => row[:saved_paycheck_fingerprint],
                 "paid_leave_basis" => row[:paid_leave_basis],
+                "wage_rate" => row[:wage_rate],
                 "baseline_week1_hours" => row[:baseline_week1_hours].to_s,
                 "baseline_week2_hours" => row[:baseline_week2_hours].to_s,
                 "preview_token" => preview_token

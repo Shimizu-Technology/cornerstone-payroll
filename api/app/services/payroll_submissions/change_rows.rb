@@ -12,7 +12,7 @@ module PayrollSubmissions
       "owner_pay" => { employee: :required, fields: { "amount" => :money } },
       "paid_leave" => { employee: :required, fields: { "hours" => :hours } },
       "new_hire" => { employee: :none, fields: { "name" => :name, "starting_wage" => :money, "wage_unit" => :wage_unit, "start_date" => :optional_date, "hours" => :optional_hours } },
-      "wage_change" => { employee: :required, fields: { "new_wage" => :money, "wage_unit" => :wage_unit, "effective_date" => :optional_date } },
+      "wage_change" => { employee: :required, fields: { "new_wage" => :money, "wage_unit" => :wage_unit, "wage_per" => :optional_wage_per, "effective_date" => :optional_date } },
       "deduction" => { employee: :required, fields: { "deduction_action" => :deduction_action, "description" => :name, "amount" => :optional_money } },
       "direct_deposit_addition" => { employee: :required, fields: {} }
     }.freeze
@@ -66,9 +66,25 @@ module PayrollSubmissions
       (REVEL_LABELS[kind] if source_type == REVEL_SOURCE) || LABELS[kind]
     end
 
+    # What a raise's amount is for (RaisePay.per), as the client saw it. nil on
+    # a salary sent before the form asked: it could be a year's or a payday's.
+    def self.raise_per(row)
+      row["wage_per"].presence || ("hour" if row["wage_unit"] == RaisePay::HOURLY)
+    end
+
     # One raise, to tell whether two rows ask for the same thing.
     def self.raise_key(row, period_start:)
-      [ row["employee_id"], row["new_wage"], row["wage_unit"], row["effective_date"].presence || period_start&.iso8601 ]
+      [ row["employee_id"], row["new_wage"], row["wage_unit"], raise_per(row), row["effective_date"].presence || period_start&.iso8601 ]
+    end
+
+    # What an answer pays for. Two answers with the same one would pay it twice.
+    def self.pays_for(row)
+      return unless answered?(row)
+
+      case row["kind"]
+      when "owner_pay" then row.values_at("kind", "employee_id")
+      when "extra_hours" then row.values_at("kind", "employee_id", "employee_wage_rate_id", "workweek")
+      end
     end
 
     def initialize(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil, actor: nil, period_start: nil, previous_rows: nil, whole_form: true)
@@ -96,12 +112,9 @@ module PayrollSubmissions
       missing = @defaults.values.select { |item| item.active? && item.availability_error(rates_on: @rates_on).nil? && item.required? }.reject { |item| normalized.any? { |row| row["standing_change_id"] == item.id } }
       @errors["changes"] << "Every period defaults changed. Reload and fill in or skip every default." if @whole_form && missing.any?
       check_raises!(normalized)
-      owner_duplicates = normalized.select { |row| row["kind"] == "owner_pay" && self.class.answered?(row) }
-        .group_by { |row| row["employee_id"] }.values.any?(&:many?)
-      @errors["changes"] << "Keep one owner-pay row per employee." if owner_duplicates
-      extra_duplicates = normalized.select { |row| row["kind"] == "extra_hours" && self.class.answered?(row) }
-        .group_by { |row| [ row["employee_id"], row["employee_wage_rate_id"], row["workweek"] ] }.values.any?(&:many?)
-      @errors["changes"] << "#{label_for("extra_hours")}: keep one row per employee, job, and workweek." if extra_duplicates
+      twice = normalized.filter_map { |row| self.class.pays_for(row) }.tally.select { |_paid, count| count > 1 }.keys.map(&:first)
+      @errors["changes"] << "Keep one owner-pay row per employee." if twice.include?("owner_pay")
+      @errors["changes"] << "#{label_for("extra_hours")}: keep one row per employee, job, and workweek." if twice.include?("extra_hours")
       default_ids = normalized.filter_map { |row| row["standing_change_id"] }
       @errors["changes"] << "Keep one answer per every-period default." if default_ids.uniq.size != default_ids.size
       raise Invalid, @errors.to_h if @errors.any?
@@ -142,7 +155,12 @@ module PayrollSubmissions
       })
       request.build_raise(check_own_record: @actor.present?)
       basis = employee.payroll_compensation_on(PayrollBusinessClock.today)
-      return if RaisePay.unit(basis) == row["wage_unit"]
+      if RaisePay.unit(basis) == row["wage_unit"]
+        asked = self.class.raise_per(row)
+        return if asked.nil? || asked == RaisePay.per(basis)
+
+        return "#{employee.full_name} is now paid #{RaisePay.paid_words(RaisePay.per(basis))}. Check the new pay, then send again."
+      end
 
       paid = basis.hourly_pay_basis? ? "by the hour" : "a set amount, not by the hour"
       "#{employee.full_name} is paid #{paid}. To change how someone is paid, write it in the notes instead."
@@ -407,6 +425,7 @@ module PayrollSubmissions
       when :optional_money then text.empty? ? nil : decimal(text, max: 10_000_000, required: true, money: true)
       when :basis then BASES.include?(text) ? text : :invalid
       when :wage_unit then WAGE_UNITS.include?(text) ? text : :invalid
+      when :optional_wage_per then text.empty? ? nil : RaisePay::PERS.include?(text) ? text : :invalid
       when :deduction_action then DEDUCTION_ACTIONS.include?(text) ? text : :invalid
       when :name then text.present? && text.length <= 200 ? text : :invalid
       when :optional_date
@@ -442,7 +461,7 @@ module PayrollSubmissions
       when :hours, :optional_hours then "enter hours greater than zero"
       when :money, :optional_money then "enter an amount greater than zero"
       when :basis then "choose whether the amount is the total or for each owner"
-      when :wage_unit then "choose hourly or salary"
+      when :wage_unit, :optional_wage_per then "choose hourly or salary"
       when :deduction_action then "choose start, continue or stop"
       when :optional_date then "enter a valid date"
       else "enter the #{field.tr('_', ' ')}"

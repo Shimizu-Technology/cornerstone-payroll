@@ -67,7 +67,7 @@ RSpec.describe "Payroll intake golden files", type: :request do
   end
 
   def apply_import(data, **options)
-    post "/api/v1/admin/pay_periods/#{run.id}/apply_import", params: { import_id: data.fetch("import_id"), **options }, as: :json
+    post "/api/v1/admin/pay_periods/#{run.id}/apply_import", params: { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), **options }, as: :json
   end
 
   def set_up_payroll_tax

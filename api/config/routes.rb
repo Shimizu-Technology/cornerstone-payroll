@@ -1179,6 +1179,7 @@ Rails.application.routes.draw do
             get :raises
             post :approve_raises
             post :decline_raise
+            post :set_up_raise
             patch :firm_deadlines
             get :activity
           end

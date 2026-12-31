@@ -15,6 +15,17 @@ module PayrollSubmissions
       Digest::SHA256.hexdigest(row.slice("kind", "employee_id", "deduction_action", "description", "amount", "note").compact.sort.to_json)[0, 32]
     end
 
+    # The latest tick for each key on this period, a raise's (Raises) included.
+    def self.ticks(period)
+      AuditLog.where(company_id: period.company_id, record_type: "payroll_submission_periods", record_id: period.id, action: [ DONE, NOT_DONE ])
+        .includes(:user).oldest_first.index_by { |log| log.metadata["change_key"] }
+    end
+
+    def self.tick!(period, key:, done:, actor:, change:, employee:, request_context: {}, **details)
+      Audit.record!(actor: actor, period: period, action: done ? DONE : NOT_DONE, request_context: request_context,
+        metadata: { change_key: key, change: change, employee_id: employee[:id], employee_name: employee[:name], **details })
+    end
+
     def initialize(period)
       @period = period
     end
@@ -24,7 +35,7 @@ module PayrollSubmissions
       return [] if changes.empty?
 
       names = Employee.where(company_id: @period.company_id, id: changes.pluck("employee_id")).to_h { |employee| [ employee.id, employee.full_name ] }
-      latest = latest_ticks
+      latest = self.class.ticks(@period)
       changes.map do |row|
         key = self.class.key(row)
         tick = latest[key] if latest[key]&.action == DONE
@@ -41,19 +52,14 @@ module PayrollSubmissions
       raise Actions::Conflict, "The client changed this since the page loaded. Load it again and check the list." unless row
       return if row[:done] == done
 
-      Audit.record!(actor: actor, period: @period, action: done ? DONE : NOT_DONE, request_context: request_context,
-        metadata: { change_key: key, change: row[:label], employee_id: row[:employee_id], employee_name: row[:employee_name] })
+      self.class.tick!(@period, key: key, done: done, actor: actor, change: row[:label], request_context: request_context,
+        employee: { id: row[:employee_id], name: row[:employee_name] })
     end
 
     private
 
     def current_changes
       Array(@period.current_submission&.change_rows).select { |row| KINDS.include?(row["kind"]) }.uniq { |row| self.class.key(row) }
-    end
-
-    def latest_ticks
-      AuditLog.where(company_id: @period.company_id, record_type: "payroll_submission_periods", record_id: @period.id, action: [ DONE, NOT_DONE ])
-        .includes(:user).oldest_first.index_by { |log| log.metadata["change_key"] }
     end
   end
 end

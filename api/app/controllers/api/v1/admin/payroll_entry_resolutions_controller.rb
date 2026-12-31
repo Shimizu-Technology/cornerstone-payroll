@@ -16,7 +16,8 @@ module Api
             else
               PayrollEntryResolution.find_or_initialize_by(pay_period: period, employee: employee, payroll_standing_change: nil)
             end
-            row.update!(employee: employee, note: params[:note])
+            # Staff's answer now, even over a None that came with the client's files.
+            row.update!(employee: employee, note: params[:note], source_evidence: {})
           end
         end
 

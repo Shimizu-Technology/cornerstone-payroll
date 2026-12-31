@@ -397,6 +397,7 @@ class StaffRolePolicy
     "api/v1/admin/payroll_submission_periods#firm_deadlines" => :manage_client_configuration,
     "api/v1/admin/payroll_submission_periods#approve_raises" => :manage_client_configuration,
     "api/v1/admin/payroll_submission_periods#decline_raise" => :manage_client_configuration,
+    "api/v1/admin/payroll_submission_periods#set_up_raise" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#refresh" => :payroll_operations,
     "api/v1/admin/aire_payroll_calendars#publish" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#retry_delivery" => :manage_client_configuration,

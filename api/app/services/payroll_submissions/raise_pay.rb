@@ -6,6 +6,7 @@ module PayrollSubmissions
   module RaisePay
     HOURLY = "hourly"
     SALARY = "salary"
+    PERS = %w[hour year payday flat_fee].freeze
 
     module_function
 
@@ -28,6 +29,11 @@ module PayrollSubmissions
       return "flat_fee" if compensation.employment_type == "contractor"
 
       compensation.salary_type == "per_period" ? "payday" : "year"
+    end
+
+    # How someone is paid, to say a raise no longer fits it.
+    def paid_words(per)
+      { "hour" => "by the hour", "year" => "a yearly salary", "payday" => "a set amount each payday", "flat_fee" => "a flat fee" }.fetch(per.to_s)
     end
 
     # "$16.50 an hour": the one way both sides word an amount.

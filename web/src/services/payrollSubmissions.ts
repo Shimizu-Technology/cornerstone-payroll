@@ -43,13 +43,15 @@ export type ChangeRow = {
   starting_wage?: string;
   new_wage?: string;
   wage_unit?: 'hourly' | 'salary';
+  /** What a raise's amount is for, as the client saw it. Missing on ones sent before the form kept it. */
+  wage_per?: RaisePer;
   start_date?: string;
   effective_date?: string;
   deduction_action?: 'start' | 'continue' | 'stop';
   description?: string;
   note?: string;
   /** A raise on the latest files, once the firm has decided it. */
-  answer?: { status: 'approved' | 'declined'; starts_on?: string | null; reason?: string | null };
+  answer?: { status: 'approved' | 'declined' | 'set_up'; starts_on?: string | null; reason?: string | null };
 };
 export type SubmissionDocumentRole = 'revel_payroll' | 'changes_workbook' | 'attachment' | (string & {});
 export type SubmissionDocument = { role: SubmissionDocumentRole; file_name: string; file_size: number; sha256?: string; document?: ClientDocument | null };
@@ -91,11 +93,13 @@ export type PeriodSummary = {
 export type HandChange = Pick<ChangeRow, 'employee_id' | 'employee_name' | 'deduction_action' | 'description' | 'amount' | 'note'> & { kind: 'deduction' | 'direct_deposit_addition'; key: string; label: string; done: boolean; done_by?: string | null; done_at?: string | null };
 /** One raise the client asked for: where it stands and, while it waits, what approving it would do. */
 export type ClientRaise = {
-  key: string; employee_id: number; employee_name?: string; state: 'waiting' | 'approved' | 'declined' | 'already_paid' | 'gone';
+  key: string; employee_id: number; employee_name?: string; state: 'waiting' | 'approved' | 'declined' | 'set_up' | 'already_paid' | 'gone';
   new_pay: string; per?: RaisePer; requested_on: string; note?: string;
   starts_on?: string; raise_plan?: EmployeeRaisePlan; warnings?: { code: string; key: string; message: string }[]; lower?: boolean;
   /** Why it can't be approved as it stands. other_change: another request for this person comes first. */
   refusal?: string; other_change?: boolean;
+  /** Their pay was already changed on their own page, so staff can say this one is done. */
+  can_mark_set_up?: boolean;
   /** What staff approved from an earlier send that the client has since changed. */
   approved_before?: { new_pay: string; starts_on?: string };
   decided_by?: string; decided_at?: string; reason?: string; jobs?: { id: number; label: string; from_cents: number; to_cents: number; starts_on: string }[];
@@ -219,6 +223,8 @@ export const adminPayrollSubmissionsApi = {
   approveRaises: (ref: string, raises: RaiseChoice[]) => api.post<{ data: ClientRaises }>(`/admin/payroll_submission_periods/${encode(ref)}/approve_raises`, { raises }),
   declineRaise: (ref: string, raise: { employee_id: number; key: string; reason: string }) =>
     api.post<{ data: ClientRaises }>(`/admin/payroll_submission_periods/${encode(ref)}/decline_raise`, raise),
+  setUpRaise: (ref: string, raise: { employee_id: number; key: string; done: boolean }) =>
+    api.post<{ data: ClientRaises }>(`/admin/payroll_submission_periods/${encode(ref)}/set_up_raise`, raise),
   // C-01 per-period Files due / Approve by overrides; an empty string returns to the computed date.
   firmDeadlines: (ref: string, dates: { files_due_on: string; approval_due_on: string }) =>
     api.patch<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/firm_deadlines`, dates),

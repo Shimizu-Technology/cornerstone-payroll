@@ -15,13 +15,30 @@ module PayrollSubmissions
     class Refused < StandardError; end
     # Another change for this person has to be decided first.
     class OtherChangeWaiting < Refused; end
+    # It would be their own raise, or a staff member deciding their own.
+    class OwnRaise < Refused; end
 
     LINK = "payroll_files"
     WAITING = "waiting"
+    SET_UP = "set_up"
+    DECIDED = [ "approved", "declined", SET_UP ].freeze
     REASON_LIMIT = 1_000
 
     def self.key(row, period_start:)
       Digest::SHA256.hexdigest(ChangeRows.raise_key(row, period_start: period_start).to_json)[0, 32]
+    end
+
+    # Everything that writes a client's hours or pay to a payroll waits until
+    # each raise on that payday's files is decided, whichever files staff use,
+    # so the paychecks have the new pay.
+    def self.refuse_import_while_waiting!(pay_run, *periods)
+      message = import_refusal(pay_run, *periods)
+      raise ArgumentError, message if message
+    end
+
+    def self.import_refusal(pay_run, *periods)
+      names = (pay_run.client_submission_periods | periods).flat_map { |period| new(period: period).waiting_names }.uniq
+      "Approve or decline every raise the client asked for before importing. Still to decide: #{names.to_sentence}." if names.any?
     end
 
     # recheck_access: called with the locked company before each decision.
@@ -49,18 +66,13 @@ module PayrollSubmissions
     # Whether there is anything to show staff.
     def any? = asked.any? || removed.any?
 
-    # Importing waits until every raise is approved or declined, so the
-    # paychecks it makes use the new pay.
-    def refuse_import_while_waiting!
-      names = waiting.map { |row| employees[row["employee_id"]].full_name }
-      return if names.empty?
-
-      raise ArgumentError, "Approve or decline every raise the client asked for before importing. Still to decide: #{names.to_sentence}."
-    end
+    def waiting_names = waiting.map { |row| employees[row["employee_id"]].full_name }
 
     # What the client is told about each raise they sent, by row key.
     def answers
       asked.filter_map do |row|
+        next [ key(row), { status: SET_UP } ] if state(row) == SET_UP
+
         request = decision(row)
         next unless request
 
@@ -72,26 +84,32 @@ module PayrollSubmissions
     end
 
     # The rate a client's hours were sent with is out of date only because
-    # their own raise, in the same files, is now on payroll.
-    def explains_rate?(employee_id, rate)
+    # their own raise, in the same files, moved that job from the rate they saw
+    # to the one payroll uses now.
+    def explains_rate?(hours, rate)
       asked.any? do |row|
-        row["employee_id"] == employee_id && row["wage_unit"] == RaisePay::HOURLY && row["new_wage"].to_d == rate.to_d &&
-          state(row).in?(%w[approved already_paid])
+        request = decision(row) if row["employee_id"] == hours["employee_id"] && row["wage_unit"] == RaisePay::HOURLY
+        request&.approved? && rates_written(request).any? do |job|
+          job.values_at(:id, :from, :to) == [ hours["employee_wage_rate_id"]&.to_i, hours["wage_rate"].to_d * 100, rate.to_d * 100 ]
+        end
       end
     end
 
     # Each person is saved on their own: a refusal leaves that person as they
     # were and never touches the others.
     def approve!(choice)
-      decide(choice) do |raises, row, employee, run, drafts|
+      decide(choice, "approved") do |raises, row, employee, run, drafts|
         starts_on = raises.start_date!(choice[:starts_on].presence || raises.requested_on(row))
         request = raises.build(row, employee)
+        unless (raises.warnings(row, request, starts_on).pluck(:key) - Array(choice[:seen_warnings]).map(&:to_s)).empty?
+          raise Refused, CHANGED
+        end
         begin
           raises.save!(request, row)
           request.apply!(actor: @actor, effective_on: starts_on.iso8601, seen_warnings: Array(choice[:seen_warnings]).map(&:to_s),
             raise_plan_revision: choice[:raise_plan_revision].to_s, raise_job_ids: choice[:raise_job_ids])
         rescue EmployeeChangeRequest::WarningsChanged
-          raise Refused, "What approving this changes is different now. Check it again, then approve."
+          raise Refused, CHANGED
         rescue EmployeeChangeRequest::NoLongerApplies, EmployeeCompensationChangeService::Error => error
           message = EmployeeChangeRequestApprovalCheck.error_message(error, request, effective_on: starts_on.iso8601)
           raise Refused, message.delete_prefix("Nothing was changed. ")
@@ -104,21 +122,36 @@ module PayrollSubmissions
     end
 
     # The client sees the reason. It works even when the raise could no longer
-    # be approved, for example because the person has left.
+    # be approved, for example because the person has left or the login that
+    # sent it was removed.
     def decline!(choice)
       reason = choice[:reason].to_s.strip
-      decide(choice) do |raises, row, employee|
+      decide(choice, "declined") do |raises, row, employee|
         raise Refused, "Write a reason the client can read." if reason.blank?
         raise Refused, "Keep the reason under #{REASON_LIMIT} characters." if reason.length > REASON_LIMIT
 
-        request = EmployeeChangeRequest.new(company: employee.company, employee: employee, requested_by: raises.sender!, request_kind: "update",
-          requested_effective_on: raises.requested_on(row), request_notes: row["note"].presence,
-          proposed_changes: { "pay_rate" => row["new_wage"].to_d.to_f },
-          original_values: { "pay_rate" => employee.default_payroll_rate_on(PayrollBusinessClock.today).to_d.to_f })
+        request = raises.plain_request(row, employee)
         raises.save!(request, row)
         request.reject!(actor: @actor, review_notes: reason)
         audit!(request, "reject")
         "#{employee.full_name}'s raise is declined. The client can see why."
+      end
+    end
+
+    # Someone already changed this person's pay on their own page, so approving
+    # can't write it. Staff say it's done, or that it isn't after all. Nobody's
+    # pay changes here. The same tick as a deduction staff set up by hand.
+    def set_up!(choice, done: true)
+      decide(choice, done ? SET_UP : WAITING) do |raises, row, employee|
+        raises.refuse_own_decision!(raises.plain_request(row, employee)) if @actor
+        if done && !raises.changed_by_hand?(row, employee)
+          raise Refused, "#{employee.full_name}'s pay hasn't changed on their page since the client sent this. Change it there first, or approve or decline it here."
+        end
+
+        pay = RaisePay.now(employee, [ @period.end_date, Date.iso8601(raises.requested_on(row)) ].max)
+        HandChanges.tick!(@period, key: choice[:key].to_s, done: done, actor: @actor, change: ChangeRows::LABELS["wage_change"], request_context: @request_context,
+          employee: { id: employee.id, name: employee.full_name }, asked_for: row["new_wage"], paid: pay && RaisePay.words(pay[:amount], pay[:per]))
+        done ? "#{employee.full_name}'s raise is marked as set up on their page." : "#{employee.full_name}'s raise is back on the list to decide."
       end
     end
 
@@ -138,9 +171,16 @@ module PayrollSubmissions
       raise Refused, "Choose the date this raise starts."
     end
 
-    def sender!
-      @submission.submitted_by || raise(Refused, "The login that sent these files has been removed, so nobody can be recorded as asking for this. " \
-        "Ask the client to send the raise again.")
+    # Whoever first asked for this raise: later versions only carry it along
+    # with another answer. Taking it off and putting it back is asking again.
+    def sender(row)
+      @versions ||= @period.submissions.where(revision: ..@submission.revision).includes(:submitted_by).sort_by { |version| -version.revision }
+      @versions.take_while { |version| version.change_rows.any? { |sent| sent["kind"] == "wage_change" && key(sent) == key(row) } }.last
+    end
+
+    def sender!(row)
+      sender(row)&.submitted_by || raise(Refused, "The login that sent this raise has been removed, so nobody can be recorded as asking for it. " \
+        "Ask the client to take it off, send, then add it again. Or decline it.")
     end
 
     # The request as the client would have made it on the person's page, not
@@ -150,23 +190,66 @@ module PayrollSubmissions
         raise OtherChangeWaiting, "Another change from #{waiting[:requested_by_name]} is already waiting for #{employee.full_name}. Decide that one in Change requests first."
       end
 
-      request = ClientPeopleRequest.new(employee: employee, actor: sender!, company: employee.company, attributes: {
+      compensation = employee.payroll_compensation_on(PayrollBusinessClock.today)
+      asked, now = ChangeRows.raise_per(row), RaisePay.per(compensation)
+      request = ClientPeopleRequest.new(employee: employee, actor: sender!(row), company: employee.company, attributes: {
         kind: "raise", pay_rate: row["new_wage"], requested_effective_on: requested_on(row), note: row["note"].to_s.first(ClientPeopleRequest::NOTE_LIMIT)
       }).build_raise
-      unless RaisePay.unit(employee.payroll_compensation_on(PayrollBusinessClock.today)) == row["wage_unit"]
+      unless RaisePay.unit(compensation) == row["wage_unit"]
         raise Refused, "The client sent #{row['wage_unit'] == RaisePay::HOURLY ? 'an hourly amount' : 'an amount that isn’t hourly'}, " \
           "and that isn’t how #{employee.full_name} is paid. Ask the client what they meant, or decline it."
       end
-      if @actor && request.same_person_reviewer?(@actor)
-        raise Refused, "This looks like your own record, or a raise you sent, so someone else has to decide it."
+      if asked && asked != now
+        raise Refused, "The client asked for #{RaisePay.words(row['new_wage'], asked)}, and #{employee.full_name} is now paid #{RaisePay.paid_words(now)}. " \
+          "Ask the client what they meant, or decline it."
       end
+      refuse_own_decision!(request) if @actor
       request
     rescue ClientPeopleRequest::Refused => error
-      raise Refused, "#{sender!.name.presence || 'The client'} asked for their own raise. Someone else at the client has to ask for it." if error.code == "own_record"
+      if error.code == "own_record"
+        raise OwnRaise, "#{sender!(row).name.presence || 'The client'} asked for their own raise. Someone else at the client has to ask for it: " \
+          "they take it off the list, send, then add it again. Or decline it."
+      end
 
       raise Refused, error.message
     rescue EmployeeProfileIdentity::LinkCheckUnavailable => error
       raise Refused, error.message
+    end
+
+    # The client's row as a request that only records a decision: nothing here
+    # checks whether it could be approved.
+    def plain_request(row, employee)
+      EmployeeChangeRequest.new(company: employee.company, employee: employee, requested_by: sender(row)&.submitted_by, request_kind: "update",
+        requested_effective_on: requested_on(row), request_notes: row["note"].presence,
+        proposed_changes: { "pay_rate" => row["new_wage"].to_d.to_f },
+        original_values: { "pay_rate" => employee.default_payroll_rate_on(PayrollBusinessClock.today).to_d.to_f })
+    end
+
+    def refuse_own_decision!(request)
+      return unless request.same_person_reviewer?(@actor)
+
+      raise OwnRaise, "This looks like your own record, or a raise you sent, so someone else has to decide it."
+    end
+
+    # What staff have to see before approving, on top of the pay itself.
+    def warnings(row, request, starts_on)
+      list = EmployeeChangeRequestApprovalCheck.new(request, effective_on: starts_on.iso8601, payday: @period).warnings
+      return list if ChangeRows.raise_per(row)
+
+      now = RaisePay.per(request.employee.payroll_compensation_on(PayrollBusinessClock.today))
+      [ { code: "amount_unclear", key: "amount_unclear:#{now}", message: "The files don’t say if #{RaisePay.words(row['new_wage'], nil)} is for a year or a payday. " \
+        "#{request.employee.full_name} is paid #{RaisePay.paid_words(now)} now, so approving pays them #{RaisePay.words(row['new_wage'], now)}. Tick it only if that’s right." } ] + list
+    end
+
+    # Their pay was changed some other way after the client asked, or is
+    # already the new amount from another day.
+    def changed_by_hand?(row, employee)
+      now = RaisePay.now(employee)
+      return true if now && now[:unit] == row["wage_unit"] && now[:amount].to_d == row["new_wage"].to_d
+
+      sent_at = sender(row)&.submitted_at
+      (employee.employee_compensation_changes.to_a + employee.employee_wage_rate_versions.to_a)
+        .any? { |change| change.source != "backfill" && sent_at && change.created_at >= sent_at }
     end
 
     def save!(request, row)
@@ -182,12 +265,30 @@ module PayrollSubmissions
       @states ||= {}
       @states[key(row)] ||= if employees[row["employee_id"]].nil? then "gone"
       elsif (request = decision(row)) then request.approved? ? "approved" : "declined"
+      elsif set_up_tick(row) then SET_UP
       elsif already_paid?(row) then "already_paid"
       else WAITING
       end
     end
 
+    # What is on record for a raise somebody already decided.
+    def recorded(row)
+      if state(row) == SET_UP
+        tick = set_up_tick(row)
+        return "#{tick.user&.name || tick.actor_name || 'Someone'} already marked this raise as set up on their page."
+      end
+      request = decision(row)
+      who = request.reviewed_by&.name || "Someone"
+      return "#{who} already declined this raise: #{request.review_notes}" if request.rejected?
+
+      starts_on = request.applied_effective_on
+      "#{who} already approved this raise#{", starting #{EmployeeChangeRequestApprovalCheck.day(Date.iso8601(starts_on))}" if starts_on}."
+    end
+
     private
+
+    CHANGED = "What approving this changes is different now. Check it again, then approve."
+    private_constant :CHANGED
 
     def company_id = @period.company_id
 
@@ -198,7 +299,7 @@ module PayrollSubmissions
     end
 
     def employees
-      @employees ||= Employee.where(company_id: company_id, id: asked.pluck("employee_id")).includes(:company).index_by(&:id)
+      @employees ||= Employee.where(company_id: company_id, id: asked.pluck("employee_id")).with_compensation_history.includes(:company).index_by(&:id)
     end
 
     # Raises from this period's files that staff decided, oldest first.
@@ -230,19 +331,61 @@ module PayrollSubmissions
       RaisePay.now(employee, [ from, @period.end_date ].compact.max)
     end
 
+    # They have the new pay on every day it was asked for in this payday (or on
+    # the day it starts, when that's later), and no job was left on the old pay.
+    # Anything less is for staff to look at.
     def already_paid?(row)
-      paid = paid_for_period(employees[row["employee_id"]], from: Date.iso8601(requested_on(row)))
-      paid.present? && paid[:unit] == row["wage_unit"] && paid[:amount].to_d == row["new_wage"].to_d
+      employee = employees[row["employee_id"]]
+      first = [ Date.iso8601(requested_on(row)), @period.start_date ].max
+      last = [ first, @period.end_date ].max
+      changes = pay_change_days(employee)
+      [ first, *changes.select { |day| day > first && day <= last }, last ].uniq.all? do |day|
+        paid = RaisePay.now(employee, day)
+        paid && paid[:unit] == row["wage_unit"] && paid[:per] == (ChangeRows.raise_per(row) || paid[:per]) &&
+          paid[:amount].to_d == row["new_wage"].to_d && !job_left_behind?(employee, day, paid[:amount].to_d, changes)
+      end
+    end
+
+    # A job still at the rate the main one had before it went up.
+    def job_left_behind?(employee, day, amount, changes)
+      return false unless (main = employee.primary_wage_rate_on(day))
+
+      before = changes.select { |change| change <= day }.sort.reverse_each
+        .filter_map { |change| employee.default_payroll_rate_on(change - 1)&.to_d }.find { |rate| rate != amount }
+      before.present? && employee.wage_rates_on(day).any? { |job| job.id != main.id && job.rate.to_d == before }
+    end
+
+    def pay_change_days(employee)
+      (employee.employee_compensation_changes.to_a + employee.employee_wage_rate_versions.to_a)
+        .flat_map { |change| [ change.effective_on, change.ends_on&.next_day ] }.compact.uniq
+    end
+
+    def set_up_tick(row)
+      @ticks ||= HandChanges.ticks(@period)
+      tick = @ticks[key(row)]
+      tick if tick&.action == HandChanges::DONE
+    end
+
+    # Each job an approved raise wrote, in cents; id nil is the regular pay
+    # rate of someone with no saved job.
+    def rates_written(request)
+      jobs = Array(request.direct_changes_applied.to_h["wage_rates"]).map { |job| { id: job["id"], from: job["from_cents"], to: job["to_cents"] } }
+      return jobs if jobs.any?
+
+      [ { id: nil, from: request.original_values["pay_rate"].to_d * 100, to: request.proposed_changes["pay_rate"].to_d * 100 } ]
     end
 
     def present(row, typed_start)
       employee = employees[row["employee_id"]]
       result = { key: key(row), employee_id: row["employee_id"], employee_name: employee&.full_name, state: state(row), new_pay: row["new_wage"],
         requested_on: requested_on(row), note: row["note"].presence }
-      return result.merge(per: row["wage_unit"] == RaisePay::HOURLY ? "hour" : nil).compact unless employee
+      result[:per] = ChangeRows.raise_per(row)
+      return result.compact unless employee
 
-      result[:per] = RaisePay.per(employee.payroll_compensation_on(PayrollBusinessClock.today))
-      if (request = decision(row))
+      if state(row) == SET_UP
+        tick = set_up_tick(row)
+        result.merge!(decided_by: tick.user&.name || tick.actor_name, decided_at: tick.created_at)
+      elsif (request = decision(row))
         result.merge!(decided_by: request.reviewed_by&.name, decided_at: request.reviewed_at, reason: (request.review_notes if request.rejected?),
           starts_on: (request.applied_effective_on if request.approved?), jobs: applied_jobs(request))
       elsif state(row) == WAITING
@@ -258,13 +401,15 @@ module PayrollSubmissions
     # check. refusal: why it can't be approved as it stands.
     def preview(row, employee, typed_start)
       starts_on = start_date!(typed_start || requested_on(row)).iso8601
-      check = EmployeeChangeRequestApprovalCheck.new(build(row, employee), effective_on: starts_on)
-      plan = check.raise_plan
-      finished, warnings = check.warnings.partition { |warning| warning[:code] == "finished_covers_part" }
+      request = build(row, employee)
+      plan = EmployeeChangeRequestApprovalCheck.new(request, effective_on: starts_on).raise_plan
+      finished, warnings = warnings(row, request, Date.iso8601(starts_on)).partition { |warning| warning[:code] == "finished_covers_part" }
+      refusal = finished.first&.fetch(:message) || plan.main[:refusal]
       { starts_on: starts_on, raise_plan: plan.review_payload, warnings: warnings, lower: plan.main[:to_cents] < plan.main[:from_cents],
-        refusal: finished.first&.fetch(:message) || plan.main[:refusal] }
+        refusal: refusal, can_mark_set_up: (true if refusal && changed_by_hand?(row, employee)) }
     rescue Refused => error
-      { refusal: error.message, other_change: error.is_a?(OtherChangeWaiting) }
+      set_up = error.instance_of?(Refused) && changed_by_hand?(row, employee)
+      { refusal: error.message, other_change: error.is_a?(OtherChangeWaiting), can_mark_set_up: (true if set_up) }
     end
 
     def applied_jobs(request)
@@ -284,7 +429,9 @@ module PayrollSubmissions
       end
     end
 
-    def decide(choice)
+    # outcome: the state this decision leaves. Pressing again is fine; hearing
+    # "saved" when somebody else decided it the other way is not.
+    def decide(choice, outcome)
       message = with_locks do |run, drafts|
         raises = self.class.new(period: @period, actor: @actor)
         row = raises.row_for(choice[:employee_id], choice[:key])
@@ -292,8 +439,11 @@ module PayrollSubmissions
 
         employee = Employee.find_by(id: row["employee_id"], company_id: company_id)
         state = raises.state(row)
-        next "This one was already #{state}." if state.in?(%w[approved declined])
-        raise Refused, "They’re already paid this, so there’s nothing to decide." unless state == WAITING
+        undoing = state == SET_UP && outcome == WAITING
+        next raises.recorded(row) if state == outcome && state != WAITING
+        raise Refused, raises.recorded(row) if state.in?(DECIDED) && !undoing
+        raise Refused, "They’re already paid this, so there’s nothing to decide." unless state == WAITING || undoing
+        next "This raise is on the list to decide." if state == outcome
 
         yield raises, row, employee, run, drafts
       end

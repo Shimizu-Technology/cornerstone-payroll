@@ -68,8 +68,8 @@ it('sends several raises from one list, all starting the first day of the period
   send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   expect(sentChanges()).toEqual([
-    { kind: 'wage_change', employee_id: 1, new_wage: '17.50', wage_unit: 'hourly', effective_date: '2026-12-14' },
-    { kind: 'wage_change', employee_id: 3, new_wage: '52000', wage_unit: 'salary', effective_date: '2026-12-21' },
+    { kind: 'wage_change', employee_id: 1, new_wage: '17.50', wage_unit: 'hourly', wage_per: 'hour', effective_date: '2026-12-14' },
+    { kind: 'wage_change', employee_id: 3, new_wage: '52000', wage_unit: 'salary', wage_per: 'year', effective_date: '2026-12-21' },
   ]);
 });
 
@@ -127,6 +127,17 @@ it('sends an earlier raise again as it was, even once that is what they are paid
   send();
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   expect(sentChanges()).toEqual([{ kind: 'wage_change', employee_id: 1, new_wage: '15.00', wage_unit: 'hourly' }]);
+});
+
+it('says what the amount was for, and uses how they are paid now once it is typed again', async () => {
+  const raise: ChangeRow = { kind: 'wage_change', employee_id: 3, employee_name: 'Casey Salary', label: 'Raise', new_wage: '1900.00', wage_unit: 'salary', wage_per: 'payday', effective_date: '2026-12-14' };
+  render(<SubmissionForm period={period} current={sent([raise])} onSent={vi.fn()} />);
+  await waitFor(() => expect(line(0).getByText('$50,000.00 a year')).toBeTruthy());
+  fireEvent.change(line(0).getByLabelText('New pay each payday ($)'), { target: { value: '52000' } });
+  expect(line(0).getByLabelText('New yearly pay ($)')).toBeTruthy();
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect(sentChanges()).toEqual([{ kind: 'wage_change', employee_id: 3, new_wage: '52000', wage_unit: 'salary', wage_per: 'year', effective_date: '2026-12-14' }]);
 });
 
 it('will not drop a filled-in raise when the answer is No', async () => {

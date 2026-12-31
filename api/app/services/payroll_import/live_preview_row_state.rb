@@ -31,6 +31,18 @@ module PayrollImport
       end
     end
 
+    # The pay rates a review of these files shows, as one value. Apply asks for
+    # it back, so nobody imports at a rate that changed after their review opened.
+    def self.rates_shown(source_package, pay_period)
+      employees = Employee.where(company_id: pay_period.company_id, id: source_package.rows.map(&:employee_id))
+        .includes(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).order(:id)
+      rates = employees.map do |employee|
+        [ employee.id, employee.payroll_rate_on(pay_period.end_date).to_d.to_s,
+          employee.wage_rates_on(pay_period.end_date).map { |rate| [ rate.id, rate.rate.to_d.to_s ] }.sort ]
+      end
+      Digest::SHA256.hexdigest(rates.to_json)[0, 32]
+    end
+
     def initialize(pay_period, source_type: nil)
       @pay_period = pay_period
       @source_type = source_type

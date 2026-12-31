@@ -105,7 +105,7 @@ RSpec.describe "Raises the client asked for", type: :request do
     choices = list["rows"].map { |entry| choice(entry) }
     expect(approve(*choices)["results"].pluck("ok")).to eq([ true ] * 11)
     expect(people.map { |person| pay(person) }).to all(eq(17.5))
-    expect { expect(approve(*choices)["results"]).to all(include("ok" => true, "message" => "This one was already approved.")) }
+    expect { expect(approve(*choices)["results"]).to all(include("ok" => true, "message" => "Sam Staff already approved this raise, starting Nov 2, 2026.")) }
       .not_to change { [ approvals, EmployeeCompensationChange.count, EmployeeWageRateVersion.count ] }
   end
 

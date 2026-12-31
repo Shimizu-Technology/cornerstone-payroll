@@ -2464,6 +2464,7 @@ export const payPeriodsApi = {
     id: number,
     data: {
       import_id: number;
+      rates_shown?: string;
       excluded_employee_ids?: number[];
       rows?: Array<{
         id: number;
@@ -3270,6 +3271,8 @@ export interface ImportSourceDocument {
 }
 
 export interface ImportPreviewResponse {
+  // The pay rates this review shows; sent back so an import never uses others.
+  rates_shown?: string;
   // Who may set up a loan from the review follows the Employee Loans screen.
   loan_setup?: { allowed: boolean; reason: string | null };
   client_change_prefill?: ClientChangePrefill | null;

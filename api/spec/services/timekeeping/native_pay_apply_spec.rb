@@ -158,6 +158,19 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(applications(period).size).to eq(1)
     end
 
+    it "waits for a raise on the client's files" do
+      sender = create(:user, organization: organization, company: company, role: :org_admin)
+      files = TenantScope.with_company(company.id) { client_asks_for_raise!(period, ana, sender: sender) }
+      error = apply_error(period)
+      expect([ error.code, error.status ]).to eq([ "raises_waiting", :conflict ])
+      expect(error.message).to include(PayrollSubmissionHelpers::RAISE_STILL_WAITING)
+      expect(items(period)).to be_empty
+
+      TenantScope.with_company(company.id) { decline_client_raise!(files, actor: admin) }
+      apply_native_time!(period, admin)
+      expect(items(period).map(&:employee_id)).to eq([ ana.id ])
+    end
+
     it "keeps one owner when a run already has hours from another source" do
       item = TenantScope.with_company(company.id) do
         period.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,

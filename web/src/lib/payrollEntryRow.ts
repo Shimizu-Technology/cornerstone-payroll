@@ -19,12 +19,12 @@ export function rowFields(row: ChangeRow, extraMode?: HoursMode, singleWorkweek?
   const {
     kind, employee_id, employee_ids, standing_change_id, skipped, employee_wage_rate_id, rate_source,
     hours, regular_hours, overtime_hours, workweek,
-    amount, basis, name, starting_wage, new_wage, wage_unit, start_date, effective_date,
+    amount, basis, name, starting_wage, new_wage, wage_unit, wage_per, start_date, effective_date,
     deduction_action, description, note,
   } = row;
   const payload: Record<string, unknown> = {
     kind, employee_id, employee_ids, standing_change_id, skipped, employee_wage_rate_id, rate_source,
-    amount, basis, name, starting_wage, new_wage, wage_unit, start_date, effective_date,
+    amount, basis, name, starting_wage, new_wage, wage_unit, wage_per, start_date, effective_date,
     deduction_action, description, note,
   };
   if (kind === 'extra_hours' && !skipped) {

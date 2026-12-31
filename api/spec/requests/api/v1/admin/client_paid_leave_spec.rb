@@ -115,7 +115,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
   end
 
   def apply_review(data, overrides: {}, remove: [], remove_extra: [], **options)
-    post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"),
+    post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), portal_source_id: data.dig("portal_source", "selection_id"),
       confirm_client_changes: true, reviewed_changes: answers(data, overrides), confirmed_paid_leave_removal_employee_ids: remove.map(&:id),
       confirmed_extra_hours_removal_employee_ids: remove_extra.map(&:id), **options }, as: :json
   end
@@ -158,7 +158,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
 
     it "can't be applied with a row left undecided" do
       data = open_review(client_sends(leave(avery, 16), leave(blair, 8)))
-      post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"),
+      post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id"),
         confirm_client_changes: true, reviewed_changes: answers(data).first(1) }, as: :json
       refused("Review every owner-pay, extra-hours and vacation change before applying.")
       expect(run.payroll_items).to be_empty
@@ -188,7 +188,7 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
       data = open_review(client_sends(leave(avery, 16)))
       change_compensation!(avery, pay_rate: 12)
       apply_review(data)
-      refused("Preview again before applying.")
+      refused("Open the review again to see the new pay")
       expect(run.payroll_items).to be_empty
     end
 
@@ -274,13 +274,14 @@ RSpec.describe "A client's paid time off in the import review", type: :request d
 
     it "asks staff which job when setup and the last payroll disagree" do
       last_worked(kitchen)
+      someone_elses = create(:employee_wage_rate, employee: avery, label: "Other", rate: 90)
       data = open_review(client_sends(leave(blair, 10)))
       row = proposals(data).sole
       expect(row).to include("wage_rate_chosen" => false, "wage_rate_options" => match_array([ include("label" => "Host"), include("label" => "Kitchen") ]))
       expect(row).not_to have_key("selected_wage_rate_id")
       apply_review(data)
       refused("Choose which job’s rate pays")
-      apply_review(data, overrides: { 0 => { employee_wage_rate_id: create(:employee_wage_rate, employee: avery, label: "Other", rate: 90).id } })
+      apply_review(data, overrides: { 0 => { employee_wage_rate_id: someone_elses.id } })
       refused("Choose which job’s rate pays")
       apply_review(data, overrides: { 0 => { employee_wage_rate_id: kitchen.id } })
       expect(response).to have_http_status(:ok), response.body

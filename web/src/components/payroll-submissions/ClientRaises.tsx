@@ -6,6 +6,7 @@ import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import { raisePayText } from '@/lib/raisePay';
 import { changeRequestsPath, currentAppPath, employeePath } from '@/lib/routes';
 import { formatCurrency } from '@/lib/utils';
@@ -38,7 +39,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
   const [open, setOpen] = useState<{ key: string; part: 'change' | 'decline' } | null>(null);
   const [reason, setReason] = useState('');
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
-  const [saving, setSaving] = useState<'approve' | 'decline' | null>(null);
+  const [saving, setSaving] = useState<'approve' | 'decline' | 'set_up' | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const request = useRef(0);
 
@@ -61,7 +62,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
   }, [periodRef, show]);
   useEffect(() => { void load(); }, [load]);
 
-  const typedReason = open?.part === 'decline' && Boolean(reason.trim());
+  const typedReason = open?.part === 'decline' && Boolean(reason.trim()) && Boolean(data?.rows.some(raise => raise.key === open.key && raise.state === 'waiting'));
   useEffect(() => { onUnsavedChange?.(typedReason); }, [typedReason, onUnsavedChange]);
 
   const pick = (key: string, change: Pick): void => setPicks(all => ({ ...all, [key]: { ...all[key], ...change } }));
@@ -72,8 +73,10 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
     return raise.raise_plan?.jobs.find(job => job.refusal && chosen.includes(job.id))?.refusal || undefined;
   };
   const ready = (raise: ClientRaise): boolean => raise.state === 'waiting' && Boolean(raise.raise_plan) && !raise.refusal && !jobProblem(raise) && !checking.has(raise.key);
-  // Every raise that's ready starts ticked; less pay than now is left for staff to tick.
-  const ticked = (raise: ClientRaise): boolean => ready(raise) && (picks[raise.key]?.ticked ?? !raise.lower);
+  // Every raise that's ready starts ticked. Less pay than now, or an amount the
+  // files don't say is for a year or a payday, is left for staff to tick.
+  const ticked = (raise: ClientRaise): boolean => ready(raise)
+    && (picks[raise.key]?.ticked ?? !(raise.lower || raise.warnings?.some(warning => warning.code === 'amount_unclear')));
 
   const typedStarts = (rows: ClientRaise[], extra?: { key: string; date: string }): Record<number, string> =>
     Object.fromEntries(rows.filter(raise => raise.state === 'waiting').flatMap(raise => {
@@ -112,12 +115,32 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
         employee_id: raise.employee_id, key: raise.key, starts_on: raise.starts_on, seen_warnings: (raise.warnings || []).map(warning => warning.key),
         raise_plan_revision: raise.raise_plan?.revision, raise_job_ids: jobIds(raise),
       })))).data;
-      const done = (next.results || []).filter(result => result.ok).length;
-      const left = (next.results || []).length - done;
+      const missed = (next.results || []).filter(result => !result.ok);
+      const done = (next.results || []).length - missed.length;
+      // Refused because somebody else already decided it another way.
+      const decided = missed.filter(result => next.rows.some(row => row.key === result.key && row.state !== 'waiting')).length;
+      const left = missed.length - decided;
       setOpen(null);
       await finish(next);
-      notify({ tone: left ? 'warning' : 'success', message: [done && `${done} ${done === 1 ? 'raise' : 'raises'} approved.`, left && `${left} still ${left === 1 ? 'needs' : 'need'} a look.`].filter(Boolean).join(' ') });
+      notify({ tone: missed.length ? 'warning' : 'success', message: [done && `${done} ${done === 1 ? 'raise' : 'raises'} approved.`,
+        decided && `${decided} ${decided === 1 ? 'was' : 'were'} already decided by someone else.`, left && `${left} still ${left === 1 ? 'needs' : 'need'} a look.`].filter(Boolean).join(' ') });
     } catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'That did not save. Try again.' }); }
+    finally { setSaving(null); }
+  };
+  // Somebody else may have just decided it, so show what's on record now.
+  const refused = async (err: unknown): Promise<void> => {
+    notify({ tone: 'error', message: err instanceof Error ? err.message : 'That did not save. Try again.' });
+    await load(typedStarts(data.rows));
+  };
+  const setUp = async (raise: ClientRaise, done: boolean): Promise<void> => {
+    if (saving) return;
+    setSaving('set_up');
+    try {
+      const next = (await adminPayrollSubmissionsApi.setUpRaise(periodRef, { employee_id: raise.employee_id, key: raise.key, done })).data;
+      setOpen(null);
+      await finish(next);
+      notify({ tone: 'success', message: next.results?.[0]?.message || 'Saved.' });
+    } catch (err) { await refused(err); }
     finally { setSaving(null); }
   };
   const decline = async (raise: ClientRaise): Promise<void> => {
@@ -128,7 +151,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
       setOpen(null); setReason('');
       await finish(next);
       notify({ tone: 'success', message: `${raise.employee_name}’s raise is declined.` });
-    } catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'That did not save. Try again.' }); }
+    } catch (err) { await refused(err); }
     finally { setSaving(null); }
   };
   const toggle = (key: string, part: 'change' | 'decline'): void => {
@@ -153,7 +176,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
         jobIds={jobIds(raise)} jobProblem={jobProblem(raise)} onJob={(id, on) => pick(raise.key, { jobs: { ...picks[raise.key]?.jobs, [id]: on } })}
         startsOn={picks[raise.key]?.startsOn ?? raise.starts_on ?? raise.requested_on} onStart={date => changeStart(raise, date)}
         open={open?.key === raise.key ? open.part : null} onToggle={part => toggle(raise.key, part)}
-        reason={reason} onReason={setReason} declining={saving === 'decline'} onDecline={() => void decline(raise)}
+        reason={reason} onReason={setReason} declining={saving === 'decline'} onDecline={() => void decline(raise)} onSetUp={done => void setUp(raise, done)}
         personPath={personPath(raise.employee_id)} requestsPath={changeRequestsPath(companyId)} />)}
     </ul>
     {data.removed.length > 0 && <div className="space-y-1 border-t border-neutral-200 p-3 text-sm sm:p-4">
@@ -172,13 +195,13 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
   </section>;
 }
 
-function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticked, onTick, result, jobIds, jobProblem, onJob, startsOn, onStart, open, onToggle, reason, onReason, declining, onDecline, personPath, requestsPath }: {
+function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticked, onTick, result, jobIds, jobProblem, onJob, startsOn, onStart, open, onToggle, reason, onReason, declining, onDecline, onSetUp, personPath, requestsPath }: {
   raise: ClientRaise; canDecide: boolean; busy: boolean; checking: boolean; checkFailed: boolean; ready: boolean; ticked: boolean; onTick: (on: boolean) => void;
   result?: { ok: boolean; message: string };
   jobIds: number[]; jobProblem?: string; onJob: (id: number, on: boolean) => void;
   startsOn: string; onStart: (date: string) => void;
   open: 'change' | 'decline' | null; onToggle: (part: 'change' | 'decline') => void;
-  reason: string; onReason: (text: string) => void; declining: boolean; onDecline: () => void;
+  reason: string; onReason: (text: string) => void; declining: boolean; onDecline: () => void; onSetUp: (done: boolean) => void;
   personPath: string; requestsPath: string;
 }): ReactElement {
   const name = raise.employee_name || 'Someone not on the employee list';
@@ -213,6 +236,7 @@ function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticke
         {canDecide && <div className="flex flex-wrap gap-x-5">
           {plan && <button type="button" className={link} aria-expanded={open === 'change'} aria-controls={panelId} aria-label={`Change the start date${plan.jobs.length ? ' or jobs' : ''} for ${name}`} onClick={() => onToggle('change')}>Change date{plan.jobs.length ? ' or jobs' : ''}</button>}
           <button type="button" className={link} aria-expanded={open === 'decline'} aria-controls={panelId} aria-label={`Decline the raise for ${name}`} onClick={() => onToggle('decline')}>Decline</button>
+          {raise.can_mark_set_up && <button type="button" className={link} aria-disabled={busy} aria-label={`Mark the raise for ${name} as already set up on their page`} onClick={() => onSetUp(true)}>Already set up on their page</button>}
           {raise.other_change ? <Link to={requestsPath} className={link}>Open Change requests</Link>
             : (refusal || raise.approved_before) && <Link to={personPath} aria-label={`Open pay for ${name}`} className={link}>Open their pay</Link>}
         </div>}
@@ -228,9 +252,11 @@ function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticke
       </> : <p className="break-words text-neutral-700">
         {raise.state === 'approved' && <span className="font-medium text-success-800">Approved{raise.starts_on ? `, starting ${formatDate(raise.starts_on)}` : ''}{raise.decided_by ? ` · ${raise.decided_by}` : ''}</span>}
         {raise.state === 'declined' && <><span className="font-medium text-neutral-900">Declined{raise.decided_by ? ` · ${raise.decided_by}` : ''}</span>{raise.reason ? `: ${raise.reason}` : ''}</>}
-        {raise.state === 'already_paid' && 'Already paid this, so there’s nothing to approve.'}
+        {raise.state === 'set_up' && <span className="font-medium text-success-800">Set up on their page{raise.decided_by ? ` · ${raise.decided_by}` : ''}{raise.decided_at ? ` · ${formatGuam(raise.decided_at)}` : ''}</span>}
+        {raise.state === 'already_paid' &&'Already paid this, so there’s nothing to approve.'}
         {raise.state === 'gone' && 'Not on this company’s employee list now. Check with the client.'}
       </p>}
+      {raise.state === 'set_up' && canDecide && <button type="button" className={link} aria-disabled={busy} aria-label={`Put the raise for ${name} back on the list to decide`} onClick={() => onSetUp(false)}>Not done? Put it back to decide</button>}
       {!waiting && Boolean(raise.jobs && raise.jobs.length > 1) && <p className="break-words text-neutral-700">{raise.jobs!.map(job => `${job.label} ${formatCurrency(job.from_cents / 100)} → ${formatCurrency(job.to_cents / 100)}`).join(', ')}</p>}
       {result?.ok && !waiting && /paycheck/.test(result.message) && <p className="break-words text-neutral-700">{result.message.replace(/^.*?\. (?=Their paycheck)/, '')}</p>}
     </div>

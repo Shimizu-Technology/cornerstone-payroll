@@ -198,7 +198,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       reviewed = changes.each_with_index.map do |change, index|
         change.slice(:hours, :workweek).merge(change_index: index, preview_token: preview_token_for(data, index))
       end
-      apply = { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"),
+      apply = { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), portal_source_id: data.dig("portal_source", "selection_id"),
         confirm_client_changes: true, reviewed_changes: reviewed }
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: apply, as: :json
       expect(response).to have_http_status(:ok), response.body
@@ -219,7 +219,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("client_change_prefill", "rows").sole["error"]).to be_nil
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: {
-        import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
+        import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
         confirm_client_changes: true, reviewed_changes: [ { change_index: 0, hours: "42", workweek: 1, preview_token: preview_token_for } ]
       }, as: :json
       expect(response).to have_http_status(:ok), response.body
@@ -241,7 +241,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
         reviewed = rows.each_with_index.map do |change, index|
           change.slice(:hours, :workweek).merge(change_index: index, preview_token: preview_token_for(preview, index))
         end
-        post "#{run_url}/apply_import", params: { import_id: preview.fetch("import_id"),
+        post "#{run_url}/apply_import", params: { import_id: preview.fetch("import_id"), rates_shown: preview.fetch("rates_shown"),
           portal_source_id: preview.dig("portal_source", "selection_id"), confirm_client_changes: true, reviewed_changes: reviewed }, as: :json
         expect(response).to have_http_status(:ok), response.body
       end
@@ -284,7 +284,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
         expect(response).to have_http_status(:ok), response.body
         first = response.parsed_body
         apply_params = lambda do |data|
-          { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true }
+          { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"), portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true }
         end
         reviewed = changes.each_with_index.map do |row, index|
           row.slice(:hours, :workweek).merge(change_index: index, preview_token: preview_token_for(first, index))
@@ -337,7 +337,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       data = response.parsed_body
       refusal = data.dig("client_change_prefill", "rows").sole.fetch("error")
       expect(refusal).to include("Robin Example has a saved job")
-      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: { import_id: data.fetch("import_id"),
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"),
         portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true,
         reviewed_changes: [ { change_index: 0, hours: "4", workweek: 1, preview_token: preview_token_for(data) } ] }, as: :json
       expect(response).to have_http_status(:unprocessable_entity), response.body
@@ -399,7 +399,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "6.50", workweek: 2, preview_token: preview_token_for, decision: "apply" } ]
@@ -454,7 +454,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "6.50", workweek: 1, preview_token: preview_token_for, decision: "apply" } ]
@@ -514,13 +514,14 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(prefill["workweek"]).to be_nil
 
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       selection_id = response.parsed_body.dig("portal_source", "selection_id")
       token = preview_token_for
 
       # Applying without choosing a workweek is rejected
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "6.5", preview_token: token, decision: "apply" } ]
@@ -533,7 +534,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       # Applying after staff selects Week 2 succeeds with exact OT recomputation
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "6.5", workweek: 2, preview_token: token, decision: "apply" } ]
@@ -575,12 +576,13 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       )
 
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       selection_id = response.parsed_body.dig("portal_source", "selection_id")
       token = preview_token_for
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              force_overwrite: true,
              overwrite_employee_ids: [ other.id ],
@@ -631,7 +633,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "6.50", preview_token: preview_token_for, decision: "apply" } ]
@@ -771,7 +773,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       )
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "6.50", preview_token: preview_token_for, decision: "apply" } ]
@@ -814,7 +816,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "0.05", workweek: 1, preview_token: preview_token_for, decision: "apply" } ]
@@ -845,7 +847,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [
@@ -976,7 +978,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "5.00", preview_token: preview_token_for, decision: "apply" } ]
@@ -1083,7 +1085,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, regular_hours: "4", overtime_hours: "2.5", preview_token: preview_token_for, decision: "apply" } ]
@@ -1151,7 +1153,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "6.5", preview_token: preview_token_for, decision: "apply" } ]
@@ -1201,7 +1203,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       first_package_id = response.parsed_body.dig("source_package", "package_id")
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [
@@ -1236,7 +1238,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:ok), response.body
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              confirmed_extra_hours_removal_employee_ids: [ employee.id, absent_worker.id ],
@@ -1290,7 +1292,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, regular_hours: "0", overtime_hours: "2", preview_token: preview_token_for, decision: "apply" } ]
@@ -1329,6 +1331,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       prefill = response.parsed_body.dig("client_change_prefill", "rows").sole
       expect(prefill).to include("baseline_regular_hours" => "0.0", "resulting_regular_hours" => "4.0")
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       selection_id = response.parsed_body.dig("portal_source", "selection_id")
       tab_a_token = prefill.fetch("preview_token")
 
@@ -1347,7 +1350,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       # is still rejected against the stored preview baseline
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              force_overwrite: true,
              overwrite_employee_ids: [ manual_worker.id ],
@@ -1366,7 +1369,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       # Stale apply echoing the old preview baseline is also rejected
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              force_overwrite: true,
              overwrite_employee_ids: [ manual_worker.id ],
@@ -1397,7 +1400,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       # Stale Tab A (holding tab_a_token, even without sending baseline fields) is refused after Tab B refreshed
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              force_overwrite: true,
              overwrite_employee_ids: [ manual_worker.id ],
@@ -1414,7 +1417,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       # Fresh Tab B has the current token and can add the hours.
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              force_overwrite: true,
              overwrite_employee_ids: [ manual_worker.id ],
@@ -1449,6 +1452,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
       expect(response).to have_http_status(:ok), response.body
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       selection_id = response.parsed_body.dig("portal_source", "selection_id")
       issued_token = preview_token_for
 
@@ -1458,7 +1462,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              force_overwrite: true,
              overwrite_employee_ids: [ manual_worker.id ],
@@ -1494,6 +1498,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
       expect(response).to have_http_status(:ok), response.body
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
 
       # Seed confirmed "tips not already paid" in raw_data, then change worksheet 30 -> 31
       # so current_import must persist a refreshed baseline & token.
@@ -1563,7 +1568,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:ok), response.body
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
              overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
@@ -1620,7 +1625,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:ok), response.body
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
              overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
@@ -1680,7 +1685,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:ok), response.body
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
              overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
@@ -1745,7 +1750,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
       expect(response).to have_http_status(:ok), response.body
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
              overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
@@ -1788,7 +1793,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              wage_rate_choices: { employee.id.to_s => job.id },
              confirm_client_changes: true,

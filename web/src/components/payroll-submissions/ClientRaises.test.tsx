@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClientRaises } from './ClientRaises';
 import type { ClientRaise, ClientRaises as RaisesData } from '@/services/payrollSubmissions';
 
-const api = vi.hoisted(() => ({ raises: vi.fn(), approveRaises: vi.fn(), declineRaise: vi.fn() }));
+const api = vi.hoisted(() => ({ raises: vi.fn(), approveRaises: vi.fn(), declineRaise: vi.fn(), setUpRaise: vi.fn() }));
 const notify = vi.hoisted(() => vi.fn());
 vi.mock('@/services/payrollSubmissions', () => ({ adminPayrollSubmissionsApi: api }));
 vi.mock('@/components/ui/action-feedback', () => ({ useFeedback: () => ({ notify }) }));
@@ -115,6 +115,52 @@ describe('ClientRaises', () => {
     expect(await screen.findByText(/Someone who can change employee pay has to decide these/)).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('leaves an amount the files don’t explain for staff to tick', async () => {
+    const message = 'The files don’t say if $50,000.00 is for a year or a payday.';
+    api.raises.mockResolvedValue(list([raise(1, 'Avery Sample', { per: undefined, warnings: [{ code: 'amount_unclear', key: 'amount_unclear:year', message }] })]));
+    show();
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect((within(item('Avery Sample')).getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(within(item('Avery Sample')).getByRole('checkbox'));
+    expect(screen.getByRole('button', { name: 'Approve 1 raise' })).toBeTruthy();
+  });
+
+  it('marks a raise as set up on their page, says by whom and when, and puts it back', async () => {
+    const changed = raise(1, 'Avery Sample', { raise_plan: undefined, refusal: 'Avery already has a pay change on Nov 9.', can_mark_set_up: true });
+    api.raises.mockResolvedValue(list([changed, raise(2, 'Blake Sample')]));
+    api.setUpRaise.mockResolvedValueOnce(list([{ ...changed, state: 'set_up', refusal: undefined, can_mark_set_up: undefined, decided_by: 'Sam Staff', decided_at: '2026-11-17T02:00:00Z' }, raise(2, 'Blake Sample')],
+      { results: [{ employee_id: 1, key: 'raise-1', ok: true, message: 'Avery Sample\'s raise is marked as set up on their page.' }] }));
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark the raise for Avery Sample as already set up on their page' }));
+    expect(within(item('Blake Sample')).queryByRole('button', { name: /already set up/ })).toBeNull();
+    await waitFor(() => expect(item('Avery Sample').textContent).toContain('Set up on their page · Sam Staff · Nov 17'));
+    expect(api.setUpRaise).toHaveBeenLastCalledWith('4', { employee_id: 1, key: 'raise-1', done: true });
+    api.setUpRaise.mockResolvedValueOnce(list([changed]));
+    fireEvent.click(screen.getByRole('button', { name: 'Put the raise for Avery Sample back on the list to decide' }));
+    await waitFor(() => expect(item('Avery Sample').textContent).toContain('Needs a look'));
+    expect(api.setUpRaise).toHaveBeenLastCalledWith('4', { employee_id: 1, key: 'raise-1', done: false });
+  });
+
+  it('shows what somebody else recorded first', async () => {
+    const approved = raise(1, 'Avery Sample', { state: 'approved', raise_plan: undefined, decided_by: 'Toni Staff' });
+    api.raises.mockResolvedValueOnce(list([raise(1, 'Avery Sample'), raise(2, 'Blake Sample')])).mockResolvedValueOnce(list([approved, raise(2, 'Blake Sample')]));
+    const onUnsavedChange = vi.fn();
+    show({ onUnsavedChange });
+    fireEvent.click(await screen.findByRole('button', { name: 'Decline the raise for Avery Sample' }));
+    fireEvent.change(screen.getByLabelText(/The client reads this/), { target: { value: 'Not yet' } });
+    api.declineRaise.mockRejectedValueOnce(new Error('Toni Staff already approved this raise.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Decline this raise' }));
+    await waitFor(() => expect(item('Avery Sample').textContent).toContain('Approved, starting Nov 2, 2026 · Toni Staff'));
+    expect(notify).toHaveBeenCalledWith({ tone: 'error', message: 'Toni Staff already approved this raise.' });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+
+    api.approveRaises.mockResolvedValue(list([approved, raise(2, 'Blake Sample', { state: 'declined', decided_by: 'Toni Staff', reason: 'Wrong amount' })],
+      { results: [{ employee_id: 2, key: 'raise-2', ok: false, message: 'Toni Staff already declined this raise: Wrong amount' }] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve 1 raise' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: 'warning', message: '1 was already decided by someone else.' }));
+    expect(item('Blake Sample').textContent).toContain('Declined · Toni Staff: Wrong amount');
   });
 
   it('offers another try when the list does not load', async () => {

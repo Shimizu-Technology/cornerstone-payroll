@@ -14,6 +14,9 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
     allow_any_instance_of(Api::V1::Admin::PayrollImportsController).to receive(:current_company_id).and_return(company.id)
   end
 
+  # What a review of these files would send back when applying.
+  def rates_shown(record) = PayrollImport::LivePreviewRowState.rates_shown(record.payroll_intake_session, pay_period)
+
   describe "GET /api/v1/admin/pay_periods/:id/supplemental_template" do
     it "downloads the exact period template with stable employee IDs" do
       get "/api/v1/admin/pay_periods/#{pay_period.id}/supplemental_template"
@@ -274,7 +277,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       end
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: {
-        import_id: import_record.id, rows: reviewed_rows(import_record),
+        import_id: import_record.id, rates_shown: rates_shown(import_record), rows: reviewed_rows(import_record),
         wage_rate_choices: { included_employee.id.to_s => selected.id },
         matched: [ { employee_id: included_employee.id, regular_hours: 999, pay_rate: 999 } ]
       }
@@ -288,7 +291,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       expect_any_instance_of(PayrollImport::ImportService).not_to receive(:apply!)
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: {
-        import_id: import_record.id, rows: reviewed_rows(import_record), wage_rate_choices: { included_employee.id.to_s => 999 }
+        import_id: import_record.id, rates_shown: rates_shown(import_record), rows: reviewed_rows(import_record), wage_rate_choices: { included_employee.id.to_s => 999 }
       }
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -316,7 +319,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import.id,
+             import_id: import.id, rates_shown: rates_shown(import),
              rows: reviewed_rows(import).select { |row| import.payroll_intake_session.rows.find(row.fetch(:id)).employee_id.present? }
            },
            as: :json
@@ -343,7 +346,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       end
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import.id, rows: reviewed_rows(import) },
+           params: { import_id: import.id, rates_shown: rates_shown(import), rows: reviewed_rows(import) },
            as: :json
 
       expect(response).to have_http_status(:ok)
@@ -402,7 +405,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       expect(PayrollImport::ImportService).not_to receive(:new)
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import.id, rows: reviewed_rows(import) },
+           params: { import_id: import.id, rates_shown: rates_shown(import), rows: reviewed_rows(import) },
            as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -431,7 +434,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       expect(PayrollImport::ImportService).not_to receive(:new)
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import.id, rows: reviewed_rows(import) },
+           params: { import_id: import.id, rates_shown: rates_shown(import), rows: reviewed_rows(import) },
            as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -458,7 +461,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
 
       expect(PayrollImport::ImportService).not_to receive(:new)
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import.id, rows: reviewed_rows(import) },
+           params: { import_id: import.id, rates_shown: rates_shown(import), rows: reviewed_rows(import) },
            as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -475,7 +478,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       )
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import.id, rows: reviewed_rows(import) },
+           params: { import_id: import.id, rates_shown: rates_shown(import), rows: reviewed_rows(import) },
            as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -514,7 +517,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import.id,
+             import_id: import.id, rates_shown: rates_shown(import),
              rows: reviewed_rows(import, included_employee_ids: [ included_employee.id ]),
              acknowledge_low_confidence_matches: true,
              tips_paid_out_from_tips: true,
@@ -538,7 +541,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import.id,
+             import_id: import.id, rates_shown: rates_shown(import),
              rows: reviewed_rows(import, included_employee_ids: [])
            },
            as: :json
@@ -567,7 +570,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       create(:payroll_item, pay_period: pay_period, company: company, employee: excluded_employee)
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import.id, rows: reviewed_rows(import), tips_paid_out_from_tips: false },
+           params: { import_id: import.id, rates_shown: rates_shown(import), rows: reviewed_rows(import), tips_paid_out_from_tips: false },
            as: :json
 
       expect(response).to have_http_status(:ok)
@@ -594,7 +597,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       end
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import.id, rows: reviewed_rows(import) },
+           params: { import_id: import.id, rates_shown: rates_shown(import), rows: reviewed_rows(import) },
            as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -732,7 +735,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
 
       # Apply the new version after remove_source: row without election stays already paid; explicit NO stays paid in check.
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: removed_record.id },
+           params: { import_id: removed_record.id, rates_shown: rates_shown(removed_record) },
            as: :json
       expect(response).to have_http_status(:ok), response.body
       default_item = pay_period.payroll_items.find_by!(employee: included_employee)
@@ -865,7 +868,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       expect(import_record.import_origin["adapter_key"]).to eq("custom_reviewed_hours")
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import_record.id },
+           params: { import_id: import_record.id, rates_shown: rates_shown(import_record) },
            as: :json
 
       expect(response).to have_http_status(:ok), response.body

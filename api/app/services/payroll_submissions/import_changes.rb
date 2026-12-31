@@ -479,6 +479,9 @@ module PayrollSubmissions
           ActiveSupport::SecurityUtils.secure_compare(sent_token, expected_token)
         raise ArgumentError, "This preview is out of date for #{change[:employee_name]}. Preview again before applying."
       end
+      if expected["wage_rate"].present? && expected["wage_rate"].to_d != change[:wage_rate].to_d
+        raise ArgumentError, "#{change[:employee_name]}'s pay rate changed after this review opened. Open the review again to see it."
+      end
 
       if change[:saved_paycheck_fingerprint] && change[:saved_paycheck_fingerprint] != expected["saved_paycheck_fingerprint"]
         raise ArgumentError, "The saved paycheck changed for #{change[:employee_name]}. Preview again before applying."
@@ -726,13 +729,13 @@ module PayrollSubmissions
         (row["kind"] == "extra_hours" && !row["employee_wage_rate_id"] && !RegularPayRate.regular?(row))
     end
 
-    # The rate the client saw when they sent the hours, or the new pay from a
-    # raise in the same files.
+    # The rate the client saw when they sent the hours, or the one a raise in
+    # the same files moved it to.
     def expected_rate?(row, rate)
       return true if rate.rate == row["wage_rate"].to_d
 
       @raises ||= Raises.new(period: @submission.period, submission: @submission)
-      @raises.explains_rate?(row["employee_id"], rate.rate)
+      @raises.explains_rate?(row, rate.rate)
     end
 
     def availability_error(row, employee, rate = nil)

@@ -114,6 +114,15 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
         "loan_deduction" => 25.0
       )
 
+      # A raise on the client's files has to be decided first, even when staff set those files aside.
+      files = client_asks_for_raise!(pay_period, employee_01, sender: create(:user, company: company, role: "client"))
+      files.transition!("resolve_source", actor: staff, submission: files.submissions.sole, note: "Entered from the workbook")
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_intake_imports/#{session_payload.fetch('id')}/apply",
+           params: { rows: [ { id: row_payload.fetch("id"), disposition: "included" } ] }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to include(PayrollSubmissionHelpers::RAISE_STILL_WAITING)
+      decline_client_raise!(files, actor: staff)
+
       post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_intake_imports/#{session_payload.fetch('id')}/apply",
            params: {
              rows: [ { id: row_payload.fetch("id"), disposition: "included" } ]
@@ -417,12 +426,13 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       )
 
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
       expect(portal_source_id).to be_present
 
       # Staff applies the reviewed portal workbook through PayrollIntake::ApplyService
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import_id, portal_source_id: portal_source_id },
+           params: { import_id: import_id, rates_shown: rates_shown, portal_source_id: portal_source_id },
            as: :json
       expect(response).to have_http_status(:ok), response.body
 
@@ -469,11 +479,12 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
         "tip_treatment_source" => "row_override")
       expect(rows.fetch(employee_02.id)).to include("overwrite_required" => false, "total_tips" => 0.0)
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
 
       # A stale review page that sends force_overwrite without overwrite_employee_ids tells staff to reload.
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import_id, portal_source_id: portal_source_id, force_overwrite: true }, as: :json
+           params: { import_id: import_id, rates_shown: rates_shown, portal_source_id: portal_source_id, force_overwrite: true }, as: :json
       expect(response).to have_http_status(:unprocessable_entity), response.body
       expect(response.parsed_body["error"]).to eq("This review page is out of date. Reload it and review the import again.")
       expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
@@ -482,7 +493,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       # Without the confirmation, with it for someone else, or with an explicit empty list, nothing is saved.
       [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
         post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-             params: { import_id: import_id, portal_source_id: portal_source_id, **confirmation }, as: :json
+             params: { import_id: import_id, rates_shown: rates_shown, portal_source_id: portal_source_id, **confirmation }, as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
         expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_01.id ])
         expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
@@ -490,7 +501,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import_id, portal_source_id: portal_source_id, force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] },
+           params: { import_id: import_id, rates_shown: rates_shown, portal_source_id: portal_source_id, force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] },
            as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"),
@@ -534,7 +545,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(response.parsed_body.dig("preview", "matched").sole).to include("regular_hours" => 80.0, "overtime_hours" => 4.5)
 
       post "/api/v1/admin/pay_periods/#{semi_period.id}/apply_import",
-           params: { import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") },
+           params: { import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") },
            as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(semi_period.payroll_items.find_by!(employee: employee_01)).to have_attributes(
@@ -704,7 +715,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(response.parsed_body.dig("preview", "matched").sole).to include("employee_id" => employee_01.id, "overwrite_required" => false)
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") }, as: :json
+           params: { import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(own_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"))
     end
@@ -737,8 +748,9 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(change).to include("employee_id" => employee_02.id, "overwrite_required" => false)
       expect(change.fetch("error")).to include(employee_02.full_name, "payroll worksheet")
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
-      reviewed = { import_id: import_id, portal_source_id: portal_source_id, confirm_client_changes: true,
+      reviewed = { import_id: import_id, rates_shown: rates_shown, portal_source_id: portal_source_id, confirm_client_changes: true,
                    reviewed_changes: [ { change_index: 0, regular_hours: "2", overtime_hours: "0", preview_token: change.fetch("preview_token"), decision: "apply" } ] }
 
       original = pos_item.attributes
@@ -799,11 +811,12 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       )
 
       import_id = response.parsed_body.fetch("import_id")
+      rates_shown = response.parsed_body.fetch("rates_shown")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: portal_source_id,
              confirm_client_changes: true,
              reviewed_changes: [
@@ -861,7 +874,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
 
       post "#{review_path}/apply_import", params: {
-        import_id: review.fetch("import_id"), portal_source_id: review.dig("portal_source", "selection_id")
+        import_id: review.fetch("import_id"), rates_shown: review.fetch("rates_shown"), portal_source_id: review.dig("portal_source", "selection_id")
       }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(pay_period.payroll_items.find_by!(employee: employee_01).hours_worked).to eq(75)
@@ -896,7 +909,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       rev1_token = response.parsed_body.dig("client_change_prefill", "rows", 0, "preview_token")
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, hours: "3.25", workweek: 2, preview_token: rev1_token, decision: "apply" } ]
@@ -935,7 +948,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       rev2_package_id = response.parsed_body.dig("source_package", "package_id")
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              confirm_client_changes: true,
              confirmed_extra_hours_removal_employee_ids: [ employee_01.id ]
@@ -974,7 +987,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(response).to have_http_status(:ok), response.body
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: response.parsed_body.fetch("import_id"),
+             import_id: response.parsed_body.fetch("import_id"), rates_shown: response.parsed_body.fetch("rates_shown"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id")
            },
            as: :json
@@ -1136,7 +1149,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect_any_instance_of(PayrollIntake::ApplyService).to receive(:apply_reviewed_import!).and_call_original
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import_record.id },
+           params: { import_id: import_record.id, rates_shown: PayrollImport::LivePreviewRowState.rates_shown(import_record.payroll_intake_session, pay_period) },
            as: :json
 
       expect(response).to have_http_status(:ok), response.body
@@ -1216,7 +1229,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import_record.id },
+           params: { import_id: import_record.id, rates_shown: PayrollImport::LivePreviewRowState.rates_shown(import_record.payroll_intake_session, pay_period) },
            as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -1227,7 +1240,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       # Clear the failure and retry the exact same review
       fail_second = false
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: import_record.id },
+           params: { import_id: import_record.id, rates_shown: PayrollImport::LivePreviewRowState.rates_shown(import_record.payroll_intake_session, pay_period) },
            as: :json
 
       expect(response).to have_http_status(:ok), response.body
@@ -1296,6 +1309,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
 
       preview_body = response.parsed_body
       import_id = preview_body.fetch("import_id")
+      rates_shown = preview_body.fetch("rates_shown")
       selection_id = preview_body.dig("portal_source", "selection_id")
       owner_change = preview_body.dig("client_change_prefill", "rows").find { |row| row["employee_id"] == owner.id }
       expect(owner_change).to be_present
@@ -1313,7 +1327,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       # selection.applied_at, and the owner no_pay exclusion were written in the transaction.
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              confirm_client_changes: true,
              reviewed_changes: [
@@ -1338,7 +1352,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       # Retry the exact same review with force_overwrite: true and the confirmed employee id
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
-             import_id: import_id,
+             import_id: import_id, rates_shown: rates_shown,
              portal_source_id: selection_id,
              force_overwrite: true,
              overwrite_employee_ids: [ employee_02.id ],
@@ -1435,7 +1449,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       # Update tip_treatment on the MoSa review explicitly via source_type while the newer portal review is current
       post "/api/v1/admin/pay_periods/#{pay_period.id}/import_tip_treatment",
            params: {
-             import_id: mosa_record.id,
+             import_id: mosa_record.id, rates_shown: PayrollImport::LivePreviewRowState.rates_shown(mosa_record.payroll_intake_session, pay_period),
              tips_paid_out_from_tips: true,
              source_type: "mosa_revel"
            },

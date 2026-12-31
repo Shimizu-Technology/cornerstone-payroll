@@ -63,6 +63,17 @@ module Api
           render_raises(results: [ result ])
         end
 
+        # Staff changed this person's pay on their own page instead: done, or
+        # back on the list.
+        def set_up_raise
+          skip_default_audit_log!
+          result = payroll_raises.set_up!(params.permit(:employee_id, :key).to_h.symbolize_keys,
+            done: ActiveModel::Type::Boolean.new.cast(params.require(:done).to_s))
+          return render json: { error: result[:message] }, status: :unprocessable_entity unless result[:ok]
+
+          render_raises(results: [ result ])
+        end
+
         def mark_paid
           skip_default_audit_log!
           payroll_actions.mark_paid!(saved_period!, note: params[:note])

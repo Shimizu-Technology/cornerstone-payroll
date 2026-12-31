@@ -347,7 +347,7 @@ RSpec.describe "Track C B3 import_origin" do
       )
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: first_import.id, no_tips_or_loans: true }, as: :json
+           params: { import_id: first_import.id, rates_shown: first_body.fetch("rates_shown"), no_tips_or_loans: true }, as: :json
       expect(response).to have_http_status(:ok), response.body
       item = pay_period.payroll_items.find_by!(employee: employee)
       expect(item).to have_attributes(import_source: "mosa_revel", import_origin: "intake")
@@ -363,7 +363,7 @@ RSpec.describe "Track C B3 import_origin" do
       second_body = response.parsed_body
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
-           params: { import_id: second_body.fetch("import_id"), no_tips_or_loans: true, confirm_hours_overwrite: true }, as: :json
+           params: { import_id: second_body.fetch("import_id"), rates_shown: second_body.fetch("rates_shown"), no_tips_or_loans: true, confirm_hours_overwrite: true }, as: :json
       expect(response).to have_http_status(:ok), response.body
       second_import = PayrollImportRecord.find(second_body.fetch("import_id"))
       expect(second_import.import_origin).to include(

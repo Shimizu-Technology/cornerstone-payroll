@@ -73,7 +73,7 @@ RSpec.describe "A client's paid time off with the Cornerstone hours workbook", t
     changes = data.dig("client_change_prefill", "rows").map do |row|
       { change_index: row["change_index"], hours: row["hours"], preview_token: row["preview_token"] }.merge(overrides.fetch(row["change_index"], {}))
     end
-    post "/api/v1/admin/pay_periods/#{run.id}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"),
+    post "/api/v1/admin/pay_periods/#{run.id}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], portal_source_id: data.dig("portal_source", "selection_id"),
       confirm_client_changes: true, reviewed_changes: changes, confirmed_paid_leave_removal_employee_ids: remove.map(&:id), **options }, as: :json
   end
 

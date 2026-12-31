@@ -5,11 +5,15 @@ module PayrollSubmissions
   # paycheck again if this payroll already has one. The same steps as
   # Recalculate on the paycheck (Admin::PayrollItemsController#recalculate).
   # When it can't be worked out, the raise still stands and the paycheck keeps
-  # its "recalculate" mark, which holds the payroll until someone does it.
+  # its "recalculate" mark, which holds the payroll until someone does it. That
+  # is also what happens to vacation staff already approved at the old rate:
+  # they hear about it before anything pays it at the new one.
   #
   # The caller holds the company and pay run locks (PayPeriodWorksheetDrafts.with_lock).
   class RaisePaycheck
     REASON = "A raise the client asked for was approved."
+    # The client's paid time off on this paycheck was approved at another rate.
+    class PaidLeaveAtOldRate < StandardError; end
 
     def initialize(run:, employee:, actor:, drafts:)
       @run = run
@@ -29,6 +33,8 @@ module PayrollSubmissions
       "Their paycheck was worked out again."
     rescue ActiveRecord::StatementInvalid
       raise
+    rescue PaidLeaveAtOldRate => error
+      error.message
     rescue StandardError => error
       Rails.logger.warn("[RaisePaycheck] #{error.class.name}")
       "Their paycheck still has the old pay. Calculate payroll again to update it."
@@ -42,6 +48,7 @@ module PayrollSubmissions
       employee = item.association(:employee).reload.target
       @drafts.preserve_through_change!(touched: {})
       PayrollCorrectionPayBasisGuard.validate!(item)
+      keep_reviewed_paid_leave!(item, employee)
       compensation = employee.payroll_compensation_on(@run.end_date)
       if compensation.hourly_pay_basis? && item.wage_rate_hours.present?
         PayrollWageRateInput.reprice_saved!(item)
@@ -55,6 +62,17 @@ module PayrollSubmissions
       PayrollTimeAllocationService.call!(payroll_item: item, hours_write: HoursSources::Write.new(actor: @actor), prefer_saved_hours: true)
       item.calculate!
       @run.invalidate_calculation!(reason: REASON)
+    end
+
+    def keep_reviewed_paid_leave!(item, employee)
+      Array(PayrollIntake::ClientPaidLeave.on(item)&.fetch("entries", nil)).each do |entry|
+        job = employee.wage_rates_on(@run.end_date).find { |rate| rate.id.to_s == entry["employee_wage_rate_id"].to_s } if entry["employee_wage_rate_id"].present?
+        now = job ? job.rate : employee.default_payroll_rate_on(@run.end_date)
+        next if now.to_d == entry["rate"].to_d
+
+        raise PaidLeaveAtOldRate, "Their paycheck still has the old pay, because its #{PayrollIntake::ExtraHoursPolicy.format_hours(entry['hours'].to_d)} hours of paid time off " \
+          "were approved at #{format('$%.2f', entry['rate'])}. Check those hours, then calculate payroll again to pay everything at #{format('$%.2f', now)}."
+      end
     end
   end
 end

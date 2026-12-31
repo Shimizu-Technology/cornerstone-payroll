@@ -75,7 +75,7 @@ export function RaisesCard({ rows, employees, defaultStart, firm, errors, onAdd,
               <div className="col-span-2 min-w-0 sm:col-span-1"><Select label="Person" value={row.employee_id ? String(row.employee_id) : ''} aria-describedby={problems?.length ? `raise-problem-${row.key}` : undefined}
                 onChange={event => {
                   const next = employees.find(employee => employee.id === Number(event.target.value));
-                  onUpdate(row.key, { employee_id: next?.id, employee_name: undefined, wage_unit: next?.pay_now?.unit || 'hourly' });
+                  onUpdate(row.key, { employee_id: next?.id, employee_name: undefined, wage_unit: next?.pay_now?.unit || 'hourly', wage_per: next?.pay_now?.per });
                 }}>
                 <option value="">Choose a person</option>
                 {/* Sent before and no longer on the list: still shown by name. */}
@@ -86,8 +86,8 @@ export function RaisesCard({ rows, employees, defaultStart, firm, errors, onAdd,
                 <p className="text-neutral-600 sm:text-xs sm:font-medium">Paid now</p>
                 <p className="flex items-center font-medium tabular-nums text-neutral-900 sm:min-h-10 sm:pointer-coarse:min-h-11">{now ? raisePayText(now.amount, now.per) : '—'}</p>
               </div>
-              <div className="col-span-2 min-w-0 sm:col-span-1"><Input label={raiseNewPayLabel(now?.per)} inputMode="decimal" autoComplete="off" value={row.new_wage || ''} aria-describedby={problems?.length ? `raise-problem-${row.key}` : undefined}
-                onChange={event => onUpdate(row.key, { new_wage: event.target.value })} /></div>
+              <div className="col-span-2 min-w-0 sm:col-span-1"><Input label={raiseNewPayLabel(row.wage_per ?? now?.per)} inputMode="decimal" autoComplete="off" value={row.new_wage || ''} aria-describedby={problems?.length ? `raise-problem-${row.key}` : undefined}
+                onChange={event => onUpdate(row.key, { new_wage: event.target.value, ...(now ? { wage_unit: now.unit, wage_per: now.per } : {}) })} /></div>
               <Button type="button" variant="ghost" className="order-last min-h-11 justify-self-end px-3 sm:order-none" aria-label={`Remove the raise${name ? ` for ${name}` : ''}`}
                 onClick={() => { move.current = 'add'; onRemove(row.key); }}><Trash2 className="h-4 w-4" aria-hidden /><span className="ml-2 sm:hidden">Remove</span></Button>
             {own

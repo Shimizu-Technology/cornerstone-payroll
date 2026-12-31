@@ -61,8 +61,8 @@ RSpec.describe "Time-tracking payroll, unchanged by payroll from client files", 
     end
   end
 
-  it "imports, calculates, approves and commits with the same people, hours, money and statuses" do
-    import = create(:time_tracking_import, pay_period: period, time_tracking_source: source, processed_payload: {
+  def time_import
+    create(:time_tracking_import, pay_period: period, time_tracking_source: source, processed_payload: {
       schema_version: "1.0", validation_version: "time_summary_v1",
       start_date: period.start_date.iso8601, end_date: period.end_date.iso8601, legal_workweek: {
         company_workweek_id: workweek.id, starts_on_weekday: workweek.starts_on_weekday,
@@ -73,8 +73,28 @@ RSpec.describe "Time-tracking payroll, unchanged by payroll from client files", 
           regular_hours: regular, overtime_hours: overtime }
       end
     })
+  end
+
+  def apply_time(import)
     post "/api/v1/admin/pay_periods/#{period.id}/apply_time_tracking_import", params: { import_id: import.id,
       mappings: hourly.each_with_index.map { |person, index| { source_user_id: "tt-#{index}", employee_id: person.id, include: true } } }, as: :json
+  end
+
+  it "waits for a raise on the client's files" do
+    import = time_import
+    files = client_asks_for_raise!(period, hourly.first, sender: create(:user, company: company, role: "client"))
+    apply_time(import)
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    expect(response.body).to include(PayrollSubmissionHelpers::RAISE_STILL_WAITING)
+    expect(period.payroll_items).to be_empty
+    decline_client_raise!(files, actor: create(:user, company: company, role: "manager"))
+    apply_time(import)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "imports, calculates, approves and commits with the same people, hours, money and statuses" do
+    import = time_import
+    apply_time(import)
     expect(response).to have_http_status(:ok), response.body
     imported = show
     expect(imported["status"]).to eq("draft")

@@ -71,7 +71,7 @@ RSpec.describe "Matching a MoSa import again after a worker returns", type: :req
     expect(second.dig("preview", "tips_paid_out_from_tips")).to be(true)
 
     rows = second.dig("preview", "source_rows").map { |row| { id: row["id"], disposition: "included" } }
-    post "#{url}/apply_import", params: { import_id: second["import_id"], rows: rows }, as: :json
+    post "#{url}/apply_import", params: { import_id: second["import_id"], rates_shown: second["rates_shown"], rows: rows }, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(run.payroll_items.find_by!(employee: blake).hours_worked).to eq(12)
   end
@@ -79,7 +79,7 @@ RSpec.describe "Matching a MoSa import again after a worker returns", type: :req
   it "refuses once the review was applied" do
     data = preview!
     rows = data.dig("preview", "source_rows").map { |row| { id: row["id"], disposition: row["row_kind"] == "matched" ? "included" : "informational", disposition_reason: "Not paid here" } }
-    post "#{url}/apply_import", params: { import_id: data["import_id"], rows: rows }, as: :json
+    post "#{url}/apply_import", params: { import_id: data["import_id"], rates_shown: data["rates_shown"], rows: rows }, as: :json
     expect(response).to have_http_status(:ok), response.body
 
     post "#{url}/rematch_import"

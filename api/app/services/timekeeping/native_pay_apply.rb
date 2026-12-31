@@ -258,6 +258,10 @@ module Timekeeping
         raise Error.new(problem.first, problem.last, status: status)
       end
 
+      if (waiting = PayrollSubmissions::Raises.import_refusal(@pay_period))
+        raise Error.new("raises_waiting", waiting, status: :conflict)
+      end
+
       authorization = NativeTimePayAuthorization.covering(company.id, @pay_period.start_date, @pay_period.end_date,
         lock: "FOR SHARE")
       unless authorization

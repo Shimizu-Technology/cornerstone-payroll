@@ -72,6 +72,7 @@ module PayrollIntake
           session.documents.where.not(payroll_submission_document_id: nil).exists?
           raise ArgumentError, "Review portal sources through the payroll file import review before applying"
         end
+        PayrollSubmissions::Raises.refuse_import_while_waiting!(pay_period)
 
         excluded_employee_ids = pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
 

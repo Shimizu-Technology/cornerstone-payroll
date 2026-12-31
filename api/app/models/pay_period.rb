@@ -552,6 +552,11 @@ class PayPeriod < ApplicationRecord
     candidates.find(&:pending_source_review?) || linked || candidates.first
   end
 
+  # Every client period this run pays: its own link, or the same dates.
+  def client_submission_periods
+    portal_submission_candidates.flatten.compact.uniq
+  end
+
   def intake_stale?
     intake_stale_at.present?
   end
