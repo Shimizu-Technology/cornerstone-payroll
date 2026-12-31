@@ -1702,11 +1702,19 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(save["with"]["path"], restore["with"]["path"])
         self.assertTrue(save["with"]["key"].startswith(restore["with"]["restore-keys"]))
         triggers = refresh.get("on") or refresh.get(True) or refresh.get("true")
-        self.assertEqual(triggers["workflow_run"]["workflows"], [wf["name"]])
-        # Only a successful merge-group run on main's ref may refresh the shared timings.
-        condition = refresh["jobs"]["refresh"]["if"]
-        for expected in ("refs/heads/main", "workflow_run.event == 'merge_group'", "conclusion == 'success'"):
-            self.assertIn(expected, condition)
+        # GitHub gives workflow_run (and other untrusted triggers) a read-only cache token.
+        self.assertEqual(set(triggers), {"push", "workflow_dispatch"})
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(refresh["jobs"]["refresh"]["if"], "github.ref == 'refs/heads/main'")
+        # Only a successful merge-group run may refresh the shared timings, and every step after the
+        # lookup is skipped when there is none.
+        steps = refresh["jobs"]["refresh"]["steps"]
+        lookup = next(index for index, step in enumerate(steps) if step.get("id") == "source")
+        self.assertIn("event=merge_group&head_sha=$GITHUB_SHA", steps[lookup]["run"])
+        for expected in ('"$event" != "merge_group"', '"$conclusion" != "success"'):
+            self.assertIn(expected, steps[lookup + 1]["run"])
+        for step in steps[lookup + 1:]:
+            self.assertEqual(step.get("if"), "steps.source.outputs.run_id != ''", step.get("name"))
 
     def test_web_gate_bundle_script_matches_build_without_the_second_typecheck(self):
         scripts = json.loads((REPO_ROOT / "web" / "package.json").read_text(encoding="utf-8"))["scripts"]
