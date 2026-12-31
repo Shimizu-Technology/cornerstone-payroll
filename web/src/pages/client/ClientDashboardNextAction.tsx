@@ -6,6 +6,7 @@ import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { clientPeriodState, type ClientPeriodState } from '@/lib/clientPeriodState';
+import { stillNeededText } from '@/lib/payrollSubmissionFormat';
 import { employeesPath, payRunPath, payRunsPath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import type { ClientAttentionItem, ClientNextAction } from '@/services/api';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
@@ -78,6 +79,15 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
           : undefined,
       };
     case 'waiting_on_cornerstone': {
+      const needed = stillNeededText(action);
+      if (needed && action.period_ref) {
+        return {
+          eyebrow: 'Next step',
+          title: canAct ? 'Send what’s still needed' : 'Something is still needed',
+          body: `${needed}. ${canAct ? 'Your files stay as you sent them.' : 'A client manager sends it; you can view the period.'}`,
+          link: { to: filesPath(action.period_ref), label: canAct ? 'Add it now' : 'View pay period files', primary: canAct },
+        };
+      }
       const body = [state.sentence, NOTHING_TO_DO.has(state.key ?? '') && 'You don’t need to do anything right now.'].filter(Boolean).join(' ');
       // Without portal files there is nothing to open on the files page while the firm prepares payroll.
       const filesLink = action.period_ref && (acceptsFiles || action.status !== 'being_prepared')

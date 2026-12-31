@@ -16,6 +16,7 @@ import { formatDateRange } from '@/lib/display-date';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
 import { SubmissionForm, type ReplaceRequest } from '@/components/payroll-submissions/SubmissionForm';
+import { StillNeeded } from '@/components/payroll-submissions/StillNeeded';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { PeriodConversation } from '@/components/payroll-submissions/PeriodConversation';
 import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
@@ -35,11 +36,12 @@ type Audience = 'client' | 'staff';
 // the files went, and the firm confirms receipt later.
 function submissionReceipt(detail: PeriodDetail, firm: string, notices: string[] = []): string {
   const sent = detail.submissions.find(row => row.current);
-  const changed = sent?.changes.filter(row => !row.skipped).length || 0;
+  const changed = sent?.changes.filter(row => !row.skipped && !row.later).length || 0;
+  const later = sent?.changes.filter(row => row.later).length || 0;
   const skipped = sent?.changes.filter(row => row.skipped).length || 0;
   const descriptor = detail.intake_descriptor;
   const head = `Sent${sent ? ` ${formatGuam(sent.submitted_at)}` : ''}. ${sentenceStart(firm)} will confirm here when they have your files.`;
-  const changes = `${changed ? `${changed} ${changed === 1 ? 'change' : 'changes'}` : 'Nothing else changed'}${skipped ? ` · ${skipped} skipped this payday` : ''}`;
+  const changes = `${changed ? `${changed} ${changed === 1 ? 'change' : 'changes'}` : 'Nothing else changed'}${skipped ? ` · ${skipped} skipped this payday` : ''}${later ? ` · ${later} still to send` : ''}`;
   if (descriptor?.key === 'cornerstone_workbook' && sent?.documents.some(doc => doc.role !== 'attachment')) {
     // A notice means a check (the workweek) is left for the firm to do by hand.
     const checked = notices.length ? notices.join(' ') : 'Your hours workbook passed the checks.';
@@ -106,6 +108,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [notice, setNotice] = useState<string | null>(null);
   // While the form sends, the Replace buttons above it are held too.
   const [formBusy, setFormBusy] = useState(false);
+  const [answerBusy, setAnswerBusy] = useState(false);
   // After a send the form closes; focus goes to the receipt, or to what was sent.
   const [sentCount, setSentCount] = useState(0);
   const noticeRef = useRef<HTMLParagraphElement>(null);
@@ -222,6 +225,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {/* The status reads here, once, as it does on the home page. */}
           {audience === 'client' && state.sentence && <p className="text-sm text-neutral-700">{state.sentence}</p>}
           {audience === 'client' && nothingOwedForPayday(period, questionWaiting) && <p className="text-sm font-semibold text-success-800">You don’t owe us anything for this payday.</p>}
+          {audience === 'client' && <StillNeeded period={period} canAdd={canSubmit && !formBusy} updating={Boolean(editing)} onBusyChange={setAnswerBusy}
+            onSent={(detail, message) => { setNotice(message); accept(detail); setSentCount(count => count + 1); }} />}
           {audience === 'client' && period.review_pay_period_id && reviewCompanyId && (
             <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunPath(reviewCompanyId, period.review_pay_period_id)}>
               {period.client_payroll_status === 'committed' ? 'View payroll' : 'Open payroll preview'}
@@ -251,10 +256,10 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
         <section aria-labelledby="revisions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="revisions" ref={revisionsHeadingRef} tabIndex={-1} className="text-base font-semibold text-neutral-950 focus:outline-none">{audience === 'client' ? 'What you sent' : 'What the client sent'}</h2>
-            {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" onClick={() => setEditing({ belongsTo: editingFor })}>Send an update</Button>}
+            {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" disabled={answerBusy} onClick={() => setEditing({ belongsTo: editingFor })}>Send an update</Button>}
           </div>
           {period.submissions.length ? period.submissions.filter(revision => revision.current).map(revision => <RevisionCard key={revision.id} revision={revision} api={api} audience={audience} companyId={companyId ? Number(companyId) : activeCompanyId} descriptor={period.intake_descriptor}
-            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} replaceDisabled={formBusy} />)
+            onReplace={audience === 'client' && canSubmit ? (role, documentId) => setEditing(open => ({ belongsTo: editingFor, replace: { role, documentId, seq: (open?.replace?.seq || 0) + 1 } })) : undefined} replaceDisabled={formBusy || answerBusy} />)
             : <p className="text-sm text-neutral-600">{canSendFiles ? 'No files for this period yet.' : audience === 'staff' ? 'Use this period for source files and messages. Review payroll in the preview section.' : 'Review files and payroll previews for this period.'}</p>}
           {/* An update opens right here, under the files it changes. */}
           {audience === 'client' && canSubmit && current && editing && <div className="rounded-xl border border-primary-200 bg-white p-4">

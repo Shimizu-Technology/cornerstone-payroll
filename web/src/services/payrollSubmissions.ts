@@ -15,6 +15,8 @@ export type ChangeRow = {
   allow_none?: boolean;
   standing_change_id?: number;
   skipped?: boolean;
+  /** An every-payday entry the client will send later. */
+  later?: boolean;
   contractor?: boolean;
   employee_wage_rate_id?: number;
   rate_source?: 'regular';
@@ -68,6 +70,7 @@ export type SubmissionHistoryEvent = {
   id: number; event: string; from_status: SubmissionStatus; to_status: SubmissionStatus; to_status_label: string;
   actor_name: string; actor_audience: 'client' | 'staff'; note?: string | null; submission_id?: number | null; draft_id?: number | null; created_at: string;
 };
+export type StillNeeded = { standing_change_id: number; kind: ChangeKind; employee_name: string; text: string };
 export type PeriodSummary = {
   ref: string; id: number | null; start_date: string; end_date: string; label: string; pay_date: string | null;
   accepts_files?: boolean; status: SubmissionStatus; status_label: string; open_for_files: boolean; opens_on: string;
@@ -79,6 +82,8 @@ export type PeriodSummary = {
   pay_period_link_error?: string;
   pay_period_id?: number | null; source?: 'pay_period' | 'schedule'; unread?: boolean; latest_client_event_id?: number;
   firm_schedule?: FirmScheduleDates;
+  /** Client answers only: entries they said they'd send later and haven't yet. */
+  still_needed?: StillNeeded[];
 };
 export type PeriodAction = 'submit' | 'approve' | 'request_changes' | 'message' | 'acknowledge' | 'start_review' | 'post_draft' | 'save_draft' | 'mark_paid';
 export type PeriodDetail = PeriodSummary & {
@@ -151,6 +156,9 @@ export const clientPayrollSubmissionsApi = {
   /** Who has a loan taken out of pay: installment, how often and what's left, never what the loan is for. Refused for a view-only login. */
   loans: () => api.get<{ data: ClientLoanDeduction[] }>('/client/employee_loans').then(response => response.data),
   submit: (ref: string, form: FormData) => api.postForm<Detail & { outcome: 'created' | 'replayed' | 'duplicate'; notices?: string[] }>(`/client/payroll_submission_periods/${encode(ref)}/submissions`, form),
+  /** Fill in one entry the client said they'd send later. Files and other answers stay as sent. */
+  answerLater: (ref: string, data: { answer: Omit<ChangeRow, 'kind'>; based_on_revision: number; idempotency_key: string }) =>
+    api.post<Detail & { outcome: 'created' | 'replayed' }>(`/client/payroll_submission_periods/${encode(ref)}/answer_later`, data),
   /** The dates printed in an hours report the client chose, read before sending. Nothing is saved. */
   checkHoursReport: (ref: string, file: File) => {
     const form = new FormData();

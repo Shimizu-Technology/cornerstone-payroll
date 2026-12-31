@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { clientPeriodState } from '@/lib/clientPeriodState';
 import { hasPortalSubmittableAdapter, intakeAdaptersForPayPeriod } from '@/lib/importSources';
-import { currentSubmissionPeriod, formatDate, statusVariant } from '@/lib/payrollSubmissionFormat';
+import { currentSubmissionPeriod, formatDate, statusVariant, stillNeededText } from '@/lib/payrollSubmissionFormat';
 import { clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
 import type { CompanyListItem } from '@/services/api';
 
@@ -87,6 +87,7 @@ function EnabledPayrollFilesEntry({ sourcePhrase }: { sourcePhrase: string }): R
                   {period.unread && <Badge variant="warning">New</Badge>}
                 </p>
                 <p className="text-sm text-neutral-600">{detailLine(period, firm)}</p>
+                {stillNeededText(period) && <p className="break-words text-sm font-semibold text-warning-800">{stillNeededText(period)}</p>}
               </div>
             )}
             <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-700">

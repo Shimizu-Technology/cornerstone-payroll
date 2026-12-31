@@ -13,7 +13,7 @@ import { clientPeriodState } from '@/lib/clientPeriodState';
 import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, payrollFileFormatsNote } from '@/lib/clientFileSending';
 import { useSupportSession } from '@/lib/support-session';
 import { companyOperatingProfilePath } from '@/lib/routes';
-import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
+import { formatDate, formatGuam, statusVariant, stillNeededText } from '@/lib/payrollSubmissionFormat';
 import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { NoSendByDaysNote } from '@/components/client-portal/NoSendByDaysNote';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
@@ -75,6 +75,7 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
                   {row.current_revision ? ` · Sent ${formatGuam(row.last_submitted_at)}` : ''}
                   {(row.accepts_files ?? canSend) && !row.open_for_files && row.status === 'waiting_for_files' ? ` · Opens ${formatDate(row.opens_on)}` : ''}
                 </span>
+                {stillNeededText(row) && <span className="mt-1 block break-words text-sm font-semibold text-warning-800">{stillNeededText(row)}</span>}
                 {row.firm_schedule && <span className="mt-1 block"><FirmScheduleDatesList dates={row.firm_schedule} payDateExpected={row.pay_date_expected} compact /></span>}
                 {audience === 'client' && row.status === 'in_review' && row.client_payroll_status === 'committed' && (
                   <span className="mt-1 block text-sm text-neutral-700">{row.status_label}</span>

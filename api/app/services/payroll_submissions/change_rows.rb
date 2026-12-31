@@ -49,9 +49,18 @@ module PayrollSubmissions
     # actor, period_start and previous_rows check raises: who is asking, when a
     # raise with no date starts, and the client's last answers. A raise sent
     # before is not checked again, since staff may have approved it by now.
+    # whole_form: false checks one entry on its own (AnswerLater).
     def self.normalize!(rows, **options)
       new(rows, **options).normalize!
     end
+
+    # A row that says something for payroll now: not "none this payday", and
+    # not an every-payday entry the client will send later.
+    def self.answered?(row) = !row["skipped"] && !row["later"]
+
+    # What a client still owes for an entry they said they'd send later.
+    def self.owed_words(kind, name) = kind == "owner_pay" ? "pay for #{name}" : "hours for #{name}"
+    def self.waiting_words(kind, name) = "Waiting for #{name}'s #{kind == 'owner_pay' ? 'pay' : 'hours'}"
 
     def self.label_for(kind, source_type: nil)
       (REVEL_LABELS[kind] if source_type == REVEL_SOURCE) || LABELS[kind]
@@ -62,13 +71,14 @@ module PayrollSubmissions
       [ row["employee_id"], row["new_wage"], row["wage_unit"], row["effective_date"].presence || period_start&.iso8601 ]
     end
 
-    def initialize(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil, actor: nil, period_start: nil, previous_rows: nil)
+    def initialize(rows, company_id:, rates_on: nil, extra_hours_config: nil, source_type: nil, actor: nil, period_start: nil, previous_rows: nil, whole_form: true)
       @rows = rows
       @company_id = company_id
       @rates_on = rates_on || PayrollBusinessClock.today
       @extra_hours_config = extra_hours_config
       @source_type = source_type
       @actor = actor
+      @whole_form = whole_form
       @period_start = period_start
       @sent_raises = Array(previous_rows).select { |row| row["kind"] == "wage_change" }.map { |row| raise_key(row) }
       @errors = Hash.new { |hash, key| hash[key] = [] }
@@ -84,12 +94,12 @@ module PayrollSubmissions
         .preload(employee: %i[employee_compensation_changes employee_wage_rates employee_wage_rate_versions]).index_by(&:id)
       normalized = rows.each_with_index.map { |row, index| normalize_row(row, index) }
       missing = @defaults.values.select { |item| item.active? && item.availability_error(rates_on: @rates_on).nil? && item.required? }.reject { |item| normalized.any? { |row| row["standing_change_id"] == item.id } }
-      @errors["changes"] << "Every period defaults changed. Reload and fill in or skip every default." if missing.any?
+      @errors["changes"] << "Every period defaults changed. Reload and fill in or skip every default." if @whole_form && missing.any?
       check_raises!(normalized)
-      owner_duplicates = normalized.select { |row| row["kind"] == "owner_pay" && !row["skipped"] }
+      owner_duplicates = normalized.select { |row| row["kind"] == "owner_pay" && self.class.answered?(row) }
         .group_by { |row| row["employee_id"] }.values.any?(&:many?)
       @errors["changes"] << "Keep one owner-pay row per employee." if owner_duplicates
-      extra_duplicates = normalized.select { |row| row["kind"] == "extra_hours" && !row["skipped"] }
+      extra_duplicates = normalized.select { |row| row["kind"] == "extra_hours" && self.class.answered?(row) }
         .group_by { |row| [ row["employee_id"], row["employee_wage_rate_id"], row["workweek"] ] }.values.any?(&:many?)
       @errors["changes"] << "#{label_for("extra_hours")}: keep one row per employee, job, and workweek." if extra_duplicates
       default_ids = normalized.filter_map { |row| row["standing_change_id"] }
@@ -184,8 +194,15 @@ module PayrollSubmissions
           @errors[key] << "#{item.display_label}: enter a value; None this period is not allowed." unless item.allow_none?
           return result.merge("skipped" => true, "employee_wage_rate_id" => item.employee_wage_rate_id).compact
         end
+        # "I'll send this later": allowed for every entry, required or not.
+        # Payroll waits for it (PayrollExpectedEntries).
+        if ActiveModel::Type::Boolean.new.cast(row["later"])
+          return result.merge("later" => true, "employee_wage_rate_id" => item.employee_wage_rate_id).compact
+        end
       elsif ActiveModel::Type::Boolean.new.cast(row["skipped"])
         @errors[key] << "Only an every-period default can be marked Not this period."
+      elsif ActiveModel::Type::Boolean.new.cast(row["later"])
+        @errors[key] << "Only an every-payday entry can be sent later. Fill this one in, or remove it."
       end
       case spec[:employee]
       when :required

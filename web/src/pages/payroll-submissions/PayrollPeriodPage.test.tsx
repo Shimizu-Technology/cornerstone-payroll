@@ -8,7 +8,7 @@ import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmiss
 import type { ClientDocument } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({
-  get: vi.fn(), submit: vi.fn(), decide: vi.fn(), acknowledge: vi.fn(), createDraft: vi.fn(), seen: vi.fn(), employees: vi.fn(),
+  get: vi.fn(), submit: vi.fn(), decide: vi.fn(), acknowledge: vi.fn(), createDraft: vi.fn(), seen: vi.fn(), employees: vi.fn(), answerLater: vi.fn(),
   threadGet: vi.fn(), message: vi.fn(), checkHoursReport: vi.fn(), mosa: true, viewOnly: false,
   messageBlocked: null as null | 'no_messages',
 }));
@@ -24,7 +24,7 @@ vi.mock('@/services/payrollSubmissions', async original => {
   const documents = { download: vi.fn(), preview: vi.fn() };
   return {
     ...actual,
-    clientPayrollSubmissionsApi: { get: mocks.get, submit: mocks.submit, checkHoursReport: mocks.checkHoursReport, decide: mocks.decide, employees: mocks.employees, message: mocks.message, loans: async () => [], threads, documents },
+    clientPayrollSubmissionsApi: { get: mocks.get, submit: mocks.submit, answerLater: mocks.answerLater, checkHoursReport: mocks.checkHoursReport, decide: mocks.decide, employees: mocks.employees, message: mocks.message, loans: async () => [], threads, documents },
     adminPayrollSubmissionsApi: { get: mocks.get, acknowledge: mocks.acknowledge, createDraft: mocks.createDraft, seen: mocks.seen, employees: mocks.employees, message: mocks.message, threads, documents },
   };
 });
@@ -651,4 +651,48 @@ it('pressing Replace again on a file that already has a new one goes to its Remo
   within(current).getByRole('button', { name: 'Replace revel-2.pdf' }).focus();
   fireEvent.click(within(current).getByRole('button', { name: 'Replace revel-2.pdf' }));
   await waitFor(() => expect(document.activeElement).toBe(within(form).getByRole('button', { name: 'Remove revel-new.pdf' })));
+});
+
+describe('something the client said they’d send later', () => {
+  const standing = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 8, employee_name: 'Avery Sample', employee_wage_rate_id: 3, wage_rate_label: 'Office', wage_rate: '15.0', label: 'Avery Sample · Office', required: true };
+  const waiting = () => period({ still_needed: [{ standing_change_id: 5, kind: 'extra_hours', employee_name: 'Avery Sample', text: 'hours for Avery Sample' }], standing_changes: [standing] });
+
+  it('adds it on the page, sends only that answer, and reuses the key after a lost connection', async () => {
+    mocks.get.mockResolvedValue({ data: waiting() });
+    mocks.answerLater.mockRejectedValueOnce(new Error('Network down')).mockResolvedValueOnce({ data: period({ current_revision: 3, still_needed: [] }), outcome: 'created' });
+    renderAt('client');
+    expect(await screen.findByText('Still needed: hours for Avery Sample')).toBeTruthy();
+    expect(screen.queryByText('You don’t owe us anything for this payday.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add hours for Avery Sample' }));
+    const form = within(screen.getByRole('form', { name: 'Add hours for Avery Sample' }));
+    expect(form.getByText('Office · $15.00/hr')).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
+    expect(form.getByRole('alert').textContent).toBe('Enter hours greater than zero.');
+    fireEvent.change(form.getByLabelText('Regular hours: Avery Sample · Office'), { target: { value: '8' } });
+    fireEvent.click(form.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
+    await waitFor(() => expect(form.getByRole('alert').textContent).toBe('Network down'));
+    fireEvent.click(form.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
+    await waitFor(() => expect(screen.queryByText(/Still needed/)).toBeNull());
+    const [first, second] = mocks.answerLater.mock.calls.map(call => call[1]);
+    expect(second).toEqual({ based_on_revision: 2, idempotency_key: first.idempotency_key,
+      answer: { kind: 'extra_hours', employee_id: 8, standing_change_id: 5, employee_wage_rate_id: 3, regular_hours: '8', overtime_hours: '0', shown_rate: '15.0' } });
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(document.activeElement?.textContent).toContain('Sent the hours for Avery Sample');
+  });
+
+  it('shows a view-only login what is needed with no button', async () => {
+    mocks.viewOnly = true;
+    mocks.get.mockResolvedValue({ data: waiting() });
+    renderAt('client');
+    expect(await screen.findByText('Still needed: hours for Avery Sample')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Add hours/ })).toBeNull();
+  });
+
+  it('points to the update when that form is open', async () => {
+    mocks.get.mockResolvedValue({ data: waiting() });
+    renderAt('client');
+    fireEvent.click(await screen.findByRole('button', { name: 'Send an update' }));
+    expect(screen.getByRole('button', { name: 'Add hours for Avery Sample' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('You can fill this in on the update below.')).toBeTruthy();
+  });
 });

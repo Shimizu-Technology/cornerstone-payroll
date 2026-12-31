@@ -18,7 +18,7 @@ module PayrollSubmissions
       period_config = extra_hours_period_config
       paychecks = lock_paychecks ? @period.payroll_items.lock : @period.payroll_items
       submitted = @submission.change_rows.each_with_index.filter_map do |row, index|
-        next unless %w[owner_pay extra_hours paid_leave].include?(row["kind"]) && !row["skipped"]
+        next unless %w[owner_pay extra_hours paid_leave].include?(row["kind"]) && ChangeRows.answered?(row)
         next if legacy_manual_row?(row)
 
         employee = Employee.find_by(company_id: @period.company_id, id: row["employee_id"])
@@ -265,7 +265,7 @@ module PayrollSubmissions
 
     def restorable_owner_ids
       @submission.change_rows.filter_map do |row|
-        row["employee_id"].to_i if row["kind"] == "owner_pay" && !row["skipped"] && managed_owner_exclusion(row["employee_id"])
+        row["employee_id"].to_i if row["kind"] == "owner_pay" && ChangeRows.answered?(row) && managed_owner_exclusion(row["employee_id"])
       end
     end
 

@@ -687,6 +687,7 @@ Rails.application.routes.draw do
           member do
             get :template
             post :submissions
+            post :answer_later
             post :check_hours_report
             post :decision
             post :messages

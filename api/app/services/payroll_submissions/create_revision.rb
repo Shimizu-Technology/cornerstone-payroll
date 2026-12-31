@@ -184,15 +184,18 @@ module PayrollSubmissions
       WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).notices
     end
 
-    def normalized_answers
-      no_changes = ActiveModel::Type::Boolean.new.cast(@params[:no_changes]) || false
-      extra_hours_config = PayrollIntake::ExtraHoursPolicy.period_config(
+    def extra_hours_config
+      PayrollIntake::ExtraHoursPolicy.period_config(
         company: @company,
         start_date: @entry.start_date,
         end_date: @entry.end_date,
         pay_period: @catalog.live_pay_period(@entry),
         source_type: portal_descriptor&.key
       )
+    end
+
+    def normalized_answers
+      no_changes = ActiveModel::Type::Boolean.new.cast(@params[:no_changes]) || false
       rows = ChangeRows.normalize!(
         @params[:changes],
         company_id: @company.id,
@@ -205,7 +208,7 @@ module PayrollSubmissions
       )
       raise FileSet::Invalid, { "changes" => [ "You answered No to \"Anything else changed?\". Answer Yes to send these changes, or remove them." ] } if no_changes && rows.any? { |row| !row["skipped"] && !row["standing_change_id"] }
 
-      raise FileSet::Invalid, { "changes" => [ 'Answer "Anything else changed?": choose No, or choose Yes and add what changed.' ] } unless no_changes || rows.any? { |row| !row["skipped"] }
+      raise FileSet::Invalid, { "changes" => [ 'Answer "Anything else changed?": choose No, or choose Yes and add what changed.' ] } unless no_changes || rows.any? { |row| ChangeRows.answered?(row) }
 
       link = @params[:changes_link_url].to_s.strip.presence
       if link

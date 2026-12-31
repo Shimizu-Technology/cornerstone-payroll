@@ -17,18 +17,22 @@ class PayrollExpectedEntries
       period_rate = period_wage_rate(field)
       exclusion = exclusions.find { |row| row.employee_id == field.employee_id }
       resolution = resolutions.find { |row| row.payroll_standing_change_id == field.id && row.employee_id == field.employee_id }
+      waiting = waiting_on_client?(field)
+      # The client said this is still coming, so None needs a reason from staff.
+      resolution = nil if waiting && (resolution&.note.blank? || resolution.source_evidence["submission_id"].present?)
       status = exclusion ? "excluded" : value.to_d.positive? ? "filled" : resolution && field.allow_none? ? "none" : "missing"
       { id: field.id, employee_id: field.employee_id, employee_wage_rate_id: field.employee_wage_rate_id,
         wage_rate: period_rate&.rate, wage_rate_label: period_rate&.label, label: field.display_label, help_text: field.help_text, kind: field.kind, required: field.required?,
         saved_wage_rate_hours: items.select { |item| item.employee_id == field.employee_id }.flat_map(&:wage_rate_hours),
         allow_none: field.allow_none?, availability_error: field.availability_error(rates_on: @period.end_date), status: status, value: value,
         source_revision: client_revision(field, status, resolution),
-        note: exclusion&.reason || resolution&.note, inline_save_error: inline_save_error(field) }
+        note: exclusion&.reason || resolution&.note, inline_save_error: inline_save_error(field),
+        waiting_label: (PayrollSubmissions::ChangeRows.waiting_words(field.kind, field.employee.full_name) if waiting) }
     end
     # A field that can't be filled (deactivated job, changed pay setup) no
     # longer covers its employee, so the missing-regulars check still applies.
     regulars = missing_regulars(fields.select { |field| field[:availability_error].blank? }.map { |field| field[:employee_id] })
-    outstanding = fields.select { |field| field[:required] && field[:status] == "missing" && field[:availability_error].blank? }.map { |field| field[:label] } +
+    outstanding = fields.select { |field| owed?(field) }.map { |field| field[:waiting_label] || field[:label] } +
       regulars.reject { |row| row[:resolved] }.map { |row| row[:label] }
     { fields: fields, missing_regulars: regulars, outstanding: outstanding, added_back: added_back, people: people(regulars, fields) }
   end
@@ -38,7 +42,20 @@ class PayrollExpectedEntries
     payload[:missing_regulars].select { |row| row[:usual_pay] }.map { |row| row[:employee_id] }
   end
 
+  # The client's newest answers say they'll send this entry later.
+  def waiting_on_client?(field)
+    @later_ids ||= Array(@period.client_submission_period&.current_submission&.change_rows)
+      .select { |row| row["later"] }.map { |row| row["standing_change_id"] }.to_set
+    @later_ids.include?(field.id)
+  end
+
   private
+
+  # Payroll can't be finished without it: a required entry, or one the client
+  # said is still coming.
+  def owed?(field)
+    (field[:required] || field[:waiting_label]) && field[:status] == "missing" && field[:availability_error].blank?
+  end
 
   def client_revision(field, status, resolution)
     return resolution.source_evidence["revision"] if status == "none"
@@ -140,13 +157,13 @@ class PayrollExpectedEntries
   # (owner pay, say). A row with no hours or pay is named, not counted in.
   def people(regulars, fields)
     open_ids = regulars.reject { |row| row[:resolved] }.map { |row| row[:employee_id] }
-    owed = fields.select { |field| field[:required] && field[:status] == "missing" && field[:availability_error].blank? }
+    owed = fields.select { |field| owed?(field) }
     owed_ids = owed.map { |field| field[:employee_id] }.uniq - open_ids
     by_employee = items.group_by(&:employee_id).except(*open_ids, *owed_ids)
     with_pay, without_pay = by_employee.partition { |_id, rows| rows.any? { |item| counts_as_paid?(item) } }
     names = without_pay.map { |_id, rows| rows.first.employee&.full_name }.compact.sort
     { in_run: with_pay.size, expected: with_pay.size + without_pay.size + open_ids.size + owed_ids.size,
-      owed: owed.reject { |field| open_ids.include?(field[:employee_id]) }.map { |field| field[:label] }, no_hours_or_pay: names }
+      owed: owed.reject { |field| open_ids.include?(field[:employee_id]) }.map { |field| field[:waiting_label] || field[:label] }, no_hours_or_pay: names }
   end
 
   # Hours, pay or a fixed salary this run will pay. Before calculation a

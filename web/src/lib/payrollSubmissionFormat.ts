@@ -16,8 +16,14 @@ export function statusVariant(status: SubmissionStatus): 'default' | 'success' |
   return 'info';
 }
 
+/** "Still needed: hours for A, pay for B", for entries the client said they'd send later. */
+export function stillNeededText(period: { still_needed?: { text: string }[] }): string | null {
+  return period.still_needed?.length ? `Still needed: ${period.still_needed.map(entry => entry.text).join(', ')}` : null;
+}
+
 export function changeSummary(row: ChangeRow): string {
   const who = row.employee_name || (row.employee_names?.length ? row.employee_names.join(', ') : '');
+  if (row.later) return [who, 'Still to come'].filter(Boolean).join(' · ');
   if (row.skipped) return [who, 'Not this period'].filter(Boolean).join(' · ');
   const parts: string[] = [];
   switch (row.kind) {

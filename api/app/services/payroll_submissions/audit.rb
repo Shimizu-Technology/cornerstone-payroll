@@ -30,7 +30,8 @@ module PayrollSubmissions
     def self.submission_metadata(submission)
       links = submission.submission_documents.to_a
       { submission_id: submission.id, revision: submission.revision, document_ids: links.map(&:client_document_id),
-        document_roles: links.map(&:role).tally, workbook_choice: submission.workbook_choice, no_changes: submission.no_changes, change_count: submission.change_rows.count { |row| !row["skipped"] }, skipped_count: submission.change_rows.count { |row| row["skipped"] } }
+        document_roles: links.map(&:role).tally, workbook_choice: submission.workbook_choice, no_changes: submission.no_changes, change_count: submission.change_rows.count { |row| ChangeRows.answered?(row) }, skipped_count: submission.change_rows.count { |row| row["skipped"] },
+        later_count: submission.change_rows.count { |row| row["later"] }.nonzero? }.compact
     end
 
     def self.feed(period)

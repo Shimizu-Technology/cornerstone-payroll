@@ -1757,3 +1757,38 @@ it('puts a chosen file on the picker’s line and moves focus to its Remove butt
   expect(input.closest('.min-h-\\[3\\.25rem\\]')).toBe(remove.closest('.min-h-\\[3\\.25rem\\]'));
 });
 
+
+describe('I’ll send this later', () => {
+  const hours = { kind: 'extra_hours' as const, standing_change_id: 5, employee_id: 173, employee_name: 'Jordan Worker', employee_wage_rate_id: 7, label: 'Jordan Worker · Cook', required: true, allow_none: false };
+  const pay = { kind: 'owner_pay' as const, standing_change_id: 1, employee_id: 122, employee_name: 'Morgan Owner', label: 'Morgan pay', required: false };
+
+  it('sends the rest now, without anything typed in the entry, and needs no pay rates for it', async () => {
+    mocks.employees.mockReturnValue(new Promise(() => {}));
+    render(<SubmissionForm period={{ ...period, standing_changes: [hours, pay] }} onSent={vi.fn()} />);
+    uploadPdf();
+    fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+    fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+    fireEvent.change(screen.getByLabelText('Regular hours: Jordan Worker · Cook'), { target: { value: '5' } });
+    fireEvent.click(screen.getByLabelText('I’ll send this later: Jordan Worker · Cook'));
+    expect(screen.getByLabelText('Regular hours: Jordan Worker · Cook')).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByLabelText('None this period: Morgan pay'));
+    fireEvent.click(screen.getByLabelText('I’ll send this later: Morgan pay'));
+    expect(screen.getByLabelText('None this period: Morgan pay')).toHaveProperty('checked', false);
+    send();
+    await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+    expect(JSON.parse((mocks.submit.mock.calls[0][1] as FormData).get('changes') as string)).toEqual([
+      { kind: 'extra_hours', employee_id: 173, standing_change_id: 5, employee_wage_rate_id: 7, later: true },
+      { kind: 'owner_pay', employee_id: 122, standing_change_id: 1, later: true },
+    ]);
+  });
+
+  it('is not a change by itself under Yes, and stays ticked on an update', async () => {
+    const current = { ...keptRevision, no_changes: false, changes: [{ ...pay, later: true }] } as SubmissionRevision;
+    render(<SubmissionForm period={{ ...period, standing_changes: [pay] }} current={current} onSent={vi.fn()} />);
+    expect(screen.getByLabelText('I’ll send this later: Morgan pay')).toHaveProperty('checked', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+    expect(await findFieldError()).toHaveProperty('textContent', 'Add what changed, or answer No to “Anything else changed?”');
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(changeSummary(current.changes[0])).toBe('Morgan Owner · Still to come');
+  });
+});

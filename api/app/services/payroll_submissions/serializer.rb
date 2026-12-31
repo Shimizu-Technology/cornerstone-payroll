@@ -76,6 +76,7 @@ module PayrollSubmissions
         else "preparing"
         end
         payload.merge!(client_state_fields(entry, payload))
+        payload[:still_needed] = still_needed(entry)
       end
       if payload[:status] == "paid" && record && record.file_requests.any?(&:outstanding?)
         payload[:status] = "in_review"
@@ -175,6 +176,30 @@ module PayrollSubmissions
     end
 
     private
+
+    # Entries the client said they'd send later, until they send them or staff
+    # settle them on the payroll. Nothing to add up unless one was marked.
+    def still_needed(entry)
+      later = Array(entry.record&.current_submission&.change_rows).select { |row| row["later"] }
+      return [] if later.empty?
+
+      run = @catalog.live_pay_period(entry)
+      return [] if run ? run.client_finished? : entry.record.status == "paid"
+
+      # Only what they can still send: not an entry staff filled, settled or
+      # took off, nor one whose job or pay setup changed.
+      open_ids = if run
+        PayrollExpectedEntries.new(run).payload[:fields].select { |field| field[:status] == "missing" && field[:availability_error].blank? }.pluck(:id)
+      else
+        PayrollStandingChange.active.where(company_id: entry.record.company_id, id: later.pluck("standing_change_id"))
+          .select { |item| item.availability_error(rates_on: entry.end_date).nil? }.map(&:id)
+      end
+      names = Employee.where(company_id: entry.record.company_id, id: later.pluck("employee_id")).to_h { |employee| [ employee.id, employee.full_name ] }
+      later.select { |row| open_ids.include?(row["standing_change_id"]) }.filter_map do |row|
+        name = names[row["employee_id"]]
+        { standing_change_id: row["standing_change_id"], kind: row["kind"], employee_name: name, text: ChangeRows.owed_words(row["kind"], name) } if name
+      end
+    end
 
     # Clients see a voided run's own pay date, here and in its firm dates,
     # never one the schedule would give a new run.

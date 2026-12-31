@@ -8,6 +8,9 @@ module Api
           mutate do |period|
             field = PayrollStandingChange.where(company: current_company).find(params[:payroll_standing_change_id]) if params[:payroll_standing_change_id].present?
             employee = Employee.where(company: current_company).find(field&.employee_id || params[:employee_id])
+            if field && params[:note].blank? && PayrollExpectedEntries.new(period).waiting_on_client?(field)
+              return render json: { error: "The client said they'll send this later. Write why there's none this payday." }, status: :unprocessable_entity
+            end
             row = if field
               PayrollEntryResolution.find_or_initialize_by(pay_period: period, payroll_standing_change: field)
             else

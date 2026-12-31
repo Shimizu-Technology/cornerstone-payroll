@@ -158,3 +158,9 @@ it('never asks for files again after the client asks for a change', async () => 
   expect(screen.getByRole('link', { name: 'Open pay period files' })).toBeTruthy();
   expect(screen.queryByText(/send (updated )?payroll files/i)).toBeNull();
 });
+
+it('names what the client said they’d send later', async () => {
+  mocks.list.mockResolvedValue({ data: [period({ status: 'submitted', current_revision: 1, still_needed: [{ standing_change_id: 5, kind: 'extra_hours', employee_name: 'Avery Sample', text: 'hours for Avery Sample' }] })] });
+  renderEntry();
+  expect(await screen.findByText('Still needed: hours for Avery Sample')).toBeTruthy();
+});

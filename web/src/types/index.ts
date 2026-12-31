@@ -1884,7 +1884,7 @@ export interface NewHireDocumentGap {
 }
 
 export interface ExpectedEntries {
-  fields: { id: number; employee_id: number; employee_wage_rate_id: number | null; wage_rate?: string; wage_rate_label?: string; saved_wage_rate_hours?: PayrollItemWageRateHours[]; label: string; help_text?: string; kind: 'owner_pay' | 'extra_hours'; required: boolean; allow_none: boolean; availability_error?: string; inline_save_error?: string; source_revision?: number; status: 'filled' | 'missing' | 'none' | 'excluded'; value: string; note?: string }[];
+  fields: { id: number; employee_id: number; employee_wage_rate_id: number | null; wage_rate?: string; wage_rate_label?: string; saved_wage_rate_hours?: PayrollItemWageRateHours[]; label: string; help_text?: string; kind: 'owner_pay' | 'extra_hours'; required: boolean; allow_none: boolean; availability_error?: string; inline_save_error?: string; source_revision?: number; status: 'filled' | 'missing' | 'none' | 'excluded'; value: string; note?: string; /** The client said they'd send this later: "Waiting for Avery Sample's hours". */ waiting_label?: string | null }[];
   /** salaried: paid a salary on the period's end date. usual_pay: "Add their usual pay" is offered (fixed salary, nothing blocking). can_enter_pay: false when they weren't on payroll for these dates. */
   missing_regulars: { employee_id: number; label: string; resolved: boolean; excluded?: boolean; awaiting_hours?: boolean; note?: string; salaried?: boolean; usual_pay?: boolean; can_enter_pay?: boolean; pay_note?: string | null }[];
   outstanding: string[];

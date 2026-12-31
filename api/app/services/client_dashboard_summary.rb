@@ -272,7 +272,9 @@ class ClientDashboardSummary
       row[:current_revision] ? [ "files_sent", "Files sent" ] : [ "being_prepared", "Being prepared" ]
     end
     {
-      kind: "waiting_on_cornerstone", status: status, status_label: label, can_act: false,
+      kind: "waiting_on_cornerstone", status: status, status_label: label,
+      # The client can still add what they said they'd send later.
+      can_act: row[:still_needed].present? && files_enabled? && can_act?, still_needed: row[:still_needed],
       **period_fields(row), period_ref: row[:ref], last_submitted_at: row[:last_submitted_at]
     }
   end

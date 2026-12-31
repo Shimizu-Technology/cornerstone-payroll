@@ -2589,6 +2589,8 @@ export interface ClientNextAction {
   /** The period's status and whether its pay date is only expected; see clientPeriodState. */
   client_state?: string;
   pay_date_expected?: boolean;
+  /** waiting_on_cornerstone: entries the client said they'd send later. */
+  still_needed?: { text: string }[];
 }
 
 export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates' | 'w4_reviews' | 'w9_reviews';
