@@ -1935,6 +1935,16 @@ describe('a problem with a change', () => {
     expect(mocks.submit).not.toHaveBeenCalled();
   });
 
+  it('goes with the change when No hides it, leaving the problem with a file', async () => {
+    mocks.submit.mockRejectedValueOnce(refusal({ revel_payroll: ['This file could not be read'], 'changes.1': ['Vacation or time off: enter hours greater than zero'] }));
+    await start(['Vacation or time off']);
+    send();
+    await waitFor(() => expect(problems()).toContain('Vacation'));
+    fireEvent.click(screen.getByLabelText('No, nothing else changed'));
+    expect(problems()).toBe('This file could not be read');
+    expect(screen.getByText(/^Your files were not sent/)).toBeTruthy();
+  });
+
   it('leaves the problem with a file where it is', async () => {
     mocks.submit.mockRejectedValueOnce(refusal({ revel_payroll: ['This file could not be read'], 'changes.1': ['Vacation or time off: enter hours greater than zero'] }));
     await start(['Vacation or time off']);

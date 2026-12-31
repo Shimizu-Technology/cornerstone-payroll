@@ -135,15 +135,20 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await expect(box).toHaveCount(0);
     });
 
-    test('Send stays at the bottom of the screen when the hours report has other dates', async ({ page }) => {
+    for (const text of ['normal', 'larger'] as const) test(`Send stays at the bottom of the screen when the hours report has other dates, with ${text} text`, async ({ page }) => {
       await open(page, sentOnce);
+      // A browser set to larger text: everything in the bar grows, and at 390 its buttons wrap.
+      if (text === 'larger') await page.addStyleTag({ content: 'html { font-size: 24px }' });
+      const picture = async (name: string): Promise<void> => { if (text === 'normal') await shot(page, name); };
       await page.getByRole('button', { name: 'Send an update' }).click();
       await page.getByLabel('Revel hours report (PDF)', { exact: true }).setInputFiles(report);
       const bar = page.locator('[data-send-bar]');
       const look = bar.getByRole('button', { name: 'Check the dates on your hours report' });
       await expect(look).toBeInViewport({ ratio: 1 });
       await expect(bar.getByRole('button', { name: 'Send update' })).toBeInViewport({ ratio: 1 });
-      await shot(page, 'send-bar-dates');
+      await picture('send-bar-dates');
+      // The words stay inside their own line, above Send.
+      expect(await look.evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
       // Nothing being typed in is under the bar, the last field included.
       const clearOfBar = async (field: ReturnType<Page['locator']>): Promise<void> => {
         await field.focus();
@@ -151,7 +156,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
         expect(await field.evaluate(element => element.getBoundingClientRect().bottom <= document.querySelector('[data-send-bar]')!.getBoundingClientRect().top)).toBe(true);
       };
       await clearOfBar(page.getByLabel(`Notes for ${FIRM} (optional)`));
-      await shot(page, 'send-bar-last-field');
+      await picture('send-bar-last-field');
       // The list of raises keeps its own bar above this one.
       const card = page.getByRole('region', { name: 'Raises' });
       await card.getByRole('button', { name: 'Change the raise for Cai Torres' }).click();
@@ -162,7 +167,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       const warning = page.getByText(/^The hours report you chose \(hours-nov\.pdf\) is for Nov 16 – 29, 2026/);
       await expect(warning).toBeFocused();
       await clearOfBar(warning);
-      await shot(page, 'send-bar-warning');
+      await picture('send-bar-warning');
     });
   });
 }

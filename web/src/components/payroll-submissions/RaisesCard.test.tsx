@@ -183,6 +183,9 @@ it('finds the person when their pay was typed into the search, and never lets wo
     expect(payBox('Blake Sample').value).toBe('');
     search.focus();
   }
+  // A comma isn't a pay.
+  fireEvent.change(search, { target: { value: 'Blake,' } });
+  expect(screen.queryByText('Type the new pay in the box beside their name.')).toBeNull();
   // With no name, or nobody by that name, what's typed is selected for the next name to replace.
   for (const text of ['18.50', 'Zed']) {
     enter(text);
