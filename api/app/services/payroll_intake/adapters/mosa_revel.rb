@@ -316,7 +316,7 @@ module PayrollIntake
       end
 
       def equal_matches_message(raw_row, name, people)
-        named = people.map { |person| "#{person.full_name} (ID #{person.id})" }.to_sentence
+        named = people.map { |person| "#{person.legal_name} (ID #{person.id})" }.to_sentence
         next_step = if raw_row[:row_kind] == "unmatched_revel"
           "Choose Excluded for this row with a reason, then type these hours on the payroll worksheet for the right person."
         else

@@ -12,6 +12,10 @@ module PayrollImport
   # Files only carry worked hours, so a job kept for time off (Vacation, Sick)
   # and a paycheck with only time off never decide the suggestion. Staff can
   # still pick any job.
+  #
+  # A row with no hours of its own (tips or a loan) leaves the paycheck's saved
+  # hours where they are, so the choice is the job those are on. Hours split
+  # over several jobs leave nothing to choose.
   class WageRateChoice
     WORKED_FIELDS = %w[regular_hours overtime_hours].freeze
     TIME_OFF_FIELDS = %w[holiday_hours pto_hours].freeze
@@ -28,7 +32,8 @@ module PayrollImport
       @pay_period = pay_period
     end
 
-    def preview
+    # `paycheck` is the saved one, for a row that brings no hours.
+    def preview(paycheck: nil)
       # Jobs and the profile rate as they stand on the pay period end date (M3-4).
       rates = @employee.wage_rates_on(@pay_period.end_date)
       return {} unless @employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? && rates.many?
@@ -42,6 +47,8 @@ module PayrollImport
       # Every job is a time-off job: nothing to prefer, so none is skipped.
       @skip_leave = work_rates.any?
       work_rates = rates unless @skip_leave
+      saved_jobs, saved_hours = own_hours(paycheck) if paycheck
+      return saved_hours_choice(rates, work_rates, saved_jobs, paycheck.pay_rate) if saved_hours
 
       history = PayPeriod.committed
       if @pay_period.company.practice_copy?
@@ -89,7 +96,7 @@ module PayrollImport
         "Choose a job and rate — the last committed payroll does not identify one active job."
       end
       {
-        wage_rate_options: rates.map { |rate| { id: rate.id, label: rate.label, rate: rate.rate.to_f } },
+        wage_rate_options: options(rates),
         selected_wage_rate_id: (selected || fallback)&.id,
         wage_rate_default_source: default_source,
         wage_rate_default_pay_period_id: selected ? previous.pay_period_id : nil,
@@ -99,6 +106,40 @@ module PayrollImport
     end
 
     private
+
+    def options(rates)
+      rates.map { |rate| { id: rate.id, label: rate.label, rate: rate.rate.to_f } }
+    end
+
+    # The saved job rows with hours, and whether there are any hours, without
+    # the ones the client added: the next import takes those off or replaces them.
+    def own_hours(item)
+      item = PayrollIntake::ClientPaidLeave.without(item)
+      client = item.custom_columns_data.to_h["client_change_evidence"].to_h
+      client = {} unless client["kind"] == "extra_hours"
+      jobs = Array(client["baseline_allocations"] || item.wage_rate_hours).map(&:to_h)
+        .select { |job| PayrollWageRateInput::HOUR_ATTRIBUTES.any? { |field| job[field].to_d.nonzero? } }
+      totals = [ client["baseline_regular_hours"] || item.hours_worked, client["baseline_overtime_hours"] || item.overtime_hours, item.holiday_hours, item.pto_hours ]
+      [ jobs, jobs.any? || totals.any? { |hours| hours.to_d.nonzero? } ]
+    end
+
+    def saved_hours_choice(rates, work_rates, jobs, pay_rate)
+      return {} if jobs.many?
+
+      saved = if jobs.one?
+        rates.find { |rate| rate.id.to_s == jobs.sole["employee_wage_rate_id"].to_s }
+      else
+        # Hours saved without a job are paid at one rate: the primary job's,
+        # unless only another job has that rate.
+        same_rate = work_rates.select { |rate| rate.rate == pay_rate }.presence || work_rates
+        same_rate.find(&:is_primary) || same_rate.first
+      end
+      return {} unless saved
+
+      { wage_rate_options: options(rates), selected_wage_rate_id: saved.id,
+        wage_rate_default_source: "The job their saved hours are on. Choose another to move them.",
+        wage_rate_default_pay_period_id: nil, wage_rate_needs_review: false }
+    end
 
     def worked?(item)
       return true unless @skip_leave

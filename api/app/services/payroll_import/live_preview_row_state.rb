@@ -15,6 +15,7 @@ module PayrollImport
   #
   # Pay can change after the files were opened too, when a raise in them is
   # approved: the rates and the job choice shown are the ones payroll has now.
+  # A row without hours of its own shows the job the saved hours are on now.
   class LivePreviewRowState
     RATE_KEYS = %w[pay_rate wage_rate_options selected_wage_rate_id wage_rate_default_source
       wage_rate_default_pay_period_id wage_rate_needs_review].freeze
@@ -55,20 +56,21 @@ module PayrollImport
 
       items = @pay_period.payroll_items.where(employee_id: employee_ids).index_by(&:employee_id)
       applied_hours = self.class.applied_hours_by_employee(@pay_period)
-      rows = with_current_rates(rows) if @source_type.blank?
+      rows = with_current_rates(rows, items) if @source_type.blank?
       rows.map { |row| refresh_row(row, items[row["employee_id"]], applied_hours) }
     end
 
     private
 
-    def with_current_rates(rows)
+    def with_current_rates(rows, items)
       employees = Employee.where(company_id: @pay_period.company_id, id: rows.pluck("employee_id"))
         .includes(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
       rows.map do |row|
         employee = employees[row["employee_id"]]
-        next row unless employee && row.key?("pay_rate") && rates_changed?(row, employee)
+        saved_hours = items[row["employee_id"]] if row["workbook_only"]
+        next row unless employee && row.key?("pay_rate") && (saved_hours || rates_changed?(row, employee))
 
-        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period).preview
+        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period).preview(paycheck: saved_hours)
         row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f).merge(choice.deep_stringify_keys)
       end
     end
@@ -142,13 +144,17 @@ module PayrollImport
       }
     end
 
-    # The recorded hours are the file's alone. A client's approved extra hours
-    # sit on top of them and nobody typed those, so while they are still on the
-    # paycheck as applied, what counts is the hours beneath them.
+    # The recorded hours are the file's alone, with the client's extra hours the
+    # import added noted beside them. Those are the client's until staff type
+    # over them. While they are still on the paycheck as applied, what counts is
+    # the hours beneath them.
     def self.typed_hours?(item, saved, imported)
       client = item.custom_columns_data.to_h["client_change_evidence"].to_h
+      client = {} unless client["kind"] == "extra_hours"
+      return true if imported["client_hours"].to_h.any? { |field, hours| hours.to_d != client["delta_#{field}"].to_d }
+
       beneath = saved
-      if client["kind"] == "extra_hours" && client.key?("baseline_regular_hours")
+      if client.key?("baseline_regular_hours")
         applied, beneath = %w[applied baseline].map do |stage|
           { "regular_hours" => client["#{stage}_regular_hours"].to_d,
             "overtime_hours" => client.fetch("#{stage}_overtime_hours", saved["overtime_hours"]).to_d }

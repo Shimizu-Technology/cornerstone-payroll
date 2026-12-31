@@ -222,7 +222,9 @@ RSpec.describe PayrollImport::ImportService do
       item = create(:payroll_item, pay_period: period, employee: employee, hours_worked: 26)
       item.wage_rate_hours = [ bucket(primary, 26) ]
       item.save!
-      import(preview(hours: false).merge(selected_wage_rate_id: joint.id), force_overwrite: true)
+      row = preview(hours: false)
+      expect(row[:selected_wage_rate_id]).to eq(primary.id)
+      import(row.merge(selected_wage_rate_id: joint.id, wage_rate_picked: true), force_overwrite: true)
       expect(item.reload.wage_rate_hours.first).to include("regular_hours" => 26, "employee_wage_rate_id" => joint.id, "rate" => 16.50)
       expect(item.payroll_item_earnings.find_by!(category: "regular").amount).to eq(429)
       expect(item.hours_worked).to eq(26)

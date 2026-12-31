@@ -141,8 +141,8 @@ RSpec.describe PayrollImport::NameMatcher do
   # ── Equally good matches ───────────────────────────────────────────────────
 
   describe "two people a name fits equally well" do
-    def person(id, first, last = "Sample", middle: nil)
-      build_stubbed(:employee, id: id, first_name: first, middle_name: middle, last_name: last)
+    def person(id, first, last = "Sample", middle: nil, suffix: nil)
+      build_stubbed(:employee, id: id, first_name: first, middle_name: middle, last_name: last, name_suffix: suffix)
     end
 
     def matched(name, *people)
@@ -172,6 +172,30 @@ RSpec.describe PayrollImport::NameMatcher do
       expect(matched("Sample, Jordan L.", person(1, "Jordan", middle: "Ann"), person(2, "Jordan", middle: "Lee"))).to eq(2)
       expect(matched("Sample, Jordan Lee", person(1, "Jordan", middle: "Ann"), person(2, "Jordan", middle: "Lee"))).to eq(2)
       expect(matched("Sample Jr, Jordan", person(1, "Jordan"), person(2, "Jordan", "Sample Jr"))).to eq(2)
+    end
+
+    it "tells Jr. from Sr. by the saved suffix, with or without the period, after either name" do
+      junior = person(1, "Jordan", suffix: "JR")
+      senior = person(2, "Jordan", suffix: "SR")
+      [ "Sample Jr., Jordan", "Sample JR, Jordan", "Sample, Jordan Jr.", "Sample, Jordan Jr" ].each do |name|
+        expect(matched(name, junior, senior)).to eq(1), name
+        expect(matched(name, junior, person(3, "Jordan"))).to eq(1), name
+        expect(matched(name, person(3, "Jordan", "Sample Jr."), senior)).to eq(3), name
+      end
+      expect(matched("Sample Sr., Jordan L.", person(1, "Jordan", middle: "Lee", suffix: "JR"), person(2, "Jordan", middle: "Lee", suffix: "SR"))).to eq(2)
+      expect(matched("Sample, Jordan", junior, senior)).to be_nil
+      expect(matched("Sample Jr., Jordan", person(3, "Jordan"), senior)).to be_nil
+      expect(matched("Sample Jr., Jordan", junior, person(4, "Jordan", suffix: "JR"))).to be_nil
+    end
+
+    it "lets a whole middle name beat an initial" do
+      expect(matched("Sample, Jordan L.", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "Lee"))).to eq(1)
+      expect(matched("Sample, Jordan Lee", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "Lee"))).to eq(2)
+      expect(matched("Sample, Jordan L.", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "L."))).to be_nil
+    end
+
+    it "picks neither when a V could be a middle initial or the fifth" do
+      expect(matched("Sample, Jordan V", person(1, "Jordan", middle: "Victor"), person(2, "Jordan", suffix: "V"))).to be_nil
     end
 
     it "picks neither when the name is only part of both" do

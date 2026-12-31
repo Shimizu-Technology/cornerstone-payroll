@@ -213,18 +213,27 @@ module PayrollImport
 
       return [ [], 0.0 ] if best_score < CONFIDENCE_THRESHOLD
 
-      whole = best.many? ? best.select { |emp| whole_name?(emp, input_last, input_first) } : []
-      [ whole.one? ? whole : best, best_score ]
+      [ best.many? ? narrow(best, input_last, input_first) : best, best_score ]
     end
 
-    # The name as saved, with the middle name or its initial when there is one.
-    def whole_name?(emp, input_last, input_first)
-      return false unless normalize(emp.last_name) == input_last
+    # Whose whole name it is, then whose saved middle name it spells in full.
+    # Still several, or none: everybody it fits.
+    def narrow(people, input_last, input_first)
+      whole = people.select { |emp| whole_names(emp).include?([ input_last, input_first ]) }
+      spelled = whole.select { |emp| emp.try(:middle_name).present? && whole_names(emp, initial: false).include?([ input_last, input_first ]) }
+      [ whole, spelled ].find(&:one?) || people
+    end
 
+    # The ways to write a saved name as last and first: with the middle name or
+    # its initial, and the suffix (Jr.) after either one.
+    def whole_names(emp, initial: true)
+      last = normalize(emp.last_name)
+      base = strip_name_suffix(last)
+      suffix = normalize(emp.try(:name_suffix)).presence || (last.split - base.split).join(" ")
       first = normalize(emp.first_name)
       middle = normalize(emp.try(:middle_name))
-      names = middle.blank? ? [ first ] : [ "#{first} #{middle}", "#{first} #{middle[0]}" ]
-      names.include?(input_first)
+      given = [ middle, (middle[0] if initial) ].compact.map { |name| "#{first} #{name}".strip }.uniq
+      given.flat_map { |name| [ [ "#{base} #{suffix}".strip, name ], [ base, "#{name} #{suffix}".strip ] ] }
     end
 
     # Score last name match (0.0 - 1.0)

@@ -96,7 +96,7 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
 
   def apply_review(data, **options)
     answers = data.dig("client_change_prefill", "rows").map do |row|
-      { change_index: row["change_index"], preview_token: row["preview_token"], regular_hours: row["hours"], overtime_hours: "0" }
+      { change_index: row["change_index"], preview_token: row["preview_token"], regular_hours: row["regular_hours"], overtime_hours: row["overtime_hours"] }
     end
     post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), rates_shown: data.fetch("rates_shown"),
       portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true, reviewed_changes: answers, **options }, as: :json
@@ -228,17 +228,75 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
       expect(paycheck.gross_pay).to eq(550)
     end
 
-    it "keeps a split when the review made staff choose a job, and moves hours on one job when they chose another" do
-      review = { force_overwrite: true, overwrite_employee_ids: [ avery.id ], wage_rate_choices: { avery.id.to_s => kitchen.id } }
-      split!(job(floor, regular_hours: 30), job(kitchen, regular_hours: 10))
-      before = saved_work
-      import!(client_sends(excel: workbook(avery, tips: 50)), **review)
-      expect(saved_work).to eq(before)
+    def shown_job(data)
+      row = data.dig("preview", "matched").find { |entry| entry["employee_id"] == avery.id }
+      [ Array(row["wage_rate_options"]).pluck("id"), row["selected_wage_rate_id"] ]
+    end
 
+    let(:replace) { { force_overwrite: true, overwrite_employee_ids: [ avery.id ] } }
+
+    it "shows the job the saved hours are on, and moves them only when staff choose another" do
+      last_payroll_on(kitchen)
       split!(job(floor, regular_hours: 40))
-      import!(client_sends(excel: workbook(avery, tips: 60)), **review)
+      data = open_review(client_sends(excel: workbook(avery, tips: 50)))
+      expect(shown_job(data)).to eq([ [ floor.id, kitchen.id ], floor.id ])
+      apply_review(data, **replace)
+      expect(response).to have_http_status(:ok), response.body
+      expect(paycheck.wage_rate_hours).to contain_exactly(include("employee_wage_rate_id" => floor.id, "regular_hours" => 40.0, "rate" => 10.0))
+      expect(paycheck.gross_pay).to eq(450)
+
+      import!(client_sends(excel: workbook(avery, tips: 60)), **replace, wage_rate_choices: { avery.id.to_s => kitchen.id })
       expect(paycheck.wage_rate_hours).to contain_exactly(include("employee_wage_rate_id" => kitchen.id, "regular_hours" => 40.0, "rate" => 20.0))
       expect(paycheck.gross_pay).to eq(860)
+    end
+
+    it "asks for no job when the hours are split" do
+      split!(job(floor, regular_hours: 30), job(kitchen, regular_hours: 10))
+      before = saved_work
+      data = open_review(client_sends(excel: workbook(avery, tips: 50)))
+      expect(shown_job(data)).to eq([ [], nil ])
+      apply_review(data, **replace)
+      expect(response).to have_http_status(:ok), response.body
+      expect(saved_work).to eq(before)
+    end
+
+    it "shows the job of hours saved after the files were opened, and never moves them by itself" do
+      last_payroll_on(kitchen)
+      submission = client_sends(excel: workbook(avery, tips: 50))
+      stale = open_review(submission)
+      expect(shown_job(stale).last).to eq(kitchen.id)
+      split!(job(floor, regular_hours: 40))
+      get "#{url}/current_import"
+      expect(response).to have_http_status(:ok), response.body
+      data = response.parsed_body
+      expect(shown_job(data).last).to eq(floor.id)
+      # Even applied from the window that still shows Kitchen.
+      apply_review(stale, **replace)
+      expect(response).to have_http_status(:ok), response.body
+      expect(paycheck.wage_rate_hours).to contain_exactly(include("employee_wage_rate_id" => floor.id, "regular_hours" => 40.0))
+    end
+
+    it "treats hours saved without a job as the primary job's" do
+      last_payroll_on(kitchen)
+      run.payroll_items.new(employee: avery, company: company, employment_type: "hourly", pay_rate: 10, hours_worked: 40).calculate!
+      data = open_review(client_sends(excel: workbook(avery, tips: 50)))
+      expect(shown_job(data).last).to eq(floor.id)
+      apply_review(data, **replace)
+      expect(paycheck).to have_attributes(pay_rate: 10, hours_worked: 40, gross_pay: 450)
+    end
+
+    it "counts the client's extra hours as nobody's choice of job" do
+      last_payroll_on(kitchen)
+      split!(job(floor, regular_hours: 38))
+      extra = two_more_hours.merge("wage_rate" => "20.0", "rate_source" => "employee_wage_rate", "employee_wage_rate_id" => kitchen.id)
+      import!(client_sends(extra, excel: workbook(avery, tips: 50)), **replace)
+      expect(paycheck.gross_pay).to eq(470)
+      data = open_review(client_sends(excel: workbook(avery, tips: 50)))
+      expect(shown_job(data).last).to eq(floor.id)
+      apply_review(data, confirmed_extra_hours_removal_employee_ids: [ avery.id ])
+      expect(response).to have_http_status(:ok), response.body
+      expect(paycheck.wage_rate_hours.map { |row| row.values_at("employee_wage_rate_id", "regular_hours") }).to eq([ [ floor.id, 38.0 ] ])
+      expect(paycheck.gross_pay).to eq(430)
     end
 
     it "keeps a rate staff typed for somebody with one job" do
@@ -258,6 +316,90 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
       expect(paycheck.wage_rate_hours.map { |row| [ row["label"], row["regular_hours"], row["rate"] ] }).to eq([ [ "Floor", 30.0, 10.0 ], [ "Kitchen", 10.0, 25.0 ] ])
       expect(paycheck.gross_pay).to eq(600)
       expect(PayrollCompensationImpact.recalculation_required?(paycheck)).to be(false)
+    end
+  end
+
+  describe "tips after somebody's pay changed" do
+    let(:casey) { create(:employee, company: company, first_name: "Casey", last_name: "Fixture", pay_rate: 10) }
+
+    def change_pay!(person, **change)
+      EmployeeCompensationChangeService.new(employee: person, actor: staff, source: "spec", effective_on: run.start_date, **change).call!
+    end
+
+    def saved!(person, hours: 40, rate: 10, type: "hourly")
+      run.payroll_items.new(employee: person, company: company, employment_type: type, pay_rate: rate, hours_worked: hours).calculate!
+    end
+
+    def on_a_job!(person)
+      rate = create(:employee_wage_rate, employee: person, label: "Floor", rate: 10, is_primary: true)
+      item = paycheck(person)
+      item.wage_rate_hours = [ { employee_wage_rate_id: rate.id, label: "Floor", rate: 10, regular_hours: 40 } ]
+      item.calculate!
+    end
+
+    def import_tips!(person)
+      import!(client_sends(excel: workbook(person, tips: 50)), force_overwrite: true, overwrite_employee_ids: [ person.id ])
+    end
+
+    # What Calculate on the worksheet pays for the same paycheck.
+    def recalculated_gross(person)
+      post "#{url}/payroll_items/#{paycheck(person).id}/recalculate", as: :json
+      expect(response).to have_http_status(:ok), response.body
+      paycheck(person).gross_pay
+    end
+
+    it "pays the salary to somebody who moved from hourly" do
+      saved!(casey)
+      on_a_job!(casey)
+      change_pay!(casey, pay_rate: 1000, basis: { employment_type: "salary", salary_type: "per_period" })
+      import_tips!(casey)
+      expect(paycheck(casey)).to have_attributes(employment_type: "salary", pay_rate: 1000, gross_pay: 1050)
+      expect(recalculated_gross(casey)).to eq(1050)
+    end
+
+    it "pays the salary, not the saved jobs, to somebody who moved from two jobs" do
+      jobs = [ create(:employee_wage_rate, employee: casey, label: "Floor", rate: 10, is_primary: true), create(:employee_wage_rate, employee: casey, label: "Kitchen", rate: 20) ]
+      item = run.payroll_items.new(employee: casey, company: company, employment_type: "hourly", pay_rate: 10, hours_worked: 40)
+      item.wage_rate_hours = jobs.map { |job| { employee_wage_rate_id: job.id, label: job.label, rate: job.rate, regular_hours: 20 } }
+      item.calculate!
+      change_pay!(casey, pay_rate: 1000, basis: { employment_type: "salary", salary_type: "per_period" })
+      import_tips!(casey)
+      expect(paycheck(casey)).to have_attributes(employment_type: "salary", pay_rate: 1000, gross_pay: 1050, wage_rate_hours: [])
+    end
+
+    it "pays the hourly rate to somebody who moved from a salary" do
+      casey = create(:employee, company: company, first_name: "Casey", last_name: "Fixture", employment_type: "salary", salary_type: "per_period", pay_rate: 1000)
+      saved!(casey, rate: 1000, type: "salary")
+      expect(paycheck(casey).gross_pay).to eq(1000)
+      change_pay!(casey, pay_rate: 10, basis: { employment_type: "hourly" })
+      import_tips!(casey)
+      expect(paycheck(casey)).to have_attributes(employment_type: "hourly", pay_rate: 10, hours_worked: 40, gross_pay: 450)
+      expect(recalculated_gross(casey)).to eq(450)
+    end
+
+    { "an hourly rate to a flat fee" => [ "hourly", 10, "flat_fee", 1000 ], "a flat fee to an hourly rate" => [ "flat_fee", 1000, "hourly", 10 ] }
+      .each do |what, (from, old_rate, to, new_rate)|
+      it "pays a contractor who moved from #{what} the new way" do
+        casey = create(:employee, company: company, first_name: "Casey", last_name: "Fixture", employment_type: "contractor", contractor_pay_type: from, pay_rate: old_rate)
+        saved!(casey, rate: old_rate, type: "contractor")
+        on_a_job!(casey) if from == "hourly"
+        change_pay!(casey, pay_rate: new_rate, basis: { employment_type: "contractor", contractor_pay_type: to })
+        # Tips are not contractor pay.
+        gross = to == "hourly" ? 400 : 1000
+        import_tips!(casey)
+        expect(paycheck(casey)).to have_attributes(pay_rate: new_rate, hours_worked: 40, gross_pay: gross)
+        expect(recalculated_gross(casey)).to eq(gross)
+      end
+    end
+
+    it "pays a raise on one job to hours saved without a job, as Calculate does" do
+      job = create(:employee_wage_rate, employee: casey, label: "Floor", rate: 10, is_primary: true)
+      saved!(casey)
+      expect(paycheck(casey).wage_rate_hours).to be_empty
+      change_pay!(casey, wage_rates: [ { id: job.id, label: "Floor", rate: 12, is_primary: true, active: true } ])
+      import_tips!(casey)
+      expect(paycheck(casey)).to have_attributes(pay_rate: 12, hours_worked: 40, gross_pay: 530)
+      expect(recalculated_gross(casey)).to eq(530)
     end
   end
 
@@ -321,6 +463,28 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
         type!(hours_worked: hours)
         expect(typed_question(open_review(client_sends(two_more_hours, pdf: report(39))))).to include("saved_regular_hours" => hours.to_f.to_s)
       end
+    end
+
+    { "a workbook" => :excel, "the report" => :pdf }.each do |what, file|
+      it "still asks when staff typed twice and ended on the total #{what} left" do
+        import!(client_sends(two_more_hours, **(file == :pdf ? { pdf: report(38) } : { excel: tips })))
+        type!(hours_worked: 44)
+        type!(hours_worked: 40)
+        expect(typed_question(open_review(client_sends(pdf: report(39))))).to include("saved_regular_hours" => "40.0")
+      end
+    end
+
+    it "keeps asking when a later workbook leaves the hours staff typed over the client's" do
+      import!(client_sends(two_more_hours, excel: tips))
+      type!(hours_worked: 38)
+      import!(client_sends(excel: workbook(avery, tips: 60)))
+      expect(typed_question(open_review(client_sends(pdf: report(39))))).to include("saved_regular_hours" => "38.0")
+    end
+
+    it "still asks when staff took off only the client's overtime" do
+      import!(client_sends(two_more_hours.merge("hours" => "3", "overtime_hours" => "1"), excel: tips))
+      type!(overtime_hours: 0)
+      expect(typed_question(open_review(client_sends(pdf: report(39))))).to include("saved_regular_hours" => "40.0", "saved_overtime_hours" => "0.0")
     end
 
     it "changes nothing when import is pressed twice" do
