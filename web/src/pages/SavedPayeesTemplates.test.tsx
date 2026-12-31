@@ -158,7 +158,8 @@ describe('Saved payees & templates', () => {
     expect((await within(dialog).findByRole('alert')).textContent).toContain('Nothing was saved. Refresh, then try again.');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(mocks.payees.list).toHaveBeenCalledTimes(2));
-    expect(within(dialog).queryByRole('alert')).toBeNull();
+    // The message goes once the refreshed list has arrived, not when it is asked for.
+    await waitFor(() => expect(within(dialog).queryByRole('alert')).toBeNull());
   });
 
   it('never offers Deactivate for a payee its active templates use, says why with the count, and links to them', async () => {
