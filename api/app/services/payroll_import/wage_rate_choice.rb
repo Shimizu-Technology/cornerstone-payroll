@@ -114,23 +114,27 @@ module PayrollImport
       }
     end
 
-    private
-
-    # The jobs a paycheck's hours are recorded on. None when a job is no longer
-    # active, the person wasn't paid by the hour then or isn't now, or some of
-    # the hours are the client's, which the import takes off by itself.
+    # The jobs a paycheck's hours are recorded on. None when a job listed on it
+    # (even with no hours) is no longer active, the person wasn't paid by the
+    # hour then or isn't now, or some of the hours are the client's, which the
+    # import takes off by itself.
     def saved_jobs(paycheck)
       now = @employee.payroll_compensation_on(@pay_period.end_date)
       return [] unless paycheck && now.hourly_pay_basis? &&
         PayrollCompensationImpact.saved_rate_unit(paycheck, fallback: now) == PayrollCompensationImpact.compensation_rate_unit(now)
       return [] if paycheck.custom_columns_data.to_h["client_change_evidence"].to_h["kind"] == "extra_hours"
 
+      active = @employee.wage_rates_on(@pay_period.end_date)
+      active_ids = active.map { |rate| rate.id.to_s }
+      return [] unless paycheck.wage_rate_hours.all? { |job| job["employee_wage_rate_id"].to_s.in?(active_ids) }
+
       ids = PayrollIntake::ClientPaidLeave.without(paycheck).wage_rate_hours
         .select { |job| PayrollWageRateInput::HOUR_ATTRIBUTES.any? { |field| job[field].to_d.nonzero? } }
         .map { |job| job["employee_wage_rate_id"].to_s }.uniq
-      jobs = @employee.wage_rates_on(@pay_period.end_date).select { |rate| rate.id.to_s.in?(ids) }
-      jobs.size == ids.size ? jobs : []
+      active.select { |rate| rate.id.to_s.in?(ids) }
     end
+
+    private
 
     def worked?(item)
       return true unless @skip_leave

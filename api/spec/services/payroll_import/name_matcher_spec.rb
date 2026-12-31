@@ -188,10 +188,14 @@ RSpec.describe PayrollImport::NameMatcher do
       expect(matched("Sample Jr., Jordan", junior, person(4, "Jordan", suffix: "JR"))).to be_nil
     end
 
-    it "lets a whole middle name beat an initial" do
-      expect(matched("Sample, Jordan L.", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "Lee"))).to eq(1)
-      expect(matched("Sample, Jordan Lee", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "Lee"))).to eq(2)
+    it "picks neither when it could be the whole name of both" do
+      expect(matched("Sample, Mary Ann", person(1, "Mary Ann"), person(2, "Mary", middle: "Ann"))).to be_nil
+      expect(matched("Sample, Jordan L.", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "Lee"))).to be_nil
       expect(matched("Sample, Jordan L.", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "L."))).to be_nil
+    end
+
+    it "picks the whole middle name over an initial when the file spells it out" do
+      expect(matched("Sample, Jordan Lee", person(1, "Jordan", middle: "L"), person(2, "Jordan", middle: "Lee"))).to eq(2)
     end
 
     it "picks neither when a V could be a middle initial or the fifth" do

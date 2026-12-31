@@ -216,23 +216,21 @@ module PayrollImport
       [ best.many? ? narrow(best, input_last, input_first) : best, best_score ]
     end
 
-    # Whose whole name it is, then whose saved middle name it spells in full.
-    # Still several, or none: everybody it fits.
+    # Whose whole name it is. Several, or none: everybody it fits.
     def narrow(people, input_last, input_first)
       whole = people.select { |emp| whole_names(emp).include?([ input_last, input_first ]) }
-      spelled = whole.select { |emp| emp.try(:middle_name).present? && whole_names(emp, initial: false).include?([ input_last, input_first ]) }
-      [ whole, spelled ].find(&:one?) || people
+      whole.one? ? whole : people
     end
 
     # The ways to write a saved name as last and first: with the middle name or
     # its initial, and the suffix (Jr.) after either one.
-    def whole_names(emp, initial: true)
+    def whole_names(emp)
       last = normalize(emp.last_name)
       base = strip_name_suffix(last)
       suffix = normalize(emp.try(:name_suffix)).presence || (last.split - base.split).join(" ")
       first = normalize(emp.first_name)
       middle = normalize(emp.try(:middle_name))
-      given = [ middle, (middle[0] if initial) ].compact.map { |name| "#{first} #{name}".strip }.uniq
+      given = [ middle, middle[0] ].compact.map { |name| "#{first} #{name}".strip }.uniq
       given.flat_map { |name| [ [ "#{base} #{suffix}".strip, name ], [ base, "#{name} #{suffix}".strip ] ] }
     end
 

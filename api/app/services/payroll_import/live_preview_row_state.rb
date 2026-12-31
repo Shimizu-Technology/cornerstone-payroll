@@ -67,10 +67,13 @@ module PayrollImport
       rows.map do |row|
         employee = employees[row["employee_id"]]
         paycheck = items[row["employee_id"]] if row["workbook_only"]
-        next row unless employee && row.key?("pay_rate") && (paycheck || rates_changed?(row, employee))
+        next row unless employee && row.key?("pay_rate")
 
-        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period).preview(paycheck: paycheck)
-        row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f).merge(choice.deep_stringify_keys)
+        choice = WageRateChoice.new(employee: employee, pay_period: @pay_period)
+        next row unless choice.saved_jobs(paycheck).any? || rates_changed?(row, employee)
+
+        row.except(*RATE_KEYS).merge("pay_rate" => employee.payroll_rate_on(@pay_period.end_date).to_f)
+          .merge(choice.preview(paycheck: paycheck).deep_stringify_keys)
       end
     end
 

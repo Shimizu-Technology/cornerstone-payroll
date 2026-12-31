@@ -303,6 +303,28 @@ RSpec.describe "Hours import edge cases that move money", type: :request do
       end
     end
 
+    it "lets staff finish when a job with no hours was switched off since" do
+      patio = create(:employee_wage_rate, employee: avery, label: "Patio", rate: 18)
+      split!(job(floor, regular_hours: 30), job(kitchen, regular_hours: 10), job(patio))
+      EmployeeCompensationChangeService.new(employee: avery, actor: staff, source: "spec", effective_on: run.start_date,
+        wage_rates: [ { id: patio.id, label: "Patio", rate: 18, is_primary: false, active: false } ]).call!
+      avery.reload
+      data = open_review(client_sends(excel: workbook(avery, tips: 50)))
+      expect(shown_job(data)).to eq([ [ floor.id, kitchen.id ], nil ])
+      apply_review(data, **replace, wage_rate_choices: { avery.id.to_s => floor.id })
+      expect(response).to have_http_status(:ok), response.body
+      expect(paycheck.gross_pay).to eq(450)
+    end
+
+    it "keeps the job shown when reopened with hours that name no job" do
+      last_payroll_on(kitchen)
+      run.payroll_items.new(employee: avery, company: company, employment_type: "hourly", pay_rate: 10, hours_worked: 40).calculate!
+      expect(shown_job(open_review(client_sends(excel: workbook(avery, tips: 50)))).last).to eq(kitchen.id)
+      PayrollItem.where(pay_period: run.class.committed, employee: avery).delete_all
+      get "#{url}/current_import"
+      expect(shown_job(response.parsed_body).last).to eq(kitchen.id)
+    end
+
     it "pays the split at the new rates after a raise" do
       last_payroll_on(floor)
       split!(job(floor, regular_hours: 30), job(kitchen, regular_hours: 10))
