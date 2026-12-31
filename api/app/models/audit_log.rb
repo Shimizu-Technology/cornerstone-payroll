@@ -5,10 +5,6 @@ class AuditLog < ApplicationRecord
   belongs_to :company, optional: true
   belongs_to :organization, optional: true
 
-  # Entries hold what changed. That belongs in the log people can open, not in
-  # the server's own log or an error report.
-  self.filter_attributes += [ :metadata ]
-
   # What a person or a shared tablet does. These entries always say from where.
   PERSON_ACTOR_TYPES = %w[staff_user client_user employee operator kiosk].freeze
   # metadata keys filled in here: who started background work, and how an entry

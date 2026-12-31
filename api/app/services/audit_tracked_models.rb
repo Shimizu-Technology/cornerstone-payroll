@@ -60,7 +60,7 @@ class AuditTrackedModels
     "ClientPortalMessage" => %w[kind].freeze,
     "ClientPortalThread" => %w[resolved_at status subject].freeze,
     "ClientProfitabilitySetting" => %w[cost_basis default_cost_pending default_spread_overhead].freeze,
-    "Company" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("Company") + %w[
+    "Company" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("Company") - %w[legal_name status] + %w[
       active pay_frequency check_stock_type check_offset_x check_offset_y next_check_number auto_create_fit_check
       client_payroll_approval_required w2_delivery primary_hours_source simple_payroll_register_enabled
       historical_payroll_enabled employee_intake_expires_at active_printer_profile_id bank_name regular_pay_lookback
@@ -259,7 +259,7 @@ class AuditTrackedModels
       fit_treatment medicare_treatment reimbursement_treatment retirement_treatment social_security_treatment
       swica_treatment
     ].freeze,
-    "PayPeriod" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("PayPeriod") + %w[
+    "PayPeriod" => (AuditRecordSnapshot::SAFE_FIELDS.fetch("PayPeriod") - %w[pay_frequency notes] + %w[
       cycle voided_at unapproved_at supplemental_withholding_method client_approval_retained primary_hours_source
     ]).freeze,
     "PayPeriodCustomChecklistItem" => %w[label category assignee_id due_on proof_required status completed_at].freeze,
@@ -580,6 +580,8 @@ class AuditTrackedModels
   /x
   # Private fields whose names would otherwise count as bookkeeping.
   ALWAYS_NAMED = %w[ssn_encrypted bank_account_number_encrypted bank_routing_number_encrypted pin_lookup_digest].freeze
+  # Whole forms saved in one column: worth saying they changed.
+  NAMED_WHOLE = { "PriorProviderHistoryDraft" => %w[payload] }.freeze
   NAME_FIELDS = %w[name title label display_name payable_to file_name legal_name].freeze
 
   class << self
@@ -599,7 +601,8 @@ class AuditTrackedModels
     end
 
     def hidden(model_class, names)
-      names - fields(model_class.name) - names.select { |name| name.match?(BOOKKEEPING) && ALWAYS_NAMED.exclude?(name) }
+      always = ALWAYS_NAMED + NAMED_WHOLE.fetch(model_class.name, [])
+      names - fields(model_class.name) - names.select { |name| name.match?(BOOKKEEPING) && always.exclude?(name) }
     end
 
     # What this one record is called, from its own kept fields only: no query.

@@ -338,3 +338,7 @@ class WebsiteFormLogPrivacy
 end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, WebsiteFormLogPrivacy
+
+# Activity log entries hold old and new values. Those belong in the log people
+# can open, not in the server's SQL log or an error report.
+ActiveSupport.on_load(:active_record) { self.filter_attributes += [ /\Ametadata\z/ ] }

@@ -177,6 +177,13 @@ export function auditChangeSummary(log: AuditLogEntry): string | null {
   return `Changed: ${names.join(', ')}${changes.length > 4 ? ` and ${changes.length - 4} more` : ''}`;
 }
 
+/** Where an entry came from: an address, who started background work, or that none was kept. */
+export function auditOrigin(log: AuditLogEntry): string {
+  const address = log.ip_address ? `IP ${log.ip_address}` : null;
+  if (log.written_from) return [log.written_from, address].filter(Boolean).join(' · ');
+  return address ?? (log.user_id ? 'IP not recorded' : 'Automatic');
+}
+
 export function meaningfulAuditChanges(log: AuditLogEntry): AuditChange[] {
   if (log.action === COMPENSATION_ACTION && !Array.isArray(log.metadata?.changed_fields)) return compensationChanges(log);
   const beforeValues = objectValue(log.metadata?.before_values);

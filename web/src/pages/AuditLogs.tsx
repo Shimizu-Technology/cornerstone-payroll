@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, type ReactElement } 
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
+import { AuditChangeLines } from '@/components/audit/AuditChangeLines';
 import { AuditEventDetails } from '@/components/audit/AuditEventDetails';
 import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
@@ -24,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { ArrowDownUp, ChevronDown, ClipboardList, Download, RotateCcw, TriangleAlert } from 'lucide-react';
 import {
   auditChangeSummary,
+  auditOrigin,
   displayAuditGroupAction,
   groupAuditEntries,
   humanizeAuditKey as humanizeKey,
@@ -464,6 +466,7 @@ function CompanyActivityHistory(): ReactElement {
                       <p className="mt-1 break-words text-sm text-neutral-500">
                         {group.primary.user_name || 'System'} • {formatGuamDateTime(group.primary.created_at)}
                       </p>
+                      <p className="mt-1 break-words text-sm text-neutral-500">{auditOrigin(group.primary)}</p>
                       <div className="mt-4 grid grid-cols-2 gap-4">
                         <MobileField className="min-w-0 break-all" label="Affected record" value={group.primary.display_subject || group.primary.subject_name || humanizeKey(group.primary.record_type || 'General')} />
                         <MobileField className="min-w-0 break-words" label="Client" value={group.primary.company_name || 'Organization-wide'} />
@@ -510,6 +513,7 @@ function CompanyActivityHistory(): ReactElement {
                       <TableCell className="whitespace-normal! align-top">
                         <span className="block text-sm text-neutral-900">{formatGuamDateTime(group.primary.created_at)}</span>
                         <span className="mt-1 block break-words text-sm text-neutral-600">{group.primary.user_name || 'System'}</span>
+                        <span className="mt-1 block break-words text-sm text-neutral-600">{auditOrigin(group.primary)}</span>
                       </TableCell>
                       <TableCell className="whitespace-normal! break-words align-top">
                         <span className="block font-medium text-neutral-900">{displayAuditGroupAction(group)}</span>
@@ -557,6 +561,7 @@ function CompanyActivityHistory(): ReactElement {
                         ['Person', selectedLog.user_name || 'System'],
                         ['Affected record', selectedLog.display_subject || selectedLog.subject_name || humanizeKey(selectedLog.record_type || 'General')],
                         ['Client', selectedLog.company_name || 'Organization-wide'],
+                        ['From', auditOrigin(selectedLog)],
                       ]}
                     />
 
@@ -574,8 +579,13 @@ function CompanyActivityHistory(): ReactElement {
   );
 }
 
+const ROW_CHANGE_LIMIT = 4;
+
 function ChangeSummary({ log }: { log: AuditLogEntry }): ReactElement | null {
   const summary = auditChangeSummary(log);
+  // A pay change and a payroll calculation have their own shorter wording.
+  const hasOwnWording = log.action === 'employee#compensation_changed' || (log.detail_lines?.length ?? 0) > 0;
+  if (log.changes?.groups.length && !(summary && hasOwnWording)) return <AuditChangeLines log={log} limit={ROW_CHANGE_LIMIT} />;
   return summary ? <span className="mt-1 block break-words text-sm text-neutral-800">{summary}</span> : null;
 }
 

@@ -303,6 +303,7 @@ RSpec.describe "AP-6: worker withdraw and change requests on pending time", type
           expect(correction.reason).to include("Worker change request", "Matches the count sheet.")
           expect(TimekeepingShiftChangeRequest.find(request_id)).to have_attributes(status: "approved", shift_correction_id: correction.id)
           expect(AuditLog.where(action: "timekeeping_shift_change_request#approve", record_id: request_id.to_i).count).to eq(1)
+          expect(activity_changes("timekeeping_shift_change_request#approve")).to include("Status: Pending → Approved")
         end
 
         get "/api/v1/employee/clock/entry_changes", headers: worker_headers

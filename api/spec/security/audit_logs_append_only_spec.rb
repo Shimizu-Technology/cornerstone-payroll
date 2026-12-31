@@ -245,7 +245,7 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             expect(original_audit.organization_id).to eq(destination.id)
             expect(original_audit.action).to eq("payroll#reviewed")
             expect(original_audit.subject_name).to eq("Payroll Run 1")
-            expect(original_audit.metadata).to eq({ "note" => "immutable" })
+            expect(original_audit.metadata).to include("note" => "immutable")
             expect(stray_audit.reload.organization_id).to eq(other_org.id)
             expect(connection.select_value("SELECT COALESCE(current_setting('app.audit_log_maintenance_op', true), '')")).to eq("")
 

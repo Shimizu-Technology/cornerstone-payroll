@@ -8,6 +8,7 @@ import {
   type AuditEntryGroup,
 } from '@/lib/audit-display';
 import { formatGuamDateTime } from '@/lib/utils';
+import { AuditChangeLines } from './AuditChangeLines';
 
 interface AuditEventDetailsProps {
   group: AuditEntryGroup;
@@ -16,13 +17,21 @@ interface AuditEventDetailsProps {
 export function AuditEventDetails({ group }: AuditEventDetailsProps): ReactElement {
   const log = group.primary;
   const facts = auditBusinessFacts(log);
-  const changes = meaningfulAuditChanges(log);
+  const hasChangeLines = Boolean(log.changes?.groups.length || log.changes?.notes.length);
+  const changes = hasChangeLines ? [] : meaningfulAuditChanges(log);
   const hasTechnicalEvidence = group.entries.some((entry) => Boolean(
     entry.action || entry.ip_address || entry.request_id || entry.user_agent
   ));
 
   return (
     <div className="space-y-3">
+      {hasChangeLines && (
+        <section aria-label="What changed" className="rounded-xl border border-neutral-200 bg-white p-3">
+          <h3 className="text-sm font-semibold text-neutral-700">What changed</h3>
+          <AuditChangeLines log={log} />
+        </section>
+      )}
+
       {(facts.length > 0 || changes.length > 0) && (
         <Disclosure label="What happened">
           {facts.length > 0 && (

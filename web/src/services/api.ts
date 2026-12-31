@@ -1453,6 +1453,15 @@ export const organizationsApi = {
 };
 
 // Audit Logs (Admin API)
+export interface AuditLogChange {
+  label: string;
+  // null: there was no value on this side (the record was added or removed).
+  before: string | null;
+  after: string | null;
+  // The field changed and its value is private.
+  hidden: boolean;
+}
+
 export interface AuditLogEntry {
   id: number;
   action: string;
@@ -1461,6 +1470,10 @@ export interface AuditLogEntry {
   summary: string;
   // Per-employee lines for a calculation that changed hours or amounts.
   detail_lines?: string[];
+  // What changed, in plain words. Left out for people who can't open the log.
+  changes?: { groups: Array<{ record: string | null; event: string; changes: AuditLogChange[] }>; notes: string[] };
+  // How it was written when no one's device did it directly.
+  written_from?: string | null;
   record_type: string | null;
   record_id: number | null;
   user_id: number | null;

@@ -148,7 +148,7 @@ RSpec.describe "Payroll Clerk invitation administration", type: :request do
     expect(response.parsed_body.dig("data", "can_recover_clerk_invitation")).to be(false)
     expect(AuditLog.find_by!(action: "authentication#clerk_identity_bound")).to have_attributes(
       user_id: actor.id, record_id: invitee.id, event_category: "security",
-      metadata: { "source" => "staff_recovery", "clerk_id" => "user_recovery", "clerk_primary_email" => "unverified@example.test" })
+      metadata: include("source" => "staff_recovery", "clerk_id" => "user_recovery", "clerk_primary_email" => "unverified@example.test"))
   end
 
   it "keeps an organization admin's recovery bind when revocation fails" do

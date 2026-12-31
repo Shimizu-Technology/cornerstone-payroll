@@ -235,7 +235,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
         "credential_id", "employee_id", "clock_subject_id", "lock_event_ids",
         "closed_sessions_count", "identification_mode", "generation_mode", "record_changes"
       )
-      expect(audit.metadata["record_changes"].sole).to include("record_type" => "TimekeepingKioskWorkerCredential", "redacted_fields" => include("pin_lookup_digest"))
+      expect(audit.metadata["record_changes"].sole).to include("record_type" => "TimekeepingKioskWorkerCredential", "redacted_fields" => [ "pin_verifier" ])
     end
 
     it "asks for a recent sign-in check first and changes nothing without it" do

@@ -205,7 +205,7 @@ RSpec.describe "Staff module switches", type: :request do
         expect(response).to have_http_status(:ok)
         audit = AuditLog.where(action: "payroll_liability_obligation_due_dates#updated", company: company).sole
         saved = PayrollLiabilityObligationDueDate.find_by!(pay_period: period)
-        snapshot = [ response.parsed_body, saved.attributes.except("id", "created_at", "updated_at"), audit.metadata ]
+        snapshot = [ response.parsed_body, saved.attributes.except("id", "created_at", "updated_at"), audit.metadata.except("record_changes") ]
         raise ActiveRecord::Rollback
       end
       snapshot

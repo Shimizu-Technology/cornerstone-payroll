@@ -41,7 +41,7 @@ RSpec.describe "Remittance due-date reason", type: :request do
     baseline = nil
     PayrollLiabilityObligationDueDate.transaction(requires_new: true) do
       update_due_date("2026-12-27")
-      baseline = [ response.body, record.reload.attributes, audit_scope.sole.metadata ]
+      baseline = [ response.body, record.reload.attributes, audit_scope.sole.metadata.except("record_changes") ]
       raise ActiveRecord::Rollback
     end
     expect(baseline.last).to eq(
@@ -54,7 +54,7 @@ RSpec.describe "Remittance due-date reason", type: :request do
     get "#{path}/due_date_context", headers:, params: { pay_period_id: period.id, authority: }
     expect(response).to have_http_status(:not_found)
     update_due_date("2026-12-27", reason: "Synthetic explanation")
-    expect([ response.body, record.reload.attributes, audit_scope.sole.metadata ]).to eq(baseline)
+    expect([ response.body, record.reload.attributes, audit_scope.sole.metadata.except("record_changes") ]).to eq(baseline)
   end
 
   it "adds the optional reason, displayed estimate and switch row ID only for a later date" do
@@ -64,7 +64,7 @@ RSpec.describe "Remittance due-date reason", type: :request do
     expect(response.parsed_body).to eq("estimated_latest_on" => "2026-12-25")
 
     update_due_date("2026-12-25", reason: "Ignore at the estimate")
-    expect(audit_scope.sole.metadata.keys).to contain_exactly("changed_fields", "before_values", "after_values", "pay_period_id")
+    expect(audit_scope.sole.metadata.except("record_changes").keys).to contain_exactly("changed_fields", "before_values", "after_values", "pay_period_id")
     update_due_date("2026-12-27")
     expect(audit_scope.last.metadata).to include("estimated_latest_on" => "2026-12-25", "module_switch_id" => activation.id)
     expect(audit_scope.last.metadata).not_to have_key("reason")
