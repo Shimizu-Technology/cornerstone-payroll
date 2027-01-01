@@ -88,17 +88,18 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
   const isClient = user?.role === 'client';
   const taxOnly = user?.role === 'tax_only';
   const taxPage = taxContext !== undefined;
+  const canUsePayroll = !isClient && !taxOnly && hasCapability('payroll_operations');
   const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(
     activeCompanyId,
-    !isClient && hasCapability('payroll_operations'),
+    canUsePayroll,
   );
   const accountingHandoffAvailable = useAccountingHandoffAvailability(
     activeOrganizationId ?? user?.organization_id,
-    !isClient && hasCapability('payroll_operations'),
+    canUsePayroll,
   );
   const remittanceQueueAvailable = useRemittanceQueueAvailability(
     `${user?.id}:${activeOrganizationId}`,
-    !isClient && hasCapability('payroll_operations'),
+    canUsePayroll,
   );
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
@@ -113,7 +114,8 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
   // The phone header says what the page acts on: the client on client pages, all
   // clients on firm pages, and just you on your own account pages.
   const routeEntry = resolveNavigationEntry(location.pathname, location.search);
-  const routeLabel = (taxContext !== null ? routeEntry?.label : 'Tax Practice') ?? (isClient ? 'Client portal' : 'Cornerstone Payroll');
+  const routeLabel = (taxContext !== null ? routeEntry?.label : undefined)
+    ?? (taxPage ? 'Tax Practice' : isClient ? 'Client portal' : 'Cornerstone Payroll');
   const staffScopeLabel = taxPage
     ? taxContext?.organization_name ?? activeOrganizationName ?? user?.organization_name ?? 'Tax Practice'
     : financePage

@@ -239,7 +239,7 @@ describe('Tax Practice shell access', () => {
       expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error));
       const nav = screen.getByRole('navigation', { name: 'Main menu' });
       expect(nav.textContent).toContain('Clients');
-      expect(screen.getByRole('link', { name: /Payroll/ })).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Go to payroll home' })).toBeTruthy();
 
       await userEvent.click(screen.getByRole('link', { name: 'Clients' }));
       expect(await screen.findByText('Client list')).toBeTruthy();
