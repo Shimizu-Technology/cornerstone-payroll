@@ -244,6 +244,14 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('link', { name: 'Letters', exact: true }).click();
       await expect(page.getByRole('link', { name: /DEMO-TEST/ })).toBeVisible();
       await expect(page.getByText('3 days left')).toBeVisible();
+      const tabs = await page.getByRole('button', { name: /^To answer/ }).boundingBox();
+      const search = await page.getByRole('searchbox', { name: 'Search letters' }).boundingBox();
+      expect(search).not.toBeNull();
+      expect(tabs).not.toBeNull();
+      if (search && tabs) {
+        if (viewport.width === 390) expect(search.y).toBeGreaterThanOrEqual(tabs.y + tabs.height);
+        else expect(search.y).toBeCloseTo(tabs.y, 0);
+      }
       await evidence(page, `after-list-${viewport.width}.png`);
       await fits(page);
     });

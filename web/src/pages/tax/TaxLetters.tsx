@@ -195,12 +195,16 @@ export function TaxLetters(): ReactElement {
           <Button type="button" variant="outline" onClick={() => { setCursors([]); setParam('client'); }}>Show every client</Button>
         </Alert>
       )}
-      <FilterChipRow ariaLabel="Filter letters">
-        {TABS.map(({ id, label }) => <FilterChip key={id} label={label} active={id === tab}
-          count={result?.counts[id]} onClick={() => { setCursors([]); setParam('tab', id === 'to_answer' ? undefined : id); }} />)}
-      </FilterChipRow>
-      <Input aria-label="Search letters" type="search" placeholder="Client name, letter number or subject" className="min-h-11 sm:max-w-sm"
-        value={search} onChange={(event) => setSearch(event.target.value)} />
+      <div className="grid min-w-0 gap-3 lg:flex lg:items-center">
+        <FilterChipRow ariaLabel="Filter letters" className="lg:max-w-[55%]">
+          {TABS.map(({ id, label }) => <FilterChip key={id} label={label} active={id === tab}
+            count={result?.counts[id]} onClick={() => { setCursors([]); setParam('tab', id === 'to_answer' ? undefined : id); }} />)}
+        </FilterChipRow>
+        <div className="min-w-0 flex-1 lg:max-w-sm">
+          <Input aria-label="Search letters" type="search" placeholder="Client name, letter number or subject"
+            value={search} onChange={(event) => setSearch(event.target.value)} />
+        </div>
+      </div>
       <div className="sr-only" role="status">{feedback}</div>
       {saveError && !editing && <Alert tone="error">{saveError}</Alert>}
       {loadFailed && (
