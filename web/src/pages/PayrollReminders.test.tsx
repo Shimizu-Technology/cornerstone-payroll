@@ -47,7 +47,7 @@ afterEach(cleanup);
 
 async function openLog() {
   render(<PayrollReminders />);
-  await userEvent.setup().click(await screen.findByRole('button', { name: 'View Sent Log' }));
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'See sent reminders' }));
   await screen.findByRole('table');
 }
 
@@ -170,5 +170,20 @@ describe('payroll reminder log', () => {
   it('explains that the window counts back from each firm deadline', async () => {
     render(<PayrollReminders />);
     expect(await screen.findByText('day(s) before Files due and Approve by')).toBeTruthy();
+  });
+
+  it('keeps Save in reach, says what it waits for, and folds the details away', async () => {
+    mocks.getConfig.mockResolvedValue({ payroll_reminder_config: { ...config, enabled: false, recipients: [] } });
+    render(<PayrollReminders />);
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save reminders' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('No one gets reminders yet. Add an email address below.')).toBeTruthy();
+    const details = screen.getByText('How reminders work').closest('details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.textContent).not.toMatch(/committed|Start payroll/);
+
+    await userEvent.setup().click(screen.getByRole('switch', { name: 'Email reminders' }));
+    expect(screen.getByText('Your changes aren’t saved yet.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save reminders' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });
