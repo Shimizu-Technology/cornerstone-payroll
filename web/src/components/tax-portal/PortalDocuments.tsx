@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { Check, Clock, Download, TriangleAlert } from 'lucide-react';
+import { Check, Clock, TriangleAlert } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
@@ -44,7 +44,7 @@ function DocumentRow({ document, request, firmName, canSend, opening, onOpen }: 
         </div>
         {document.downloadable && !status && (
           <Button type="button" variant="outline" aria-label={`Download ${document.filename}`} loading={opening} onClick={() => onOpen(document)}>
-            <Download aria-hidden="true" className="mr-2 h-4 w-4" />Download
+            Download
           </Button>
         )}
       </div>

@@ -18,7 +18,7 @@ function uploadProblem(error: unknown): string {
     case 'documents_upload_disabled': return 'You can’t send papers here right now, so nothing was sent. Bring it to our office instead.';
     case 'portal_view_only_link': return 'Only the taxpayer can send papers, so nothing was sent.';
     case 'document_request_not_found': return 'We don’t need this any more, so nothing was sent. To send it anyway, use “Send another paper” below.';
-    case 'tax_document_file_invalid': return `${error instanceof Error ? error.message : 'That file can’t be used'}. Nothing was sent. Choose a PDF or take a photo.`;
+    case 'tax_document_file_invalid': return `${error instanceof Error ? error.message.replace(/\.$/, '') : 'That file can’t be used'}. Nothing was sent. Choose a PDF or take a photo.`;
     case 'tax_document_file_required': return 'Choose a file to send.';
     default:
       if (error instanceof ApiError && error.status === 503) return 'We can’t take files for a moment, so nothing was sent. Try again in a few minutes.';
@@ -134,9 +134,8 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], star
       {askedAgain && <Alert tone="warning">We asked for this again after you chose a file. Check what we need, then choose the file to send.</Alert>}
       {problem && !askedAgain && <Alert tone="error" className="[overflow-wrap:anywhere]">{problem}</Alert>}
       {!file ? (
-        <Button type="button" size="lg" wrap variant={primary ? 'primary' : 'outline'} className="w-full" disabled={locked} data-next onClick={choose}>
-          <Camera aria-hidden="true" className="mr-2 h-5 w-5 shrink-0" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{startLabel}</span>
+        <Button type="button" size="lg" wrap variant={primary ? 'primary' : 'outline'} className="w-full px-4" disabled={locked} data-next onClick={choose}>
+          <span className="min-w-0 break-words"><Camera aria-hidden="true" className="mr-2 inline h-5 w-5 align-[-0.25em]" />{startLabel}</span>
         </Button>
       ) : (
         <>
