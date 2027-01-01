@@ -11,8 +11,12 @@
 #   named "In Review".
 # - ready for pickup: a stage whose slug, platform_default_key or
 #   portal_action_kind is ready_for_pickup, or named "Ready for Pickup".
-# - late: open, with a due date before today in Guam.
-# - due soon: open, due from today through the next 7 days in Guam.
+# - late: open, still to be filed (TaxReturn#late?), with a due date before
+#   today in Guam. A return that is already filed is never late.
+# - due soon: open, still to be filed, due from today through the next 7 days
+#   in Guam (three weeks: the next 21).
+# - waiting for my review: in the stage returns are reviewed in, with this
+#   person as the reviewer and nobody's approval yet.
 # - unpaid: the client still owes something on the return's bill, its linked
 #   invoice included (TaxReturns::BillSql).
 #
@@ -30,6 +34,7 @@ class TaxReturnListQuery
 
   TIME_ZONE = "Pacific/Guam"
   DUE_SOON_DAYS = 7
+  THREE_WEEKS_DAYS = 21
   ENUM_FILTERS = {
     return_type: TaxReturn::RETURN_TYPES, jurisdiction: TaxReturn::JURISDICTIONS, priority: TaxReturn::PRIORITIES,
     filing_status: TaxReturn::FILING_STATUSES, signature_status: TaxReturn::SIGNATURE_STATUSES,
@@ -39,9 +44,15 @@ class TaxReturnListQuery
   PERSON_FILTERS = %i[assigned_to_id reviewed_by_id].freeze
   ID_FILTERS = %i[tax_client_id tax_workflow_stage_id].freeze
   STATES = %w[open finished all].freeze
-  DUE_FILTERS = %w[late week].freeze
+  DUE_FILTERS = { "late" => :late, "week" => :due_soon, "three_weeks" => :due_three_weeks }.freeze
   QUICK_FILTERS = %w[in_review ready_for_pickup].freeze
   FILTER_KEYS = (ENUM_FILTERS.keys + PERSON_FILTERS + ID_FILTERS + %i[tax_year state due balance quick review]).freeze
+
+  # The chips above the list: what each one replaces when it is picked.
+  CHIP_KEYS = %i[due assigned_to_id review balance tax_workflow_stage_id quick state].freeze
+  STAGE_CHIP_KEYS = %i[tax_workflow_stage_id quick state].freeze
+  CHIPS = { open: :open, late: :late, due_three_weeks: :due_three_weeks, mine: :mine, to_review: :waiting_for_my_review,
+            nobody: :nobody, unpaid: :unpaid, finished: :finished }.freeze
 
   UNPAID_SQL = "(#{TaxReturns::BillSql::BALANCE_CENTS} > 0)".freeze
 
@@ -91,19 +102,32 @@ class TaxReturnListQuery
       scope = scope.where(tax_year: year)
     end
     scope = apply_choice(scope, params, :state, STATES) { |value, current| state(current, value) }
-    scope = apply_choice(scope, params, :due, DUE_FILTERS) { |value, current| value == "late" ? late(current) : due_soon(current) }
+    scope = apply_choice(scope, params, :due, DUE_FILTERS.keys) { |value, current| only(current, DUE_FILTERS.fetch(value)) }
     scope = apply_choice(scope, params, :quick, QUICK_FILTERS) { |value, current| current.where(tax_workflow_stage_id: stage_ids(value)) }
     scope = apply_choice(scope, params, :balance, %w[unpaid]) { |_value, current| unpaid(current) }
     scope = apply_choice(scope, params, :review, %w[me]) { |_value, current| waiting_for_my_review(current) }
     scope
   end
 
-  # Late returns come oldest due date first; everything else newest first.
+  # Open returns come in the order they need work: late first, then by due
+  # date, with no date last. Everything else is newest first.
   def ordered(scope, params)
     params = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
-    return scope.ordered unless params.with_indifferent_access[:due].to_s == "late"
+    params = params.with_indifferent_access
+    return scope.ordered unless params[:due].present? || params[:state].to_s == "open"
 
-    scope.order(due_on: :asc, id: :asc)
+    scope.order(Arel.sql("CASE WHEN #{condition(:late)} THEN 0 ELSE 1 END, tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC"))
+  end
+
+  # What each chip above the list would show. Every count is the total of the
+  # list that chip opens: the other filters in params stay, and a stage chip
+  # narrows the chip already picked.
+  def chip_counts(params)
+    params = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
+    params = params.with_indifferent_access
+    counts = count_each(filtered(params.except(*CHIP_KEYS)), CHIPS)
+    by_stage = filtered(params.except(*STAGE_CHIP_KEYS)).group(:tax_workflow_stage_id).count
+    counts.merge(by_stage: stage_rows(by_stage))
   end
 
   def applied_filters(params)
@@ -113,69 +137,91 @@ class TaxReturnListQuery
   # Every Tax Home count in two queries: one row of FILTER counts and one
   # GROUP BY stage.
   def counts
-    terminal = stage_ids(:terminal)
-    open_sql = open_condition(terminal)
-    late_sql = "(#{open_sql} AND tax_returns.due_on < :today)"
-    due_soon_sql = "(#{open_sql} AND tax_returns.due_on BETWEEN :today AND :soon)"
-    in_review_sql = "(#{open_sql} AND #{in_list('tax_returns.tax_workflow_stage_id', stage_ids('in_review'))})"
-    pickup_sql = "(#{open_sql} AND #{in_list('tax_returns.tax_workflow_stage_id', stage_ids('ready_for_pickup'))})"
-    columns = {
-      total: "TRUE", open: open_sql, finished: "NOT #{open_sql}", late: late_sql, due_soon: due_soon_sql,
-      in_review: in_review_sql, ready_for_pickup: pickup_sql, unpaid: UNPAID_SQL,
-      mine: "(#{open_sql} AND tax_returns.assigned_to_id = :user_id)",
-      waiting_for_my_review: "(#{in_review_sql} AND tax_returns.reviewed_by_id = :user_id)"
-    }
-    select = columns.map { |name, condition| "COUNT(*) FILTER (WHERE #{condition}) AS #{name}" }.join(", ")
-    sql = ActiveRecord::Base.sanitize_sql_array([ select, { today: today, soon: today + DUE_SOON_DAYS, user_id: user_id.to_i } ])
-    row = base.unscope(:order).select(Arel.sql(sql)).take
-    values = columns.keys.index_with { |name| row[name].to_i }
-    by_stage = base.group(:tax_workflow_stage_id).count.map { |stage_id, count| { stage_id: stage_id, count: count } }
-    values.merge(by_stage: by_stage.sort_by { |entry| entry[:stage_id] || 0 })
+    count_each(base, total: :all, open: :open, finished: :finished, late: :late, due_soon: :due_soon, in_review: :in_review,
+      ready_for_pickup: :ready_for_pickup, unpaid: :unpaid, mine: :mine, waiting_for_my_review: :waiting_for_my_review)
+      .merge(by_stage: stage_rows(base.group(:tax_workflow_stage_id).count))
   end
 
   def state(scope, value)
-    terminal = stage_ids(:terminal)
-    case value
-    when "open" then scope.where(Arel.sql(open_condition(terminal)))
-    when "finished" then scope.where(tax_workflow_stage_id: terminal)
-    else scope
-    end
+    value == "all" ? scope : only(scope, value)
   end
 
   def late(scope)
-    state(scope, "open").where(due_on: ...today)
-  end
-
-  def due_soon(scope)
-    state(scope, "open").where(due_on: today..(today + DUE_SOON_DAYS))
+    only(scope, :late)
   end
 
   def unpaid(scope)
-    scope.where(Arel.sql(UNPAID_SQL))
+    only(scope, :unpaid)
   end
 
   def waiting_for_my_review(scope)
-    state(scope, "open").where(tax_workflow_stage_id: stage_ids("in_review"), reviewed_by_id: user_id.to_i)
+    only(scope, :waiting_for_my_review)
   end
 
-  # The organization's stage IDs of one kind: :terminal, "in_review" or
-  # "ready_for_pickup". Read once per query object.
+  # Every named set of returns, as SQL over tax_returns. The list filters and
+  # every count read it here, so a count always matches the list it opens.
+  def condition(name)
+    @conditions ||= begin
+      open = open_condition(stage_ids(:terminal))
+      to_file = "#{open} AND #{TaxReturn::STILL_TO_FILE_SQL}"
+      in_stage = ->(kind) { in_list("tax_returns.tax_workflow_stage_id", stage_ids(kind)) }
+      {
+        all: "TRUE", open: open, finished: "NOT #{open}", unpaid: UNPAID_SQL,
+        late: "#{to_file} AND tax_returns.due_on < :today",
+        due_soon: "#{to_file} AND tax_returns.due_on BETWEEN :today AND :soon",
+        due_three_weeks: "#{to_file} AND tax_returns.due_on BETWEEN :today AND :three_weeks",
+        in_review: "#{open} AND #{in_stage.call('in_review')}",
+        ready_for_pickup: "#{open} AND #{in_stage.call('ready_for_pickup')}",
+        mine: "#{open} AND tax_returns.assigned_to_id = :user_id",
+        nobody: "#{open} AND tax_returns.assigned_to_id IS NULL",
+        waiting_for_my_review: "#{open} AND #{in_stage.call(:review_queue)} AND tax_returns.reviewed_by_id = :user_id " \
+          "AND tax_returns.review_approval_event_id IS NULL"
+      }.transform_values do |sql|
+        ActiveRecord::Base.sanitize_sql_array([ "(#{sql})", { today: today, soon: today + DUE_SOON_DAYS,
+          three_weeks: today + THREE_WEEKS_DAYS, user_id: user_id.to_i } ])
+      end
+    end
+    @conditions.fetch(name.to_sym)
+  end
+
+  # The organization's stages, read once per query object.
+  def stages
+    @stages ||= TaxWorkflowStage.for_organization(organization).to_a
+  end
+
+  # The organization's stage IDs of one kind: :terminal, "in_review",
+  # "ready_for_pickup" or :review_queue, the in-review stages plus the stage
+  # returns are approved in when that is one of the firm's own.
   def stage_ids(kind)
     @stage_ids ||= begin
-      stages = TaxWorkflowStage.for_organization(organization)
-        .pluck(:id, :slug, :platform_default_key, :portal_action_kind, :name, :is_terminal)
+      in_review = stages.select { |stage| [ stage.slug, stage.platform_default_key ].include?("in_review") || named?(stage.name, "in review") }
+      pickup = stages.select do |stage|
+        [ stage.slug, stage.platform_default_key, stage.portal_action_kind ].include?("ready_for_pickup") || named?(stage.name, "ready for pickup")
+      end
       {
-        terminal: stages.select(&:last).map(&:first),
-        "in_review" => stages.select { |_id, slug, key, _kind, name, _t| [ slug, key ].include?("in_review") || named?(name, "in review") }.map(&:first),
-        "ready_for_pickup" => stages.select do |_id, slug, key, action, name, _t|
-          [ slug, key, action ].include?("ready_for_pickup") || named?(name, "ready for pickup")
-        end.map(&:first)
-      }
+        terminal: stages.select(&:is_terminal), "in_review" => in_review, "ready_for_pickup" => pickup,
+        review_queue: in_review | [ TaxReturns::NextStep.review_queue_stage(stages) ].compact
+      }.transform_values { |list| list.map(&:id) }
     end
-    @stage_ids.fetch(kind.is_a?(Symbol) ? kind : kind.to_s)
+    @stage_ids.fetch(kind)
   end
 
   private
+
+  def only(scope, name)
+    scope.where(Arel.sql(condition(name)))
+  end
+
+  # { name => condition name } counted in one row of FILTER counts.
+  def count_each(scope, names)
+    select = names.map { |name, key| "COUNT(*) FILTER (WHERE #{condition(key)}) AS #{name}" }.join(", ")
+    row = scope.unscope(:order).select(Arel.sql(select)).take
+    names.keys.index_with { |name| row[name].to_i }
+  end
+
+  def stage_rows(by_stage)
+    by_stage.map { |stage_id, count| { stage_id: stage_id, count: count } }.sort_by { |entry| entry[:stage_id] || 0 }
+  end
 
   def named?(name, wanted)
     name.to_s.strip.downcase == wanted

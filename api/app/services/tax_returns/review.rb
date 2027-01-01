@@ -15,10 +15,25 @@ module TaxReturns
       end
     end
 
-    def initialize(tax_return, actor:, admin:)
+    # The stage returns are reviewed in, among the firm's stages: the seeded
+    # review stage, or the last active one before review is required.
+    def self.review_stage_in(stages)
+      active = stages.select(&:is_active).sort_by { |stage| [ stage.position, stage.id ] }
+      seeded = active.find { |stage| stage.platform_default_key == TaxWorkflowStage::REVIEW_STAGE_KEY }
+      return seeded if seeded
+
+      first_required = active.index(&:requires_review_before_entry)
+      active[first_required - 1] if first_required&.positive?
+    end
+
+    # review_stage and self_approval_policy are read once by a caller that
+    # asks about many returns (NextStep); otherwise they are looked up here.
+    def initialize(tax_return, actor:, admin:, self_approval_policy: nil, **preloaded)
       @tax_return = tax_return
       @actor = actor
       @admin = admin
+      @self_approval_policy = self_approval_policy
+      @review_stage = preloaded.fetch(:review_stage) if preloaded.key?(:review_stage)
     end
 
     def payload
@@ -100,9 +115,27 @@ module TaxReturns
       tax_return.suppress_stage_signature_request = false
     end
 
+    # What the actor may do with a return waiting for approval; empty when it isn't.
+    def approval_permissions
+      return {} unless in_review? && !tax_return.review_approval_event_id
+      return { can_approve: false } unless reviewer?
+      return { can_approve: true } unless own_work?
+
+      allowed = self_approval_allowed?(self_approval_policy)
+      { can_approve: allowed, requires_reason: allowed, is_own_work: true }
+    end
+
+    def in_review?
+      review_stage.present? && tax_return.tax_workflow_stage_id == review_stage.id
+    end
+
     private
 
     attr_reader :tax_return, :actor, :admin
+
+    def self_approval_policy
+      @self_approval_policy ||= TaxPracticeSetting.current_for(tax_return.organization).self_approval_policy
+    end
 
     def sent_back_note
       return if in_review? || tax_return.stage&.requires_review_before_entry
@@ -115,15 +148,6 @@ module TaxReturns
       admin || tax_return.reviewed_by_id == actor.id
     end
 
-    def approval_permissions
-      return {} unless in_review? && !tax_return.review_approval_event_id
-      return { can_approve: false } unless reviewer?
-      return { can_approve: true } unless own_work?
-
-      allowed = self_approval_allowed?(TaxPracticeSetting.current_for(tax_return.organization).self_approval_policy)
-      { can_approve: allowed, requires_reason: allowed, is_own_work: true }
-    end
-
     def own_work?
       tax_return.own_work_for_review?(actor)
     end
@@ -132,20 +156,10 @@ module TaxReturns
       policy == "anyone_with_reason" || (policy == "admins_with_reason" && admin)
     end
 
-    def in_review?
-      review_stage.present? && tax_return.tax_workflow_stage_id == review_stage.id
-    end
-
     def review_stage
       return @review_stage if defined?(@review_stage)
 
-      active = stages.active
-      @review_stage = active.find_by(platform_default_key: TaxWorkflowStage::REVIEW_STAGE_KEY)
-      return @review_stage if @review_stage
-
-      first_required = active.where(requires_review_before_entry: true).ordered.first
-      @review_stage = active.where("(position, id) < (?, ?)", first_required.position, first_required.id)
-        .order(position: :desc, id: :desc).first if first_required
+      @review_stage = self.class.review_stage_in(stages.active.to_a)
     end
 
     def signature_blocks?(stage)
