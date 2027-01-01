@@ -798,6 +798,20 @@ describe('Returns pipeline', () => {
     expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2);
   });
 
+  it('asks who reviews it for the stage the server says is the review, when the firm made its own', async () => {
+    const base = { description: null, color: null, notify_client: false, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none' };
+    mocks.api.listWorkflowStages.mockResolvedValue([
+      { ...base, id: 1, name: 'In Preparation', slug: 'in_preparation', position: 0, is_active: true, platform_default_key: 'in_preparation', is_review_stage: false },
+      { ...base, id: 2, name: 'In Review', slug: 'in_review', position: 10, is_active: false, platform_default_key: 'in_review', is_review_stage: false },
+      { ...base, id: 3, name: 'Partner check', slug: 'partner_check', position: 11, is_active: true, platform_default_key: null, is_review_stage: true },
+    ]);
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.selectOptions(within(table).getByLabelText('Status for Sample Taxpayer, 2026 1040'), '3');
+    expect(await screen.findByRole('dialog', { name: 'Who should review this return?' })).toBeTruthy();
+    expect(mocks.api.transitionReturn).not.toHaveBeenCalled();
+  });
+
   it('sends a return to review once even when Send is tapped twice quickly', async () => {
     let finishMove: (value: unknown) => void = () => undefined;
     mocks.api.transitionReturn.mockImplementation(() => new Promise((resolve) => { finishMove = resolve; }));

@@ -95,19 +95,16 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
   }
 
   return (
-    <section aria-labelledby="tax-bill-sharing-title" className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
-      <div>
-        <h2 id="tax-bill-sharing-title" className="text-base font-bold text-neutral-950">What the client sees</h2>
-        <p className="mt-1 max-w-3xl text-sm text-neutral-600">
-          {showing
-            ? 'The client sees “Your bill” on this return in their portal.'
-            : voided
-              ? 'There’s no bill to show the client, because this return’s invoice was voided.'
-              : 'The client doesn’t see what they owe until you choose to show it.'}
-        </p>
-      </div>
+    <section aria-label="What the client sees" className="space-y-3">
+      <p className="text-sm text-neutral-700">
+        {showing
+          ? 'The client sees “Your bill” on this return in their portal.'
+          : voided
+            ? 'There’s no bill to show the client, because this return’s invoice was voided.'
+            : 'The client doesn’t see what they owe until you choose to show it.'}
+      </p>
       {!hasFee && !waived && !showing ? (
-        <p className="text-sm text-neutral-700">Save a fee above, then you can show the bill to the client.</p>
+        <p className="text-sm text-neutral-700">Add the fee first, then you can show the bill to the client.</p>
       ) : (
         <form noValidate onSubmit={submit} className="space-y-4">
           {!showing && hasBillToShow(taxReturn) && (
@@ -139,12 +136,12 @@ export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: P
             </Alert>
           )}
           {!waived && !onInvoice && (
-            <div className="sm:w-60">
+            <div className="max-w-60">
               <Input label="Due date (optional)" type="date" value={draft.dueOn} onChange={(event) => { edit({ dueOn: event.target.value }); setNotice(undefined); }} />
             </div>
           )}
           {failure && <Alert tone="error">{failure}</Alert>}
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="flex flex-wrap gap-2">
             {!waived && !onInvoice && <Button type="submit" variant="outline" loading={busy}>Save due date</Button>}
             {showing && (
               <Button type="button" variant="ghost" disabled={busy} onClick={() => save({ bill_shared: false }, BILL_HIDDEN)}>
