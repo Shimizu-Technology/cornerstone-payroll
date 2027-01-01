@@ -574,6 +574,7 @@ module Api
             :employer_roth_match_rate,
             :business_name,
             :contractor_ein,
+            :remove_contractor_ein,
             :contractor_type,
             :contractor_pay_type,
             :w9_on_file,
@@ -602,8 +603,11 @@ module Api
               permitted.delete(:ssn)
             end
             # Answers carry only the last four, so a blank EIN box means "not
-            # touched". It never clears the saved number.
-            permitted.delete(:contractor_ein) if permitted[:contractor_ein].blank?
+            # touched". Only remove_contractor_ein clears the saved number.
+            remove_ein = ActiveModel::Type::Boolean.new.cast(permitted.delete(:remove_contractor_ein))
+            if permitted[:contractor_ein].blank?
+              remove_ein ? permitted[:contractor_ein] = nil : permitted.delete(:contractor_ein)
+            end
           end
         end
 

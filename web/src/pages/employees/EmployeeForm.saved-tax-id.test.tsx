@@ -150,4 +150,18 @@ describe('the saved tax ID on the staff edit page', () => {
     await screen.findByText('Saved employee profile');
     expect(sent()).not.toHaveProperty('contractor_ein');
   });
+
+  it.each([ false, true ])('removes the EIN of a business that is really an individual only when that is ticked (%s)', async (ticked) => {
+    await open(business);
+    expect(screen.queryByLabelText(/^Remove the saved EIN/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/^Contractor Type/), { target: { value: 'individual' } });
+    const remove = screen.getByLabelText(/^Remove the saved EIN ending in 4321/) as HTMLInputElement;
+    expect(remove.checked).toBe(false);
+    if (ticked) fireEvent.click(remove);
+    save();
+    await screen.findByText('Saved employee profile');
+    expect(sent()).toMatchObject({ contractor_type: 'individual' });
+    expect(sent()).not.toHaveProperty('contractor_ein');
+    expect(sent().remove_contractor_ein).toBe(ticked ? true : undefined);
+  });
 });

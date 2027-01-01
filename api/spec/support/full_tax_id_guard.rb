@@ -22,7 +22,7 @@ module FullTaxIdGuard
   end
 
   def self.full_number?(key, text)
-    return text.gsub(/\D/, "").length == 9 if key.match?(TAX_ID_KEY)
+    return true if key.match?(TAX_ID_KEY) && text.gsub(/\D/, "").length == 9
 
     text.match?(FORMATTED) && !key.match?(TYPED_TEXT_KEY)
   end
@@ -30,7 +30,7 @@ module FullTaxIdGuard
   def process(...)
     super.tap do
       path = request&.path.to_s
-      next unless path.match?(EMPLOYEE_PATH) && !path.end_with?("/reveal_tax_id") && response&.media_type == "application/json"
+      next unless path.match?(EMPLOYEE_PATH) && !(request.post? && path.end_with?("/reveal_tax_id")) && response&.media_type == "application/json"
 
       found = FullTaxIdGuard.leaks(JSON.parse(response.body.presence || "{}"))
       next if found.empty?

@@ -338,6 +338,8 @@ export function EmployeeForm() {
   const [storedEinLastFour, setStoredEinLastFour] = useState<string | null>(null);
   // Staff pressed Change on a saved number: an empty box for the new one.
   const [changingTaxId, setChangingTaxId] = useState({ ssn: false, contractor_ein: false });
+  // The EIN box is only for a business, so an individual's saved EIN is removed on purpose, never by a blank box.
+  const [removeSavedEin, setRemoveSavedEin] = useState(false);
   const [initialEmploymentType, setInitialEmploymentType] = useState<EmploymentType>('hourly');
   const [departments, setDepartments] = useState<Department[]>([]);
   const [payItemPending, setPayItemPending] = useState(false);
@@ -504,6 +506,7 @@ export function EmployeeForm() {
       setStoredSsnLastFour(employee.ssn_last_four || null);
       setStoredEinLastFour(employee.contractor_ein_last_four || null);
       setChangingTaxId({ ssn: false, contractor_ein: false });
+      setRemoveSavedEin(false);
       setInitialEmploymentType(employee.employment_type);
       setW4ChangeReason('');
       setW4ElectionReceived(false);
@@ -602,6 +605,7 @@ export function EmployeeForm() {
     setStoredSsnLastFour(null);
     setStoredEinLastFour(null);
     setChangingTaxId({ ssn: false, contractor_ein: false });
+    setRemoveSavedEin(false);
     setInitialEmploymentType('hourly');
     setPayItemPending(false);
     setPayItemRefreshVersion(0);
@@ -1416,6 +1420,7 @@ export function EmployeeForm() {
         ...(!form.contractor_ein?.trim()
           ? { contractor_ein: undefined }
           : {}),
+        ...(individualEinSaved && removeSavedEin ? { remove_contractor_ein: true } : {}),
         pay_rate: supportsMultipleHourlyRates
           ? (primaryRate ? roundCurrencyValue(Number(primaryRate.rate) || 0) : roundCurrencyValue(form.pay_rate))
           : roundCurrencyValue(form.pay_rate),
@@ -1586,7 +1591,7 @@ export function EmployeeForm() {
         }
         if (contactRequest && hasContactChanges) {
           const loadedProfile = loadedProfileRef.current;
-          let hasProfileEdits = false;
+          let hasProfileEdits = Boolean(updateData.remove_contractor_ein);
           if (loadedProfile) {
             const submitsElection = w4HasChanged || w4ElectionReceived || paperEntryActive;
             for (const field of Object.keys(loadedProfile.form) as Array<keyof EmployeeFormData>) {
@@ -1898,6 +1903,7 @@ export function EmployeeForm() {
   // Staff see the saved last four until they press Change. What they type then stays in view:
   // the saved last four would hide what gets saved.
   const savedSsnKept = staffEdit && Boolean(storedSsnLastFour) && !changingTaxId.ssn;
+  const individualEinSaved = staffEdit && form.employment_type === 'contractor' && form.contractor_type !== 'business' && Boolean(storedEinLastFour);
   const savedEinKept = staffEdit && Boolean(storedEinLastFour) && !changingTaxId.contractor_ein;
   const setTaxIdChanging = (field: 'ssn' | 'contractor_ein', changing: boolean): void => {
     setChangingTaxId((previous) => ({ ...previous, [field]: changing }));
@@ -2664,6 +2670,24 @@ export function EmployeeForm() {
                   )}
                 </div>
               </div>
+
+              {individualEinSaved && (
+                <label className="mt-4 flex min-h-11 cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={removeSavedEin}
+                    onChange={(e) => setRemoveSavedEin(e.target.checked)}
+                    aria-describedby="remove-saved-ein-help"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-primary-600 rounded border-gray-300 focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
+                  />
+                  <span className="text-sm text-gray-700">
+                    Remove the saved EIN ending in {storedEinLastFour}
+                    <span id="remove-saved-ein-help" className="mt-1 block text-xs text-gray-500">
+                      Tick this if the EIN isn’t theirs. If no Social Security number is saved, their 1099 uses this EIN.
+                    </span>
+                  </span>
+                </label>
+              )}
 
               {form.contractor_type === 'business' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">

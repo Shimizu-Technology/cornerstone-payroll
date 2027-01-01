@@ -191,6 +191,28 @@ for (const width of [390, 1280]) {
       expect(writes[1]).toMatchObject({ kind: 'employee', payload: { employee: { pay_rate: 18, compensation_effective_on: '2027-01-04' } } });
     });
 
+    test('a business contractor who is really an individual can lose the saved EIN', async ({ page }) => {
+      test.skip(before, 'The before run only captures evidence');
+      await mockStaff(page);
+      const contractor = { ...person, employment_type: 'contractor', contractor_type: 'business', contractor_pay_type: 'flat_fee',
+        business_name: 'Synthetic Fixture LLC', contractor_ein_last_four: '4321' };
+      let saved: unknown;
+      await page.route((url) => url.pathname.endsWith(`/admin/employees/${employeeId}`), async (route) => {
+        if (route.request().method() === 'PATCH') saved = route.request().postDataJSON();
+        await route.fulfill({ json: { data: contractor } });
+      });
+      await page.goto(`${employeePath}/edit`);
+      await expect(page.locator('#employee-field-15')).toHaveValue('••-•••4321');
+      await page.locator('[name="contractor_type"]').selectOption('individual');
+      const remove = page.getByRole('checkbox', { name: 'Remove the saved EIN ending in 4321' });
+      await expect(remove).not.toBeChecked();
+      await remove.press('Space');
+      await shot(page, 'staff-edit-remove-ein');
+      await noSidewaysScroll(page);
+      await page.locator('form#employee-form').evaluate((form: HTMLFormElement) => form.requestSubmit());
+      await expect.poll(() => saved).toMatchObject({ employee: { contractor_type: 'individual', remove_contractor_ein: true } });
+    });
+
     test('a Social Security number being changed stays in view until someone keeps the saved one', async ({ page }) => {
       test.skip(before, 'The before run only captures evidence');
       const reveals: unknown[] = [];

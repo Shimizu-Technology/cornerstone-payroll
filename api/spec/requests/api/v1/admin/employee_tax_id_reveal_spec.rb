@@ -191,6 +191,7 @@ RSpec.describe "Showing a worker's full tax ID", type: :request, employee_terms_
     it "is checked in every request spec" do
       expect(FullTaxIdGuard.leaks({ "data" => [ { "ssn" => "900701234" } ] })).to eq([ "data.0.ssn" ])
       expect(FullTaxIdGuard.leaks({ "note" => "EIN 98-0000913" })).to eq([ "note" ])
+      expect(FullTaxIdGuard.leaks({ "ssn_note" => "2026: 900-70-1234" })).to eq([ "ssn_note" ])
       expect(FullTaxIdGuard.leaks({ "ssn_last_four" => "1234", "id" => 900_701_234, "phone" => "671-555-0100" })).to be_empty
     end
   end
@@ -206,6 +207,24 @@ RSpec.describe "Showing a worker's full tax ID", type: :request, employee_terms_
         headers: headers_for(admin), as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(employee.reload).to have_attributes(job_title: "Lead", ssn_encrypted: ssn)
+    end
+
+    it "removes a saved EIN only when asked to, and never from a business" do
+      change = lambda do |attributes|
+        patch "/api/v1/admin/employees/#{contractor.id}", params: { employee: attributes }, headers: headers_for(admin), as: :json
+      end
+      change.call(remove_contractor_ein: true)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(contractor.reload.contractor_ein).to eq(ein)
+
+      change.call(contractor_type: "individual", contractor_ein: "", remove_contractor_ein: false)
+      expect(response).to have_http_status(:ok), response.body
+      expect(contractor.reload).to have_attributes(contractor_type: "individual", contractor_ein: ein)
+
+      change.call(remove_contractor_ein: true)
+      expect(response).to have_http_status(:ok), response.body
+      expect(contractor.reload.contractor_ein).to be_nil
+      expect(response.parsed_body.dig("data", "contractor_ein_last_four")).to be_nil
     end
 
     it "refuses the masked text as a new number" do

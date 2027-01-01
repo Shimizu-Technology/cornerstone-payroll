@@ -1110,6 +1110,8 @@ export interface EmployeeFormData {
   // Contractor-specific fields
   business_name?: string;
   contractor_ein?: string;
+  /** Staff only: clears the saved EIN. A blank contractor_ein never does. */
+  remove_contractor_ein?: boolean;
   contractor_type?: ContractorType;
   contractor_pay_type?: ContractorPayType;
   w9_on_file?: boolean;
