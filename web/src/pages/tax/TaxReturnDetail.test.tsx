@@ -159,7 +159,7 @@ describe('Signature before filing', () => {
     const latest = record({ signature_status: 'waived', stage: { id: 3, name: 'In Review', color: null, is_terminal: false }, updated_at: '2026-12-09T00:00:00Z' });
     mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Someone else changed this return while you had this open.', 409, undefined, { code: 'return_changed', return: latest }));
     await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
-    expect(await screen.findByText(/^Someone else changed this return while you had this open\. It’s in In Review, its signature is “Waived” and its filing is “Not filed” now\./)).toBeTruthy();
+    expect(await screen.findByText(/^Someone else changed this return while you had this open, so your change to the return wasn’t saved\. It’s in In Review, its signature is “Waived” and its filing is “Not filed” now\./)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
   });
 

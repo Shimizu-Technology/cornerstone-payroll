@@ -134,7 +134,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
   const page = useRef<HTMLDivElement>(null);
   const wide = useHasRoom(page, TWO_COLUMNS, true);
   useLandOnPart(page, taxReturn.id, part);
-  const { outOfDate } = useLiveReturn({
+  const { outOfDate, tryAgain } = useLiveReturn({
     page, taxReturn, record,
     // What was said about a stage it has left is old news.
     onChanged: (next) => { if (next.stage?.id !== taxReturn.stage?.id) move.say(undefined); },
@@ -229,7 +229,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
         {(loadError || outOfDate) && (
           <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <span>The latest changes couldn’t be loaded. What you see may be out of date.</span>
-            <Button type="button" variant="outline" onClick={reload}>Try again</Button>
+            <Button type="button" variant="outline" onClick={tryAgain}>Try again</Button>
           </Alert>
         )}
       </ReturnMessages>

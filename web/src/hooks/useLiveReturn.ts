@@ -118,8 +118,8 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
   record: TaxReturnRecordState;
   /** Something newer is about to show. */
   onChanged: (next: TaxReturnDetail) => void;
-}): { outOfDate: boolean } {
-  const { changesHere, refreshed, forget } = record;
+}): { outOfDate: boolean; tryAgain: () => void } {
+  const { changesHere, refreshed, forget, reload } = record;
   const free = useFree(page);
   const [outOfDate, setOutOfDate] = useState(false);
   const places = useRef<Place[] | null>(null);
@@ -166,5 +166,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
     },
   });
 
-  return { outOfDate };
+  // Asked for by hand it loads the whole return, which says so itself if that fails too.
+  const tryAgain = useCallback(() => { setOutOfDate(false); reload(); }, [reload]);
+  return { outOfDate, tryAgain };
 }

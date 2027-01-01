@@ -358,7 +358,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await press(page, 'Signature not needed');
         desk.meanwhile('ray', () => { desk.signature = 'signed'; desk.signedAt = '2027-02-14T14:00:00Z'; desk.stageId = 6; });
         await button(page, 'Save and move to Filing').click();
-        await expect(dialog(page).getByText(/^Someone else changed this return while you had this open\. It’s in Filing, its signature is “Signed” and its filing is “Not filed” now\./)).toBeVisible();
+        await expect(dialog(page).getByText(/^Someone else changed this return while you had this open, so your change to the return wasn’t saved\. It’s in Filing, its signature is “Signed” and its filing is “Not filed” now\./)).toBeVisible();
         await shot(page, 'two-people');
         await button(page, 'Cancel').click();
         await step(page, 'File it, then record it here');

@@ -38,7 +38,7 @@ const sentence = (text: string) => text.replace(/([^.!?])$/, '$1.');
 export interface JoinedRefusal {
   reason?: 'signature' | 'review' | 'changed';
   text: string;
-  /** The server said no, so nothing was saved. Left out when it never answered. */
+  /** The server said no, so nothing was saved. Left out when it never answered, or the words already say so. */
   refused?: boolean;
 }
 
@@ -48,7 +48,7 @@ export function refusalFrom(error: unknown, onLatest: (latest: TaxReturnDetail) 
   if (code === RETURN_CHANGED) {
     const latest = ((error as ApiError).data as { return?: TaxReturnDetail } | undefined)?.return;
     if (latest) onLatest(latest);
-    return { reason: 'changed', refused: true, text: `${sentence(validationMessage(error, 'Someone else changed this return while you had this open.'))} ${latest ? `${nowSays(latest)} ` : ''}Look it over, then save again if this is still right.` };
+    return { reason: 'changed', text: `Someone else changed this return while you had this open, so your change to the return wasn’t saved. ${latest ? `${nowSays(latest)} ` : ''}Look it over, then save again if this is still right.` };
   }
   if (noAnswer(error)) return { text: 'We couldn’t tell whether it was saved. Try again: it’s saved only once.' };
   return {

@@ -165,7 +165,9 @@ async function mockStaff(page: Page) {
       return json({ return: shown() });
     }
     if (path === '/tax_practice/returns/71/transition') {
-      if (record.signature_status !== 'signed') return json({ error: 'The return needs a signed or waived signature', code: 'signature_required_before_filing' }, 422);
+      const facts = (body().tax_return ?? {}) as Json;
+      if ((facts.signature_status ?? record.signature_status) !== 'signed') return json({ error: 'The return needs a signed or waived signature', code: 'signature_required_before_filing' }, 422);
+      Object.assign(record, facts);
       record.stage = { id: 2, name: 'Filing', slug: 'filing', color: null, is_terminal: false, portal_action_kind: 'none' };
       return json({ return: record, previous_stage_id: 1 });
     }
@@ -523,7 +525,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await noSidewaysScroll(page);
     });
 
-    test('adding the signed Form 8879 offers to mark the return signed, and a refused move says what puts it right', async ({ page }) => {
+    test('a move refused for its signature is finished by adding the signed form', async ({ page }) => {
       const state = await mockStaff(page);
       await page.goto('/tax/returns/71');
       await page.getByRole('combobox', { name: /^Status for/ }).selectOption({ label: 'Filing' });
@@ -532,19 +534,16 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.getByRole('button', { name: 'Signature not needed' }).click();
       await page.getByRole('dialog', { name: 'Signature not needed?' }).getByRole('button', { name: 'Cancel' }).click();
 
-      // From the refusal straight to the form, where the file is already taken as the signed one.
+      // From the refusal straight to the form: the file, the day and the move are one save.
       await page.getByRole('button', { name: 'Add the signed form' }).click();
-      await page.getByLabel('Choose files').setInputFiles({ name: 'signed-8879.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF synthetic') });
-      await expect(page.getByLabel('What is signed-8879.pdf?').locator('option:checked')).toHaveText('Signed signature form (Form 8879)');
-      await page.getByRole('button', { name: 'Upload', exact: true }).click();
-      const offer = page.getByRole('group', { name: 'Signed form added' });
-      await expect(offer).toBeVisible();
-      expect(state.record.signature_status).toBe('requested');
-      await offer.getByLabel('Day they signed').fill('2026-12-05');
-      await shot(page, 'signed-8879-offer', width, offer);
-      await offer.getByRole('button', { name: 'Mark the return signed on Dec 5, 2026' }).click();
-      await expect(page.getByText(/marked signed on Dec 5, 2026/)).toBeVisible();
+      const form = page.getByRole('dialog', { name: 'Add the signed form' });
+      await form.getByLabel('Choose the file').setInputFiles({ name: 'signed-8879.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF synthetic') });
+      await form.getByLabel('Day they signed').fill('2026-12-05');
+      await shot(page, 'signed-8879', width);
+      await form.getByRole('button', { name: 'Save and move to Filing' }).click();
+      await expect(page.getByText('Signed form saved, signed Dec 5, 2026. Moved to Filing.')).toBeVisible();
       expect(state.record.signature_status).toBe('signed');
+      expect((state.record.stage as Json).name).toBe('Filing');
       await noSidewaysScroll(page);
     });
 
