@@ -88,6 +88,7 @@ describe('Returns pipeline', () => {
       assigned_to_id: 3, tax_client_id: 5, state: 'all', counts: true, page: 2, per_page: 50,
     }, expect.any(AbortSignal));
     expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=individual&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
+    expect(sessionStorage.getItem('tax-practice:3:1:return-origin')).toBe('/tax/returns?year=2026&stage=1&type=individual&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
   });
 
   it('shows one line per return: client, return, next step, status, person and due date', async () => {
