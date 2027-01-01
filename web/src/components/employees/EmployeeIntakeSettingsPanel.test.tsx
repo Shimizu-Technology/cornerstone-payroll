@@ -23,7 +23,7 @@ describe('Company-scoped incomplete entry window', () => {
   it('requires a reason and submits an expiring window for the selected company', async () => {
     render(<EmployeeIntakeSettingsPanel companyId={4} isClient={false} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Allow incomplete entry temporarily' }));
-    const enable = await screen.findByRole('button', { name: 'Enable incomplete entry' });
+    const enable = await screen.findByRole('button', { name: 'Allow it' });
     expect(enable.hasAttribute('disabled')).toBe(true);
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Employer information pending' } });
     fireEvent.click(enable);
@@ -37,8 +37,8 @@ describe('Company-scoped incomplete entry window', () => {
     render(<EmployeeIntakeSettingsPanel companyId={4} isClient={false} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Allow incomplete entry temporarily' }));
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Employer information pending' } });
-    fireEvent.change(screen.getByLabelText('Automatically require full details after'), { target: { value: String(hours) } });
-    fireEvent.click(screen.getByRole('button', { name: 'Enable incomplete entry' }));
+    fireEvent.change(screen.getByLabelText('Go back to full details after'), { target: { value: String(hours) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Allow it' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(4, { enabled: true, reason: 'Employer information pending', duration_hours: hours }));
   });
 
@@ -46,7 +46,7 @@ describe('Company-scoped incomplete entry window', () => {
     mocks.settings.mockRejectedValue(new Error('Unavailable'));
     render(<EmployeeIntakeSettingsPanel companyId={4} isClient={false} />);
     expect(await screen.findByRole('button', { name: 'Retry entry settings' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Enable incomplete entry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow it' })).toBeNull();
   });
 
   it('does not offer the toggle to an operator', async () => {
@@ -74,5 +74,24 @@ describe('Company-scoped incomplete entry window', () => {
     expect(screen.queryByText('Incomplete employee entry is temporarily enabled')).toBeNull();
     resolve({ data: strict });
     await screen.findByText('Full employee details required');
+  });
+
+  it('stays out of the way while the normal rule applies, and always shows a temporary exception', async () => {
+    const quiet = render(<EmployeeIntakeSettingsPanel companyId={4} isClient={false} quiet />);
+    await waitFor(() => expect(mocks.settings).toHaveBeenCalled());
+    await waitFor(() => expect(quiet.container.textContent).toBe(''));
+    quiet.unmount();
+    mocks.settings.mockResolvedValue({ data: { ...strict, enabled: true, expires_at: '2030-01-01T00:00:00Z', reason: 'Waiting on the employer' } });
+    render(<EmployeeIntakeSettingsPanel companyId={4} isClient={false} quiet />);
+    expect(await screen.findByText('Incomplete employee entry is temporarily enabled')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Require full details again' })).toBeTruthy();
+  });
+
+  it('opens ready to fill in when it is chosen from a menu, and can be closed', async () => {
+    const onClose = vi.fn();
+    render(<EmployeeIntakeSettingsPanel companyId={4} isClient={false} startOpen onClose={onClose} />);
+    expect(await screen.findByLabelText('Reason')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalled();
   });
 });

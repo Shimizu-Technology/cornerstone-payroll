@@ -179,7 +179,9 @@ describe('Demo access page', () => {
     api.companies.mockResolvedValue({ data: { companies: [] } });
     render(<DemoAccess />);
 
-    expect(await screen.findByText('No demo companies')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Your firm doesn’t have a demo company yet' })).toBeTruthy();
+    expect(screen.getByText(/A demo company is a practice client with made-up workers and pay/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Ask for a demo company' }).getAttribute('href')).toMatch(/^mailto:support@shimizu-technology\.com\?subject=/);
     expect(api.show).not.toHaveBeenCalled();
   });
 

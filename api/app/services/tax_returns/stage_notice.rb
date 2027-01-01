@@ -76,10 +76,12 @@ module TaxReturns
 
     # Records the client email for one stage change. from and to are stages
     # or stage IDs; skip: true records the notice as skipped by staff.
+    # real_skip_reason: with skip, a reason the preview would have given for
+    # not sending it is recorded instead, when there is one.
     # Returns the notice, or nil when the stage doesn't email the client or
     # the return is no longer in that stage.
-    def enqueue_for(tax_return, from:, to:, actor:, skip: false, now: Time.current)
-      enqueue_for_many([ [ tax_return, from ] ], to: to, actor: actor, skip: skip, now: now).first
+    def enqueue_for(tax_return, from:, to:, actor:, skip: false, real_skip_reason: false, now: Time.current)
+      enqueue_for_many([ [ tax_return, from ] ], to: to, actor: actor, skip: skip, real_skip_reason: real_skip_reason, now: now).first
     end
 
     # The bulk form: moves is a list of [tax_return, from_stage_or_id], all
@@ -99,7 +101,7 @@ module TaxReturns
     # Returns the notices (nil where none was recorded) in the caller's order.
     # A return listed more than once gets the same notice at each place, and
     # one delivery job.
-    def enqueue_for_many(moves, to:, actor:, skip: false, now: Time.current)
+    def enqueue_for_many(moves, to:, actor:, skip: false, real_skip_reason: false, now: Time.current)
       return [] if moves.empty?
 
       first_return = moves.find { |move| move&.first }&.first
@@ -119,7 +121,7 @@ module TaxReturns
           indexes.each do |index|
             tax_return, from = moves[index]
             results[index] = record_in_savepoint(chunk, tax_return, stage_id(from), to_stage,
-              actor: actor, skip: skip, now: now, gate: gate)
+              actor: actor, skip: skip, real_skip_reason: real_skip_reason, now: now, gate: gate)
           end
         end
       end
@@ -149,16 +151,16 @@ module TaxReturns
       end
     end
 
-    def record_in_savepoint(chunk, tax_return, from_id, to_stage, actor:, skip:, now:, gate:)
+    def record_in_savepoint(chunk, tax_return, from_id, to_stage, actor:, skip:, real_skip_reason:, now:, gate:)
       TaxReturn.transaction(requires_new: true) do
-        record_notice(chunk, tax_return, from_id, to_stage, actor: actor, skip: skip, now: now, gate: gate)
+        record_notice(chunk, tax_return, from_id, to_stage, actor: actor, skip: skip, real_skip_reason: real_skip_reason, now: now, gate: gate)
       end
     rescue ActiveRecord::ActiveRecordError => error
       Rails.error.report(error, handled: true, context: { tax_return_id: tax_return.id, source: "tax_stage_notice" })
       record_unrecordable(chunk, tax_return, from_id, to_stage, actor: actor, now: now)
     end
 
-    def record_notice(chunk, tax_return, from_id, to_stage, actor:, skip:, now:, gate:)
+    def record_notice(chunk, tax_return, from_id, to_stage, actor:, skip:, real_skip_reason:, now:, gate:)
       return nil if to_stage.id == from_id
       # A stale caller (the return has moved on) records nothing.
       return nil unless chunk.stage_ids[tax_return.id] == to_stage.id
@@ -174,8 +176,13 @@ module TaxReturns
       return nil unless to_stage.notify_client
 
       client = chunk.clients[tax_return.tax_client_id]
-      reason = skip ? "staff_skipped" : recipient_skip_reason(tax_return, client, client_must_act: client_must_act?(to_stage),
-        portal_choice: chunk.portal_choices.fetch(client&.id, "email")) || gate
+      reason = unless skip && !real_skip_reason
+        recipient_skip_reason(tax_return, client, client_must_act: client_must_act?(to_stage),
+          portal_choice: chunk.portal_choices.fetch(client&.id, "email")) || gate
+      end
+      # These two are settled at delivery for an email that waits. This one never will.
+      reason ||= asked_already_reason(tax_return, to_stage) || demo_reason(tax_return.organization, client) if skip && real_skip_reason
+      reason ||= "staff_skipped" if skip
       # Kept with the chunk, so a return listed twice gets this notice back.
       chunk.existing[key] = create_notice!(tax_return, client, from_id, to_stage, event, actor: actor, now: now,
         status: reason ? "skipped" : "pending", skip_reason: reason, recipient_email: usable_address(client))

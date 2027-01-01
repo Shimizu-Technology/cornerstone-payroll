@@ -143,6 +143,7 @@ module Timekeeping
           company: company,
           assigned_group_ids: assigned_group_ids,
           whole_team: whole_team?(actor, scope),
+          actor: actor,
           now: now
         )
 
@@ -185,6 +186,7 @@ module Timekeeping
         company: company,
         assigned_group_ids: assigned_group_ids,
         whole_team: whole_team?(actor, scope),
+        actor: actor,
         now: now
       )
     end

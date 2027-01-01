@@ -292,6 +292,41 @@ describe('TimekeepingShiftReview', () => {
     locks.mockRestore();
   });
 
+  it.each([
+    ['client', '/client/timekeeping_team/whos_working', '/client/timekeeping_team/staff_assisted_clock_outs'],
+    ['staff', '/admin/timekeeping_today/whos_working', '/admin/timekeeping_team/staff_assisted_clock_outs'],
+  ] as const)('lets a %s reviewer fix a clock-out left open since yesterday, right on Review shifts', async (audience, boardPath, clockOutPath) => {
+    const reviews = audience === 'client' ? vi.spyOn(clientTimekeepingReviewsApi, 'getWorkspace') : vi.mocked(timekeepingReviewsApi.getWorkspace);
+    reviews.mockResolvedValue(buildWorkspace([buildShift()]));
+    const get = vi.spyOn(api, 'get').mockImplementation((path: string) => (path === boardPath
+      ? Promise.resolve({
+        company_id: 1, timezone: 'Pacific/Guam', as_of: '2026-12-06T10:00:00+10:00', work_date: '2026-12-06', review_groups_assigned: true,
+        working: [{
+          employee_id: 101, full_name: 'Riley Tan', shift_id: '501', status: 'working', clocked_in_at: '2026-12-05T13:00:00+10:00', elapsed_seconds: 75_600,
+          worked_seconds_so_far: 75_600, on_break_since: null, break_type: null, work_category_name: null, site_name: null, stale: true, stale_reason: 'overdue_auto_close',
+        }],
+        scheduled_not_clocked_in: [],
+        summary: { working_count: 1, on_break_count: 0, starting_count: 0, late_count: 0, missed_count: 0, upcoming_count: 0 },
+      })
+      : Promise.reject(new ApiError('off', 404))) as never);
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      action: 'staff_assisted_clock_out', saved: true, employee_id: 101, reason: 'Forgot', corrected: true,
+      shift: { id: '501', status: 'completed', clocked_in_at: '2026-12-05T13:00:00+10:00', clocked_out_at: '2026-12-05T17:00:00+10:00', worked_seconds: 14_400 },
+    });
+    render(<MemoryRouter><TimekeepingShiftReview audience={audience} /></MemoryRouter>);
+    expect((await screen.findByTestId('forgotten-clock-out')).textContent).toContain('Started yesterday at 1:00 PM. May have forgotten to clock out.');
+    fireEvent.click(screen.getByRole('button', { name: 'Fix clock-out for Riley Tan' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
+    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-05T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clock out' }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(clockOutPath, expect.objectContaining({
+      employee_id: 101, shift_id: '501', clocked_out_at: '2026-12-05T17:00:00+10:00', reason: 'Forgot',
+    })));
+    get.mockRestore();
+    post.mockRestore();
+  });
+
   it('formats short (<30 min) meal breaks, qualifying unpaid meals, and rest breaks in plain English (p1.12 nit #4)', () => {
     expect(
       formatBreakLabel({

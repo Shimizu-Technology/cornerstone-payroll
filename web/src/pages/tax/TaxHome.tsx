@@ -35,6 +35,7 @@ const WHOS_IN_EVERY = 3;
 const MAX_SKIPPED = 200;
 const INVITES_SHOWN = 6;
 const NO_TASKS: DailyTask[] = [];
+const LOAD_FAILED = 'Your work couldn’t be loaded. Check your connection and try again. You can still look for a client above.';
 const STAGE_LABELS: Record<TaxHomeStage['kind'], string> = { sign: 'Ready to sign', file: 'To file', pickup: 'Ready for pickup' };
 
 function readSkipped(key: string): number[] {
@@ -160,6 +161,8 @@ function NextUp({ items, total, skipped, firstDay, held, onShowLatest, onSkip, o
 interface TodaysTasksProps {
   today: string;
   tasks: DailyTask[];
+  /** How many they have today, when that's more than fits here. */
+  total: number;
   saving: ReadonlySet<number>;
   failure?: string;
   held: boolean;
@@ -168,7 +171,7 @@ interface TodaysTasksProps {
 }
 
 /** My tasks for today, ticked off where they are. Done ones stay, so a slip can be undone. */
-function TodaysTasks({ today, tasks, saving, failure, held, onShowLatest, onToggle }: TodaysTasksProps): ReactElement {
+function TodaysTasks({ today, tasks, total, saving, failure, held, onShowLatest, onToggle }: TodaysTasksProps): ReactElement {
   return (
     <section aria-labelledby="tax-home-tasks-title" className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-4">
       <div className="flex items-center justify-between gap-3">
@@ -207,6 +210,11 @@ function TodaysTasks({ today, tasks, saving, failure, held, onShowLatest, onTogg
             );
           })}
         </ul>
+      )}
+      {total > tasks.length && (
+        <p className="mt-1 text-sm text-neutral-700">
+          Showing {tasks.length} of your {total} tasks. The rest are in <Link to={TAX_DAILY_TASKS_PATH} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4">Daily tasks</Link>.
+        </p>
       )}
       {held && (
         <p className="mt-1 text-sm text-neutral-700">
@@ -280,6 +288,16 @@ export function TaxHome(): ReactElement {
   const taskBefore = useRef(new Map<number, DailyTaskStatus>());
   // Goes up with each change made here, so an answer that began before it never undoes it.
   const changes = useRef(0);
+  // Goes up with each answer shown, so a read that failed late never takes a newer one away.
+  const answers = useRef(0);
+  const shown = useRef(false);
+  // Opening the page and reading it again after a change share this: only the newest of them counts.
+  const request = useRef<AbortController>(undefined);
+  const newRequest = useCallback((): AbortSignal => {
+    request.current?.abort();
+    request.current = new AbortController();
+    return request.current.signal;
+  }, []);
   const nextRef = useRef<HTMLDivElement>(null);
   const tasksRef = useRef<HTMLDivElement>(null);
 
@@ -287,6 +305,8 @@ export function TaxHome(): ReactElement {
     const started = changes.current;
     const data = await taxPracticeApi.getHome({ skip: skippedRef.current, refresh }, signal);
     if (signal.aborted || changes.current !== started) return;
+    answers.current += 1;
+    shown.current = true;
     setHome({ data, fresh });
     setTicked((current) => new Map([...current].filter(([id]) => savingRef.current.has(id) || !data.tasks.some((task) => task.id === id))));
     setOutOfDate(false);
@@ -294,15 +314,17 @@ export function TaxHome(): ReactElement {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
+    const signal = newRequest();
+    const started = answers.current;
     setLoadError(undefined);
-    load(controller.signal, { refresh: false, fresh: true }).catch(() => {
-      if (controller.signal.aborted) return;
+    load(signal, { refresh: false, fresh: true }).catch(() => {
+      if (signal.aborted || answers.current !== started) return;
+      shown.current = false;
       setHome(undefined);
-      setLoadError('Your work couldn’t be loaded. Check your connection and try again. You can still look for a client above.');
+      setLoadError(LOAD_FAILED);
     });
-    return () => controller.abort();
-  }, [load, attempt]);
+    return () => request.current?.abort();
+  }, [load, newRequest, attempt]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -344,8 +366,11 @@ export function TaxHome(): ReactElement {
       setWhosIn({ companyId, board: allowed ? board : null, stale: false });
     } catch (error) {
       if (signal.aborted) return;
-      // Refused or switched off: no card. Anything else keeps the last answer and says so.
-      setWhosIn((current) => (refused(error) || current?.companyId !== companyId ? { companyId, board: null, stale: false } : { ...current, stale: true }));
+      // Refused or switched off: no card. Anything else keeps the last answer, if there is one, and says so.
+      setWhosIn((current) => {
+        if (refused(error)) return { companyId, board: null, stale: false };
+        return { companyId, board: current?.companyId === companyId ? current.board : null, stale: true };
+      });
     }
   }, []);
   const refreshes = useRef(0);
@@ -356,6 +381,8 @@ export function TaxHome(): ReactElement {
     return () => whosInRequest.current?.abort();
   }, [firmCompanyId, loadWhosIn, attempt]);
   const whosInBoard = firmCompanyId && whosIn?.companyId === firmCompanyId ? whosIn.board : null;
+  // It has never loaded, and nothing said this person may not see it: ask again at each refresh.
+  const whosInMissed = whosIn?.companyId === firmCompanyId && whosIn?.stale === true && whosIn.board === null;
 
   const live = useLiveRefresh({
     intervalMs: REFRESH_MS,
@@ -364,7 +391,7 @@ export function TaxHome(): ReactElement {
     onRefresh: async (signal) => {
       refreshes.current += 1;
       // Beside the page's own read, never instead of it or in its way.
-      if (whosInBoard && firmCompanyId && refreshes.current % WHOS_IN_EVERY === 0) void loadWhosIn(firmCompanyId);
+      if (firmCompanyId && (whosInMissed || (whosInBoard && refreshes.current % WHOS_IN_EVERY === 0))) void loadWhosIn(firmCompanyId);
       await load(signal, { refresh: true, fresh: false });
     },
     onError: (error) => {
@@ -391,19 +418,16 @@ export function TaxHome(): ReactElement {
   }, [tasks.shown, myTasks, ticked]);
 
   const staffPeople = useTaxStaffPeople(context, { skipReturnsFetch: true });
-  const skipRequest = useRef<AbortController>(undefined);
-  useEffect(() => () => skipRequest.current?.abort(), []);
 
   /** Reads the page again after a change made here, in place, whatever it was waiting to show. */
   function reload(): void {
     changes.current += 1;
-    skipRequest.current?.abort();
-    const controller = new AbortController();
-    skipRequest.current = controller;
-    load(controller.signal, { refresh: false, fresh: true }).catch((error: unknown) => {
-      if (controller.signal.aborted) return;
+    const signal = newRequest();
+    load(signal, { refresh: false, fresh: true }).catch((error: unknown) => {
+      if (signal.aborted) return;
       if (refused(error)) setAttempt((value) => value + 1);
-      else setOutOfDate(true);
+      else if (shown.current) setOutOfDate(true);
+      else setLoadError(LOAD_FAILED);
     });
   }
 
@@ -556,6 +580,7 @@ export function TaxHome(): ReactElement {
               <TodaysTasks
                 today={data.today}
                 tasks={shownTasks}
+                total={data.task_total ?? shownTasks.length}
                 saving={savingTasks}
                 failure={taskFailure}
                 held={tasks.held}

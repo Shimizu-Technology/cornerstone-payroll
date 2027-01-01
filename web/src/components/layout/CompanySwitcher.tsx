@@ -212,8 +212,8 @@ export function CompanySwitcher({ isClient = false, canAddClient = false, onNavi
             <p className="px-4 py-4 text-sm text-neutral-700">No {isClient ? 'companies' : 'clients'} match “{query.trim()}”.</p>
           )}
           {[
-            { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Production clients', items: productionCompanies, showHeading: !isClient || testWorkspaces.length > 0 },
-            { label: 'Test workspaces', items: testWorkspaces, showHeading: true },
+            { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Your clients', items: productionCompanies, showHeading: !isClient || testWorkspaces.length > 0 },
+            { label: 'Practice clients', items: testWorkspaces, showHeading: true },
           ].filter(group => group.items.length > 0).map(group => (
             <div key={group.label}>
               {group.showHeading && <div className="sticky top-0 z-10 border-y border-neutral-100 bg-neutral-50 px-4 py-2 text-xs font-bold text-neutral-600 first:border-t-0">

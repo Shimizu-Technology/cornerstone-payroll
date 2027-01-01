@@ -162,12 +162,13 @@ for (const width of [390, 1280]) {
     test('Lost check in the first list opens by keyboard and returns focus', async ({ page }) => {
       await fixtures(page);
       await page.goto('/companies/1/pay-runs/2/checks');
-      const row = page.getByRole('listitem', { name: 'Earnings statement for Piper Example' });
-      await capture(page, row.getByRole('button', { name: 'View' }), 'lost-check');
+      const row = page.getByRole('listitem', { name: 'Pay stub for Piper Example' });
+      await capture(page, row.getByRole('button', { name: 'View stub' }), 'lost-check');
       if (before) return;
       await expect(page.getByText('Saved for printing', { exact: true }).filter({ visible: true })).toBeVisible();
-      const action = row.getByRole('button', { name: /Lost check.*torn or damaged/ });
+      const action = row.getByRole('button', { name: 'More for Piper Example' });
       await action.press('Enter');
+      await page.getByRole('menuitem', { name: /Lost check.*torn or damaged/ }).press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
       await expect(dialog).toBeVisible();
       await page.keyboard.press('Escape');
@@ -235,7 +236,7 @@ for (const width of [390, 1280]) {
       const actions = page.getByLabel('More actions for Piper Example').filter({ visible: true }).first();
       await actions.evaluate(el => el.scrollIntoView({ block: 'center' }));
       await actions.press('Enter');
-      const correct = actions.locator('..').getByRole('button', { name: 'Correct', exact: true });
+      const correct = actions.locator('..').getByRole('button', { name: 'Replace check', exact: true });
       await correct.focus();
 
       const reads = await actions.evaluate(async (trigger) => {
@@ -286,20 +287,8 @@ for (const width of [390, 1280]) {
       const results = page.locator('#payroll-results > summary');
       await expect(results).toBeVisible();
       if (!(await results.evaluate(el => (el.parentElement as HTMLDetailsElement).open))) await results.press('Enter');
-      const actions = page.getByLabel('More actions for Piper Example').filter({ visible: true }).first();
-      await actions.scrollIntoViewIfNeeded();
-      await actions.press('Enter');
-      const correct = actions.locator('..').getByRole('button', { name: 'Correct', exact: true });
-      if (width === 390 && !before) {
-        // On phones, a page scroll can arrive after keyboard focus enters the menu.
-        await expect(correct).toBeVisible();
-        await correct.focus();
-        await page.evaluate(() => new Promise<void>(resolve => {
-          document.addEventListener('scroll', () => resolve(), { once: true });
-          window.scrollBy(0, window.scrollY >= 20 ? -20 : 20);
-        }));
-        await expect(correct).toBeFocused();
-      }
+      const correct = page.getByRole('button', { name: 'Correct Piper Example’s pay' }).filter({ visible: true }).first();
+      await correct.scrollIntoViewIfNeeded();
       await correct.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Issue Corrective Paycheck' });
       const tips = dialog.getByLabel('Reported tips', { exact: true });

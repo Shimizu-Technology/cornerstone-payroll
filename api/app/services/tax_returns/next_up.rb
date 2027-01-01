@@ -18,8 +18,6 @@ module TaxReturns
   # each, the earliest due date first and no date last.
   class NextUp
     NEAR_DAYS = TaxReturnListQuery::DUE_SOON_DAYS
-    # How long a paper counts as just sent, if nobody has touched the return.
-    NEW_PAPER_DAYS = 7
     ORDER = %w[letter new_paper late review own].freeze
     REVIEW_KEYS = %w[review set_preparer needs_review].freeze
 
@@ -52,7 +50,7 @@ module TaxReturns
       return [] if returns.empty?
 
       next_steps = steps.for(returns)
-      new_papers = new_papers(returns)
+      new_papers = NewPapers.return_ids(query.organization, among: returns.map(&:id))
       returns.filter_map do |tax_return|
         item(tax_return, next_steps.fetch(tax_return.id), new_papers.include?(tax_return.id))
       end.sort_by do |item|
@@ -98,23 +96,6 @@ module TaxReturns
 
     def near_date
       query.today + NEAR_DAYS
-    end
-
-    # Returns whose client sent a file in the last week that no virus check has
-    # refused, with no move and no change by staff since.
-    def new_papers(returns)
-      ids = returns.map(&:id)
-      sent = TaxReturnDocument.for_organization(query.organization).live
-        .where(tax_return_id: ids, upload_source: "portal", created_at: NEW_PAPER_DAYS.days.ago..)
-        .where.not(scan_status: DocumentsIn::BLOCKED_STATUSES).group(:tax_return_id).maximum(:created_at)
-      return Set.new if sent.empty?
-
-      touched = TaxReturnWorkflowEvent.for_organization(query.organization).where(tax_return_id: sent.keys, actor_type: "staff")
-        .group(:tax_return_id).maximum(:occurred_at)
-      returns.select do |tax_return|
-        at = sent[tax_return.id]
-        at && DocumentsIn.since_move?(tax_return, at) && (touched[tax_return.id].nil? || at > touched[tax_return.id])
-      end.to_set(&:id)
     end
   end
 end

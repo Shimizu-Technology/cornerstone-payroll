@@ -109,7 +109,9 @@ describe('Log my day', () => {
     const base = makeState();
     renderScreen(makeApi({ ...base, catalog: { ...base.catalog!, clients: [] } }));
 
-    expect(await screen.findByText("Client choices aren't set up yet")).toBeTruthy();
+    expect(await screen.findByText('Nothing to add here yet')).toBeTruthy();
+    expect(screen.getByText(/Your employer doesn't ask for hours by client right now\. Clock in and out on Time clock as usual\./)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Go to Time clock' }).getAttribute('href')).toBe('/clock');
     expect(screen.queryByRole('tab', { name: 'Log my day' })).toBeNull();
     expect(screen.queryByRole('form', { name: 'Log my day' })).toBeNull();
   });
@@ -635,7 +637,7 @@ describe('a contractor\'s work lines', () => {
     cleanup();
 
     renderScreen(makeApi(makeState({ catalog: null as unknown as WorkLinesState['catalog'] })), '/clock/work', '1099');
-    expect(await screen.findByText("The company hasn't loaded its client list for the time clock. Ask them to refresh client choices.")).toBeTruthy();
+    expect(await screen.findByText(/The company doesn't ask for hours by client right now/)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/your manager|your employer/i);
   });
 

@@ -66,7 +66,7 @@ test('check settings previews draft test checks and alignment PDFs before option
 
   await page.goto('/check-settings');
   await page.locator('#bank-name').fill('Unsaved Draft Bank');
-  await page.getByRole('button', { name: 'Preview Test Check' }).click();
+  await page.getByRole('button', { name: 'Preview test check' }).click();
   await expect(page.getByRole('heading', { name: 'Test check preview' })).toBeVisible();
   await expect(page.getByRole('dialog').getByText('Previewing never changes saved client settings or printer profiles.')).toBeVisible();
   expect(draftRequest).toMatchObject({ sample_type: 'payroll', check_settings: { bank_name: 'Unsaved Draft Bank' } });
@@ -77,7 +77,7 @@ test('check settings previews draft test checks and alignment PDFs before option
   await page.getByRole('button', { name: 'Close PDF preview' }).click();
   await expect(page.getByRole('heading', { name: 'Test check preview' })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Preview Alignment Test PDF' }).click();
+  await page.getByRole('button', { name: 'Preview test page' }).click();
   await expect(page.getByRole('heading', { name: 'Alignment test preview' })).toBeVisible();
   expect(downloads).toBe(1);
   const alignmentDownload = page.waitForEvent('download');

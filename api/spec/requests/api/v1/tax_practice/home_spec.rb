@@ -308,6 +308,19 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
     end
   end
 
+  it "keeps what's still to do when there are more tasks than fit, in the board's order, and says how many there are" do
+    stub_const("Api::V1::TaxPractice::HomeController::MAX_TASKS", 3)
+    task!("Done one", position: 1, status: "completed")
+    task!("To do one", position: 2)
+    expect(home.fetch("task_total")).to eq(2)
+    task!("Done two", position: 3, status: "completed")
+    task!("Done three", position: 4, status: "completed")
+    task!("To do two", position: 5)
+    body = home
+    expect(body.fetch("tasks").pluck("title")).to eq([ "Done one", "To do one", "To do two" ])
+    expect(body.fetch("task_total")).to eq(5)
+  end
+
   it "lists this person's tasks for today, done ones too, in the board's order" do
     task!("Second", position: 2)
     task!("First", position: 1, status: "completed", tax_client: mina)

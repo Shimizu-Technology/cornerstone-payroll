@@ -13,12 +13,14 @@ interface TaxDialogProps {
   footer: ReactNode;
   busy?: boolean;
   wide?: boolean;
+  /** Once it has gone and given the focus back. */
+  onAfterClose?: () => void;
 }
 
 /** A form dialog whose header and footer stay put while only the body scrolls. */
-export function TaxDialog({ open, onOpenChange, title, description, children, footer, busy = false, wide = false }: TaxDialogProps): ReactElement {
+export function TaxDialog({ open, onOpenChange, title, description, children, footer, busy = false, wide = false, onAfterClose }: TaxDialogProps): ReactElement {
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }} dismissOnEscape={!busy}>
+    <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }} dismissOnEscape={!busy} onAfterClose={onAfterClose}>
       <DialogContent
         className={cn('dialog-center-mobile flex max-h-[calc(100dvh-2rem)] w-full flex-col overflow-hidden p-0', wide ? 'dialog-wide max-w-3xl' : 'max-w-xl')}
         style={{ marginInline: 'auto' }}

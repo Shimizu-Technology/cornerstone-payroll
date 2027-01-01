@@ -156,9 +156,10 @@ for (const viewport of VIEWPORTS) {
     const coming = page.locator('#coming-paydays');
     await expect(coming.getByText('Mon, Jan 11, 2027')).toBeVisible();
     if (after) {
-      await expect(deadlines.getByText('Mon, Jan 11, 2027')).toBeVisible();
-      await expect(deadlines.getByText('Wed, Jan 13, 2027')).toBeVisible();
-      await expect(deadlines.getByText('Fri, Jan 8, 2027')).toHaveCount(0);
+      // The saved dates show once, under Coming paydays.
+      await expect(coming.getByText('Wed, Jan 13, 2027')).toBeVisible();
+      await expect(deadlines.getByText('Mon, Jan 11, 2027')).toHaveCount(0);
+      await expect(page.getByText('Fri, Jan 8, 2027')).toHaveCount(0);
       expect(previews).toEqual([]);
       await fitsViewport(page, width);
     } else {

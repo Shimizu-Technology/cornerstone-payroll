@@ -265,7 +265,7 @@ test('staff who cannot add clients cannot find or open the new client form', asy
   await expect(search.getByRole('button', { name: /^Add a client/ })).toHaveCount(0);
   await expect(search.getByRole('button', { name: 'Search Employees for “Add a client”' })).toBeVisible();
   await page.goto('/settings/clients?add=1');
-  await expect(page.getByRole('heading', { name: 'All clients' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Client list', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'New Client', exact: true })).toHaveCount(0);
 });
 

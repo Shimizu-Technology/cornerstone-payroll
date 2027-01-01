@@ -96,7 +96,8 @@ module Api
             pay_date = catalog.pay_date_for(entry)
             next unless pay_date
 
-            row = { start_date: entry.start_date.iso8601, end_date: entry.end_date.iso8601, pay_date: pay_date.iso8601 }
+            row = { start_date: entry.start_date.iso8601, end_date: entry.end_date.iso8601, pay_date: pay_date.iso8601,
+                    schedule_pay_date: schedule_pay_date_if_different(catalog, entry, pay_date) }.compact
             next row unless firm_ops
 
             schedule = preview && (preview_from.nil? || entry.start_date >= preview_from) ? preview : entry.schedule
@@ -118,6 +119,14 @@ module Api
         UPCOMING_PAYDAY_LOOKBACK = 62.days
         UPCOMING_PAYDAY_CYCLE_LIMIT = 60
         DeadlinePreview = Struct.new(:client_files_due_days_before_payday, :client_approval_due_days_before_payday)
+
+        # The schedule's own payday, when this period was given another one, so
+        # the list can say why one payday is out of step with the rest.
+        def schedule_pay_date_if_different(catalog, entry, pay_date)
+          return if PaydayRule.pay_date_follows_schedule?(entry.schedule, entry.end_date, pay_date, pay_period: catalog.live_pay_period(entry))
+
+          PaydayRule.proposed_pay_date(entry.schedule, entry.end_date)&.iso8601
+        end
 
         # Unsaved Files due / Approve by offsets, or nil when neither is sent.
         def deadline_preview_offsets

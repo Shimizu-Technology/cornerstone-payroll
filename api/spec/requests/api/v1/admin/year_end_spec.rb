@@ -641,7 +641,7 @@ RSpec.describe "Year-end checklist", type: :request do
       for_forms = people.dig("data", "people_for_forms").group_by { |row| row.fetch("kind") }
       expect(for_forms.fetch("employee")).to contain_exactly(include(
         "printed_name" => [ "Demo P. Worker" ], "printed_address" => [ "100 Sample Street", "Unit 2", "Test City, GU 96910" ],
-        "tax_id_type" => "SSN", "tax_id_last4" => employee.ssn_last_four, "missing_fields" => [],
+        "tax_id_type" => "SSN", "tax_id_last4" => employee.ssn_last_four, "missing_fields" => [], "details_checked" => true,
         "edit_path" => "/companies/#{company.id}/employees/#{employee.id}/edit"))
       expect(for_forms.fetch("contractor")).to contain_exactly(include(
         "printed_name" => [ "Demo Sample Services" ], "printed_address" => [ "200 Sample Street", "Suite 3", "Test City, GU 96910" ],

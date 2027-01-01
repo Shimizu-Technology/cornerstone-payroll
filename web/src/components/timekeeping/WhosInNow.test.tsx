@@ -44,6 +44,22 @@ describe("Who's in now", () => {
     expect(strip.textContent).not.toContain('Ben Santos');
   });
 
+  const leftOpen = { ...row('3', 'Cal Forgot'), clocked_in_at: '2026-12-16T13:00:00+10:00', stale: true, stale_reason: 'overdue_auto_close' as const };
+
+  it('puts a shift left open and its fix in the one-line strip, and first on the board', async () => {
+    const onFix = vi.fn();
+    const data = board([row('1', 'Ana Cruz'), leftOpen]);
+    const strip = render(<MemoryRouter><WhosInNowStrip load={vi.fn().mockResolvedValue(data)} todayPath="/today" onFixClockOut={onFix} /></MemoryRouter>);
+    expect((await screen.findByTestId('forgotten-clock-out')).textContent).toContain('Started yesterday at 1:00 PM. May have forgotten to clock out.');
+    fireEvent.click(screen.getByRole('button', { name: 'Fix clock-out for Cal Forgot' }));
+    expect(onFix.mock.calls[0][0]).toMatchObject({ full_name: 'Cal Forgot' });
+    strip.unmount();
+
+    render(<WhosWorkingBoard data={data} onFixClockOut={onFix} />);
+    expect(Array.from(screen.getByRole('list', { name: 'Working now' }).querySelectorAll(':scope > li')).map((item) => item.textContent?.match(/Ana Cruz|Cal Forgot/)?.[0]))
+      .toEqual(['Cal Forgot', 'Ana Cruz']);
+  });
+
   it('shows a firm owner in no review group who is in, and nothing to anyone else in none', async () => {
     const owner = render(<MemoryRouter><WhosInNowStrip load={vi.fn().mockResolvedValue(board([{ ...row('1', 'Ana Cruz'), view_only: true }], { review_groups_assigned: false, whole_team: true }))} todayPath="/today" /></MemoryRouter>);
     expect((await screen.findByTestId('whos-in-now-strip')).textContent).toContain('Ana Cruz');

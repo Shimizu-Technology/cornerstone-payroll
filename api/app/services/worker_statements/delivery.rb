@@ -518,6 +518,8 @@ module WorkerStatements
         employee_id: request.employee_id.to_s,
         full_name: request.employee.full_name,
         source: request.source,
+        # What the time clock told the worker they'd get, so the sender sends that one.
+        asked_for: request.scope,
         status: request.status,
         requested_at: request.created_at.iso8601,
         resolved_at: request.resolved_at&.iso8601

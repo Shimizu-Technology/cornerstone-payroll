@@ -45,9 +45,10 @@ async function fixture(page: Page, enabled = false, canManage = true): Promise<R
 test('administrator opens and closes the scoped temporary entry window', async ({ page }) => {
   await fixture(page);
   await page.goto('/companies/1/employees');
-  await page.getByText('Allow incomplete entry temporarily').click();
+  await page.getByRole('button', { name: 'More for employees' }).click();
+  await page.getByRole('menuitem', { name: 'Allow incomplete entry temporarily' }).click();
   await page.getByLabel('Reason', { exact: true }).fill('Employer information pending');
-  await page.getByRole('button', { name: 'Enable incomplete entry' }).click();
+  await page.getByRole('button', { name: 'Allow it' }).click();
   await expect(page.getByText('Incomplete employee entry is temporarily enabled', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Require full details again' }).click();
   await expect(page.getByText('Full employee details required', { exact: true })).toBeVisible();
@@ -88,7 +89,11 @@ test('operators see profile gaps without administrator toggle controls on a phon
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/companies/1/employees');
   await expect(page.getByText('Profile incomplete', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'More for employees' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Work profiles' })).toBeVisible();
   await expect(page.getByText('Allow incomplete entry temporarily')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
   await expect(page.getByLabel('Profile completeness')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
 });

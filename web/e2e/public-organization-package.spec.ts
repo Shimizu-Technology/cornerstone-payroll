@@ -225,6 +225,11 @@ async function mockApi(page: Page, world: World) {
       } else {
         body = switchesFor(world);
       }
+    } else if (path.endsWith(`/admin/organizations/${organizationId}/config_defaults`)) {
+      body = {
+        organization_id: organizationId, organization_name: 'Example Firm', as_of: today, current_version: null, effective: null,
+        scheduled: [], history: [], catalog: { version: 1, options: [], provenance_labels: [] }, inheriting_company_count: 0,
+      };
     } else if (path.endsWith('/admin/companies/8/entitlements')) {
       body = {
         company_id: 8, company_name: managed[1].name, organization_id: organizationId, legacy: true, practice_copy: false, demo: false, version: null,
@@ -272,27 +277,29 @@ test.describe('Organization package journeys (J5)', () => {
     await page.getByRole('navigation').getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
     await page.getByRole('navigation').getByRole('link', { name: 'Firm plan & defaults' }).click();
     await expect(page.getByRole('heading', { name: 'Firm plan & defaults', level: 1 })).toBeVisible();
-    const modules = page.getByRole('region', { name: 'Firm modules' });
+    // The page opens on the settings a firm can change; the plan is one tab along.
+    await page.getByRole('tab', { name: 'Your plan' }).click();
+    const modules = page.getByRole('region', { name: 'Firm features' });
     await expect(modules.getByText('Included with Firm Operations')).toBeVisible();
-    await expect(page.getByRole('meter', { name: 'Active live payroll clients' })).toHaveAttribute('aria-valuetext', '3 of 5');
-    await expect(page.getByText('Demo, practice and inactive companies aren’t counted.')).toBeVisible();
+    await expect(page.getByRole('meter', { name: 'Clients' })).toHaveAttribute('aria-valuetext', '3 of 5');
+    await expect(page.getByText('Demo, practice and inactive clients aren’t counted.')).toBeVisible();
 
     // Filters survive reload and Back, and each company opens its own package with a way back.
-    await page.getByRole('button', { name: /Live payroll/ }).click();
-    await page.getByRole('searchbox', { name: 'Search companies' }).fill('harbor');
+    await page.getByRole('button', { name: /Your clients/ }).click();
+    await page.getByRole('searchbox', { name: 'Search clients' }).fill('harbor');
     await expect(page).toHaveURL(/show=live/);
     await expect(page).toHaveURL(/q=harbor/);
     await page.reload();
-    await expect(page.getByRole('searchbox', { name: 'Search companies' })).toHaveValue('harbor');
+    await expect(page.getByRole('searchbox', { name: 'Search clients' })).toHaveValue('harbor');
     await expect(page.getByRole('rowheader')).toHaveCount(1);
     await page.getByRole('link', { name: /Harbor Bakery/ }).click();
     await expect(page).toHaveURL(/\/companies\/8\/package\?return_to=/);
     await page.getByRole('link', { name: 'Back to organization package' }).click();
-    await expect(page).toHaveURL(/\/settings\/organization-package\?show=live&q=harbor$/);
+    await expect(page).toHaveURL(/\/settings\/organization-package\?tab=package&show=live&q=harbor$/);
     await expect(page.getByRole('rowheader')).toHaveCount(1);
     await page.goBack();
     await page.goBack();
-    await expect(page.getByRole('searchbox', { name: 'Search companies' })).toHaveValue('harbor');
+    await expect(page.getByRole('searchbox', { name: 'Search clients' })).toHaveValue('harbor');
 
     // Edit 1: a client limit below today's live clients needs its own confirmation.
     await page.getByRole('button', { name: 'Change package' }).click();
@@ -307,7 +314,7 @@ test.describe('Organization package journeys (J5)', () => {
     await dialog.getByLabel(/no more clients can be added or reactivated/).check();
     await dialog.getByRole('button', { name: 'Confirm and save' }).click();
     await expect(page.getByText('Organization package saved. Nothing was turned on or off.')).toBeVisible();
-    await expect(page.getByRole('meter', { name: 'Active live payroll clients' })).toHaveAttribute('aria-valuetext', '3 of 2');
+    await expect(page.getByRole('meter', { name: 'Clients' })).toHaveAttribute('aria-valuetext', '3 of 2');
 
     // Edit 2, the same day: a seasonal seat boost through a Guam calendar date.
     await page.getByRole('button', { name: 'Change package' }).click();
@@ -317,8 +324,8 @@ test.describe('Organization package journeys (J5)', () => {
     await page.getByLabel('Reason for this change').fill('Tax season staffing');
     await page.getByRole('button', { name: 'Save package' }).click();
     await expect(page.getByText('Organization package saved. Nothing was turned on or off.')).toBeVisible();
-    await expect(page.getByText('Through Apr 30, 2027 · Guam (ChST)')).toBeVisible();
-    await expect(page.getByRole('meter', { name: 'Active billable staff' })).toHaveAttribute('aria-valuetext', '4 of 8');
+    await expect(page.getByText('Through Apr 30, 2027')).toBeVisible();
+    await expect(page.getByRole('meter', { name: 'Staff' })).toHaveAttribute('aria-valuetext', '4 of 8');
 
     expect(world.writes).toEqual([
       // The preview asked for the confirmation first, so the first write already carries it.
@@ -332,13 +339,13 @@ test.describe('Organization package journeys (J5)', () => {
     const world = baseWorld({ role: 'org_admin' });
     await mockApi(page, world);
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto('/settings/organization-package');
+    await page.goto('/settings/organization-package?tab=package');
     await expect(page.getByRole('button', { name: 'Change package' })).toHaveCount(0);
-    await expect(page.getByText(/Only a platform administrator can change the organization’s package/)).toBeVisible();
-    await page.getByRole('tab', { name: 'Organization switches' }).click();
+    await expect(page.getByText(/To change your plan, email/)).toBeVisible();
+    await page.getByRole('tab', { name: 'Firm features' }).click();
     await expect(page).toHaveURL(/tab=switches/);
     await page.reload();
-    await expect(page.getByRole('tab', { name: 'Organization switches' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tab', { name: 'Firm features' })).toHaveAttribute('aria-selected', 'true');
 
     const firmOps = page.getByRole('region', { name: 'Firm Operations' });
     await expect(firmOps.getByText('Ready to turn on')).toBeVisible();
@@ -378,7 +385,7 @@ test.describe('Organization package journeys (J5)', () => {
     const world = baseWorld({ switches: [orgSwitch('org.firm_ops.enabled', { on: true, open_switch_id: 41, expected_id: 41, latest_id: 41, turned_on_at: '2026-12-01T00:00:00Z' }), orgSwitch('org.tax_staff_shared_login', { entitled: false })] });
     await mockApi(page, world);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto('/settings/organization-package?view=change');
+    await page.goto('/settings/organization-package?tab=package&view=change');
     await page.getByRole('checkbox', { name: /^Firm Operations/ }).uncheck();
     await expect(page.getByText(/Saving turns off 1 item in use/)).toBeVisible();
     await page.getByLabel('Reason for this change').fill('Firm stopped invoicing');
@@ -394,7 +401,7 @@ test.describe('Organization package journeys (J5)', () => {
       effective_on: today, enabled_module_keys: [], reason: 'Firm stopped invoicing',
       confirm_downgrade: { organization_switch_ids: [41], company_switch_ids: [], employee_app_activation_ids: [], client_portal_profile_ids: [] },
     });
-    await page.getByRole('tab', { name: 'Organization switches' }).click();
+    await page.getByRole('tab', { name: 'Firm features' }).click();
     const firmOps = page.getByRole('region', { name: 'Firm Operations' });
     await firmOps.getByText('Change history').click();
     await expect(firmOps.getByText('Turned off by a package change: Firm stopped invoicing')).toBeVisible();
@@ -405,21 +412,21 @@ test.describe('Organization package journeys (J5)', () => {
     const world = baseWorld({ staffCount: 7 });
     world.entitlement = { ...world.entitlement, enforcement_mode: 'enforced', limits: { ...world.entitlement.limits, seasonal_seat_limit: 3 }, seasonal_seats_active_until: '2026-11-30' };
     await mockApi(page, world);
-    await page.goto('/settings/organization-package');
-    await expect(page.getByText('The seasonal seat boost ended on Nov 30, 2026 (Guam, ChST).')).toBeVisible();
-    await expect(page.getByText(/7 active billable staff are above the regular limit of 5/)).toBeVisible();
-    await expect(page.getByText('Ended Nov 30, 2026 · Guam (ChST)')).toBeVisible();
+    await page.goto('/settings/organization-package?tab=package');
+    await expect(page.getByText('The extra seats for your busy season ended on Nov 30, 2026.')).toBeVisible();
+    await expect(page.getByText(/7 staff are above the regular limit of 5/)).toBeVisible();
+    await expect(page.getByText('Ended Nov 30, 2026')).toBeVisible();
   });
 
   test('a demo client selected locks organization changes and offers a switch to a live client', async ({ page }) => {
     const world = baseWorld({ activeCompanyId: 9 });
     await mockApi(page, world);
-    await page.goto('/settings/organization-package?view=change');
+    await page.goto('/settings/organization-package?tab=package&view=change');
     await expect(page.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Switch to Example Client' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Organization package', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Your plan', exact: true })).toBeVisible();
     await expect(page.getByRole('form', { name: 'Change organization package' })).toHaveCount(0);
-    await page.getByRole('tab', { name: 'Organization switches' }).click();
+    await page.getByRole('tab', { name: 'Firm features' }).click();
     await expect(page.getByRole('region', { name: 'Firm Operations' })).toBeVisible();
     await expect(page.getByRole('button', { name: /Turn on/ })).toHaveCount(0);
     expect(world.writes).toEqual([]);
@@ -432,8 +439,9 @@ test.describe('Organization package journeys (J5)', () => {
       addon_module_keys: ['company.website', 'company.register_import', 'company.certified_payroll'],
     }));
     await mockApi(page, baseWorld({ companies }));
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto('/settings/organization-package');
+    // Phones show cards, so this is the narrowest screen that shows the table.
+    await page.setViewportSize({ width: 660, height: 844 });
+    await page.goto('/settings/organization-package?tab=package');
     const table = page.getByRole('table');
     await expect(table).toBeVisible();
     await table.evaluate((element) => element.parentElement!.scrollIntoView({ block: 'start' }));
@@ -478,7 +486,7 @@ test.describe('Organization package journeys (J5)', () => {
     // Each company name is a 44px tap target, in a pinned column wide enough that names don't wrap letter by letter.
     const link = (await table.getByRole('link', { name: 'Example Client 01' }).boundingBox())!;
     const column = (await table.locator('tbody th[scope="row"]').first().boundingBox())!;
-    console.log(`Managed companies at 390px: link ${link.height}px tall, company column ${column.width}px wide`);
+    console.log(`Managed companies at 660px: link ${link.height}px tall, company column ${column.width}px wide`);
     expect(link.height).toBeGreaterThanOrEqual(44);
     expect(column.width).toBeGreaterThanOrEqual(140);
     await expectNoHorizontalOverflow(page);
@@ -519,20 +527,30 @@ test.describe('Organization package journeys (J5)', () => {
       const world = baseWorld();
       await mockApi(page, world);
       await page.setViewportSize({ width, height });
-      await page.goto('/settings/organization-package');
-      await expect(page.getByRole('table')).toBeVisible();
+      await page.goto('/settings/organization-package?tab=package');
+      if (width === 390) {
+        // One card per client: the name opens its plan, and nothing needs sideways scrolling.
+        await expect(page.getByRole('table')).toHaveCount(0);
+        const card = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: /Harbor Bakery/ }) });
+        await expect(card).toBeVisible();
+        const box = (await card.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      } else await expect(page.getByRole('table')).toBeVisible();
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
       // The company column stays put while the table scrolls sideways inside its own box (UI-03).
-      const firstCell = page.getByRole('rowheader', { name: 'Example Client' });
-      const left = (await firstCell.boundingBox())!.x;
-      await page.getByRole('table').evaluate((table) => { table.parentElement!.scrollLeft = 400; });
-      expect((await firstCell.boundingBox())!.x).toBeCloseTo(left, 0);
+      if (width !== 390) {
+        const firstCell = page.getByRole('rowheader', { name: 'Example Client' });
+        const left = (await firstCell.boundingBox())!.x;
+        await page.getByRole('table').evaluate((table) => { table.parentElement!.scrollLeft = 400; });
+        expect((await firstCell.boundingBox())!.x).toBeCloseTo(left, 0);
+      }
       await page.getByRole('button', { name: 'Change package' }).click();
       await expect(page.getByRole('form', { name: 'Change organization package' })).toBeVisible();
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
-      await page.getByRole('tab', { name: 'Organization switches' }).click();
+      await page.getByRole('tab', { name: 'Firm features' }).click();
       await expect(page.getByRole('region', { name: 'Firm Operations' })).toBeVisible();
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);

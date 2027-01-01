@@ -28,13 +28,11 @@ describe('PayRunCorrections', () => {
 
     expect(screen.getByText('Fix one person’s pay')).toBeTruthy();
     const steps = screen.getByText(/go to Results and choose/).textContent ?? '';
-    // With tax detail shown, Correct is a button on the row; without it, it's in the More actions menu.
-    expect(steps).toMatch(/Correct.*button on their row when tax detail is shown/);
-    expect(steps).toMatch(/More actions.*when it isn’t/);
+    expect(steps).toMatch(/choose Correct on their row\./);
     expect(steps).toContain('The preview shows what changes and how it’s paid.');
     expect(steps).not.toMatch(/separate check/);
     const checkSteps = screen.getByText(/For an uncashed paper check with the wrong amount, choose/).textContent ?? '';
-    expect(checkSteps).toMatch(/wrong amount, choose Replace check/);
+    expect(checkSteps).toMatch(/wrong amount, choose Replace check in the .*menu on their row/);
     expect(checkSteps).toMatch(/with the right amount goes to Lost check/);
     expect(screen.getByRole('link', { name: 'Lost check on the Paychecks tab' }).getAttribute('href'))
       .toBe('/companies/7/pay-runs/12/checks?return_to=%2Fcompanies%2F7%2Fpay-runs');

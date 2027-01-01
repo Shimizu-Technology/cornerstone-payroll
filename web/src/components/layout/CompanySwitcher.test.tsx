@@ -104,7 +104,7 @@ describe('CompanySwitcher', () => {
     expect(onNavigate).toHaveBeenCalledTimes(2);
   });
 
-  it('separates production clients from test workspaces and labels their purpose', () => {
+  it('separates your clients from practice clients and labels their purpose', () => {
     render(
       <MemoryRouter>
         <CompanySwitcher />
@@ -113,8 +113,8 @@ describe('CompanySwitcher', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Production Alpha/i }));
 
-    expect(screen.getByText('Production clients')).toBeTruthy();
-    expect(screen.getByText('Test workspaces')).toBeTruthy();
+    expect(screen.getByText('Your clients')).toBeTruthy();
+    expect(screen.getByText('Practice clients')).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Payroll clients' })).toBeTruthy();
     expect(screen.queryByText('Switch', { exact: true })).toBeNull();
     expect(screen.getByText('Training replay · ready')).toBeTruthy();
@@ -136,7 +136,7 @@ describe('CompanySwitcher', () => {
     trigger.focus();
     await user.keyboard('{Enter}');
     const list = screen.getByRole('group', { name: 'Your companies' });
-    expect(within(list).queryByText('Production clients')).toBeNull();
+    expect(within(list).queryByText('Your clients')).toBeNull();
     expect(within(list).getAllByRole('button')).toHaveLength(count);
     if (count >= 8) {
       const search = within(list).getByRole('searchbox', { name: 'Search your companies' });

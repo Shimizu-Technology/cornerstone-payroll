@@ -122,7 +122,8 @@ describe('EmployeeAppSwitch', () => {
     mocks.get.mockResolvedValue({ data: waiting });
     renderPage();
     expect(await screen.findByText('Not live yet')).toBeTruthy();
-    expect(screen.getByText(`${host} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.`)).toBeTruthy();
+    const notLive = screen.getByText((_text, node) => node?.tagName === 'P' && node.textContent!.startsWith(`${host} doesn't open the employee app yet, so invites and sign-up codes can't go out.`));
+    expect(within(notLive).getByRole('link', { name: 'Email Shimizu Technology about this' }).getAttribute('href')).toMatch(/^mailto:support@shimizu-technology\.com\?/);
     expect(screen.queryByText(setup)).toBeNull();
     cleanup();
 
@@ -158,12 +159,12 @@ describe('EmployeeAppSwitch', () => {
     expect(screen.queryByText('Digital W-4 is on')).toBeNull();
     expect(within(w4).getByText('Not needed while Self-service Form W-4 is off.')).toBeTruthy();
     expect(within(w4).queryByText('Not ready')).toBeNull();
-    expect(within(w4).queryByText(/fixes this/)).toBeNull();
+    expect(within(w4).queryByText(/does this/)).toBeNull();
     for (const [name, note] of [
       ['Self-service signing text', 'No final Form W-4 edition is available for 2026.'],
       ['Guam DRT answer or in-house position', 'To use it later, your firm records the Guam DRT answer or the in-house position first.'],
       ['Two-step sign-in for self-service W-4', 'To use it later, Shimizu Technology turns on two-step sign-in first.'],
-      ['Electronic delivery consent wording', 'To use it later, your firm loads the approved consent wording first.'],
+      ['Electronic delivery consent wording', 'To use it later, Shimizu Technology adds the approved consent wording first.'],
     ]) expect(within(screen.getByText(name).closest('li') as HTMLElement).getByText(note)).toBeTruthy();
     expect(document.body.textContent).not.toContain('REQUIRE_MFA');
     const consent = screen.getByText('Electronic delivery consent wording').closest('li') as HTMLElement;
@@ -202,7 +203,7 @@ describe('EmployeeAppSwitch', () => {
     mocks.get.mockResolvedValue({ data: fixture });
     renderPage();
 
-    expect(await screen.findByText(`Not needed for this client. To use it later, finish 1 check (${title}) in the readiness checklist above.`)).toBeTruthy();
+    expect(await screen.findByText(`Not needed for this client. To use it later, finish 1 check (${title}) under Everything Payroll checks below.`)).toBeTruthy();
     expect(within(screen.getByText(title).closest('li') as HTMLElement).getByText('Not needed')).toBeTruthy();
     const row = screen.getByText(label, { selector: 'p.font-semibold' }).closest('li') as HTMLElement;
     expect(row.textContent).not.toMatch(/is ready|is recorded/);
@@ -251,9 +252,11 @@ describe('EmployeeAppSwitch', () => {
     mocks.get.mockResolvedValue({ data: fixture });
     renderPage();
 
-    const w4 = (await screen.findByText('Digital W-4 is on')).closest('li') as HTMLElement;
+    const w4 = (await screen.findByText('Digital W-4 is off', { selector: 'p' })).closest('li') as HTMLElement;
     expect(within(w4).getByText('Not ready')).toBeTruthy();
-    expect(within(w4).getByText('Tasa Bookkeeping fixes this')).toBeTruthy();
+    expect(within(w4).getByText('Tasa Bookkeeping does this')).toBeTruthy();
+    expect(within(w4).getByRole('link', { name: 'Turn on Digital W-4 in Modules' }).getAttribute('href')).toBe('/companies/6/operating-profile#company-modules');
+    expect(w4.closest('details')!.open).toBe(true);
     expect(screen.getByText(/1 check needs attention/)).toBeTruthy();
   });
 
@@ -276,10 +279,10 @@ describe('EmployeeAppSwitch', () => {
     mocks.get.mockResolvedValue({ data: state() });
     renderPage();
 
-    expect(await screen.findByText('Readiness checklist')).toBeTruthy();
+    expect(await screen.findByText('Everything Payroll checks')).toBeTruthy();
     expect(screen.getByText("The employee service's guard is set to log, not raise.")).toBeTruthy();
     const row = screen.getByText('Employee app', { selector: 'p' }).closest('li') as HTMLElement;
-    expect(within(row).getByText(/Can't turn on yet: 1 check to finish \(The employee app reads only this company's records\)/)).toBeTruthy();
+    expect(within(row).getByText(/Can't turn on yet: 1 check to finish \(The employee app's privacy protection isn't on yet\)/)).toBeTruthy();
     expect((within(row).getByRole('button', { name: 'Turn on' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('Locked off')).toBeTruthy();
     // Observed guard and database state are shown separately.
@@ -303,18 +306,58 @@ describe('EmployeeAppSwitch', () => {
     expect((within(row).getByRole('button', { name: 'Turn on' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('directs firm-owned setup to a firm admin and keeps the Shimizu support link', async () => {
+  it('puts the switch first, folds the checks away and offers no button for parts that wait on the app', async () => {
+    mocks.get.mockResolvedValue({ data: state() });
+    renderPage();
+
+    const app = (await screen.findByText('Employee app', { selector: 'p' })).closest('li') as HTMLElement;
+    const checks = screen.getByText('Everything Payroll checks').closest('details') as HTMLDetailsElement;
+    expect(app.compareDocumentPosition(checks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(checks.open).toBe(false);
+    expect(checks.textContent).toContain('5 of 6 passed, 1 to fix.');
+    const stubs = screen.getByText('Pay stubs', { selector: 'p' }).closest('li') as HTMLElement;
+    expect(within(stubs).queryByRole('button')).toBeNull();
+    expect(screen.getByText('Turn on the employee app first. Then choose the parts employees can use.')).toBeTruthy();
+  });
+
+  it('splits what the firm does from one email that asks Shimizu Technology for the rest', async () => {
     mocks.get.mockResolvedValue({ data: state({}, [
-      { key: 'subdomain', name: 'Company address', status: 'failed', detail: 'Set the company web address before turning on the employee app.' },
+      { key: 'company', name: 'Active', status: 'failed', detail: null },
+      { key: 'subdomain', name: 'Company address', status: 'failed', detail: null },
       { key: 'rls_guard', name: 'Company isolation', status: 'failed', detail: null },
     ]) });
     renderPage();
 
-    const summary = await screen.findByRole('region', { name: /things to fix/ });
-    expect(within(summary).getByText(/Ask the firm admin who handles employee app setup for this company/)).toBeTruthy();
-    expect(summary.querySelector('a[href^="tel:"]')).toBeNull();
-    expect(within(summary).getByRole('link', { name: 'support@shimizu-technology.com' }).getAttribute('href'))
-      .toBe('mailto:support@shimizu-technology.com');
+    const summary = await screen.findByRole('region', { name: 'Not ready yet: 3 things to fix' });
+    expect(within(summary).getByRole('heading', { name: 'Tasa Bookkeeping does this' }).parentElement!.textContent).toContain("This isn't an active client or a demo company");
+    expect(summary.textContent).not.toMatch(/Ask the firm admin/);
+    const ask = within(summary).getAllByRole('link');
+    expect(ask).toHaveLength(1);
+    expect(ask[0].textContent).toBe('Ask Shimizu Technology to finish this');
+    const href = decodeURIComponent(ask[0].getAttribute('href')!);
+    expect(href).toContain('mailto:support@shimizu-technology.com?subject=Employee app setup for Example Grill');
+    expect(href).toContain("- The company's web address isn't set yet\n- The employee app's privacy protection isn't on yet");
+  });
+
+  it('still shows how to ask Shimizu Technology once the app is on, and for a part that is off', async () => {
+    mocks.isSuperAdmin = false;
+    const fixture = state({}, [passed('company', 'Active'), { key: 'rls_guard', name: 'Company isolation', status: 'failed', detail: null }]);
+    fixture.switches[0] = { ...fixture.switches[0], on: true, blocked_by: [] };
+    fixture.switches.push({ key: 'employee_portal.features.delivery_consent', label: 'Electronic delivery', description: 'Agree to get forms online.', on: false, open_today: false, feature: true, blocked_by: ['consent'] });
+    fixture.readiness.counsel_checks.consent = { key: 'consent', name: 'Consent wording', status: 'failed', detail: null };
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+
+    const summary = await screen.findByRole('region', { name: 'The employee app is on' });
+    const ask = within(summary).getByRole('link', { name: 'Ask Shimizu Technology to finish this' });
+    expect(decodeURIComponent(ask.getAttribute('href')!)).toContain("- The employee app's privacy protection isn't on yet\n");
+    expect(decodeURIComponent(ask.getAttribute('href')!)).not.toContain('consent wording');
+
+    for (const [title, subject] of [["The employee app's privacy protection isn't on yet", "privacy protection isn't on yet"], ['Electronic delivery consent wording', 'Electronic delivery consent wording']]) {
+      const row = screen.getAllByText(title, { selector: 'p' })[0].closest('li') as HTMLElement;
+      const href = within(row).getByRole('link', { name: 'Email Shimizu Technology about this' }).getAttribute('href')!;
+      expect(decodeURIComponent(href)).toContain(subject);
+    }
   });
 
   it('turns a part off with a reason, without needing the checks', async () => {
@@ -426,7 +469,7 @@ describe('EmployeeAppSwitch', () => {
   it('hides demo tools for a real company', async () => {
     mocks.get.mockResolvedValue({ data: state() });
     renderPage();
-    await screen.findByText('Readiness checklist');
+    await screen.findByText('Everything Payroll checks');
     expect(screen.queryByText('Stop all demo employee access')).toBeNull();
   });
 
@@ -440,19 +483,16 @@ describe('EmployeeAppSwitch', () => {
     renderPage();
 
     const summary = (await screen.findByRole('heading', { name: 'Not ready yet: 2 things to fix' })).closest('section') as HTMLElement;
-    expect(within(summary).getByText(/Two-step sign-in is turned on/)).toBeTruthy();
-    expect(within(summary).getByText(/Shimizu Technology fixes this/)).toBeTruthy();
-    expect(within(summary).getByText(/Tasa Bookkeeping fixes this/)).toBeTruthy();
+    expect(within(summary).getByText('Two-step sign-in is off')).toBeTruthy();
+    expect(within(summary).getByRole('heading', { name: 'Shimizu Technology does this' })).toBeTruthy();
 
-    // The firm's own check explains itself; the platform check's setting names are tucked away.
-    const subdomain = screen.getByText("The company's web address is set", { selector: 'p' }).closest('li') as HTMLElement;
-    expect(within(subdomain).getByText("Set this company's subdomain on its employee app settings first.").closest('details')).toBeNull();
-    const mfa = screen.getByText('Two-step sign-in is turned on', { selector: 'p' }).closest('li') as HTMLElement;
+    // The checks' setting names are tucked away.
+    const mfa = screen.getByText('Two-step sign-in is off', { selector: 'p' }).closest('li') as HTMLElement;
     const technical = within(mfa).getByText('Technical details').closest('details') as HTMLDetailsElement;
     expect(technical.open).toBe(false);
     expect(within(technical).queryByText(/REQUIRE_MFA/)).toBeNull();
     expect(within(technical).getByText(/recorded evidence of the claim/)).toBeTruthy();
-    expect(screen.getByText(/Can't turn on yet: 2 checks to finish\. See the readiness checklist above\./)).toBeTruthy();
+    expect(screen.getByText(/Can't turn on yet: 2 checks to finish\./)).toBeTruthy();
   });
 
   it('says ready to turn on once nothing blocks the employee app', async () => {
@@ -460,7 +500,7 @@ describe('EmployeeAppSwitch', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'Ready to turn on' })).toBeTruthy();
-    expect(screen.queryByText(/fixes this/)).toBeNull();
+    expect(screen.queryByText(/does this/)).toBeNull();
   });
 
   it('says the database check is waived when demo early access permits turning on', async () => {
@@ -509,9 +549,9 @@ describe('EmployeeAppSwitch', () => {
     renderPage();
 
     const summary = (await screen.findByRole('heading', { name: 'Not ready yet: 1 thing to fix' })).closest('section') as HTMLElement;
-    expect(within(summary).getByText('These checks must pass before the employee app can turn on:')).toBeTruthy();
-    expect(within(summary).getByText(/The employee app terms and privacy notice are ready/)).toBeTruthy();
-    expect(within(summary).getByText(/Tasa Bookkeeping fixes this/)).toBeTruthy();
+    expect(within(summary).getByText('Finish these, then come back and turn on the employee app.')).toBeTruthy();
+    expect(within(summary).getByText("The employee app terms and privacy notice aren't ready yet")).toBeTruthy();
+    expect(within(summary).getByRole('link', { name: 'Ask Shimizu Technology to finish this' })).toBeTruthy();
     expect(within(summary).queryByText(/passes/)).toBeNull();
   });
 });

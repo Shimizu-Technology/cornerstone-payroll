@@ -399,7 +399,7 @@ Every feature is grouped into two buckets:
 
 **How to use it:**
 1. Open **Reports** and click **Overrides**.
-2. Filter by **Client**, **Type**, **Status** (such as items needing a second look), **From (ChST)**, and **Through (ChST)**. Tick **Include test workspaces** only if you want demo/test clients included.
+2. Filter by **Client**, **Type**, **Status** (such as items needing a second look), **From (ChST)**, and **Through (ChST)**. Tick **Include practice clients** only if you want demo and practice clients included.
 3. Click **Open record** on any row to jump directly to the underlying pay run, schedule, employee, or Form 941 determination.
 4. Click **Export CSV** to download the filtered report (exports are audited and SSN-like patterns are masked).
 

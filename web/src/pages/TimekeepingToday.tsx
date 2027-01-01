@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 import { ReviewerNeeded } from '@/components/timekeeping/ReviewerNeeded';
 import { WhosWorkingBoard } from '@/components/timekeeping/WhosWorkingBoard';
 import { ClockOutDialog } from '@/components/timekeeping/ClockOutDialog';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
-import { breakRulesFrom, clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
+import { clockOutFor, clockOutSavedMessage, clockOutTargetFrom, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, ButtonLink } from '@/components/ui/button';
@@ -20,6 +20,7 @@ import {
   type TimekeepingTodayApi,
   type TimekeepingTodayPayload,
   type TodayAttentionSeverity,
+  type WhosWorkingShiftRow,
 } from '@/services/timekeeping-today';
 
 export const TODAY_REFRESH_MS = 15_000;
@@ -54,7 +55,7 @@ interface TimekeepingTodayProps {
   todayApi?: TimekeepingTodayApi;
   pollIntervalMs?: number;
   attentionRefreshMinIntervalMs?: number;
-  /** Lets this reviewer clock out someone who forgot, from their name on Who's working. Supervisors get it. */
+  /** Lets this reviewer clock out someone who forgot, from Who's working. */
   clockOut?: ClockOutApi;
 }
 
@@ -63,8 +64,9 @@ export default function TimekeepingToday({
   todayApi = audience === 'supervisor' ? supervisorTimekeepingTodayApi : staffTimekeepingTodayApi,
   pollIntervalMs = TODAY_REFRESH_MS,
   attentionRefreshMinIntervalMs = TODAY_ATTENTION_REFRESH_MIN_MS,
-  clockOut = audience === 'supervisor' ? supervisorClockOut : undefined,
+  clockOut: clockOutApi,
 }: TimekeepingTodayProps = {}) {
+  const clockOut = useMemo(() => clockOutApi ?? clockOutFor(audience), [audience, clockOutApi]);
   const [clockOutTarget, setClockOutTarget] = useState<ClockOutTarget | null>(null);
   const [clockOutFeedback, setClockOutFeedback, clockOutAttempt] = useFeedbackState('');
   const clockOutReturnRef = useRef<HTMLElement | null>(null);
@@ -202,6 +204,13 @@ export default function TimekeepingToday({
     );
   }
 
+  // Supervisors clock anyone out here; staff do that on Who's working and only fix a forgotten one here.
+  const openClockOut = (row: WhosWorkingShiftRow): void => {
+    clockOutReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setClockOutFeedback('');
+    setClockOutTarget(clockOutTargetFrom(row, data.whos_working));
+  };
+
   // People simply being clocked in is the board's news, not a problem: an "info" row stays in Checked areas.
   const needsAttention = data.attention_items.filter((item) => item.severity !== 'info');
 
@@ -229,32 +238,22 @@ export default function TimekeepingToday({
       <WhosWorkingBoard
         data={data.whos_working}
         staleNote={whosWorkingError && <p role="status" className="mt-1 text-sm text-warning-800">{whosWorkingError}</p>}
-        onClockOut={clockOut ? (row) => {
-          clockOutReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-          setClockOutFeedback('');
-          setClockOutTarget({
-            employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at,
-            openBreak: row.on_break_since && row.break_type ? { type: row.break_type, label: row.break_type_label, startedAt: row.on_break_since } : null,
-            breakRules: breakRulesFrom(data.whos_working),
-          });
-        } : undefined}
+        reviewersPath={audience === 'staff' ? `/companies/${data.company_id}/timekeeping-assignments#review-groups` : undefined}
+        onClockOut={audience === 'supervisor' ? openClockOut : undefined}
+        onFixClockOut={openClockOut}
       />
-      {clockOut && (
-        <>
-          <ActionFeedback tone="success" message={clockOutFeedback} retryKey={clockOutAttempt} withdrawOnClear />
-          <ClockOutDialog
-            target={clockOutTarget}
-            clockOut={clockOut}
-            returnFocusRef={clockOutReturnRef}
-            onClose={() => setClockOutTarget(null)}
-            onDone={(result, target) => {
-              setClockOutTarget(null);
-              setClockOutFeedback(clockOutSavedMessage(result, target));
-              void load(true);
-            }}
-          />
-        </>
-      )}
+      <ActionFeedback tone="success" message={clockOutFeedback} retryKey={clockOutAttempt} withdrawOnClear />
+      <ClockOutDialog
+        target={clockOutTarget}
+        clockOut={clockOut}
+        returnFocusRef={clockOutReturnRef}
+        onClose={() => setClockOutTarget(null)}
+        onDone={(result, target) => {
+          setClockOutTarget(null);
+          setClockOutFeedback(clockOutSavedMessage(result, target));
+          void load(true);
+        }}
+      />
 
       {attentionError && <Alert tone="error">{attentionError}</Alert>}
 

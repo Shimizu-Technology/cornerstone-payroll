@@ -730,6 +730,39 @@ export interface TaxReturnChipCounts {
 
 export interface TaxReturnPage extends Paged<TaxReturnSummary> { counts?: TaxReturnChipCounts }
 
+/** A return as the Board shows it. */
+export interface TaxBoardCard extends TaxReturnSummary {
+  /** The client just sent a paper and nobody has touched the return since. */
+  new_paper: boolean;
+  /** Whole days in its stage, in Guam; null when nobody recorded when it got there. */
+  days_in_stage: number | null;
+}
+
+/** One of the firm's open stages and the first returns in it. stage_id null: returns with no status yet. */
+export interface TaxBoardLane {
+  stage_id: number | null;
+  name: string | null;
+  color: string | null;
+  is_active: boolean;
+  /** Every return in it that the filters find, not only the ones sent. */
+  total: number;
+  /** How many of them wait on the signed-in person, to do or to review. */
+  waiting_on_me: number;
+  returns: TaxBoardCard[];
+}
+
+export interface TaxReturnsBoardData { lanes: TaxBoardLane[]; perLane: number; maxPerLane: number; total: number; counts?: TaxReturnChipCounts }
+
+export interface TaxReturnsBoardOptions {
+  /** How many returns to send of a lane someone asked more of; the key is a stage ID or 'none'. */
+  show?: Record<string, number>;
+  /** Only this lane. */
+  lane?: string;
+  /** The return just moved: it comes first in its lane. */
+  first?: number;
+  refresh?: boolean;
+}
+
 /** Why a return or letter is someone's next one (TaxReturns::NextUp). */
 export type TaxNextUpReason = 'letter' | 'new_paper' | 'late' | 'review' | 'own';
 
@@ -763,6 +796,8 @@ export interface TaxHomeData {
   /** total: everything that waits on this person. skipped: how many of those were put off in this visit. */
   next_up: { total: number; skipped: number; items: TaxNextUpItem[] };
   tasks: DailyTask[];
+  /** How many tasks this person has today. More than tasks has when they don't all fit. */
+  task_total?: number;
 }
 
 export type TaxBulkAction = 'assign_preparer' | 'assign_reviewer' | 'move_stage' | 'set_due_date' | 'set_priority' | 'request_signature';
@@ -1108,6 +1143,16 @@ export const taxPracticeApi = {
       `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
     return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total, counts: response.meta.counts };
   },
+  /** The open returns the same filters find, in one lane per stage. */
+  getReturnsBoard: async (
+    filters: Omit<TaxReturnFilters, 'page' | 'per_page' | 'counts' | 'refresh' | 'state'>,
+    { show = {}, lane, first, refresh }: TaxReturnsBoardOptions = {}, signal?: AbortSignal,
+  ): Promise<TaxReturnsBoardData> => {
+    const sizes = Object.entries(show).map(([key, size]) => `${key}:${size}`).join(',');
+    const { lanes, meta } = await api.get<{ lanes: TaxBoardLane[]; meta: { per_lane: number; max_per_lane: number; total: number; counts?: TaxReturnChipCounts } }>(
+      `${base}/returns/board`, { ...filters, q: filters.q || undefined, show: sizes || undefined, lane, first, refresh: refresh || undefined }, { signal });
+    return { lanes, perLane: meta.per_lane, maxPerLane: meta.max_per_lane, total: meta.total, counts: meta.counts };
+  },
   /** Tax Home in one read. skip: returns put off for now. refresh: the page read itself again. */
   getHome: ({ skip = [], refresh = false }: { skip?: number[]; refresh?: boolean } = {}, signal?: AbortSignal) =>
     api.get<TaxHomeData>(`${base}/home`, { skip: skip.length > 0 ? skip.join(',') : undefined, refresh: refresh || undefined }, { signal }),
@@ -1142,11 +1187,15 @@ export const taxPracticeApi = {
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
   transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),
-  /** Moves a return and says what client email the move queued, if any. Facts are saved with the move, or neither is. */
-  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
+  /**
+   * Moves a return and says what client email the move queued, if any. Facts are saved with the move, or neither is.
+   * realSkipReason: with skipClientEmail, record why the email couldn't have gone anyway before "staff chose not to".
+   */
+  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; realSkipReason?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     api.post<{ return: TaxReturnDetail; previous_stage_id: number | null; client_email?: TaxClientEmail | null }>(
       `${returnPath(id)}/transition`,
-      { tax_workflow_stage_id: stageId, ...(options.facts ? { tax_return: options.facts } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}) },
+      { tax_workflow_stage_id: stageId, ...(options.facts ? { tax_return: options.facts } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}),
+        ...(options.realSkipReason ? { real_skip_reason: true } : {}) },
     ),
   approveReturn: (id: number, input: {
     expected_updated_at: string; expected_next_stage_id: number | null; review_reason?: string; skip_client_email: boolean;
