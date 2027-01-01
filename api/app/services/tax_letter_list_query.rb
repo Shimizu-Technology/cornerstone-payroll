@@ -28,7 +28,7 @@ class TaxLetterListQuery
   end
 
   def payroll_snapshot
-    return if AgencyNotices::QueueQuery.access_denial(@user, organization_id: @organization.id)
+    return if AgencyNotices::QueueQuery.access_denial(@user, organization_id: @organization.id, deactivate_closed_practice: false)
 
     TenantScope.as_system(reason: "Agency letters for authorized staff companies") do
       AgencyNotices::QueueQuery.new(user: @user).with_authorized_snapshot do |companies, _records, enabled_ids|

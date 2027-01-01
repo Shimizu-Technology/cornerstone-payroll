@@ -576,7 +576,7 @@ for (const viewport of VIEWPORTS) {
     test('a saved letter keeps the routing cue and focuses its due date when asked', async ({ page }) => {
       const state = await mockApi(page);
       Object.assign(state.returns[0], { return_type: 'notice', due_on: null, notice_routing: NOTICE_ROUTING });
-      await page.goto('/tax/returns/71');
+      await page.goto('/tax/returns/71/documents');
       await expect(page.getByRole('heading', { name: /2026 Notice response/ })).toBeVisible();
       await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
       await page.getByRole('button', { name: 'Edit notice due date' }).click();

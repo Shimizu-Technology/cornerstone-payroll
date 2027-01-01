@@ -107,12 +107,12 @@ module AgencyNotices
       validate_filters!
     end
 
-    def self.access_denial(user, organization_id:, capability: :payroll_operations)
+    def self.access_denial(user, organization_id:, capability: :payroll_operations, deactivate_closed_practice: true)
       if Current.view_as_grant || !user || !StaffRolePolicy.allowed?(user, :staff_workspace)
         return "Staff access required"
       end
 
-      unless user.payroll_access_allowed? && StaffRolePolicy.allowed?(user, capability)
+      unless user.payroll_access_allowed?(deactivate_closed_practice: deactivate_closed_practice) && StaffRolePolicy.allowed?(user, capability)
         return StaffRolePolicy.error_message(capability)
       end
 
