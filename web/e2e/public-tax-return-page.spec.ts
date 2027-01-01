@@ -28,6 +28,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
     const shot = async (page: Page, title: string, fullPage = true) => {
       if (!process.env.E2E_EVIDENCE_DIR) return;
+      if (fullPage) await page.evaluate(() => { window.scrollTo(0, 0); document.getElementById('main-content')?.scrollTo(0, 0); });
       await page.waitForTimeout(300);
       // On a laptop the page's own area scrolls, not the document, so a tall window shows all of it.
       if (fullPage && !mobile) await page.setViewportSize({ width: viewport.width, height: 1500 });
