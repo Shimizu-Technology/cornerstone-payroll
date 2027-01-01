@@ -6032,7 +6032,13 @@ export type UpcomingPaydaysParams = {
   approval_due_days?: number | '';
 };
 
-export type UpcomingPayday = { start_date: string; end_date: string; pay_date: string } & Partial<Omit<FirmScheduleDates, 'pay_date'>>;
+export type UpcomingPayday = {
+  start_date: string;
+  end_date: string;
+  pay_date: string;
+  /** The payday the schedule gives, only when someone set a different one on this pay period. */
+  schedule_pay_date?: string;
+} & Partial<Omit<FirmScheduleDates, 'pay_date'>>;
 
 export interface UpcomingPaydaysResponse {
   upcoming_paydays: UpcomingPayday[];

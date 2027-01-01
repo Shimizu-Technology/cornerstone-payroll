@@ -147,7 +147,7 @@ test('requires correcting an invalid AIRE payday before saving', async ({ page }
 
   await offset.fill('2');
   await save.click();
-  await expect(page.getByText(/The new effective-dated schedule and legal workweek are confirmed/)).toBeVisible();
+  await expect(page.getByText(/This schedule and workweek start .+ Payrolls already made didn’t change\./)).toBeVisible();
   expect(saves).toEqual([expect.objectContaining({
     pay_schedule: expect.objectContaining({ pay_date_offset_days: 2, time_tracking_cutoff_days: 1 }),
   })]);

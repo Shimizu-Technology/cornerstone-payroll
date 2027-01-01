@@ -117,7 +117,8 @@ function PreviewList({ rows, deadlines }: { rows: UpcomingPayday[]; deadlines: b
       <span className="text-neutral-600">{formatDateRange(row.start_date, row.end_date)}</span>
       {deadlines && <span><span className="text-xs text-neutral-600 sm:hidden">Files due </span><span className="font-medium text-neutral-950">{row.files_due_on ? formatDate(row.files_due_on, { includeWeekday: true }) : '—'}</span></span>}
       {deadlines && <span><span className="text-xs text-neutral-600 sm:hidden">Approve by </span><span className="font-medium text-neutral-950">{row.approval_due_on ? formatDate(row.approval_due_on, { includeWeekday: true }) : '—'}</span></span>}
-      <span><span className="text-xs text-neutral-600 sm:hidden">Payday </span><span className="font-semibold text-neutral-950">{formatDate(row.pay_date, { includeWeekday: true })}</span></span>
+      <span><span className="text-xs text-neutral-600 sm:hidden">Payday </span><span className="font-semibold text-neutral-950">{formatDate(row.pay_date, { includeWeekday: true })}</span>
+        {row.schedule_pay_date && <span className="block text-xs leading-5 text-neutral-600">Set by hand. The schedule says {formatDate(row.schedule_pay_date, { includeWeekday: true })}.</span>}</span>
     </li>)}
   </ul>;
 }
@@ -196,8 +197,8 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
       <div className="flex items-center gap-3"><CalendarCheck className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Files due and Approve by</CardTitle></div>
       <CardDescription>
         {firmOps
-          ? 'When the client’s payroll files are due and when the client must approve each payroll. A weekend or Guam holiday moves the date to the business day before, and no date falls before the pay period ends. These are your firm’s working deadlines, not tax deposit dates, and the 7-day payroll cutoff below doesn’t change.'
-          : 'These deadlines are part of the firm payroll tools, which are off for this client.'}
+          ? 'When the client’s payroll files are due, and when they have to approve each payroll. A weekend or Guam holiday moves the date to the business day before, but never before the pay period ends. These aren’t tax deposit dates.'
+          : 'These dates are off for this client.'}
       </CardDescription>
     </CardHeader>
     <CardContent className="grid min-w-0 gap-5 sm:grid-cols-2">
@@ -209,14 +210,14 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
           max={defaults.max_days_before_payday} paydayWeekday={weekday} weekRange={weekRange}
           onChange={days => onChange({ filesDue, approvalDue: days })} />
         <div className="min-w-0 space-y-2 sm:col-span-2" aria-live="polite">
-          <p className="text-sm font-semibold text-neutral-950">The next {PREVIEW_COUNT} paydays with these dates</p>
+          {changed && <p className="text-sm font-semibold text-neutral-950">The next {PREVIEW_COUNT} paydays with these dates</p>}
           {scheduleChanged && <p className="text-xs leading-5 text-neutral-600">Paydays here are from the saved schedule. Save the schedule change to see its new paydays.</p>}
-          {preview?.length ? <><PreviewHeader deadlines /><PreviewList rows={preview} deadlines /></>
-            : <p className="text-sm text-neutral-600">{previewError ?? 'Loading the coming dates…'}</p>}
+          {changed && (preview?.length ? <><PreviewHeader deadlines /><PreviewList rows={preview} deadlines /></>
+            : <p className="text-sm text-neutral-600">{previewError ?? 'Loading the coming dates…'}</p>)}
           {[...new Set((preview ?? []).flatMap(row => row.warnings ?? []))].map(warning => (
             <p key={warning} className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-sm text-warning-950">{warning}</p>
           ))}
-          <p className="text-xs leading-5 text-neutral-600">Nothing changes until you save. A date set by hand on one pay period stays as it is.</p>
+          <p className="text-xs leading-5 text-neutral-600">{changed ? 'Nothing changes until you save.' : 'Coming paydays, above, lists the dates these make. Change either one to see the new dates here before you save.'} A date set by hand on one pay period stays as it is.</p>
         </div>
       </> : (
         <div className="space-y-2 text-sm leading-6 text-neutral-700 sm:col-span-2">
@@ -257,7 +258,7 @@ export function ComingPaydaysCard({ companyId, refreshKey }: { companyId: number
   return <Card id={COMING_PAYDAYS_ANCHOR} tabIndex={-1} className="scroll-mt-24">
     <CardHeader>
       <div className="flex items-center gap-3"><CalendarDays className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Coming paydays</CardTitle></div>
-      <CardDescription>From the saved pay schedule, after the weekend and holiday rule. A pay period saved with another pay date shows that date.</CardDescription>
+      <CardDescription>From the saved schedule. Weekends and bank holidays are already counted.</CardDescription>
     </CardHeader>
     <CardContent className="space-y-2">
       {rows?.length ? <><PreviewHeader deadlines={deadlines} /><PreviewList rows={rows} deadlines={deadlines} /></>

@@ -132,6 +132,16 @@ RSpec.describe "GET /api/v1/admin/pay_schedule_settings/upcoming_paydays", type:
     expect(first).to include("files_due_on" => "2026-12-14", "files_due_overridden" => true)
   end
 
+  it "says what the schedule gives for a period whose payday someone set to another date, and only for that period" do
+    biweekly!
+    PayrollSubmissionPeriod.create!(source: "schedule", company: company, start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12),
+      pay_date: Date.new(2026, 12, 16))
+
+    list = rows
+    expect(list.first).to include("pay_date" => "2026-12-16", "schedule_pay_date" => "2026-12-18")
+    expect(list.drop(1)).to all(satisfy { |row| !row.key?("schedule_pay_date") })
+  end
+
   it "lists paydays without deadlines while the firm payroll tools are off" do
     biweekly!(files: 3, approval: 1)
     upcoming({ count: 2 })
