@@ -1,51 +1,76 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
-import { Download, RefreshCw, ShieldAlert } from 'lucide-react';
+import { ChevronDown, Download, RefreshCw, ShieldAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { ApiError, apiClient, yearEndApi, type filingSubmitterApi } from '@/services/api';
+import { ApiError, yearEndApi } from '@/services/api';
 import { saveBlob } from '@/lib/save-blob';
 import { yearEndPath } from '@/lib/routes';
 import type { ActiveYearEndStep, YearEndChecklist, YearEndDocument } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 
-const fieldsNeededFor1099 = new Set(['ein', 'name', 'address_line1', 'city', 'state', 'zip', 'contact_name', 'contact_phone']);
+const handoutLabels: Record<string, string> = {
+  w2_employee_copies: 'W-2s for employees (PDF)',
+  form_1099_recipient_copies: '1099s for contractors (PDF)',
+};
+const agencyLabels: Record<string, string> = {
+  w2_efile: 'W-2 e-file',
+  form_1099_pub1220: '1099 e-file for GuamTax',
+};
+const recordLabels: Record<string, string> = {
+  w2_drt_copy_1: 'W-2 Copy 1 (PDF)',
+  w3ss_totals: 'W-3SS totals (PDF)',
+  form_1099_payer_record: '1099 payer copies (PDF)',
+  form_1096_totals: '1096 totals (PDF)',
+};
+const fieldLabels: Record<string, string> = {
+  ein: 'firm EIN', name: 'firm name', address_line1: 'street address',
+  city: 'city', state: 'state or territory', zip: 'ZIP code', contact_name: 'contact name',
+  contact_phone: 'contact phone', contact_email: 'contact email', bso_user_id: 'Social Security BSO user ID',
+};
 
-/** The year's documents to print, keep or send, one row each. */
+/** The year's documents grouped by what staff do with them. */
 export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
   checklist: YearEndChecklist;
   step: ActiveYearEndStep<'print_and_file'>;
-  /** A final e-file was saved: the filing section's list of final files is out of date. */
   onFinalFileDownloaded?: () => void;
 }): ReactElement {
-  const companyId = checklist.company.id;
-  const has1099Draft = step.data.documents.some((document) => document.key === 'form_1099_pub1220' && document.draft && document.available);
-  const [profile, setProfile] = useState<{ companyId: number; missing: boolean } | null>(null);
-  useEffect(() => {
-    if (!has1099Draft) return;
-    const controller = new AbortController();
-    void apiClient.get<Awaited<ReturnType<typeof filingSubmitterApi.get>>>('/admin/filing_submitter', undefined, { companyId, signal: controller.signal })
-      .then(({ exists, missing_fields }) => {
-        if (!controller.signal.aborted) {
-          setProfile({ companyId, missing: exists === false || missing_fields?.some((field) => fieldsNeededFor1099.has(field)) === true });
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setProfile({ companyId, missing: false });
-      });
-    return () => controller.abort();
-    // A fresh checklist checks again: someone may have finished the details since.
-  }, [checklist, companyId, has1099Draft]);
-
-  // The step summary says when these are drafts; each row carries a badge.
-  return (
+  const handouts = step.data.documents.filter((document) => Object.hasOwn(handoutLabels, document.key));
+  const agency = step.data.documents.filter((document) => Object.hasOwn(agencyLabels, document.key));
+  const records = step.data.documents.filter((document) => !Object.hasOwn(handoutLabels, document.key) && !Object.hasOwn(agencyLabels, document.key));
+  const rows = (documents: YearEndDocument[], forRecords = false) => (
     <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
-      {step.data.documents.map((document) => (
-        <DocumentRow key={`${document.key}:${document.draft}`} document={document} companyId={companyId} taxYear={checklist.tax_year}
-          draftProfileMissing={document.key === 'form_1099_pub1220' && document.draft && profile?.companyId === companyId && profile.missing}
-          onFinalFileDownloaded={onFinalFileDownloaded} />
+      {documents.map((document) => (
+        <DocumentRow key={`${document.key}:${document.draft}`} document={document} companyId={checklist.company.id} taxYear={checklist.tax_year}
+          forRecords={forRecords} onFinalFileDownloaded={onFinalFileDownloaded} />
       ))}
     </ul>
+  );
+
+  return (
+    <div className="space-y-5">
+      {handouts.length > 0 && (
+        <section aria-labelledby="year-end-handouts">
+          <h3 id="year-end-handouts" className="mb-2 font-semibold text-neutral-950">Give to people</h3>
+          {rows(handouts)}
+        </section>
+      )}
+      {agency.length > 0 && (
+        <section aria-labelledby="year-end-agency-files">
+          <h3 id="year-end-agency-files" className="mb-2 font-semibold text-neutral-950">Send to the agencies</h3>
+          {rows(agency)}
+        </section>
+      )}
+      {records.length > 0 && (
+        <details className="group">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-4 font-semibold text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 [&::-webkit-details-marker]:hidden">
+            Keep for your records
+            <ChevronDown className="h-4 w-4 group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="mt-2">{rows(records, true)}</div>
+        </details>
+      )}
+    </div>
   );
 }
 
@@ -60,11 +85,11 @@ function downloadError(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'The file could not be downloaded.';
 }
 
-function DocumentRow({ document, companyId, taxYear, draftProfileMissing, onFinalFileDownloaded }: {
+function DocumentRow({ document, companyId, taxYear, forRecords, onFinalFileDownloaded }: {
   document: YearEndDocument;
   companyId: number;
   taxYear: number;
-  draftProfileMissing: boolean;
+  forRecords: boolean;
   onFinalFileDownloaded?: () => void;
 }): ReactElement {
   const stillMounted = useStillMounted();
@@ -73,15 +98,11 @@ function DocumentRow({ document, companyId, taxYear, draftProfileMissing, onFina
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const headingId = `year-end-document-${document.key}${document.draft ? '-draft' : ''}`;
-  const available = document.available && !draftProfileMissing;
-  const is1099Draft = document.key === 'form_1099_pub1220' && document.draft;
+  const missing = (document.missing_firm_fields ?? []).map((field) => fieldLabels[field] ?? field.replaceAll('_', ' '));
+  if (document.missing_transmitter_code) missing.push('Guam DRT transmitter control code (TCC)');
+  const available = document.available && missing.length === 0;
   const detailsPath = `${yearEndPath(taxYear)}&efile_details=1#filing-submitter`;
-  let description = document.description;
-  if (draftProfileMissing) {
-    description = 'Finish your firm’s e-file details first.';
-  } else if (is1099Draft && document.available) {
-    description = 'Review a test file once your firm’s e-file details are ready.';
-  }
+  const fileLabel = handoutLabels[document.key] ?? agencyLabels[document.key] ?? recordLabels[document.key] ?? document.title;
 
   async function download() {
     if (loading || !available || (needsConfirmation && !confirmed)) return;
@@ -103,10 +124,10 @@ function DocumentRow({ document, companyId, taxYear, draftProfileMissing, onFina
     <li className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6" aria-labelledby={headingId}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 id={headingId} className="font-semibold text-neutral-950">{document.title}</h3>
-          {document.draft && (available || draftProfileMissing) && <Badge variant="warning">Draft</Badge>}
+          <h4 id={headingId} className="font-semibold text-neutral-950">{document.title}</h4>
+          {document.draft && (available || missing.length > 0) && <Badge variant="warning">Draft</Badge>}
         </div>
-        <p className="mt-1 text-sm text-neutral-800">{description}</p>
+        <p className="mt-1 text-sm text-neutral-800">{document.description}</p>
         <p className="mt-1 text-sm leading-6 text-neutral-600">{document.detail}</p>
         {(document.contains_full_ssn || document.contains_full_tin) && (
           <p className="mt-2 flex gap-1.5 text-sm text-neutral-700">
@@ -117,13 +138,12 @@ function DocumentRow({ document, companyId, taxYear, draftProfileMissing, onFina
         {!document.available && document.unavailable_reason && (
           <p className="mt-2 text-sm text-neutral-700">{document.unavailable_reason}</p>
         )}
-        {document.missing_transmitter_code && (
+        {missing.length > 0 && (
           <p className="mt-2 text-sm text-warning-900">
-            The final file needs your transmitter control code (TCC) from Guam DRT. An organization admin can add it under{' '}
-            <Link className="font-semibold underline underline-offset-2" to={detailsPath}>Your firm’s e-file details</Link>.
+            Missing firm details: {missing.join(', ')}.{' '}
+            <Link className="font-semibold text-primary-800 underline underline-offset-2" to={detailsPath}>Your firm’s e-file details</Link>
           </p>
         )}
-        {draftProfileMissing && <Link className="mt-2 inline-block text-sm font-semibold underline underline-offset-2" to={detailsPath}>Your firm’s e-file details</Link>}
         {available && needsConfirmation && (
           <label className="mt-3 flex min-h-11 items-start gap-2 text-sm text-neutral-700">
             <input type="checkbox" className="mt-1" checked={confirmed} disabled={loading} onChange={(event) => setConfirmed(event.target.checked)} />
@@ -141,14 +161,14 @@ function DocumentRow({ document, companyId, taxYear, draftProfileMissing, onFina
       </div>
       <Button
         className="w-full shrink-0 sm:w-auto"
-        variant={document.draft ? 'outline' : 'primary'}
+        variant={forRecords || document.draft ? 'outline' : 'primary'}
         onClick={() => void download()}
         disabled={!available || (needsConfirmation && !confirmed)}
         loading={loading}
         loadingLabel={document.format === 'pdf' ? 'Preparing PDF…' : 'Preparing file…'}
         aria-describedby={headingId}
       >
-        <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />{document.draft ? 'Download draft' : document.format === 'pdf' ? 'Download PDF' : 'Download e-file'}
+        <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />Download {document.draft ? 'draft ' : ''}{fileLabel}
       </Button>
     </li>
   );

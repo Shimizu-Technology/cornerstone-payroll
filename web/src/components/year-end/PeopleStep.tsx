@@ -15,7 +15,7 @@ type PeopleStepData = ActiveYearEndStep<'people'>;
 const PAGE_SIZE = 20;
 
 function missingLabel(person: YearEndPerson): string {
-  const ids = person.kind === 'contractor' ? 'TIN' : 'SSN';
+  const ids = person.kind === 'contractor' ? 'Social Security number or EIN' : 'Social Security number';
   return person.missing_fields.map((field) => (field === 'ssn' ? ids : 'address')).join(' and ');
 }
 
@@ -96,12 +96,27 @@ function PersonRow({ person, companyId, canEditInline, returnTo, onSaved }: {
   // Every employee save re-checks the SSN, so only an address-only gap can be fixed here.
   const addressOnly = canEditInline && person.missing_fields.length === 1 && person.missing_fields[0] === 'address';
 
+  const address = person.printed_address ?? [
+    person.address_line1, person.address_line2,
+    [person.city, person.state, person.zip].filter(Boolean).join(' '),
+  ].filter(Boolean);
+  const contractor = person.kind === 'contractor';
+  const printedName = person.printed_name?.filter(Boolean).join('\n') || person.name;
+  const idLabel = person.tax_id_type === 'EIN' ? 'EIN' : person.tax_id_type === 'SSN' || !contractor ? 'SSN' : 'Tax ID';
+
   return (
     <li id={personAnchor(person.kind, person.employee_id)} className="scroll-mt-28 py-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <p className="font-medium text-neutral-950 [overflow-wrap:anywhere]">{person.name}</p>
-          <Badge variant="warning" className="mt-1">Missing {missingLabel(person)}</Badge>
+          <p className="whitespace-pre-line font-medium text-neutral-950 [overflow-wrap:anywhere]">{printedName}</p>
+          <p className="mt-0.5 text-sm text-neutral-700">
+            {contractor ? '1099' : 'W-2'} · {idLabel} {person.tax_id_last4 ? `ending in ${person.tax_id_last4}` : 'missing'}
+          </p>
+          {address.length > 0 && <p className="mt-1 whitespace-pre-line text-sm text-neutral-700 [overflow-wrap:anywhere]">{address.join('\n')}</p>}
+          {person.missing_fields.length > 0 && <Badge variant="warning" className="mt-1">Missing {missingLabel(person)}</Badge>}
+          {contractor && person.w9_on_file !== null && person.w9_on_file !== undefined && (
+            <p className="mt-1 text-sm text-neutral-700">{person.w9_on_file ? 'W-9 on file' : 'W-9 not on file'}</p>
+          )}
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:shrink-0">
           {addressOnly && !editing && (
@@ -112,7 +127,7 @@ function PersonRow({ person, companyId, canEditInline, returnTo, onSaved }: {
             aria-label={`Open ${person.name}`}
             className="inline-flex min-h-11 items-center justify-center gap-1 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-800 hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9"
           >
-            Open employee<ArrowRight className="h-4 w-4" aria-hidden="true" />
+            {contractor ? 'Open contractor' : 'Open employee'}<ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         </div>
       </div>
@@ -252,27 +267,30 @@ function AddressChangesList({ entries, issueEmployeeIds, companyId, canEditInlin
   );
 }
 
-function PeopleList({ title, people, companyId, canEditInline, returnTo, onSaved }: {
-  title: string;
+function PeopleList({ people, companyId, canEditInline, returnTo, onSaved }: {
   people: YearEndPerson[];
   companyId: number;
   canEditInline: boolean;
   returnTo: string;
   onSaved: (message: string) => Promise<void>;
 }): ReactElement | null {
-  const [shown, setShown] = useState(PAGE_SIZE);
+  const [showAll, setShowAll] = useState(false);
   if (people.length === 0) return null;
   return (
     <div>
-      <h3 className="text-sm font-semibold text-neutral-900">{title} ({people.length})</h3>
-      <ul className="divide-y divide-neutral-200">
-        {people.slice(0, shown).map((person) => (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-neutral-900">People on the forms ({people.length})</h3>
+        {people.length > PAGE_SIZE && (
+          <Button size="sm" variant="outline" className="min-h-11 min-w-32" aria-expanded={showAll} aria-controls="year-end-people-list" onClick={() => setShowAll((value) => !value)}>
+            {showAll ? `Show first ${PAGE_SIZE}` : `Show all ${people.length}`}
+          </Button>
+        )}
+      </div>
+      <ul id="year-end-people-list" className="divide-y divide-neutral-200">
+        {(showAll ? people : people.slice(0, PAGE_SIZE)).map((person) => (
           <PersonRow key={`${person.kind}-${person.employee_id}`} person={person} companyId={companyId} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
         ))}
       </ul>
-      {people.length > shown && (
-        <Button size="sm" variant="outline" className="mt-2" onClick={() => setShown(people.length)}>Show all {people.length}</Button>
-      )}
     </div>
   );
 }
@@ -285,8 +303,7 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
 }): ReactElement {
   const location = useLocation();
   const returnTo = `${location.pathname}${location.search}#step-people`;
-  const employees = step.data.employees ?? [];
-  const contractors = step.data.contractors ?? [];
+  const { people_for_forms: peopleForForms, employees = [], contractors = [] } = step.data;
   const oneOffPayees = step.data.one_off_payees ?? [];
   const duplicates = step.data.duplicate_tins ?? [];
   const linked = step.data.linked_checks ?? [];
@@ -307,21 +324,13 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
     />
   );
 
-  if (employees.length === 0 && contractors.length === 0 && oneOffPayees.length === 0 && efileIssues.length === 0 && duplicates.length === 0 && w9Missing.length === 0) {
-    return (
-      <div className="space-y-5">
-        <p className="text-sm text-neutral-700">
-          {step.data.contractor_error ?? `All ${step.data.w2_employee_count ?? 0} W-2 employees${checklist.files_1099 ? ` and ${step.data.contractor_count ?? 0} 1099 payees` : ''} have what the forms need.`}
-        </p>
-        {addressChangesList}
-        <SmallerOneOffPayeeList checklist={checklist} payees={smaller} candidates={candidates} onSaved={onSaved} onRefresh={onRefresh} />
-        <LinkedChecksList checklist={checklist} groups={linked} onSaved={onSaved} />
-      </div>
-    );
-  }
+  const people = [...(peopleForForms ?? [...employees, ...contractors])].sort((a, b) => (
+    Number(Boolean(b.needs_attention ?? b.missing_fields.length)) - Number(Boolean(a.needs_attention ?? a.missing_fields.length))
+  ));
 
   return (
     <div className="space-y-5">
+      {people.length === 0 && oneOffPayees.length === 0 && !step.data.contractor_error && <p className="text-sm text-neutral-700">No employees or contractors have forms to check.</p>}
       {efileIssues.length > 0 && <ul className="space-y-3 text-sm">{efileIssues.map((issue, index) => (
         <EfileIssueRow
           key={`${issue.employee_id}-${index}`}
@@ -333,8 +342,7 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
           onSaved={onSaved}
         />
       ))}</ul>}
-      <PeopleList title="Employees" people={employees} companyId={checklist.company.id} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
-      <PeopleList title="1099 payees" people={contractors} companyId={checklist.company.id} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
+      <PeopleList people={people} companyId={checklist.company.id} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
       {addressChangesList}
       {w9Missing.length > 0 && (
         <div>

@@ -2,6 +2,7 @@ import { formatPhone } from '@/lib/display-phone';
 import { EmployerFilingSettings, type ContactEditRequest } from './EmployerFilingSettings';
 import { useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
+import { clientDetailsEditPath } from '@/lib/routes';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { companiesApi } from '@/services/api';
@@ -121,21 +122,26 @@ export function EmployerStep({ checklist, step, onSaved }: {
   );
 
   useEffect(() => {
-    if (fields.length === 0 && !hasContactIssue) return;
+    if (checklist.company.test_workspace && fields.length === 0 && !hasContactIssue) return;
     let active = true;
     setPermissionError(false);
     void companiesApi.get(checklist.company.id, checklist.company.id)
       .then((response) => { if (active) setEditable(response.company.editable_fields ?? []); })
       .catch(() => { if (active) setPermissionError(true); });
     return () => { active = false; };
-  }, [checklist.company.id, fields.length, hasContactIssue, lookupAttempt]);
+  }, [checklist.company.id, checklist.company.test_workspace, fields.length, hasContactIssue, lookupAttempt]);
 
-  const address = [step.data.address_line1, step.data.address_line2, [step.data.city, step.data.state, step.data.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const address = (step.data.printed_address ?? [step.data.address_line1, step.data.address_line2, [step.data.city, step.data.state, step.data.zip].filter(Boolean).join(' ')].filter(Boolean)).join('\n');
+  const editLink = (field: 'name' | 'ein' | 'address_line1', label: string) => (
+    !checklist.company.test_workspace && editable?.includes(field) && (
+      <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2" to={clientDetailsEditPath(checklist.company.id, field)}>{label}</Link>
+    )
+  );
   const summary = (
     <dl className="grid gap-3 text-sm sm:grid-cols-2">
-      <div><dt className="text-xs font-semibold text-neutral-600">Employer</dt><dd className="text-neutral-950 [overflow-wrap:anywhere]">{step.data.name}</dd></div>
-      <div><dt className="text-xs font-semibold text-neutral-600">EIN</dt><dd className="text-neutral-950">{step.data.ein || 'Missing'}</dd></div>
-      <div><dt className="text-xs font-semibold text-neutral-600">Address</dt><dd className="text-neutral-950 [overflow-wrap:anywhere]">{address || 'Missing'}</dd></div>
+      <div><dt className="text-xs font-semibold text-neutral-600">Legal name on the forms</dt><dd className="text-neutral-950 [overflow-wrap:anywhere]">{step.data.name || 'Missing'}<br />{editLink('name', 'Edit legal name')}</dd></div>
+      <div><dt className="text-xs font-semibold text-neutral-600">EIN on the forms</dt><dd className="text-neutral-950">{step.data.printed_ein ?? (step.data.ein || 'Missing')}<br />{editLink('ein', 'Edit EIN')}</dd></div>
+      <div><dt className="text-xs font-semibold text-neutral-600">Address on the forms</dt><dd className="text-neutral-950 [overflow-wrap:anywhere]"><span className="whitespace-pre-line">{address || 'Missing'}</span><br />{editLink('address_line1', 'Edit address')}</dd></div>
       <div><dt className="text-xs font-semibold text-neutral-600">Contact</dt><dd className="text-neutral-950 [overflow-wrap:anywhere]">{[formatPhone(step.data.phone), step.data.email].filter(Boolean).join(' · ') || 'Missing'}</dd></div>
     </dl>
   );
@@ -154,7 +160,7 @@ export function EmployerStep({ checklist, step, onSaved }: {
   )) ? (
     <p className="text-sm text-neutral-700">A manager or admin can change the filing contact on this page.</p>
   ) : null;
-  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} action={issueAction} />{contactNote}{hasContactIssue && editLookup}{ssaAddress}{filingSettings}</>;
+  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} action={issueAction} />{contactNote}{(hasContactIssue || permissionError) && editLookup}{ssaAddress}{filingSettings}</>;
 
   const editableFields = fields.filter((field) => editable?.includes(field));
   const lockedFields = editable ? fields.filter((field) => !editable.includes(field)) : [];
@@ -176,6 +182,7 @@ export function EmployerStep({ checklist, step, onSaved }: {
 
   return (
     <div className="space-y-4">
+      {summary}
       <IssueList issues={step.issues} action={issueAction} />
       {contactNote}
       {ssaAddress}

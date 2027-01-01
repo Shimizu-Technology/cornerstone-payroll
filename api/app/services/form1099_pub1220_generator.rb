@@ -3,6 +3,8 @@
 # IRS Pub 1220, tax year 2025, Rev. 5-2026, Part C. DRT's 2026 version
 # remains to be confirmed. All positions are one-based. CR/LF occupies 749-750.
 class Form1099Pub1220Generator
+  REQUIRED_TRANSMITTER_FIELDS = %i[ein name address_line1 city state zip contact_name contact_phone].freeze
+
   class InvalidFile < ArgumentError
     attr_reader :problems
     def initialize(problems)
