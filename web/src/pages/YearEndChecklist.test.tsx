@@ -666,7 +666,7 @@ describe('Year-end checklist', () => {
     expect(within(drafts).getByText('Downloads')).toBeTruthy();
     expect(within(drafts).queryByRole('heading', { name: 'Employee copies (B and C)' })).toBeNull();
     fireEvent.click(within(drafts).getByRole('button', { name: 'Show Print and file' }));
-    expect(within(drafts).getByRole('button', { name: 'Download draft' })).toBeTruthy();
+    expect(within(drafts).getByRole('button', { name: 'Download draft W-2s for employees (PDF)' })).toBeTruthy();
     expect(screen.getByText('Next: step 7, mark w-2s ready.')).toBeTruthy();
 
     cleanup();
@@ -674,7 +674,7 @@ describe('Year-end checklist', () => {
     renderPage();
 
     const final = await screen.findByRole('region', { name: /Print and file/ });
-    expect(within(final).getByRole('button', { name: 'Download PDF' })).toBeTruthy();
+    expect(within(final).getByRole('button', { name: 'Download W-2s for employees (PDF)' })).toBeTruthy();
     expect(screen.getByText('Ready')).toBeTruthy();
   });
 
@@ -693,12 +693,12 @@ describe('Year-end checklist', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark 2026 W-2s ready' }));
 
     // Same step, not remounted: it opens because the copies became final.
-    expect(await within(region).findByRole('button', { name: 'Download PDF' })).toBeTruthy();
+    expect(await within(region).findByRole('button', { name: 'Download W-2s for employees (PDF)' })).toBeTruthy();
     expect(screen.getByRole('region', { name: /Print and file/ })).toBe(region);
 
     fireEvent.click(within(region).getByRole('button', { name: 'Hide Print and file' }));
     expect(within(region).getByRole('button', { name: 'Show Print and file' })).toBeTruthy();
-    expect(within(region).queryByRole('button', { name: 'Download PDF' })).toBeNull();
+    expect(within(region).queryByRole('button', { name: 'Download W-2s for employees (PDF)' })).toBeNull();
   });
 
   it('still saves a download when print and file is collapsed while it runs', async () => {
@@ -712,7 +712,7 @@ describe('Year-end checklist', () => {
     renderPage();
 
     const region = await screen.findByRole('region', { name: /Print and file/ });
-    fireEvent.click(within(region).getByRole('button', { name: 'Download PDF' }));
+    fireEvent.click(within(region).getByRole('button', { name: 'Download W-2s for employees (PDF)' }));
     fireEvent.click(within(region).getByRole('button', { name: 'Hide Print and file' }));
     expect(within(region).queryByRole('button', { name: /Preparing PDF/ })).toBeNull();
 
@@ -752,7 +752,7 @@ describe('Year-end checklist', () => {
     renderPage();
 
     const before = await screen.findByRole('region', { name: /Print and file/ });
-    fireEvent.click(within(before).getByRole('button', { name: 'Download PDF' }));
+    fireEvent.click(within(before).getByRole('button', { name: 'Download W-2s for employees (PDF)' }));
     expect(mocks.downloadDocument).toHaveBeenCalledWith(expect.objectContaining({ params: { year: 2026 } }), 7);
     if (change === 'client') fireEvent.click(screen.getByRole('button', { name: 'Open Agana Auto' }));
     else fireEvent.change(screen.getByLabelText('Tax year'), { target: { value: '2027' } });
@@ -764,7 +764,7 @@ describe('Year-end checklist', () => {
     expect(after).not.toBe(before);
     expect(before.isConnected).toBe(false);
     await waitFor(() => expect(within(after).queryByRole('button', { name: /Preparing PDF/ })).toBeNull());
-    expect(within(after).getByRole('button', { name: 'Download PDF' })).toHaveProperty('disabled', false);
+    expect(within(after).getByRole('button', { name: 'Download W-2s for employees (PDF)' })).toHaveProperty('disabled', false);
 
     finish();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -801,7 +801,8 @@ describe('Year-end checklist', () => {
     renderPage();
 
     const before = await screen.findByRole('region', { name: /Print and file/ });
-    for (const button of within(before).getAllByRole('button', { name: 'Download PDF' })) fireEvent.click(button);
+    fireEvent.click(within(before).getByText('Keep for your records'));
+    for (const button of within(before).getAllByRole('button', { name: /^Download W-2/ })) fireEvent.click(button);
     expect(mocks.downloadDocument.mock.calls.map(([download]) => download.params)).toEqual([{ year: 2026 }, { year: 2026 }]);
 
     fireEvent.change(screen.getByLabelText('Tax year'), { target: { value: '2027' } });
@@ -810,7 +811,8 @@ describe('Year-end checklist', () => {
     expect(await screen.findByText('2027 year-end checklist')).toBeTruthy();
 
     const after = await screen.findByRole('region', { name: /Print and file/ });
-    expect(within(after).getAllByRole('button', { name: 'Download PDF' }).map((button) => button.hasAttribute('disabled'))).toEqual([false, false]);
+    fireEvent.click(within(after).getByText('Keep for your records'));
+    expect(within(after).getAllByRole('button', { name: /^Download W-2/ }).map((button) => button.hasAttribute('disabled'))).toEqual([false, false]);
 
     settle.forEach((done) => done());
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -823,7 +825,7 @@ describe('Year-end checklist', () => {
 
     // A download started on 2027 asks for 2027.
     mocks.downloadDocument.mockReturnValueOnce(pending('finishes'));
-    fireEvent.click(within(after).getAllByRole('button', { name: 'Download PDF' })[0]);
+    fireEvent.click(within(after).getAllByRole('button', { name: 'Download W-2s for employees (PDF)' })[0]);
     expect(mocks.downloadDocument).toHaveBeenLastCalledWith(expect.objectContaining({ params: { year: 2027 } }), 7);
     click.mockRestore();
   });
