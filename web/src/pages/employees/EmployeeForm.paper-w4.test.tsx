@@ -178,7 +178,7 @@ const baseEmployee = {
   w4_signed_on: null,
   w4_source_reference: null,
   hire_date: '2025-01-01',
-  ssn: '900-70-1234',
+  ssn_last_four: '1234',
   address_line1: '100 Synthetic Lane',
   city: 'Hagatna',
   state: 'GU',
@@ -233,7 +233,6 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     mocks.employeeForFix.mockResolvedValue({
       data: {
         ...baseEmployee,
-        ssn: null,
         ssn_last_four: '1234',
         readiness_gate_enforced: true,
         w4_effective_on: '',
@@ -316,7 +315,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     mocks.activeCompany = { ...mocks.activeCompany, employee_lifecycle_mode: mode, w4_signed_form_uploads_enabled: true } as typeof mocks.activeCompany;
     const kept = 'Paper W-4 kept as invalid. Ask the employee for a new W-4.';
     // A client sees only the last four digits of the SSN.
-    const clientEmployee = { ...baseEmployee, ssn: null, ssn_last_four: '1234' };
+    const clientEmployee = { ...baseEmployee, ssn_last_four: '1234' };
     mocks.clientGet.mockResolvedValue({ data: clientEmployee });
     mocks.clientUpdate.mockResolvedValue({ data: clientEmployee, w4_request: { id: 91, status: 'rejected', request_kind: 'w4' }, message: kept });
     renderEdit();

@@ -645,7 +645,7 @@ export interface Employee {
   job_title?: string;
   email?: string;
   phone?: string;
-  ssn?: string | null;
+  /** No answer carries a full number; staff ask for it with employeesApi.revealTaxId. */
   ssn_last_four?: string | null;
   contractor_ein_last_four?: string | null;
   date_of_birth?: string;
@@ -737,7 +737,6 @@ export interface Employee {
   }>;
   // Contractor-specific fields
   business_name?: string;
-  contractor_ein?: string;
   contractor_type?: ContractorType;
   contractor_pay_type?: ContractorPayType;
   w9_on_file?: boolean;
@@ -1063,9 +1062,8 @@ export interface EmployeeFormData {
   confirm_same_person_email?: boolean;
   row_revision?: string;
   baseline_values?: Record<string, string | null | undefined>;
-  /** "contact" asks the admin API for a record without the full SSN. */
+  /** "contact" asks the admin API for a contact-only record. */
   response_view?: 'contact';
-  mask_tax_ids?: boolean;
   ssn?: string;
   ssn_confirmation?: string;
   date_of_birth?: string;
@@ -1112,6 +1110,8 @@ export interface EmployeeFormData {
   // Contractor-specific fields
   business_name?: string;
   contractor_ein?: string;
+  /** Staff only: clears the saved EIN. A blank contractor_ein never does. */
+  remove_contractor_ein?: boolean;
   contractor_type?: ContractorType;
   contractor_pay_type?: ContractorPayType;
   w9_on_file?: boolean;

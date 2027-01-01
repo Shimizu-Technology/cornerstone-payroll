@@ -513,7 +513,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     const boundaryLoadReleased = new Promise<void>((resolve): void => {
       releaseBoundaryLoad = resolve;
     });
-    await page.route(`**/api/v1/admin/employees/${fixture.employee_id}`, async (route): Promise<void> => {
+    await page.route(`**/api/v1/admin/employees/${fixture.employee_id}*`, async (route): Promise<void> => {
       if (route.request().method() !== 'GET' || route.request().headers()['x-company-id'] !== String(fixture.other_company_id)) {
         await route.continue();
         return;
@@ -719,7 +719,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     const primaryRequestStarted = new Promise<void>((resolve): void => { markPrimaryRequestStarted = resolve; });
     const primaryResponseReleased = new Promise<void>((resolve): void => { releasePrimaryResponse = resolve; });
 
-    await page.route(`**/api/v1/admin/employees/${fixture.employee_id}`, async (route): Promise<void> => {
+    await page.route(`**/api/v1/admin/employees/${fixture.employee_id}*`, async (route): Promise<void> => {
       if (route.request().headers()['x-company-id'] !== String(fixture.company_id)) {
         await route.continue();
         return;
@@ -755,6 +755,15 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await page.goto(`/companies/${fixture.company_id}/employees/${fixture.employee_id}/edit`);
 
     await expect(page.getByText('Payroll ready', { exact: true })).toBeVisible();
+    // Against the real API: the page opens with the last four, and Show asks for the rest.
+    const taxId = page.locator('[name="ssn"]');
+    await expect(taxId).toHaveValue(/^•••-••-\d{4}$/);
+    const recorded = page.waitForResponse((response) => response.url().endsWith(`/employees/${fixture.employee_id}/reveal_tax_id`));
+    await page.getByRole('button', { name: 'Show Social Security number' }).click();
+    expect((await recorded).headers()['cache-control']).toContain('no-store');
+    await expect(taxId).toHaveValue(/^\d{3}-\d{2}-\d{4}$/);
+    await page.getByRole('button', { name: 'Hide Social Security number' }).click();
+    await expect(taxId).toHaveValue(/^•••-••-\d{4}$/);
     await page.getByRole('button', { name: 'Manage documents' }).click();
 
     const dialog = page.getByRole('dialog');
@@ -783,7 +792,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       releaseSave = resolve;
     });
 
-    await page.route(`**/api/v1/admin/employees/${fixture.employee_id}`, async (route): Promise<void> => {
+    await page.route(`**/api/v1/admin/employees/${fixture.employee_id}*`, async (route): Promise<void> => {
       if (route.request().method() !== 'PATCH') {
         await route.continue();
         return;
@@ -2429,6 +2438,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
       await transition('Resume', 'reactivate', 'active');
       await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      await page.getByText('Stop this deduction', { exact: true }).click();
       await page.getByLabel('Reason to stop permanently', { exact: true }).fill('Synthetic client authorization');
       await transition('Stop Permanently', 'stop', 'stopped');
       await expect(page.getByRole('combobox').nth(1)).toHaveValue('stopped');

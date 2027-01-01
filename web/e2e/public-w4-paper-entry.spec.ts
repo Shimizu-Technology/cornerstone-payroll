@@ -104,7 +104,7 @@ const employeePayload = {
     w4_signed_on: '2025-12-28',
     w4_source_reference: 'Client office: HR binder B',
     hire_date: '2025-01-01',
-    ssn: '900-70-1234',
+    ssn_last_four: '1234',
     address_line1: '100 Synthetic Lane',
     city: 'Hagatna',
     state: 'GU',

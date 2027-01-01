@@ -833,3 +833,49 @@ for (const viewport of reasonDialogViewports) {
     await capture('refused');
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`puts Stop beside the expanded deduction at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const loan = {
+      id: 284, employee_id: 101, employee_name: 'Employee Alpha', name: 'Sample equipment deduction',
+      status: 'active', tracking_mode: 'recurring_no_balance', payment_amount: 20,
+      scheduled: true, schedule_active: true, effective_first_deduction_date: '2026-11-27', transactions: [],
+    } satisfies Partial<EmployeeLoan>;
+    await installBaseRoutes(page, {
+      getLoans: () => ({ loans: [loan], loan_schedules: [], setup_gaps: [] }),
+      getLoanDetail: () => ({ loan }),
+    });
+
+    await page.goto('/employee-loans');
+    const row = page.getByRole('button', { name: /Employee Alpha.*Sample equipment deduction/ });
+    await row.click();
+    const reason = page.getByRole('textbox', { name: 'Reason to stop permanently' });
+    const open = page.getByText('Stop this deduction', { exact: true });
+    await expect(open).toBeVisible();
+    await expect(reason).toBeHidden();
+    await open.click();
+    await expect(reason).toBeVisible();
+
+    const evidence = process.env.P289_CAPTURE;
+    if (evidence === 'before' || evidence === 'after') {
+      await row.evaluate(element => element.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      await page.screenshot({ path: `../evidence/p289-staff-follow-ups/${evidence}-${width}.png`, animations: 'disabled' });
+    }
+    const intro = page.getByText('Recurring deduction without a known balance');
+    expect((await reason.boundingBox())?.y).toBeLessThan((await intro.boundingBox())?.y ?? 0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+    const stop = page.getByRole('button', { name: 'Stop Permanently' });
+    await expect(stop).toBeDisabled();
+    if (width === 390) expect((await stop.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await reason.fill('Client confirmed the last deduction');
+    const confirm = page.waitForEvent('dialog');
+    const click = stop.click();
+    const dialog = await confirm;
+    expect(dialog.message()).toContain('This keeps the full deduction history and cannot be resumed.');
+    await dialog.dismiss();
+    await click;
+    await expect(reason).toHaveValue('Client confirmed the last deduction');
+  });
+}

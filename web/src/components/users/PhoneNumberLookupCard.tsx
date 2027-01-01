@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Phone, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,6 +33,11 @@ export function PhoneNumberLookupCard({ users, onResetTwoStep }: PhoneNumberLook
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<PhoneNumberLookupResult | null>(null);
+  const openedFromPerson = window.location.hash === '#sign-in-help';
+  const summaryRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (openedFromPerson) summaryRef.current?.focus();
+  }, [openedFromPerson]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -76,8 +81,8 @@ export function PhoneNumberLookupCard({ users, onResetTwoStep }: PhoneNumberLook
   };
 
   return (
-    <details className="mb-6 rounded-xl border border-neutral-200 bg-white p-4 shadow-sm">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-neutral-900 marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+    <details id="sign-in-help" open={openedFromPerson || undefined} className="mb-6 rounded-xl border border-neutral-200 bg-white p-4 shadow-sm">
+      <summary ref={summaryRef} className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-neutral-900 marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
         <span className="flex items-center gap-2">
           <Phone className="h-4 w-4 shrink-0 text-primary-600" aria-hidden="true" />
           Find which login holds a phone number

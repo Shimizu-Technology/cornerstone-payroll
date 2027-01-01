@@ -5,7 +5,7 @@ async function mockProfile(page: Page) {
   const assignments: Record<string, unknown>[] = [];
   const employee = {
     id: 31, company_id: 1, first_name: 'Imported', last_name: 'Employee', full_name: 'Imported Employee',
-    ssn: '000000001', employment_type: 'salary', salary_type: 'variable', pay_rate: 0,
+    ssn_last_four: '0001', employment_type: 'salary', salary_type: 'variable', pay_rate: 0,
     status: 'active', pay_frequency: 'biweekly', filing_status: 'single', allowances: 0,
     additional_withholding: 0, w4_dependent_credit: 2000, w4_form_version: 2025,
     w4_step2_multiple_jobs: false, w4_step4a_other_income: 0, w4_step4b_deductions: 0,
@@ -53,7 +53,7 @@ test('saves a hire-only correction without asking to re-enter an unchanged impor
 test('requires confirmation when the identifier is actually replaced', async ({ page }) => {
   const { patches } = await mockProfile(page);
   await page.goto('/companies/1/employees/31/edit');
-  await page.getByRole('button', { name: 'Show Social Security number' }).click();
+  await page.getByRole('button', { name: 'Change Social Security number' }).click();
   await page.locator('[name="ssn"]').fill('000-00-0002');
   await expect(page.locator('[name="ssn_confirmation"]')).toHaveAttribute('required', '');
   await page.getByRole('button', { name: 'Update Employee', exact: true }).click();

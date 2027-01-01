@@ -88,6 +88,20 @@ describe('PrintAndFileStep', () => {
     expect(within(filing).getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveProperty('disabled', false);
   });
 
+  it('shows the firm details needed for 1096 totals by the download', () => {
+    const totals = document('form_1096_totals', {
+      title: '1096 totals (for your records)', draft: false, available: false,
+      missing_firm_fields: ['contact_phone'], missing_transmitter_code: true,
+    });
+    render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [totals])} /></MemoryRouter>);
+    openRecords();
+    const record = within(row(totals.title));
+    expect(record.getByText('Missing firm details: contact phone, Guam DRT transmitter control code (TCC).')).toBeTruthy();
+    expect(record.getByRole('link', { name: 'Your firm’s e-file details' }).getAttribute('href'))
+      .toBe('/year-end?year=2026&efile_details=1#filing-submitter');
+    expect(record.getByRole('button', { name: 'Download 1096 totals (PDF)' })).toHaveProperty('disabled', true);
+  });
+
   it('marks the 1099 payer record as holding full TINs and downloads the recipient copies from their endpoint', async () => {
     const recipient = document('form_1099_recipient_copies', {
       title: '1099-NEC for each contractor (Copy B)', description: 'Print and give or mail to each contractor by Feb 1, 2027.',

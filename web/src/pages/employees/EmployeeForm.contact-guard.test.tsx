@@ -88,7 +88,6 @@ const baseEmployee = {
   w4_signed_on: null,
   w4_source_reference: '',
   hire_date: '2025-01-01',
-  ssn: '900-70-1234',
   ssn_last_four: '1234',
   address_line1: '100 Original Way',
   address_line2: '',
