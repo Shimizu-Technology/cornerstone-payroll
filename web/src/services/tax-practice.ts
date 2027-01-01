@@ -452,7 +452,18 @@ export interface TaxReturnReview {
   next_stage: { id: number; name: string; notify_client: boolean } | null;
 }
 
+/** How to reach the return's client. */
+export interface TaxReturnClientContact {
+  /** A person's first name, or the business's name. */
+  short_name: string;
+  phone: string | null;
+  email: string | null;
+  mailing_address: string | null;
+}
+
 export interface TaxReturnDetail extends TaxReturnSummary {
+  /** Missing only from a server that doesn't send it yet. */
+  client?: TaxReturnClientContact;
   review?: TaxReturnReview;
   drt_confirmation: string | null;
   irs_confirmation: string | null;
@@ -514,6 +525,8 @@ export interface TaxReturnInput {
   assigned_to_id?: number | null;
   reviewed_by_id?: number | null;
   filing_status?: TaxReturnFilingStatus;
+  /** When it was filed. Without it the server uses now for a filed status. */
+  filed_at?: string | null;
   drt_confirmation?: string | null;
   irs_confirmation?: string | null;
   signature_status?: TaxSignatureStatus;
@@ -691,6 +704,8 @@ export interface TaxWorkflowStage {
   is_terminal: boolean;
   portal_action_kind: TaxPortalActionKind;
   platform_default_key: string | null;
+  /** Being in it means waiting for review. Only in lists of all the firm's stages. */
+  is_review_stage?: boolean;
 }
 
 export interface TaxWorkflowStageInput {

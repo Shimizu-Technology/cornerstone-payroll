@@ -128,7 +128,7 @@ for (const viewport of VIEWPORTS) {
     test('the move says what the client will be emailed, and unticking skips that one email', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/returns/71');
-      const select = page.getByLabel('Move to');
+      const select = page.getByRole('combobox', { name: /^Status for/ });
       await expect(select.locator('option', { hasText: 'Ready to Sign' })).toHaveCount(1);
       await select.selectOption('4');
       const notice = page.getByTestId('client-email-notice');
@@ -140,7 +140,7 @@ for (const viewport of VIEWPORTS) {
       await evidence(page, `client-email-move-${viewport.width}`);
 
       await box.uncheck();
-      await page.getByRole('button', { name: /Move return/ }).click();
+      await page.getByRole('button', { name: 'Move to Ready to Sign' }).click();
       await expect(page.getByText('Moved to Ready to Sign. The client wasn’t emailed.')).toBeVisible();
       expect(state.transitions).toEqual([{ tax_workflow_stage_id: 4, skip_client_email: true }]);
     });
@@ -148,6 +148,8 @@ for (const viewport of VIEWPORTS) {
     test('the Client emails panel shows the history and stops an email still waiting', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/returns/71');
+      // They load on the way down the page, not with it.
+      await page.getByRole('heading', { name: 'What Sample Taxpayer can see' }).scrollIntoViewIfNeeded();
       const list = page.getByRole('list', { name: 'Client emails' });
       await expect(list.getByText('We received your documents')).toBeVisible();
       await expect(list.getByText('The return moved again, so only the latest email goes')).toBeVisible();

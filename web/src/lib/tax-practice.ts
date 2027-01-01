@@ -51,6 +51,9 @@ export const newClientDraftKey = (scope: TaxStorageScope) => storageKey(scope, '
 /** Where "All returns" goes back to, so a return page returns to the same filters (UX-05). */
 export const returnListReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'return-list-search');
 
+/** The last Tax page that wasn't a return, so a return goes back to where it was opened from. */
+export const returnOriginKey = (scope: TaxStorageScope) => storageKey(scope, 'return-origin');
+
 /** The unsaved new-return draft. */
 export const newReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-return-draft');
 
@@ -88,6 +91,35 @@ export function writeTaxSession(key: string, value: string | null): void {
 
 export function returnListReturnPath(scope: TaxStorageScope): string {
   return `${TAX_RETURNS_PATH}${readTaxSession(returnListReturnKey(scope)) ?? ''}`;
+}
+
+const isReturnPath = (path: string) => /^\/tax\/returns\/\d+(\/|\?|$)/.test(path);
+
+/** Keeps the Tax page someone is on, filters included, unless it is a return itself. */
+export function rememberReturnOrigin(scope: TaxStorageScope, path: string): void {
+  if (isReturnPath(path)) return;
+  const [pathname, search] = path.split('?');
+  const params = new URLSearchParams(search);
+  // Going back never opens the "new" form again.
+  params.delete('new');
+  writeTaxSession(returnOriginKey(scope), `${pathname}${params.size ? `?${params.toString()}` : ''}`);
+}
+
+const ORIGIN_LABELS: [RegExp, string][] = [
+  [/^\/tax\/?$/, 'Home'], [/^\/tax\/returns\/?$/, 'Returns'], [/^\/tax\/clients\/\d+/, 'Client'], [/^\/tax\/clients\/?$/, 'Clients'],
+  [/^\/tax\/daily-tasks/, 'Daily tasks'], [/^\/tax\/transmittals/, 'Transmittals'], [/^\/tax\/audit-logs/, 'Activity log'],
+];
+
+/** Where a return's back link goes and what it says: the page it was opened from, or the Returns list as it was last filtered. */
+export function returnOrigin(scope: TaxStorageScope): { path: string; label: string } {
+  const stored = readTaxSession(returnOriginKey(scope)) ?? '';
+  const [pathname, search = ''] = stored.split('?');
+  const label = ORIGIN_LABELS.find(([pattern]) => pattern.test(pathname))?.[1];
+  if (!label || label === 'Returns') {
+    const path = label ? stored : returnListReturnPath(scope);
+    return { path, label: new URLSearchParams(search || path.split('?')[1]).get('type') === 'notice' ? 'Letters' : 'Returns' };
+  }
+  return { path: stored, label };
 }
 
 export function clientListReturnPath(scope: TaxStorageScope): string {
@@ -270,6 +302,7 @@ export interface WorkflowStageLike {
   is_terminal?: boolean;
   portal_action_kind?: string | null;
   platform_default_key?: string | null;
+  is_review_stage?: boolean;
 }
 
 /**
@@ -291,13 +324,19 @@ export function resolveWorkflowStage<T extends WorkflowStageLike>(
   };
 }
 
-/** Whether a workflow stage is the practice's "In Review" stage. */
+/** Whether being in a stage means waiting for review. The server says so, as a firm may use a stage of its own for it. */
 export function isInReviewStage(
   stage?: WorkflowStageLike | null,
 ): boolean {
   if (!stage) return false;
+  if (stage.is_review_stage !== undefined) return stage.is_review_stage;
   if (stage.slug === 'in_review' || stage.platform_default_key === 'in_review') return true;
   return (stage.name ?? '').trim().toLowerCase() === 'in review';
+}
+
+/** Whether a return is where it gets approved and nobody has yet. A letter never needs a review. */
+export function isWaitingForApproval(item: { return_type: string; review?: { in_review: boolean; approved_by: string | null } | null }): boolean {
+  return item.return_type !== 'notice' && item.review?.in_review === true && !item.review.approved_by;
 }
 
 /** Whether a workflow stage is the practice's "Ready for Pickup" stage. */
@@ -335,6 +374,9 @@ export function stageSlugFromName(name: string): string {
 export function guamToday(now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
+
+/** The Guam calendar day a moment falls on, as YYYY-MM-DD. */
+export const guamDayOf = (timestamp: string): string => guamToday(new Date(timestamp));
 
 /** New returns default to last year from January through April (finishing last year's returns), then this year. */
 export function defaultTaxYear(today: string = guamToday()): string {

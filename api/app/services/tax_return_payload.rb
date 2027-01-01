@@ -16,6 +16,13 @@ module TaxReturnPayload
     stage.slice(*STAGE_FIELDS).symbolize_keys
   end
 
+  # Every stage of one firm, each saying whether being in it means "waiting
+  # for review". The web sends returns there and never works it out again.
+  def stages(stages)
+    review_stage = TaxReturns::NextStep.review_queue_stage(stages)
+    stages.map { |item| stage(item).merge(is_review_stage: item == review_stage) }
+  end
+
   # next_step is TaxReturns::NextStep's answer for the person reading.
   def summary(tax_return, bill: nil, next_step: nil)
     bill ||= TaxReturns::Bill.for(tax_return) unless tax_return.has_attribute?(:bill_balance_cents)
@@ -44,7 +51,7 @@ module TaxReturnPayload
     bill = TaxReturns::Bill.for(tax_return)
     next_step = steps&.for([ tax_return ], bills: { tax_return.id => bill })&.fetch(tax_return.id)
     summary(tax_return, bill: bill, next_step: next_step).merge(
-      document_count: document_count,
+      client: client_contact(tax_return.tax_client), document_count: document_count,
       drt_confirmation: tax_return.drt_confirmation, irs_confirmation: tax_return.irs_confirmation,
       signature_requested_at: tax_return.signature_requested_at&.iso8601, signed_at: tax_return.signed_at&.iso8601,
       tax_outcome_notes: tax_return.tax_outcome_notes, base_fee_cents: tax_return.base_fee_cents,
@@ -59,6 +66,15 @@ module TaxReturnPayload
       payroll_notice_reference: tax_return.payroll_notice_reference, related_tax_return_id: tax_return.related_tax_return_id,
       income_sources: income_sources.map { |source| income_source(source) }, events: events.map { |item| event(item) }
     )
+  end
+
+  # How to reach the client, so the return's page needs no second read of the
+  # client's record. Only what a phone call or a letter takes: nothing else.
+  def client_contact(client)
+    {
+      short_name: (client.individual? && client.first_name.presence) || client.display_name,
+      phone: client.phone, email: client.email, mailing_address: client.mailing_address
+    }
   end
 
   def income_source(source)

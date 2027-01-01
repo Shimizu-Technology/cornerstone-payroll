@@ -32,7 +32,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
       // The list first: showing the return says it doesn't show the bill.
       await firm.openStaff(page, '/tax/returns/71/documents');
-      await expect(page.getByText('Waiting for 1 of 1 document.')).toBeVisible();
+      await expect(page.getByText('Waiting for 1 of 1 paper.')).toBeVisible();
       await expect(page.getByText(/The client can’t see this list yet\..*It doesn’t show a bill\./)).toBeVisible();
       await checkPage(page, 'all-left-staff-documents');
       await page.getByRole('button', { name: 'Show this return to the client' }).click();

@@ -21,6 +21,8 @@ const STATUS: Record<TaxClientEmailStatus, StatusStyle> = {
 /** A status this page doesn't know yet (a newer API) still renders. */
 const UNKNOWN_STATUS: StatusStyle = { label: 'Unknown', variant: 'outline' };
 
+const LATEST = 3;
+
 function statusStyle(status: string): StatusStyle {
   return Object.hasOwn(STATUS, status) ? STATUS[status as TaxClientEmailStatus] : UNKNOWN_STATUS;
 }
@@ -53,12 +55,22 @@ function detail(email: TaxClientEmail): string {
 }
 
 /** A return's automatic client status emails, and its "Don't email this client" switch. */
-export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: number; clientHref?: string }): ReactElement {
+export function TaxReturnClientEmails({ returnId, clientHref, refreshKey, onChanged }: {
+  returnId: number;
+  clientHref?: string;
+  /** A new value reads the list again: a move or an ask may have put an email in line. */
+  refreshKey?: string;
+  /** After the "Don't email" switch is saved on the return. */
+  onChanged?: () => void;
+}): ReactElement {
   const [state, setState] = useState<TaxClientEmailState>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<string>();
+  const [showAll, setShowAll] = useState(false);
   const [busy, run] = useSingleFlight();
+  // One still waiting can be stopped, so it always shows.
+  const shown = (state?.client_emails ?? []).filter((email, index) => showAll || index < LATEST || email.status === 'pending');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,13 +79,14 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
       .then((next) => { if (!controller.signal.aborted) setState(normalizeClientEmailState(next)); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [returnId, attempt]);
+  }, [returnId, attempt, refreshKey]);
 
   async function setOff(off: boolean): Promise<void> {
     await run(async () => {
       setProblem(undefined);
       try {
         setState(normalizeClientEmailState(await taxPracticeApi.setClientEmailsOff(returnId, off)));
+        onChanged?.();
       } catch (error) {
         setProblem(`${validationMessage(error, 'The setting couldn’t be saved.')} Nothing was changed.`);
       }
@@ -94,14 +107,14 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
   }
 
   return (
-    <section aria-labelledby="tax-client-emails-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+    <section aria-labelledby="tax-client-emails-title">
       <div className="flex items-center gap-2">
         <Mail aria-hidden="true" className="h-4 w-4 text-neutral-500" />
-        <h2 id="tax-client-emails-title" className="text-base font-bold text-neutral-950">Client emails</h2>
+        <h3 id="tax-client-emails-title" className="text-base font-bold text-neutral-950">Client emails</h3>
       </div>
       <p className="mt-1 text-sm text-neutral-600">Some stages email the client when the return moves, and so does asking for a document. The emails never include tax details.</p>
       {failed ? (
-        <Alert tone="error" className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <Alert tone="error" className="mt-3 flex flex-col items-start gap-3">
           <span>Client emails couldn’t load.</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
@@ -130,11 +143,11 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
             <Alert tone="info" className="mt-2">This client has no email address on file, so no status emails go out.</Alert>
           )}
           {state.client_emails.length === 0 ? (
-            <p className="mt-3 rounded-xl border border-dashed border-neutral-300 px-4 py-4 text-center text-sm text-neutral-600">No client emails yet.</p>
+            <p className="text-sm text-neutral-600">No client emails yet.</p>
           ) : (
-            <ul aria-label="Client emails" className="mt-3 divide-y divide-neutral-200 rounded-xl border border-neutral-200">
-              {state.client_emails.map((email) => (
-                <li key={email.id} className="flex flex-col gap-2 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <><ul aria-label="Client emails" className="mt-1 divide-y divide-neutral-200">
+              {shown.map((email) => (
+                <li key={email.id} className="flex flex-col items-start gap-2 py-2.5">
                   <div className="min-w-0 space-y-1">
                     <p className="break-words text-sm font-semibold text-neutral-950">{email.subject || 'Client status email'}</p>
                     <p className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-600">
@@ -148,6 +161,9 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
                 </li>
               ))}
             </ul>
+            {state.client_emails.length > shown.length && (
+              <Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setShowAll(true)}>Show all {state.client_emails.length} emails</Button>
+            )}</>
           )}
         </>
       )}

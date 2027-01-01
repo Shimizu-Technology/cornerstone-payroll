@@ -85,6 +85,32 @@ RSpec.describe "Api::V1::TaxPractice::WorkflowStages", type: :request do
     expect(tax_audit_entries.count { |entry| entry.outcome == "denied" && entry.reason == "Tax admin role required" }).to eq(5)
   end
 
+  it "says which stage means waiting for review, whatever the firm did with its own" do
+    as_tax_staff(organization) { TaxWorkflowStage.seed_defaults!(organization) }
+    review_stages = lambda do |**params|
+      get stages_path, headers: tax_sign_in(preparer), params: params
+      listed = response.parsed_body.fetch("workflow_stages")
+      expect(listed).to all(include("is_review_stage" => be_in([ true, false ])))
+      listed.select { |stage| stage.fetch("is_review_stage") }.pluck("name")
+    end
+    in_review = stages.find { |stage| stage.platform_default_key == "in_review" }
+    as_tax_staff(organization) { in_review.update!(name: "Second look") }
+    expect(review_stages.call).to eq([ "Second look" ])
+
+    # Turned off, returns are approved where they are prepared: being there doesn't mean waiting for review.
+    as_tax_staff(organization) { in_review.update!(is_active: false) }
+    expect(review_stages.call).to eq([])
+
+    as_tax_staff(organization) do
+      TaxWorkflowStage.create!(organization: organization, name: "Partner check", slug: "partner_check", position: in_review.position)
+    end
+    expect(review_stages.call).to eq([ "Partner check" ])
+    expect(review_stages.call(active: "true")).to eq([ "Partner check" ])
+
+    post "#{stages_path}/reorder", headers: tax_sign_in(tax_admin), as: :json, params: { stage_ids: stages.map(&:id) }
+    expect(response.parsed_body.fetch("workflow_stages").select { |stage| stage.fetch("is_review_stage") }.pluck("name")).to eq([ "Partner check" ])
+  end
+
   it "creates, edits, reorders, deactivates and reactivates stages with logged field and flag names" do
     post stages_path, headers: tax_sign_in(tax_admin), as: :json, params: { workflow_stage: {
       name: "E-file Queue", color: "#123ABC", requires_signature_before_entry: true, portal_action_kind: "none", position: 5

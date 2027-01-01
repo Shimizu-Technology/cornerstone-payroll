@@ -175,15 +175,15 @@ test.describe('Tax lists at 390px', () => {
     expect(requests.some((request) => request.startsWith('/tax_practice/transmittals?') && request.includes('status=open'))).toBe(true);
   });
 
-  test('the return page shows its team above the fold and hands documents over with the client and return chosen', async ({ page }) => {
+  test('the return page shows who has it above the fold and hands documents over with the client and return chosen', async ({ page }) => {
     await mockApi(page);
     await page.goto('/tax/returns/71');
-    const team = page.getByTestId('return-team-strip');
-    await expect(team).toContainText('Morgan Preparer');
-    await expect(team).toContainText('Riley Checker');
-    const box = await team.boundingBox();
+    const person = page.getByRole('combobox', { name: /^Person assigned to/ });
+    await expect(person.locator('option:checked')).toHaveText(/Morgan Preparer/);
+    const box = await person.boundingBox();
     expect(box && box.y + box.height).toBeLessThanOrEqual(PHONE.height);
-    await expect(page.getByTestId('tab-strip-more-hint')).toBeVisible();
+    await page.getByRole('button', { name: 'Details' }).click();
+    await expect(page.getByLabel('Reviewer').locator('option:checked')).toHaveText(/Riley Checker/);
     await expectNoSidewaysScroll(page);
 
     await page.getByRole('link', { name: /Hand over documents/ }).click();
@@ -217,13 +217,13 @@ for (const viewport of [PHONE, { width: 1280, height: 800 }]) {
     await expect(page.getByRole('button', { name: /Sample Taxpayer.*Tax client/ })).toBeVisible();
     await page.getByRole('button', { name: /Sample Taxpayer.*Tax return/ }).click();
     await expect(page).toHaveURL(/\/tax\/returns\/71$/);
-    await expect(page.getByRole('heading', { level: 1, name: /2026.*Form 1040/ })).toBeVisible();
+    await expect(page.getByText(/2026.*Form 1040/)).toBeVisible();
 
     await find.click();
     await input.fill('DRT-EXAMPLE-143');
     await page.getByRole('button', { name: /Sample Taxpayer.*Tax letter.*DRT-EXAMPLE-143/ }).click();
     await expect(page).toHaveURL(/\/tax\/returns\/72$/);
-    await expect(page.getByRole('region', { name: 'Notice details' })).toContainText('DRT-EXAMPLE-143');
+    await expect(page.getByText(/2026 Notice response.*DRT-EXAMPLE-143/)).toBeVisible();
     if (viewport.width === PHONE.width) await page.getByRole('button', { name: /open navigation/i }).click();
     const taxMenu = page.getByRole('group', { name: 'Tax', exact: true });
     await expect(taxMenu.getByRole('link', { name: 'Letters', exact: true })).toHaveAttribute('aria-current', 'page');

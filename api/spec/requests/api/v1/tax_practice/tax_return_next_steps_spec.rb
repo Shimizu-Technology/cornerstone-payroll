@@ -472,15 +472,44 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
     end
   end
 
+  # p2.83: the return's page shows how to reach its client without a second read.
+  describe "how to reach the client, on the return itself" do
+    it "gives a person's first name, phone, email and address, and nothing else about them" do
+      as_tax_staff(organization) { mina.update!(phone: "671-555-0100", email: "mina@example.test", mailing_address: "12 Example Way, Dededo, GU") }
+      tax_return = return!("in_preparation")
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer)
+      expect(response.parsed_body.dig("return", "client")).to eq(
+        "short_name" => "Mina", "phone" => "671-555-0100", "email" => "mina@example.test", "mailing_address" => "12 Example Way, Dededo, GU"
+      )
+    end
+
+    it "gives a business its name, and says nothing is on file with nulls" do
+      shop = client!(client_type: "business", first_name: nil, last_name: nil, business_name: "Sample Trading LLC")
+      tax_return = return!("in_preparation", client: shop)
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer)
+      expect(response.parsed_body.dig("return", "client")).to eq("short_name" => "Sample Trading LLC", "phone" => nil, "email" => nil, "mailing_address" => nil)
+    end
+
+    it "writes down one read of the return, and none of the client's record" do
+      tax_return = return!("in_preparation")
+      headers = tax_sign_in(preparer)
+      before = tax_audit_entries.size
+      get "#{returns_path}/#{tax_return.id}", headers: headers
+      expect(tax_audit_entries.drop(before).map { |entry| [ entry.event_category, entry.resource_type ] }).to eq([ %w[read TaxReturn] ])
+    end
+  end
+
   # The five access tests for what this slice adds to the list and the return.
   describe "who can read it" do
     let!(:tax_return) { return!("in_preparation", due_on: today - 1) }
+
+    before { as_tax_staff(organization) { mina.update!(phone: "671-555-0100") } }
 
     def refused(user)
       headers = user ? tax_sign_in(user) : {}
       [ "#{returns_path}?counts=true&due=three_weeks", "#{returns_path}/#{tax_return.id}", "#{returns_path}/summary" ].map do |path|
         get path, headers: headers
-        expect(response.body).not_to include("next_step", "counts", "Toves")
+        expect(response.body).not_to include("next_step", "counts", "Toves", "671-555-0100")
         [ response.status, response.parsed_body["code"] ]
       end
     end
