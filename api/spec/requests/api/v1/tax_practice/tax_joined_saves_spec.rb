@@ -252,6 +252,16 @@ RSpec.describe "Tax joined saves", type: :request do
       expect(saved(tax_return).tax_workflow_stage_id).to eq(stages.fetch("ready_for_pickup").id)
     end
 
+    it "never closes with a payment whose history entry is from before entries kept its ID" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      key = SecureRandom.hex(16)
+      allow(TaxReturnWorkflowEvent).to receive(:record_return_changes!).and_wrap_original do |original, *args, **options|
+        original.call(*args, **options.except(:metadata))
+      end
+      pay(tax_return, key: key)
+      expect(pay(tax_return, key: key, close: true)).to include("closed" => false, "amount_paid_cents" => 20_000)
+    end
+
     it "closes when a payment already saved on its own is sent again with closing" do
       tax_return = filed_return!(base_fee_cents: 20_000)
       key = SecureRandom.hex(16)

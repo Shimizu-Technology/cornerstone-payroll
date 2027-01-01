@@ -150,6 +150,21 @@ describe('TaxNewReturnDialog', () => {
     expect(sent().tax_return.tax_workflow_stage_id).toBe(1);
   });
 
+  it('starts nothing when they leave while the stages are still loading', async () => {
+    let answer: (result: typeof stages) => void = () => undefined;
+    mocks.api.listWorkflowStages.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const { dialog, unmount } = open({ stages: [] });
+    await typePerson();
+    await userEvent.click(dialog.getByRole('button', { name: 'Add Mina and start' }));
+    await waitFor(() => expect(mocks.api.listWorkflowStages).toHaveBeenCalled());
+    unmount();
+    answer(stages);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(mocks.api.startReturn).not.toHaveBeenCalled();
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(DRAFT)).toContain('Mina');
+  });
+
   it('guesses no form until the client whose page it opened from has loaded', async () => {
     const { dialog } = open({ clientId: 5 });
     expect(value('Form')).toBe('');
