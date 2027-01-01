@@ -5,6 +5,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useSupportSession } from '@/lib/support-session';
 import { booksApi, type Payday } from '@/services/books';
+import { supportToken } from '@/support/grant';
 import { Paydays } from './Paydays';
 import { PaydayReview } from './PaydayReview';
 import { Accounts } from './Accounts';
@@ -20,6 +21,7 @@ function ClientEntries({ companyId, signer, support, accountsView, changeView }:
   const api = useMemo(() => booksApi(companyId), [companyId]);
   const [page, setPage] = useState(1);
   const [selection, setSelection] = useState<{ payday: Payday; focus?: string } | null>(null);
+  const readOnly = Boolean(supportToken);
   return (
     <>
       <nav aria-label="Accounting entries views" className="flex gap-2 overflow-x-auto whitespace-nowrap border-b border-gray-200 [scrollbar-width:none]">
@@ -32,9 +34,12 @@ function ClientEntries({ companyId, signer, support, accountsView, changeView }:
           </button>;
         })}
       </nav>
-      {support && <p className="rounded-md bg-blue-50 p-3 text-sm text-blue-950">You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.</p>}
-      {accountsView ? <Accounts api={api} /> : selection
-        ? <PaydayReview key={selection.payday.id} api={api} selection={selection} signer={signer} support={support} onBack={() => setSelection(null)} />
+      {(support || readOnly) && <p className="rounded-md bg-blue-50 p-3 text-sm text-blue-950">{readOnly
+        ? 'You’re using View as. You can look at entries and accounts. Exit View as to make changes.'
+        : 'You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.'}</p>}
+      {accountsView ? <Accounts api={api} readOnly={readOnly} /> : selection
+        ? <PaydayReview key={selection.payday.id} api={api} selection={selection} signer={signer} support={support || readOnly}
+            readOnly={readOnly} onBack={() => setSelection(null)} />
         : <Paydays key={page} api={api} page={page} setPage={setPage} open={(payday, focus) => setSelection({ payday, focus })} />}
     </>
   );

@@ -23,16 +23,19 @@ module Api
             end
 
             withdrawn = entries.withdrawn(payroll.result.pay_period_id)
-            render json: ::Books::PaydayEntries.json(payroll, resolved, withdrawn).merge(
+            result = ::Books::PaydayEntries.json(payroll, resolved, withdrawn)
+            render json: result.merge(
               can_sign: !Current.impersonated_session?,
+              entries: result[:entries].map { |entry| ::Books::EntryReview.display_entry(entry) },
               summaries: summaries, account_setup: ::Books::EntryReview.setup(current_company, resolved),
-              withdrawn: withdrawn.map { |copy| ::Books::SignOff.json(copy) })
+              withdrawn: withdrawn.map { |copy| ::Books::EntryReview.display_copy(::Books::SignOff.json(copy)) })
           end
 
           def sign
             entry = ::Books::SignOff.sign!(user: current_user, company: current_company, pay_period_id: params[:id],
               kind: params[:kind], source_id: params[:source_id], fingerprint: params[:fingerprint])
-            render json: ::Books::PaydayEntries.entry_json(entry).slice(:status, :message, :missing, :signed), status: :created
+            result = ::Books::EntryReview.display_entry(::Books::PaydayEntries.entry_json(entry))
+            render json: result.slice(:status, :message, :missing, :signed), status: :created
           end
         end
       end

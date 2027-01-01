@@ -502,7 +502,7 @@
           "lines": [
             {
               "category": "wages_regular",
-              "description": "Regular",
+              "description": "Regular wages",
               "label": "Regular",
               "side": "debit",
               "amount_cents": 10000,
@@ -597,7 +597,7 @@
               "group": "Wages",
               "suggestion": "Wages expense",
               "new_account_type": "expense",
-              "message": null,
+              "messages": [],
               "expected_id": null,
               "amounts": {
                 "debit": 10000
@@ -612,7 +612,7 @@
               "group": "Taxes withheld",
               "suggestion": "Payroll taxes payable",
               "new_account_type": "liability",
-              "message": null,
+              "messages": [],
               "expected_id": null,
               "amounts": {
                 "credit": 2000
@@ -627,7 +627,7 @@
               "group": "Loans and other deductions",
               "suggestion": null,
               "new_account_type": null,
-              "message": null,
+              "messages": [],
               "expected_id": null,
               "amounts": {
                 "credit": 1000
@@ -647,7 +647,7 @@
               "group": "Take-home pay",
               "suggestion": "Take-home pay payable",
               "new_account_type": "liability",
-              "message": null,
+              "messages": [],
               "expected_id": null,
               "amounts": {
                 "credit": 7000
@@ -729,7 +729,7 @@
           "lines": [
             {
               "category": "wages_regular",
-              "description": "Regular",
+              "description": "Regular wages",
               "label": "Regular",
               "side": "debit",
               "amount_cents": 10000,
@@ -910,7 +910,7 @@
           "lines": [
             {
               "category": "wages_regular",
-              "description": "Regular",
+              "description": "Regular wages",
               "label": "Regular",
               "side": "debit",
               "amount_cents": 10000,
@@ -1071,7 +1071,7 @@
             "employee_id": 337,
             "payroll_item_id": 343
           },
-          "description": "Regular",
+          "description": "Regular wages",
           "amount_cents": 10000
         },
         {
@@ -1195,7 +1195,7 @@
           "lines": [
             {
               "category": "wages_regular",
-              "description": "Regular",
+              "description": "Regular wages",
               "label": "Regular",
               "side": "debit",
               "amount_cents": 10000,
@@ -1311,7 +1311,7 @@
                   "employee_id": 337,
                   "payroll_item_id": 343
                 },
-                "description": "Regular",
+                "description": "Regular wages",
                 "amount_cents": 10000
               },
               {
@@ -1593,7 +1593,7 @@
                   "employee_id": 337,
                   "payroll_item_id": 343
                 },
-                "description": "Regular",
+                "description": "Regular wages",
                 "amount_cents": 10000
               },
               {
@@ -1738,7 +1738,7 @@
             "employee_id": 337,
             "payroll_item_id": 343
           },
-          "description": "Regular",
+          "description": "Regular wages",
           "amount_cents": 10000
         },
         {
@@ -1987,7 +1987,7 @@
                 "employee_id": 337,
                 "payroll_item_id": 343
               },
-              "description": "Regular",
+              "description": "Regular wages",
               "amount_cents": 10000
             },
             {
@@ -2475,7 +2475,7 @@
                 "employee_id": 337,
                 "payroll_item_id": 343
               },
-              "description": "Regular",
+              "description": "Regular wages",
               "amount_cents": 10000
             },
             {
@@ -2636,7 +2636,7 @@
           "lines": [
             {
               "category": "wages_regular",
-              "description": "Regular",
+              "description": "Regular wages",
               "label": "Regular",
               "side": "debit",
               "amount_cents": 10000,
@@ -2730,7 +2730,7 @@
                   "employee_id": 338,
                   "payroll_item_id": 344
                 },
-                "description": "Regular",
+                "description": "Regular wages",
                 "amount_cents": 10000
               },
               {
@@ -2790,7 +2790,7 @@
           "lines": [
             {
               "category": "wages_regular",
-              "description": "Regular",
+              "description": "Regular wages",
               "label": "Regular",
               "side": "credit",
               "amount_cents": 10000,
@@ -2993,7 +2993,7 @@
           "lines": [
             {
               "category": "wages_regular",
-              "description": "Regular",
+              "description": "Regular wages",
               "label": "Regular",
               "side": "debit",
               "amount_cents": 10000,

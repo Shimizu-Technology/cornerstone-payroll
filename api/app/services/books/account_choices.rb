@@ -8,6 +8,8 @@ module Books
   module AccountChoices
     STALE = "Someone else changed this since you opened it. Reload and check it."
 
+    class UnavailableAccount < Write::Invalid; end
+
     module_function
 
     def save!(user:, company:, key:, treatment:, account_id:, expense_account_id: nil, expected_id: nil)
@@ -36,7 +38,7 @@ module Books
 
     def find_account!(company, id, types)
       account = BooksAccount.active.find_by(company_id: company.id, id: id)
-      raise Write::Invalid, "Choose one of this client's active accounts." unless account
+      raise UnavailableAccount, "Choose one of this client's active accounts." unless account
       return account if types.nil? || types.include?(account.account_type)
 
       raise Write::Invalid, "This needs an account of type #{types.join(' or ')}. #{account.name} is #{account.account_type}."

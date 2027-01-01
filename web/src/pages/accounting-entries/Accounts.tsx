@@ -2,13 +2,14 @@ import { useCallback, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatGuamDateTimeShort } from '@/lib/utils';
+import { ApiError } from '@/services/api';
 import type { AccountChoiceInput, AccountType, BooksAccount, BooksApi, NewBooksAccount, SavedChoice } from '@/services/books';
 import { ChoiceFields } from './AccountPicker';
 import { accountName, choiceNames, errorMessage, field, panel, target, typeLabel, useBooksLoad, useBooksSave } from './review';
 
 const effectOfChanging = 'This applies to entries you sign from now on. Signed entries keep the account they were signed with.';
 
-export function Accounts({ api }: { api: BooksApi }) {
+export function Accounts({ api, readOnly }: { api: BooksApi; readOnly: boolean }) {
   const load = useCallback(async (signal: AbortSignal) => {
     const [accounts, choices] = await Promise.all([api.accounts(signal), api.choices(signal)]);
     return { ...accounts, ...choices };
@@ -29,7 +30,7 @@ export function Accounts({ api }: { api: BooksApi }) {
       {data && (data.accounts.length ? <ul className="mt-2 divide-y divide-gray-200">
         {data.accounts.map((account) => <AccountRow key={account.id} account={account} types={data.types}
           uses={data.choices.filter((choice) => choice.account.id === account.id || choice.expense_account?.id === account.id)}
-          api={api} onSaved={reportSaved} />)}
+          api={api} readOnly={readOnly} onSaved={reportSaved} reload={reload} />)}
       </ul> : <p className="mt-2 text-gray-600">No accounts yet. Open a payday to choose or add the accounts it needs.</p>)}
     </section>
     {data && <section className={panel}>
@@ -38,31 +39,36 @@ export function Accounts({ api }: { api: BooksApi }) {
       {!data.choices.length && <p className="mt-2 text-gray-600">No accounts have been chosen yet. Open a payday to choose them.</p>}
       <ul className="mt-2 divide-y divide-gray-200">
         {data.choices.map((choice) => <ChoiceRow key={choice.key} choice={choice} accounts={data.accounts}
-          types={data.types} api={api} onSaved={reportSaved} />)}
+          types={data.types} api={api} readOnly={readOnly} onSaved={reportSaved} reload={reload} />)}
       </ul>
     </section>}
   </div>;
 }
 
-function AccountRow({ account, types, uses, api, onSaved }: {
+function AccountRow({ account, types, uses, api, readOnly, onSaved, reload }: {
   account: BooksAccount;
   types: AccountType[];
   uses: SavedChoice[];
   api: BooksApi;
+  readOnly: boolean;
   onSaved: (message: string) => Promise<void>;
+  reload: () => Promise<void>;
 }) {
   const [mode, setMode] = useState<'edit' | 'retire' | 'restore' | null>(null);
   const [draft, setDraft] = useState<NewBooksAccount>(accountDraft(account));
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
   const { saving, run } = useBooksSave();
   const row = useRef<HTMLParagraphElement>(null);
   const start = (next: typeof mode) => {
     setDraft(accountDraft(account));
     setMode(next);
     setError('');
+    setConflict(false);
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (conflict) return;
     void run(async () => {
       setError('');
       try {
@@ -71,6 +77,10 @@ function AccountRow({ account, types, uses, api, onSaved }: {
         await onSaved(mode === 'edit' ? 'Account saved.' : mode === 'restore' ? 'Account brought back.' : 'Account retired.');
       } catch (problem) {
         setError(errorMessage(problem, 'Could not update this account. Try again.'));
+        if (problem instanceof ApiError && problem.status === 409) {
+          setConflict(true);
+          await reload();
+        }
       }
     });
   };
@@ -80,11 +90,11 @@ function AccountRow({ account, types, uses, api, onSaved }: {
       <p className="text-sm text-gray-700">{typeLabel(account.account_type)}{!account.active && ' · Retired'}</p>
       <p className="text-sm text-gray-700">{uses.length ? `Used for ${uses.map((choice) => choice.label).join(', ')}` : 'No current choices use this account.'}</p>
     </div>
-    <div className="flex flex-wrap items-start gap-2">
+    {!readOnly && <div className="flex flex-wrap items-start gap-2">
       <Button variant="secondary" className={target} aria-label={`Edit ${account.name}`} onClick={() => start('edit')}>Edit</Button>
       <Button variant="secondary" className={target} aria-label={`${account.active ? 'Retire' : 'Bring back'} ${account.name}`}
         onClick={() => start(account.active ? 'retire' : 'restore')}>{account.active ? 'Retire' : 'Bring back'}</Button>
-    </div>
+    </div>}
     <Dialog open={mode !== null} onOpenChange={(open) => { if (!open && !saving) setMode(null); }} dismissOnEscape={!saving} returnFocusRef={row}>
       <DialogContent>
         <DialogHeader>
@@ -109,9 +119,10 @@ function AccountRow({ account, types, uses, api, onSaved }: {
             </label>
           </>}
           {error && <p role="alert" className="break-words text-sm text-red-800">{error}</p>}
+          {conflict && <p className="text-sm">Close this window and reopen it to see the latest account details.</p>}
           <DialogFooter className="gap-2">
             <Button type="button" variant="secondary" className={target} onClick={() => setMode(null)} disabled={saving}>Cancel</Button>
-            <Button type="submit" className={target} loading={saving}>{mode === 'edit' ? 'Save account' : mode === 'retire' ? 'Retire account' : 'Bring back account'}</Button>
+            <Button type="submit" className={target} loading={saving} disabled={conflict}>{mode === 'edit' ? 'Save account' : mode === 'retire' ? 'Retire account' : 'Bring back account'}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -123,20 +134,24 @@ function accountDraft(account: BooksAccount): NewBooksAccount {
   return { name: account.name, number: account.number ?? '', account_type: account.account_type };
 }
 
-function ChoiceRow({ choice, accounts, types, api, onSaved }: {
+function ChoiceRow({ choice, accounts, types, api, readOnly, onSaved, reload }: {
   choice: SavedChoice;
   accounts: BooksAccount[];
   types: AccountType[];
   api: BooksApi;
+  readOnly: boolean;
   onSaved: (message: string) => Promise<void>;
+  reload: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draft, setDraft] = useState<AccountChoiceInput>(choiceDraft(choice));
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
   const { saving, run } = useBooksSave();
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (conflict) return;
     void run(async () => {
       setError('');
       try {
@@ -145,18 +160,23 @@ function ChoiceRow({ choice, accounts, types, api, onSaved }: {
         await onSaved('Account choice saved.');
       } catch (problem) {
         setError(errorMessage(problem, 'Could not change this account. Try again.'));
+        if (problem instanceof ApiError && problem.status === 409) {
+          setConflict(true);
+          await reload();
+        }
       }
     });
   };
   const openEdit = () => {
     setDraft(choiceDraft(choice));
     setError('');
+    setConflict(false);
     setOpen(true);
   };
   return <li className="min-w-0 space-y-2 py-3">
     <p className="break-words font-semibold">{choice.label}</p>
     <ChoiceAttribution choice={choice} />
-    <Button variant="secondary" className={target} aria-label={`Change account for ${choice.label}`} onClick={openEdit}>Change account</Button>
+    {!readOnly && <Button variant="secondary" className={target} aria-label={`Change account for ${choice.label}`} onClick={openEdit}>Change account</Button>}
     <details onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Choice history</summary>
       {historyOpen && <ChoiceHistory key={choice.id} api={api} choiceKey={choice.key} />}
@@ -169,9 +189,10 @@ function ChoiceRow({ choice, accounts, types, api, onSaved }: {
         <form onSubmit={submit} className="mt-4 space-y-3">
           <ChoiceFields accounts={accounts} types={types} treatments={choice.treatments} label={choice.label} input={draft} onChange={setDraft} />
           {error && <p role="alert" className="break-words text-sm text-red-800">{error}</p>}
+          {conflict && <p className="text-sm">Close this window and reopen it to see the latest choice.</p>}
           <DialogFooter className="gap-2">
             <Button type="button" variant="secondary" className={target} onClick={() => setOpen(false)} disabled={saving}>Cancel</Button>
-            <Button type="submit" className={target} loading={saving}>Save choice</Button>
+            <Button type="submit" className={target} loading={saving} disabled={conflict}>Save choice</Button>
           </DialogFooter>
         </form>
       </DialogContent>

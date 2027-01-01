@@ -21,7 +21,8 @@ module Books
 
     def setup(company, entries)
       keys = entries.flat_map { |entry| entry.missing.pluck(:key) }.compact.uniq
-      current = BooksAccountChoice.current.where(company: company, choice_key: keys).index_by(&:choice_key)
+      keys += keys.grep(/\Acategory:[^:]+\z/).flat_map { |key| [ "#{key}:debit", "#{key}:credit" ] }
+      current = BooksAccountChoice.current.where(company: company, choice_key: keys.uniq).index_by(&:choice_key)
       entries.map do |entry|
         {
           kind: entry.kind, source_id: entry.source_id,
@@ -33,15 +34,11 @@ module Books
     def setup_items(entry, current)
       return [] if entry.lines.nil?
 
-      by_key = entry.lines.group_by { |line| line["choice_key"] || ChoiceRules.category_key(line["category"]) }
-      entry.missing.filter_map do |item|
-        key = item[:key]
-        next unless key
-
-        base_key, side = split_key(key)
-        lines = by_key.fetch(base_key, [])
-        lines = lines.select { |line| line["side"] == side } if side
-        lines = lines.select { |line| line.dig("account", "id") == current[key]&.account_id }
+      by_key = entry.lines.group_by { |line| line_choice_key(line, current) }
+      entry.missing.reject { |item| item[:key].nil? }.group_by { |item| item[:key] }.filter_map do |key, items|
+        choice = current[key]
+        account_ids = choice ? [ choice.account_id, choice.expense_account_id ].compact : [ nil ]
+        lines = by_key.fetch(key, []).select { |line| account_ids.include?(line.dig("account", "id")) }
         next if lines.empty?
 
         line = lines.first
@@ -49,10 +46,43 @@ module Books
         {
           key: key, label: (key.start_with?("category:") ? ChoiceRules.label(line["category"]) : line["description"]),
           group: group, suggestion: suggestion, new_account_type: type,
-          message: (item[:message] if current.key?(key)), expected_id: current[key]&.id,
+          messages: choice ? items.pluck(:message).uniq : [], expected_id: choice&.id,
           amounts: lines.group_by { |row| row["side"] }.transform_values { |rows| rows.sum { |row| row["amount_cents"] } },
-          treatments: item[:treatments].to_h { |treatment| [ treatment, ChoiceRules::TREATMENTS[treatment] ] }
+          treatments: items.first[:treatments].index_with { |treatment| ChoiceRules::TREATMENTS[treatment] }
         }
+      end
+    end
+
+    def line_choice_key(line, current)
+      return line["choice_key"] if line["choice_key"]
+
+      key = ChoiceRules.category_key(line["category"])
+      side_key = ChoiceRules.category_key(line["category"], line["side"])
+      current.key?(side_key) ? side_key : key
+    end
+
+    def display_entry(entry)
+      entry.merge(lines: display_lines(entry[:lines]), signed: display_copy(entry[:signed]))
+    end
+
+    def display_copy(copy)
+      copy&.merge(lines: display_lines(copy[:lines]))
+    end
+
+    def display_lines(lines)
+      lines&.map do |line|
+        category = line["category"]
+        next line if line["choice_key"] || !ChoiceRules::CATEGORIES.include?(category)
+
+        label = ChoiceRules.label(category)
+        source = line["label"]
+        short_label = category.sub(/\A(?:wages|contractor)_/, "").humanize
+        description = if source.blank? || source.casecmp?(short_label) || source.casecmp?(label)
+          label
+        else
+          "#{label} · #{source}"
+        end
+        line.merge("description" => description)
       end
     end
 

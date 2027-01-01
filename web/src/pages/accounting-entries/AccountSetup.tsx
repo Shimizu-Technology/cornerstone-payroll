@@ -22,7 +22,7 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
   const load = useCallback((signal: AbortSignal) => api.accounts(signal), [api]);
   const accounts = useBooksLoad(load, 'Could not load accounts. Try again.');
   const [draft, setDraft] = useState<Record<string, AccountChoiceInput>>({});
-  const [problem, setProblem] = useState<{ key: string | null; message: string; conflict: boolean } | null>(null);
+  const [problem, setProblem] = useState<{ key: string | null; message: string; reloadable: boolean; unavailable: boolean } | null>(null);
   const rows = useRef(new Map<string, HTMLDivElement>());
   const { saving, run } = useBooksSave();
   const ordered = groupOrder.flatMap((group) => items.filter((item) => item.group === group));
@@ -37,7 +37,9 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
         const body = error instanceof ApiError && error.data && typeof error.data === 'object' ? error.data : null;
         const rowIndex = body && 'row' in body && typeof body.row === 'number' ? body.row : -1;
         const key = input[rowIndex]?.key ?? null;
-        setProblem({ key, message: errorMessage(error, 'Could not save these accounts. Try again.'), conflict: error instanceof ApiError && error.status === 409 });
+        const unavailable = Boolean(body && 'code' in body && body.code === 'account_unavailable');
+        setProblem({ key, message: errorMessage(error, 'Could not save these accounts. Try again.'),
+          reloadable: unavailable || (error instanceof ApiError && error.status === 409), unavailable });
         if (key) requestAnimationFrame(() => rows.current.get(key)?.focus());
         return;
       }
@@ -69,7 +71,7 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
                   {Object.entries(item.amounts).map(([side, cents]) => `${side === 'debit' ? 'Debit' : 'Credit'} ${money(cents)}`).join(' · ')}
                 </span>
               </div>
-              {item.message && <p className="break-words text-sm text-gray-700">{item.message}</p>}
+              {item.messages.map((message) => <p key={message} className="break-words text-sm text-gray-700">{message}</p>)}
               <ChoiceFields accounts={accounts.data!.accounts} types={accounts.data!.types} treatments={item.treatments} label={item.label}
                 suggestion={item.suggestion} inferredType={item.new_account_type} input={draft[item.key] ?? inputFor(item)}
                 onChange={(change) => setDraft((old) => ({ ...old, [item.key]: change }))} />
@@ -82,8 +84,20 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
         <p role={problem.key ? 'status' : 'alert'} className="text-red-800">
           {problem.key ? 'No accounts were saved.' : problem.message}
         </p>
-        {problem.conflict && <Button type="button" variant="secondary" className={target} onClick={() => {
-          void Promise.all([onReload(), accounts.reload()]);
+        {problem.reloadable && <Button type="button" variant="secondary" className={target} disabled={saving} onClick={() => {
+          void run(async () => {
+            await Promise.all([onReload(), accounts.reload()]);
+            if (problem.unavailable && problem.key) {
+              const key = problem.key;
+              setDraft((previous) => {
+                const otherRows = { ...previous };
+                delete otherRows[key];
+                return otherRows;
+              });
+            }
+            setProblem(null);
+            heading.current?.focus({ preventScroll: true });
+          });
         }}>Reload entry and accounts</Button>}
       </div>}
       <Button type="submit" className={target} loading={saving} loadingLabel="Saving accounts…">Save accounts</Button>

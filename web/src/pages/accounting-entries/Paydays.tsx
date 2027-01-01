@@ -23,11 +23,11 @@ export function Paydays({ api, page, setPage, open }: {
       {data && (data.paydays.length ? (
         <PaydayRows api={api} paydays={data.paydays} open={open} />
       ) : <p className="mt-3 text-gray-600">No finished paydays to show. Come back after payroll is final.</p>)}
-      {data && (page > 1 || data.has_next_page) && <div aria-label="Payday pages" className="mt-4 flex flex-wrap items-center gap-2">
+      {data && (page > 1 || data.has_next_page) && <nav aria-label="Payday pages" className="mt-4 flex flex-wrap items-center gap-2">
         <Button variant="secondary" className={target} disabled={page <= 1} onClick={() => setPage(page - 1)}>Newer paydays</Button>
         <Button variant="secondary" className={target} disabled={!data.has_next_page} onClick={() => setPage(page + 1)}>Older paydays</Button>
         <span className="text-sm text-gray-600">Page {page}</span>
-      </div>}
+      </nav>}
     </section>
   );
 }

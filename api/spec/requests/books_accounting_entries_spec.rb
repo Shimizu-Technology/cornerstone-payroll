@@ -264,6 +264,94 @@ RSpec.describe "Books accounting entries", type: :request do
     expect(AuditLog.where(company: company, action: "books_account_choice#create").count).to eq(2)
   end
 
+  describe "replacing retired accounts from a payday" do
+    before { open_books_switch! }
+
+    def retire(account)
+      call(:patch, "accounts/#{account.id}", active: false, lock_version: account.lock_version)
+      expect(response).to have_http_status(:ok)
+    end
+
+    def save_replacement(payroll, row, **accounts)
+      call(:post, "choices/bulk", choices: [ row.slice("key", "expected_id").merge(accounts) ])
+      expect(response).to have_http_status(:created)
+      expect(call(:get, "entries/#{payroll.id}")["summaries"].sole["status"]).to eq("ready")
+    end
+
+    it "replaces the account shared by separately named wage lines in one row" do
+      payroll = books_run
+      [ "Kitchen - Regular", "Front Desk - Regular" ].each do |label|
+        item = books_paycheck(payroll, withholding_tax: 20, total_deductions: 20, net_pay: 80)
+        item.payroll_item_earnings.sole.update!(label: label)
+      end
+      post_books_run!(payroll)
+      retire(match_simple_accounts![:wages])
+
+      detail = call(:get, "entries/#{payroll.id}")
+      row = detail["account_setup"].sole["items"].sole
+      expect(row).to include("label" => "Regular wages", "amounts" => { "debit" => 20_000 })
+      expect(row["messages"]).to match_array([ "Payroll:Wages is retired. Choose another account for Kitchen - Regular.",
+        "Payroll:Wages is retired. Choose another account for Front Desk - Regular." ])
+      expect(detail["entries"].sole["lines"].select { |line| line["category"] == "wages_regular" }.pluck("description"))
+        .to match_array([ "Regular wages · Kitchen - Regular", "Regular wages · Front Desk - Regular" ])
+      save_replacement(payroll, row, treatment: "use_account", account_id: books_account("Current wages").id)
+    end
+
+    [ true, false ].each do |retire_payable|
+      it "replaces a contribution when #{retire_payable ? 'both accounts are' : 'only the expense account is'} retired" do
+        payroll = books_run
+        item = books_paycheck(payroll, withholding_tax: 20, total_deductions: 20, net_pay: 80)
+        books_deduction(item, "benefit", 12, category: "employer_contribution", label: "Health plan")
+        post_books_run!(payroll)
+        match_simple_accounts!
+        question = call(:get, "entries/#{payroll.id}")["account_setup"].sole["items"].sole
+        payable = books_account("Benefits owed", "liability")
+        expense = books_account("Benefits expense")
+        choose_books_account(question.fetch("key"), payable, treatment: "employer_contribution", expense: expense)
+        retire(expense)
+        retire(payable) if retire_payable
+
+        row = call(:get, "entries/#{payroll.id}")["account_setup"].sole["items"].sole
+        expect(row).to include("amounts" => { "debit" => 1200, "credit" => 1200 })
+        expected_messages = [ "Benefits expense is retired. Choose another account for Health plan." ]
+        expected_messages << "Benefits owed is retired. Choose another account for Health plan." if retire_payable
+        expect(row["messages"]).to match_array(expected_messages)
+        payable = books_account("Current benefits owed", "liability") if retire_payable
+        save_replacement(payroll, row, treatment: "employer_contribution", account_id: payable.id,
+          expense_account_id: books_account("Current benefits expense").id)
+      end
+    end
+  end
+
+  describe "reusing a new account in a bulk save" do
+    before { open_books_switch! }
+
+    def tax_row(category, number)
+      { key: "category:#{category}", treatment: "use_account",
+        new_account: { name: "Payroll taxes payable", account_type: "liability", number: number } }
+    end
+
+    it "ignores account number case, uses a number supplied by one row, and ignores an unrelated expense account" do
+      rows = [ tax_row("guam_income_tax_withheld", "L-200"), tax_row("medicare_employee", "l-200"),
+               tax_row("social_security_employee", "") ]
+      rows.first[:new_expense_account] = { name: "Unused expense", account_type: "expense" }
+
+      result = call(:post, "choices/bulk", choices: rows)
+      expect(response).to have_http_status(:created)
+      expect(result["choices"].pluck("account").pluck("id").uniq).to eq([ BooksAccount.where(company: company).sole.id ])
+      expect(result["choices"].pluck("account").pluck("number")).to eq([ "L-200" ] * 3)
+    end
+
+    it "reports the second distinct number on its row and saves nothing" do
+      rows = [ tax_row("guam_income_tax_withheld", ""), tax_row("medicare_employee", "L-200"),
+               tax_row("social_security_employee", "L-300") ]
+
+      expect { call(:post, "choices/bulk", choices: rows) }.not_to change { books_rows }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq("row" => 2, "error" => "Use the same number each time you enter this account.")
+    end
+  end
+
   it "says why a payroll can't make an entry, and 404 for one that isn't there" do
     open_books_switch!
     draft = create(:pay_period, company: company)

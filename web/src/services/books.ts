@@ -75,7 +75,7 @@ export interface SetupItem {
   group: string;
   suggestion: string | null;
   new_account_type: AccountType | null;
-  message: string | null;
+  messages: string[];
   expected_id: number | null;
   amounts: Partial<Record<Side, number>>;
   treatments: Treatments;
@@ -134,7 +134,7 @@ export function booksApi(companyId: number) {
     updateAccount: (account: BooksAccount, input: Partial<NewBooksAccount> & { active?: boolean }) =>
       api.patch<{ account: BooksAccount }>(`${base}/accounts/${account.id}`, { ...input, lock_version: account.lock_version }, { companyId }),
     sign: (id: number, { kind, source_id, fingerprint }: BooksEntry) =>
-      api.post(`${base}/entries/${id}/sign`, { kind, source_id, fingerprint }, { companyId }),
+      api.post<{ status: 'signed' | 'payroll_changed'; message: string | null }>(`${base}/entries/${id}/sign`, { kind, source_id, fingerprint }, { companyId }),
     withdraw: (id: number, reason: string) =>
       api.post(`${base}/signed_entries/${id}/withdraw`, { reason }, { companyId }),
   };

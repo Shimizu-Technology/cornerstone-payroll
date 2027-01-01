@@ -38,7 +38,7 @@ module Api
             choices = ::Books::BulkAccountChoices.save!(user: current_user, company: current_company, choices: rows)
             render json: { choices: choices.map { |choice| choice_json(choice) } }, status: :created
           rescue ::Books::BulkAccountChoices::RowError => error
-            render json: { row: error.row, error: error.message }, status: error.status
+            render json: { row: error.row, error: error.message, code: error.code }.compact, status: error.status
           end
 
           private

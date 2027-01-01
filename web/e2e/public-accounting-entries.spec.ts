@@ -9,6 +9,7 @@ const company = { id: recorded.company_id, organization_id: recorded.organizatio
   active: true, demo: true, pay_frequency: 'weekly', accounting_entries_available: true };
 const alternativeWages = { id: 90_001, name: 'Hourly payroll', number: '6010', account_type: 'expense', active: true, lock_version: 0 };
 const reviewingSigner = 'Kai Example';
+const unavailableAccount = { row: 0, code: 'account_unavailable', error: "Choose one of this client's active accounts." };
 
 type World = 'first_time' | 'ready' | 'signed' | 'changed' | 'ready_again' | 'signed_again' | 'support';
 type Views = { detail: PaydayDetail; status: PaydayStatus };
@@ -26,12 +27,18 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
   off?: boolean;
   switchClient?: boolean;
   manageAccounts?: boolean;
+  viewOnly?: boolean;
+  retireOnSave?: boolean;
+  changeWhileSigning?: boolean;
+  accountConflicts?: boolean;
   beforeDetail?: () => Promise<void>;
 } = {}) {
   let state = start;
   let bulkSaves = 0;
   let signatures = 0;
   let withdrawals = 0;
+  let staleEdit = flags.accountConflicts;
+  let staleChoice = flags.accountConflicts;
   const accounts = structuredClone(recorded.accounts);
   const choices = structuredClone(recorded.choices);
   const history = structuredClone(recorded.history);
@@ -41,6 +48,8 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname.replace(/^.*\/api\/v1/, '');
+    if (path === '/auth/view_as') return json(route, { name: recorded.actor_name, company_id: company.id,
+      employee_url: null, expires_at: new Date(Date.now() + 20 * 60_000).toISOString() });
     if (path === '/auth/me') return json(route, {
       user: { id: recorded.actor_id + (flags.secondPerson ? 1 : 0),
         name: flags.secondPerson ? reviewingSigner : recorded.actor_name, email: 'books-staff@example.test', role: 'accountant',
@@ -57,7 +66,8 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
     }
     expect(req.headers()['x-company-id']).toBe(String(company.id));
     if (path === `${books}/entries`) return json(route, recorded.list);
-    if (path === `${books}/accounts`) return json(route, state === 'first_time' ? recorded.empty_accounts : accounts);
+    if (path === `${books}/accounts`) return json(route,
+      state === 'first_time' && !flags.retireOnSave && !flags.viewOnly ? recorded.empty_accounts : accounts);
     if (path === `${books}/choices`) return json(route, choices);
     if (path === `${books}/choices/history`) return json(route, history);
     if (flags.manageAccounts && path.startsWith(`${books}/accounts/`)) {
@@ -65,6 +75,11 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
       const account = accounts.accounts.find((row) => row.id === Number(path.split('/').at(-1)))!;
       const patch = req.postDataJSON();
       expect(patch.lock_version).toBe(account.lock_version);
+      if (staleEdit) {
+        staleEdit = false;
+        Object.assign(account, { name: 'Wages updated by Tina', lock_version: account.lock_version + 1 });
+        return json(route, { error: 'This account changed since you opened it. Reload and try again.' }, 409);
+      }
       Object.assign(account, patch, { lock_version: account.lock_version + 1 });
       [...choices.choices, ...history.choices].filter((row) => row.account.id === account.id)
         .forEach((row) => Object.assign(row.account, account));
@@ -77,6 +92,11 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
         const current = choices.choices.find((row) => row.key === input.key)!;
         expect(input.expected_id).toBe(current.id);
         expect(input.treatment).toBe('use_account');
+        if (staleChoice) {
+          staleChoice = false;
+          Object.assign(current, { id: current.id + 100, account: alternativeWages });
+          return json(route, { row: 0, error: 'Someone else changed this since you opened it. Reload and check it.' }, 409);
+        }
         const nextAccount = accounts.accounts.find((row) => row.id === input.account_id)!;
         expect(nextAccount.active).toBe(true);
         Object.assign(current, { id: current.id + 100, account: nextAccount });
@@ -85,11 +105,16 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
       }
       const { choices: submitted } = req.postDataJSON() as { choices: AccountChoiceInput[] };
       expect(submitted).toHaveLength(4);
+      bulkSaves++;
+      if (flags.retireOnSave && bulkSaves === 1) {
+        const wageAccount = accounts.accounts.find((account) => account.id === submitted[0].account_id)!;
+        wageAccount.active = false;
+        return json(route, unavailableAccount, 422);
+      }
       expect(submitted.find((choice) => choice.new_account?.name === 'Wages expense')?.new_account).toEqual({
         name: 'Wages expense', account_type: 'expense', number: '6000',
       });
       expect(submitted.find((choice) => choice.treatment === 'company_advance')?.new_account?.account_type).toBe('asset');
-      bulkSaves++;
       if (flags.rejectBulk && bulkSaves === 1) return json(route, recorded.bulk_error, 422);
       state = 'ready';
       return json(route, recorded.bulk, 201);
@@ -101,6 +126,10 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
       if (flags.secondPerson) {
         state = 'signed';
         return json(route, recorded.second_person, 409);
+      }
+      if (flags.changeWhileSigning) {
+        state = 'changed';
+        return json(route, { ...recorded.sign, status: 'payroll_changed', message: views.changed.status.entries[0].reason }, 201);
       }
       const signingAgain = state === 'ready_again';
       state = signingAgain ? 'signed_again' : 'signed';
@@ -123,7 +152,7 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
     }
     throw new Error(`Unexpected books request ${req.method()} ${path}`);
   });
-  await page.goto('/accounting-entries');
+  await page.goto(`/accounting-entries${flags.viewOnly ? `#support-view=${'v'.repeat(43)}` : ''}`);
   return { saves: () => bulkSaves, signatures: () => signatures, withdrawals: () => withdrawals, otherCompany };
 }
 
@@ -285,8 +314,82 @@ for (const viewport of sizes) {
       expect(actions.signatures()).toBe(1);
       await capture(page, 'already-signed', viewport.width);
     });
+
+    test('reloads after an account retires and keeps the other account choices', async ({ page }) => {
+      await mockBooks(page, 'first_time', { retireOnSave: true });
+      await openPrimary(page);
+      const wage = page.getByLabel('Account for Regular wages', { exact: true });
+      const wageAccount = recorded.accounts.accounts.find((account) => account.name === 'Wages expense')!;
+      await wage.selectOption(String(wageAccount.id));
+      const tax = page.getByLabel('Account for Guam income tax withheld', { exact: true });
+      await tax.selectOption('new');
+      await page.getByLabel('Account for Take-home pay', { exact: true }).selectOption('new');
+      await page.getByLabel('Did the company lend this money, or does it go to another lender?').selectOption('company_advance');
+      await page.getByLabel('Account for Loan deduction', { exact: true }).selectOption('new');
+      const save = page.getByRole('button', { name: 'Save accounts', exact: true });
+      await save.click();
+      await expect(page.getByRole('alert')).toHaveText(unavailableAccount.error);
+      const reload = page.getByRole('button', { name: 'Reload entry and accounts' });
+      await expect(reload).toBeVisible();
+      await reload.click();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(tax).toHaveValue('new');
+      await expect(tax.locator('xpath=..').getByLabel('Account name')).toHaveValue('Payroll taxes payable');
+      await expect(wage).toHaveValue('');
+      await expect(wage.locator(`option[value="${wageAccount.id}"]`)).toHaveCount(0);
+      await wage.selectOption('new');
+      await wage.locator('xpath=..').getByLabel('Account number (optional)').fill('6000');
+      await save.click();
+      await expect(page.getByText('Check it, then sign', { exact: true })).toBeVisible();
+    });
+
+    test('shows the changed entry without a signed notice if payroll changes while signing', async ({ page }) => {
+      await mockBooks(page, 'ready', { changeWhileSigning: true });
+      await openPrimary(page);
+      await confirmSign(page);
+      await expect(page.getByText('Payroll changed after this was signed. Withdraw it and sign the new one.')).toBeVisible();
+      await expect(page.getByText('Entry signed.', { exact: true })).toHaveCount(0);
+    });
+
+    test('shows entries and accounts without write controls in View as', async ({ page }) => {
+      await mockBooks(page, 'first_time', { viewOnly: true, manageAccounts: true });
+      await openPrimary(page);
+      await expect(page.getByText(/You’re using View as. You can look at entries and accounts/)).toBeVisible();
+      await expect(page.getByText('This entry needs accounts.')).toBeVisible();
+      await expect(page.getByRole('button', { name: /Choose accounts|Save accounts|Sign entry|Withdraw signature/ })).toHaveCount(0);
+      await capture(page, 'view-as', viewport.width);
+      await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Which accounts are used' })).toBeVisible();
+      await expect(page.getByText('6000 · Wages expense', { exact: true }).first()).toBeVisible();
+      await expect(page.getByRole('button', { name: /Edit |Retire |Bring back |Change account/ })).toHaveCount(0);
+    });
   });
 }
+
+test('reloads stale account edits and choices before reopening the dialogs', async ({ page }) => {
+  await mockBooks(page, 'ready', { manageAccounts: true, accountConflicts: true });
+  await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit Wages expense' }).click();
+  let dialog = page.getByRole('dialog', { name: 'Edit account' });
+  await dialog.getByRole('button', { name: 'Save account', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('This account changed since you opened it.');
+  await expect(dialog.getByRole('button', { name: 'Save account', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Edit Wages updated by Tina' }).click();
+  await expect(dialog.getByLabel('Account name')).toHaveValue('Wages updated by Tina');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  const change = page.getByRole('button', { name: 'Change account for Regular wages' });
+  await change.click();
+  dialog = page.getByRole('dialog', { name: 'Change account' });
+  await dialog.getByRole('button', { name: 'Save choice', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Someone else changed this since you opened it.');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await change.click();
+  await expect(dialog.getByLabel('Account for Regular wages')).toHaveValue(String(alternativeWages.id));
+  await dialog.getByRole('button', { name: 'Save choice', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});
 
 test('hides Accounting entries from Find when the client switch is off', async ({ page }) => {
   await mockBooks(page, 'ready', { off: true });

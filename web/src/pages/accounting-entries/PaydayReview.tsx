@@ -9,11 +9,12 @@ import { AccountSetup } from './AccountSetup';
 import { EntryChecks, EntryTable, SignedRecord } from './EntryRecord';
 import { entryKey, entryName, errorMessage, field, money, panel, signerDate, target, useBooksLoad, useBooksSave } from './review';
 
-export function PaydayReview({ api, selection, signer, support, onBack }: {
+export function PaydayReview({ api, selection, signer, support, readOnly, onBack }: {
   api: BooksApi;
   selection: { payday: Payday; focus?: string };
   signer: string;
   support: boolean;
+  readOnly: boolean;
   onBack: () => void;
 }) {
   const { payday, focus } = selection;
@@ -48,7 +49,7 @@ export function PaydayReview({ api, selection, signer, support, onBack }: {
       </div>}
       {!data.entries.length && !data.refused_reason && <p className={panel}>There’s no entry for this payday. Go back and choose another payday.</p>}
       {data.entries.map((entry, index) => <EntryReview key={entryKey(entry)} entry={entry} summary={data.summaries[index]}
-        items={data.account_setup[index].items} data={data} api={api} signer={signer} canSign={canSign}
+        items={data.account_setup[index].items} data={data} api={api} signer={signer} canSign={canSign} readOnly={readOnly}
         paydayDate={payday.pay_date} refreshing={loading || Boolean(error)} reload={reload} />)}
       {data.withdrawn.length > 0 && <section className={panel}>
         <h3 className="mb-2 text-lg font-semibold">Earlier versions</h3>
@@ -58,7 +59,7 @@ export function PaydayReview({ api, selection, signer, support, onBack }: {
   </div>;
 }
 
-function EntryReview({ entry, summary, items, data, api, signer, canSign, paydayDate, refreshing, reload }: {
+function EntryReview({ entry, summary, items, data, api, signer, canSign, readOnly, paydayDate, refreshing, reload }: {
   entry: BooksEntry;
   summary: EntrySummary;
   items: SetupItem[];
@@ -66,6 +67,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, payday
   api: BooksApi;
   signer: string;
   canSign: boolean;
+  readOnly: boolean;
   paydayDate: string;
   refreshing: boolean;
   reload: () => Promise<void>;
@@ -87,9 +89,13 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, payday
     void run(async () => {
       setNotice(undefined);
       try {
-        if (action === 'sign') await api.sign(data.pay_period_id, entry);
-        else if (signed) await api.withdraw(signed.id, reason.trim());
-        setNotice({ text: action === 'sign' ? 'Entry signed.' : 'Signature withdrawn. The signed copy is in Earlier versions.' });
+        if (action === 'sign') {
+          const result = await api.sign(data.pay_period_id, entry);
+          if (result.status === 'signed') setNotice({ text: 'Entry signed.' });
+        } else if (signed) {
+          await api.withdraw(signed.id, reason.trim());
+          setNotice({ text: 'Signature withdrawn. The signed copy is in Earlier versions.' });
+        }
       } catch (error) {
         const body = error instanceof ApiError ? error.data : null;
         const text = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
@@ -101,7 +107,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, payday
     });
   };
 
-  const next = nextStepText(summary, items.length, canSign, signed?.event?.type === 'exported');
+  const next = nextStepText(summary, items.length, canSign, readOnly, signed?.event?.type === 'exported');
   return <article className="space-y-4" aria-labelledby={`title-${entryKey(entry)}`}>
     <h3 id={entryKey(entry)} tabIndex={-1} className="sr-only">{entryName(entry)} for {formatDate(entry.date)}</h3>
     <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 sm:p-6">
@@ -120,7 +126,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, payday
       {notice && <p className={`mt-3 break-words text-sm ${notice.error ? 'text-red-800' : 'text-green-900'}`}
         role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
     </div>
-    {items.length > 0 && !signed && <AccountSetup api={api} items={items} heading={chooseHeading} onReload={reload} onSaved={async () => {
+    {items.length > 0 && !signed && !readOnly && <AccountSetup api={api} items={items} heading={chooseHeading} onReload={reload} onSaved={async () => {
       setNotice({ text: 'Accounts saved.' });
       await reload();
       nextStep.current?.focus({ preventScroll: true });
@@ -156,7 +162,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, payday
   </article>;
 }
 
-function nextStepText(summary: EntrySummary, count: number, canSign: boolean, closed: boolean): {
+function nextStepText(summary: EntrySummary, count: number, canSign: boolean, readOnly: boolean, closed: boolean): {
   text: string;
   action?: 'choose' | 'sign' | 'withdraw';
 } {
@@ -169,7 +175,8 @@ function nextStepText(summary: EntrySummary, count: number, canSign: boolean, cl
       text: canSign && !closed ? 'Payroll changed after this was signed. Withdraw it and sign the new one.' : 'Payroll changed after this was signed.',
       action: canSign && !closed ? 'withdraw' : undefined,
     };
-    case 'needs_accounts': return { text: `Choose ${count} ${count === 1 ? 'account' : 'accounts'}`, action: 'choose' };
+    case 'needs_accounts': return readOnly ? { text: 'This entry needs accounts.' }
+      : { text: `Choose ${count} ${count === 1 ? 'account' : 'accounts'}`, action: 'choose' };
     case 'ready': return { text: canSign ? 'Check it, then sign' : 'Ready to sign', action: canSign ? 'sign' : undefined };
     case 'refused': return { text: summary.reason ?? 'Can’t be booked yet' };
   }
