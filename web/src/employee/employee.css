@@ -2319,3 +2319,11 @@ select.emp-input {
   padding-top: 16px;
   border-top: 1px solid #e2e8f0;
 }
+
+/*
+ * The sign-in code box sizes its text from a height it only knows after it has focus,
+ * so iPhones saw 13px, zoomed in and stayed zoomed. Keep it at 16px or more from the start.
+ */
+input[data-input-otp] {
+  font-size: max(16px, var(--root-height, 16px)) !important;
+}
