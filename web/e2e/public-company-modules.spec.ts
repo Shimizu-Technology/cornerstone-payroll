@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 import type { CompanyModule } from '../src/services/module-switches';
 
 const companyId = 1;
@@ -55,6 +56,7 @@ for (const { width, role } of [
     });
 
     await page.goto(`/companies/${companyId}/operating-profile`);
+    await openPart(page, 'Modules');
     if (!canManage) {
       await expect(page.getByRole('heading', { name: 'Staff checklists' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Turn on Staff checklists' })).toHaveCount(0);

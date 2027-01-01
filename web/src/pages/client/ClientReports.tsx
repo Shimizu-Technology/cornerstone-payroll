@@ -139,7 +139,7 @@ export function ClientReports() {
     setPayrollRegister(null);
     try {
       const response = await clientReportsApi.payrollRegister(Number(selectedPayPeriodId));
-      setPayrollRegister(response.report);
+      setPayrollRegister(response.report ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load payroll register');
     }
@@ -151,7 +151,7 @@ export function ClientReports() {
     setError(null);
     try {
       const response = await clientReportsApi.ytdSummary({ start_date: startDate, end_date: endDate, include_zero_pay: includeZeroPay });
-      if (requestSequence === ytdRequestSequence.current) setYtdSummary(response.report);
+      if (requestSequence === ytdRequestSequence.current) setYtdSummary(response.report ?? null);
     } catch (err) {
       if (requestSequence === ytdRequestSequence.current) setError(err instanceof Error ? err.message : 'Failed to load report data');
     }
@@ -160,7 +160,7 @@ export function ClientReports() {
   const loadAnnualSummary = useCallback(async () => {
     try {
       const response = await clientReportsApi.annualPayrollSummary();
-      setAnnualSummary(response.report);
+      setAnnualSummary(response.report ?? null);
       setAnnualYear(response.current_year ?? null);
     } catch (err) {
       setAnnualFailed(true);

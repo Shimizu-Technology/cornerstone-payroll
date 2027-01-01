@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 import { retestBaseline, retestShot, retestViewport, retestWidths } from './helpers/retest-small-3-evidence';
 import type { CustomItemTemplate, RunChecklistItem } from '../src/services/closeout-checklists';
 
@@ -401,24 +402,33 @@ async function expectTabsInView(page: Page, width: number) {
   await selected.click();
   expect(await selected.boundingBox()).toEqual(before);
 }
-/** How this client runs opens with links to its sections, wrapped to fit, each a 44px target on a phone. */
-async function expectJumpLinks(page: Page, width: number) {
-  const nav = page.getByRole('navigation', { name: 'Sections on this page' });
-  await expect(nav.getByRole('link', { name: 'Firm defaults' })).toBeVisible();
-  const links = await nav.getByRole('link').all();
-  expect(links.length).toBeGreaterThan(3);
-  for (const link of links) {
-    const box = (await link.boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-    if (width < 640) expect(box.height).toBeGreaterThanOrEqual(44);
+/** How this client runs is a list of closed parts: each opens below its title, one at a time, and a link lands on it. */
+async function expectParts(page: Page, width: number) {
+  const toggles = page.locator('[data-section-toggle]');
+  await expect(page.getByRole('button', { name: 'Firm defaults', exact: true })).toBeVisible();
+  const ids = await toggles.evaluateAll((buttons) => buttons.map((button) => (button as HTMLElement).dataset.sectionToggle!));
+  expect(ids.length).toBeGreaterThan(3);
+  for (const id of ids) {
+    const toggle = page.locator(`[data-section-toggle="${id}"]`);
+    await toggle.scrollIntoViewIfNeeded();
+    const before = (await toggle.boundingBox())!;
+    expect(before.x + before.width).toBeLessThanOrEqual(width);
+    expect(before.height).toBeGreaterThanOrEqual(44);
+    await toggle.click();
+    await expect(page.locator('[data-section-toggle][aria-expanded="true"]')).toHaveCount(1);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    // The part pressed stays under the pointer, even when the one above it closes.
+    expect((await toggle.boundingBox())!.y).toBeCloseTo(before.y, 0);
+    await expectNoHorizontalOverflow(page);
   }
-  await expectNoHorizontalOverflow(page);
   if (width < 1024) return;
   // On desktop the page header is sticky: a jump lands each section's heading below it, not under it.
-  for (const link of links) {
-    await link.click();
-    const id = (await link.getAttribute('href'))!.slice(1);
-    const heading = page.locator(`[id="${id}"]`).locator('h1, h2, h3').first();
+  const address = page.url().split('#')[0];
+  for (const id of ids) {
+    await page.goto('about:blank');
+    await page.goto(`${address}#${id}`);
+    const heading = page.locator(`[id="${id}"]`).locator('h3').first();
+    await expect(heading.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
     // Smooth scrolling: measure once the heading stops moving.
     await heading.evaluate((element) => new Promise<void>((resolve) => {
       let last = Number.NaN;
@@ -550,14 +560,17 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
 
     // Client A inherits the firm's access window.
     await page.goto('/companies/7/operating-profile');
+    await openPart(page, 'Employee app', { edit: true });
     const yearsA = page.getByRole('spinbutton', { name: 'Former employee portal access window (years)' });
     await expect(yearsA).toHaveValue('5');
     const metaA = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
     await expect(metaA.getByText('Source: Firm default', { exact: true })).toBeVisible();
+    await openPart(page, 'Firm defaults');
     await expect(page.locator('#profile-firm-defaults').getByRole('link', { name: 'Firm defaults', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=firm-defaults');
 
     // Client B's own sensitive-documents value is already in effect: Reset to inherited changes no pay, so it applies today.
     await page.goto('/companies/8/operating-profile');
+    await openPart(page, 'Client portal', { edit: true });
     const sensitiveB = page.locator('[data-setting-meta="client_portal.sensitive_documents_visible"]');
     await expect(sensitiveB.getByText('Source: Client override', { exact: true })).toBeVisible();
     await sensitiveB.getByRole('button', { name: 'Reset Sensitive documents visible to client users to inherited' }).click();
@@ -570,19 +583,21 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     expect(world.writes.at(-1)!.body).toEqual({ effective_on: today, reason: 'Follow the platform again', lock_version: 5, reset_override_keys: ['client_portal.sensitive_documents_visible'] });
 
     // Then Client B overrides its access window while its employee app is still off, from the next draft period.
+    const employeeApp = await openPart(page, 'Employee app', { edit: true });
     const yearsB = page.getByRole('spinbutton', { name: 'Former employee portal access window (years)' });
     await expect(yearsB).toHaveValue('5');
     await expect(page.getByText('The employee app is off. You can still set this now; it takes effect once the employee app is turned on.')).toBeVisible();
     await yearsB.fill('3');
     await expect(page.getByText('Saving makes this a client override; it then stays put when the firm default changes.')).toBeVisible();
-    await page.getByLabel('Effective date', { exact: true }).selectOption(nextDraft);
-    await page.getByLabel('Reason for change').fill('Client keeps a shorter window');
-    await page.getByRole('button', { name: 'Save operating profile' }).click();
-    await expect(page.getByText('Version 5 saved, effective Dec 14, 2026.')).toBeVisible();
+    await employeeApp.getByLabel('Starts on').selectOption(nextDraft);
+    await employeeApp.getByLabel('Reason for change').fill('Client keeps a shorter window');
+    await employeeApp.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.getByText('Saved. Starts Dec 14, 2026.')).toBeVisible();
     expect(world.writes.at(-1)!.body).toMatchObject({ effective_on: nextDraft, changes: { 'employee_portal.former_access_years': 3 } });
     // The Dec 14 version is scheduled and being edited, so its own override shows; payroll keeps the firm's 5 years until then.
     const metaB = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
-    await expect(page.getByText('Editing scheduled version 5')).toBeVisible();
+    await expect(employeeApp.getByText(/A change is already set to start Dec 14, 2026/)).toBeVisible();
+    await employeeApp.getByRole('button', { name: /^Edit / }).click();
     await expect(metaB.getByText('Source: Client override', { exact: true })).toBeVisible();
     await expect(metaB.getByText('Inherited value: 5 years.')).toBeVisible();
     await expect(yearsB).toHaveValue('3');
@@ -591,8 +606,11 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
 
     // A legacy-pinned client adopts the firm defaults; its tip value moves, so it starts at the next draft period.
     await page.goto('/companies/10/operating-profile');
+    await openPart(page, 'Firm defaults');
     await expect(page.getByText(/This client is kept at its earlier values \(Pinned to client\)/)).toBeVisible();
-    await expect(page.getByText('Source: Pinned to client', { exact: true }).first()).toBeVisible();
+    await openPart(page, 'Payroll files you import', { edit: true });
+    await expect(page.getByText('Source: Pinned to client', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await openPart(page, 'Firm defaults');
     await page.getByRole('button', { name: 'Adopt firm defaults' }).click();
     const adopt = page.getByRole('dialog', { name: 'Adopt firm defaults for Harbor Bakery?' });
     await expect(adopt.getByLabel('Effective date · Guam (ChST)')).toHaveValue(nextDraft);
@@ -752,7 +770,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
 
       // Adopt firm defaults: Cancel and the action stay on screen; only the dialog body scrolls.
       await page.goto('/companies/10/operating-profile');
-      await expectJumpLinks(page, width);
+      await expectParts(page, width);
+      await openPart(page, 'Firm defaults');
       await page.getByRole('button', { name: 'Adopt firm defaults' }).click();
       const adopt = page.getByRole('dialog', { name: 'Adopt firm defaults for Harbor Bakery?' });
       for (const name of ['Cancel', 'Adopt firm defaults']) await expectTappableInView(page, adopt.getByRole('button', { name, exact: true }));

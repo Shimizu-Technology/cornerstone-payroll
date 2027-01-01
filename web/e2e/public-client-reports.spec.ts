@@ -55,9 +55,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       report: { source: { statement: new URL(route.request().url()).searchParams.get('quarter') === '2' ? statement : null } },
     }));
     await page.goto('/reports');
-    await expect(page.getByRole('region', { name: 'Report catalog' })).toBeVisible();
+    // Three choices, a year first; the payday list waits under its own choice.
+    await expect(page.getByRole('tab', { name: /^A year/ })).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('tab', { name: /^One payday/ }).click();
+    await expect(page.getByRole('combobox', { name: 'Pay period' })).toBeVisible();
     await expect(page.getByRole('option', { name: 'Nov 1 – 14, 2026' })).toHaveCount(0);
     await expect(page.getByRole('option', { name: 'Oct 19 – Nov 1, 2026' })).toHaveCount(0);
+    await page.getByRole('tab', { name: /^A year/ }).click();
+    await page.getByText('Tax and accounting reports', { exact: true }).click();
     await page.getByRole('combobox', { name: 'Quarter' }).selectOption('2');
     const payrollScope = page.getByText(statement);
     await expect(payrollScope).toHaveCount(2);
@@ -66,7 +71,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await page.getByRole('combobox', { name: 'Quarter' }).selectOption('1');
     await expect(payrollScope).toHaveCount(0);
     await expect(page.getByText('Deductions & Contributions', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Export Payroll Summary by Employee' }).click();
+    await page.getByRole('button', { name: 'Download Payroll Summary by Employee' }).click();
     const download = page.waitForEvent('download');
     await page.getByRole('menuitem', { name: /PDF/ }).click();
     const file = await download;
@@ -87,14 +92,17 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       return json(route, { report: null });
     });
     await page.goto('/reports');
+    await page.getByRole('tab', { name: /^One employee/ }).click();
     await expect(page.getByText(/Employee reports are unavailable/)).toBeVisible();
-    await page.getByRole('button', { name: 'Export Payroll Summary by Employee' }).click();
+    await page.getByRole('tab', { name: /^One payday/ }).click();
+    await page.getByRole('button', { name: 'Download Payroll Summary by Employee' }).click();
     const download = page.waitForEvent('download');
     await page.getByRole('menuitem', { name: /PDF/ }).click();
     await download;
+    await page.getByRole('tab', { name: /^One employee/ }).click();
     await page.getByRole('button', { name: 'Retry loading employees' }).click();
     await page.getByRole('combobox', { name: 'Report employee' }).selectOption('42');
-    await expect(page.getByRole('button', { name: 'Export Employee Pay History' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Download Employee Pay History' })).toBeEnabled();
     await expect(page.getByText(/Employee reports are unavailable/)).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });

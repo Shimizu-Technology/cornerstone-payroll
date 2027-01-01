@@ -154,8 +154,8 @@ class AuditLogPresenter
     "timekeeping_leave_request#cancel" => "cancelled time off for"
   }.freeze
   # Forms events (W-4, W-9 and the forms tracker), so Activity never shows a
-  # raw key like "w4 invite sent". Any forms action missing here still reads
-  # "W-4"/"W-9" through form_fallback_verb.
+  # raw key like "w4 invite sent". Any forms action missing here falls back to
+  # its recorded words, with "W-4" and "W-9" spelled properly.
   FORM_VERBS = {
     "onboarding_form#w4_invite_sent" => "sent a W-4 invite to",
     "onboarding_form#w4_invite_skipped" => "made a W-4 invite without emailing it for",

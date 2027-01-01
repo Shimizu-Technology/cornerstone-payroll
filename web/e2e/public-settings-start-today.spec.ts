@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 
 // Phone sign-in can start today with no draft pay period open. Adding a pay
 // setting to the same save puts the draft pay period rule back.
@@ -63,11 +64,12 @@ for (const width of [390, 1280]) {
     const saves = await mockApi(page);
     await page.goto(`/companies/${companyId}/operating-profile`);
 
+    await openPart(page, 'Employee app', { edit: true });
     await page.getByRole('combobox', { name: phoneLabel }).selectOption('on');
 
-    const date = page.getByLabel('Effective date');
+    const date = page.getByLabel('Starts on');
     const help = page.getByText('These settings don’t affect pay, so they can start today.');
-    const save = page.getByRole('button', { name: 'Save operating profile' });
+    const save = page.getByRole('button', { name: 'Save changes' });
     await expect(date).toHaveValue(today);
     await expect(help).toBeVisible();
     await page.getByLabel('Reason for change').fill('Restaurant staff have no email');
@@ -78,21 +80,24 @@ for (const width of [390, 1280]) {
       await page.screenshot({ path: `${screenshotDir}/${width}-starts-today.png` });
     }
 
+    // A pay setting lives in another part, with its own date: it can't hold the phone setting back or start today.
+    await openPart(page, 'Payroll files you import', { edit: true });
     const tips = page.getByRole('combobox', { name: 'Tips default' });
     await tips.selectOption('already_paid_out');
-    const mixed = page.getByText(/can start today if you save them on their own\. These changes need a draft pay period/);
-    await expect(mixed).toBeVisible();
+    await expect(page.getByText(/^These changes need a draft pay period/)).toBeVisible();
     await expect(date).toHaveValue('');
     await expect(save).toBeDisabled();
     if (screenshotDir) {
       await save.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: `${screenshotDir}/${width}-mixed-save.png` });
+      await page.screenshot({ path: `${screenshotDir}/${width}-pay-setting.png` });
     }
 
-    await tips.selectOption('paid_in_check');
+    // The unsaved phone setting is still there.
+    await openPart(page, 'Employee app');
+    await expect(page.getByRole('combobox', { name: phoneLabel })).toHaveValue('on');
     await expect(date).toHaveValue(today);
     await save.click();
-    await expect(page.getByText('Version 2 saved, effective Dec 12, 2026.')).toBeInViewport();
+    await expect(page.getByText('Saved. Starts Dec 12, 2026.')).toBeInViewport();
     expect(saves).toEqual([expect.objectContaining({ effective_on: today, lock_version: 1, changes: { [phoneKey]: true } })]);
   });
 }
