@@ -386,9 +386,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         desk.requests = [];
         for (let minute = 0; minute < 5; minute += 1) {
           await page.clock.runFor(MINUTE);
-          await expect.poll(() => desk.requests.length).toBe(minute + 1);
+          await expect.poll(() => desk.requests).toEqual(Array(minute + 1).fill('GET /returns/71'));
         }
-        expect(new Set(desk.requests)).toEqual(new Set(['GET /returns/71']));
 
         await page.evaluate(() => {
           Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
@@ -458,7 +457,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await desk.open(page, undefined, { ticking: true });
         await step(page, 'Prepare the return');
         const history = page.getByRole('heading', { name: 'History', exact: true });
-        await history.scrollIntoViewIfNeeded();
+        // Low on the screen: the page can't scroll past its own end to keep something higher up than that.
+        await history.evaluate((element) => element.scrollIntoView({ block: 'end' }));
         await history.focus();
         await page.clock.runFor(3_000);
         const top = () => history.evaluate((element) => Math.round(element.getBoundingClientRect().top));

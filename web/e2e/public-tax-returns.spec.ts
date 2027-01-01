@@ -631,7 +631,9 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Record a payment' }).click();
       const payment = page.getByRole('dialog', { name: 'Record a payment' });
       await payment.getByLabel('Amount received ($)').fill('250');
-      await payment.getByRole('button', { name: 'Record payment' }).click();
+      // It's filed, so the same form could close the return too.
+      await expect(payment.getByRole('button', { name: /^Take payment and close/ })).toBeVisible();
+      await payment.getByRole('button', { name: 'Record the payment only' }).click();
       await expect(page.getByText('$250.00 recorded. Nothing more is owed.')).toBeVisible();
       expect(state.returns[0]).toMatchObject({ amount_paid_cents: 25000, payment_status: 'paid' });
       expect(await horizontalOverflow(page)).toBe(0);

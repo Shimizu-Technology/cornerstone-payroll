@@ -270,7 +270,7 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
       open={open}
       onOpenChange={(next) => { if (!next) onClose(unsure); }}
       busy={busy}
-      title={stage ? 'Take payment and close' : 'Record a payment'}
+      title="Record a payment"
       description={owed > 0 ? `${formatCents(owed)} is still owed on this return.` : 'Nothing is owed on this return right now. A payment will show as a credit.'}
       footer={<>
         <Button type="button" variant="ghost" onClick={() => onClose(unsure)} disabled={busy}>Cancel</Button>
