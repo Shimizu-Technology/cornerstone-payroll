@@ -91,7 +91,7 @@ describe('Invite User with a practice copy', () => {
       expect(copy.disabled).toBe(false);
     });
     const copy = screen.getByRole('checkbox', { name: /Synthetic Bakery practice B/ });
-    expect(copy.closest('section')?.textContent).toContain('Test / practice workspaces');
+    expect(copy.closest('section')?.textContent).toContain('Practice copies');
     await user.click(copy);
     await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
 
@@ -133,9 +133,9 @@ describe('Invite User with a practice copy', () => {
     await user.click(await screen.findByRole('button', { name: 'Invite User' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
 
-    const production = (await screen.findByText('Production clients')).closest('section') as HTMLElement;
+    const production = (await screen.findByText('Clients')).closest('section') as HTMLElement;
     expect(within(production).getByRole('checkbox', { name: /Synthetic Bakery/ })).toBeTruthy();
-    const practiceGroup = screen.getByText('Test / practice workspaces').closest('section') as HTMLElement;
+    const practiceGroup = screen.getByText('Practice copies').closest('section') as HTMLElement;
     const preparing = within(practiceGroup).getByRole('checkbox', { name: /Synthetic Bakery practice B/ }) as HTMLInputElement;
     expect(preparing.disabled).toBe(true);
     expect(within(practiceGroup).getByText('Preparing… refresh in a moment')).toBeTruthy();
@@ -303,10 +303,11 @@ describe('Practice login whose copy was archived', () => {
 
     const table = await screen.findByRole('table');
     await user.click(within(table).getByRole('button', { name: 'Edit' }));
-    expect((within(table).getByRole('combobox', { name: 'Role' }) as HTMLSelectElement).disabled).toBe(true);
-    expect(within(table).getByText(/That copy is archived/)).toBeTruthy();
-    expect(within(table).queryByText('Production clients')).toBeNull();
-    await user.click(within(table).getByRole('button', { name: 'Save' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Practice Login' }));
+    expect((editor.getByRole('combobox', { name: 'Role' }) as HTMLSelectElement).disabled).toBe(true);
+    expect(editor.getByText(/That copy is archived/)).toBeTruthy();
+    expect(editor.queryByText('Clients')).toBeNull();
+    await user.click(editor.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledExactlyOnceWith(5, { name: 'Practice Login', role: 'client' }));
   });

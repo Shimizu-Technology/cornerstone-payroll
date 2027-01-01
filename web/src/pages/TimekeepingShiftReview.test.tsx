@@ -769,7 +769,7 @@ describe('TimekeepingShiftReview', () => {
     const anaRow = await screen.findByTestId('shift-row-101');
     const joRow = screen.getByTestId('shift-row-70');
     expect(within(anaRow).getByText('Unscheduled – needs review')).toBeTruthy();
-    expect(within(joRow).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joRow).getByText('No set schedule')).toBeTruthy();
     expect(within(joRow).queryByText('Unscheduled – needs review')).toBeNull();
     // Unscheduled work needing review opens Review (blocks one-click approve); Flexible hours allows Approve.
     expect(within(anaRow).queryByRole('button', { name: "Approve Ana Cruz's shift" })).toBeNull();
@@ -783,7 +783,7 @@ describe('TimekeepingShiftReview', () => {
     fireEvent.click(within(anaDialog).getByRole('button', { name: 'Close shift details' }));
     const joDialog = await openDrawerFor('Jo Reyes', 'Fix');
     const joDetail = within(joDialog).getByTestId('shift-attendance');
-    expect(within(joDetail).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joDetail).getByText('No set schedule')).toBeTruthy();
     expect(within(joDetail).getByText(/Flexible hours, so no schedule review is needed/)).toBeTruthy();
     expect(within(joDetail).queryByText('Unscheduled – needs review')).toBeNull();
   });

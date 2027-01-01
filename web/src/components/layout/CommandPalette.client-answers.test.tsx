@@ -32,7 +32,7 @@ function renderPalette(): ReturnType<typeof render> {
 it.each(['deadline', 'due', 'schedule', 'when'])('sends a client searching "%s" to Pay period files first', async (query) => {
   const user = userEvent.setup();
   renderPalette();
-  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), query);
   const first = screen.getAllByRole('button').find((button) => button.closest('.space-y-1'));
   expect(first?.textContent).toContain('Pay period files');
   await user.click(first!);
@@ -49,7 +49,7 @@ it.each(['W-2', 'w2', 'W-2GU'])('answers "%s" with where the staff W-2s are, in 
       </Routes>
     </MemoryRouter>,
   );
-  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), query);
   expect(screen.queryByText('Nothing matches')).toBeNull();
   await user.click(screen.getByRole('button', { name: /Where are my staff's W-2s\?/ }));
   expect(screen.getByText('Reports page')).toBeTruthy();
@@ -61,7 +61,7 @@ it.each([
 ])('answers a client typing "%s" with %s first', async (query, page) => {
   const user = userEvent.setup();
   renderPalette();
-  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), query);
   const first = screen.getAllByRole('button').find((button) => button.closest('.space-y-1'));
   expect(first?.textContent).toContain(page);
 });
@@ -76,13 +76,13 @@ it.each([
   mocks.sendsFiles = sendsFiles;
   const user = userEvent.setup();
   renderPalette();
-  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'owner pay');
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), 'owner pay');
   expect(screen.queryByText(/Owner pay and other changes/)).toBeNull();
 });
 
 it('suggests words that find something for a client', async () => {
   const user = userEvent.setup();
   renderPalette();
-  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'zzqx');
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), 'zzqx');
   expect(screen.getByText('Try another word, like payroll, W-2, or deadline.')).toBeTruthy();
 });

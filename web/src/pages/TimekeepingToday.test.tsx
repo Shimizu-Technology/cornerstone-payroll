@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TimekeepingToday from './TimekeepingToday';
 import { notifyTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { ApiError } from '@/services/api';
-import type { TimekeepingTodayApi, TimekeepingTodayPayload } from '@/services/timekeeping-today';
+import { formatStaleReason, type TimekeepingTodayApi, type TimekeepingTodayPayload } from '@/services/timekeeping-today';
 
 function makePayload(overrides: Partial<TimekeepingTodayPayload> = {}): TimekeepingTodayPayload {
   const scope = overrides.scope ?? 'staff';
@@ -171,6 +171,17 @@ describe('TimekeepingToday', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ['overdue_auto_close', 'May have forgotten to clock out'],
+    ['approaching_auto_close', 'Automatic clock-out due soon'],
+    ['schedule', 'Still clocked in past scheduled end'],
+    ['long_unscheduled', 'Long shift with no set schedule'],
+    ['elapsed', 'Clocked in for a long time'],
+    [null, 'Check clock-out time'],
+  ])('explains the %s clock-out warning in plain words', (reason, label) => {
+    expect(formatStaleReason(reason)).toBe(label);
+  });
+
   it('renders all 7 attention categories with authorized staff links and live Who’s Working details', async () => {
     const apiMock: TimekeepingTodayApi = {
       getToday: vi.fn().mockResolvedValue(makePayload({ scope: 'staff' })),
@@ -205,7 +216,7 @@ describe('TimekeepingToday', () => {
     expect(within(workingList).queryByText('Ben Santos')).toBeNull();
     const breakList = screen.getByRole('list', { name: 'On break' });
     expect(within(breakList).getByText('Ben Santos')).toBeTruthy();
-    expect(within(breakList).getByText('12h+ · auto-clock-out overdue')).toBeTruthy();
+    expect(within(breakList).getByText('May have forgotten to clock out')).toBeTruthy();
     expect(within(breakList).getByText('15m')).toBeTruthy();
     // The worker's Phone and Kiosk say Lunch, so Today does too (WG-Fix-2).
     expect(within(breakList).getByText(/^Lunch since /)).toBeTruthy();

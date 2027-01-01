@@ -68,8 +68,8 @@ async function mockClient(page: Page): Promise<void> {
 }
 
 async function find(page: Page, words: string): Promise<void> {
-  await page.getByRole('button', { name: 'Find a page or client' }).first().click();
-  await page.getByRole('textbox', { name: 'Find a page or client' }).fill(words);
+  await page.getByRole('button', { name: /^Find a page…?$/ }).first().click();
+  await page.getByRole('textbox', { name: 'Find a page' }).fill(words);
 }
 
 for (const viewport of VIEWPORTS) {
@@ -128,7 +128,7 @@ for (const viewport of VIEWPORTS) {
       await find(page, 'deadline');
       await shot(page, 'search-deadline', viewport.width);
       if (after) await expect(page.getByRole('button', { name: /Pay period files/ }).first()).toBeVisible();
-      await page.getByRole('textbox', { name: 'Find a page or client' }).fill('W-2');
+      await page.getByRole('textbox', { name: 'Find a page' }).fill('W-2');
       await shot(page, 'search-w2', viewport.width);
       if (!after) {
         await page.keyboard.press('Escape');
