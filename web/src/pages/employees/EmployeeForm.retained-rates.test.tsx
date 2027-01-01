@@ -35,7 +35,7 @@ const hiddenInactiveRate: EmployeeWageRate = { id: 309, employee_id: 7, label: '
 const unseenActiveRate: EmployeeWageRate = { id: 411, employee_id: 7, label: 'New weekend rate', rate: 40, is_primary: false, active: true };
 function employee(overrides: Partial<Employee> = {}): Employee {
   return {
-    id: 7, company_id: 1, first_name: 'Synthetic', last_name: 'Retained', ssn: '900-70-1234',
+    id: 7, company_id: 1, first_name: 'Synthetic', last_name: 'Retained', ssn_last_four: '1234',
     hire_date: '2025-01-01', employment_type: 'salary', salary_type: 'annual', pay_rate: 52000,
     pay_frequency: 'biweekly', filing_status: 'single', allowances: 0, additional_withholding: 0,
     w4_dependent_credit: 0, w4_step2_multiple_jobs: false, w4_step4a_other_income: 0, w4_step4b_deductions: 0,
@@ -359,7 +359,7 @@ it.each([true, false])('limits explicit removal to the displayed saved ID still 
 });
 
 it('saves an existing employee wage change with missing personal details and an inline warning', async () => {
-  await loadEmployee(employee({ employment_type: 'hourly', pay_rate: 25, ssn: '', hire_date: '', address_line1: '', city: '', state: '', zip: '' }));
+  await loadEmployee(employee({ employment_type: 'hourly', pay_rate: 25, ssn_last_four: null, hire_date: '', address_line1: '', city: '', state: '', zip: '' }));
   expect(screen.getByText('You can save this employee with missing personal details.')).toBeTruthy();
   for (const label of [/^Social Security Number/, /^Hire Date/, /^Address Line 1/, /^City/, /^State/, /^ZIP Code/]) {
     expect((screen.getByLabelText(label) as HTMLInputElement).required).toBe(false);

@@ -27,7 +27,7 @@ class AuditRecordSnapshot
       withholding_tax_override check_number check_date check_memo custom_earnings custom_deductions payroll_adjustments
     ]
   }.freeze
-  SENSITIVE_PATTERNS = /(ssn|password|token|secret|cipher|routing|account_number|bank_account|date_of_birth)/i
+  SENSITIVE_PATTERNS = /(ssn|contractor_ein|password|token|secret|cipher|routing|account_number|bank_account|date_of_birth)/i
 
   class << self
     def pay_period_business_summary(record)

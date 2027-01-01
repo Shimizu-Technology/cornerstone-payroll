@@ -429,12 +429,13 @@ RSpec.describe "Employee Contact Details API (Staff and Client)", type: :request
       expect(response.parsed_body.dig("data", "phone")).to eq("+16715550166")
       expect(response.body).not_to include(complete_employee.ssn_encrypted)
 
-      # The full edit form still gets the full record.
+      # The edit form gets the rest of the record, with the last four of the SSN.
       patch "/api/v1/admin/employees/#{complete_employee.id}",
             headers: { "X-Company-Id" => company.id.to_s },
             params: { employee: { job_title: "Lead" } }
       expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body.dig("data", "ssn")).to eq(complete_employee.reload.ssn_encrypted)
+      expect(response.parsed_body["data"]).to include("job_title" => "Lead", "ssn_last_four" => complete_employee.ssn_last_four)
+      expect(response.parsed_body["data"]).not_to have_key("ssn")
     end
 
     it "merges cleanly when a coworker edited a different field than the submitted fields" do

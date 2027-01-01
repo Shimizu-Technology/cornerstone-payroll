@@ -25,9 +25,15 @@ class ClerkSignInAs < Data.define(:claims, :staff_id, :staff_name, :staff_organi
     new(claims: claims, staff_id: staff&.id, staff_name: staff&.name, staff_organization_id: staff&.organization_id)
   end
 
+  # Whether that firm's activity can name the real person. Clerk's own
+  # dashboard sign-in, and someone from another firm, can't be named there.
+  def names_person_for?(organization_id)
+    !!(staff_id && organization_id && staff_organization_id == organization_id)
+  end
+
   def audit_attributes(organization_id:, metadata:)
     snapshot = claims.merge("organization_id" => organization_id)
-    if staff_id && organization_id && staff_organization_id == organization_id
+    if names_person_for?(organization_id)
       snapshot["name"] = staff_name
       real_user_id = staff_id
     end
