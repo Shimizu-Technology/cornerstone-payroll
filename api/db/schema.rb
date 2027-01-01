@@ -448,6 +448,91 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.index ["user_id"], name: "index_audit_logs_on_user_id"
   end
 
+  create_table "books_account_choices", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "choice_key", limit: 1000, null: false
+    t.string "treatment", limit: 30, null: false
+    t.bigint "account_id", null: false
+    t.bigint "expense_account_id"
+    t.bigint "replaces_choice_id"
+    t.bigint "chosen_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.index ["account_id", "company_id"], name: "idx_books_account_choices_account"
+    t.index ["chosen_by_user_id"], name: "idx_books_account_choices_chosen_by"
+    t.index ["company_id", "choice_key", "id"], name: "idx_books_account_choices_history"
+    t.index ["company_id", "choice_key"], name: "idx_books_account_choices_first", unique: true, where: "(replaces_choice_id IS NULL)"
+    t.index ["expense_account_id", "company_id"], name: "idx_books_account_choices_expense_account", where: "(expense_account_id IS NOT NULL)"
+    t.index ["id", "company_id", "choice_key"], name: "idx_books_account_choices_chain_key", unique: true
+    t.index ["replaces_choice_id"], name: "idx_books_account_choices_replaces", unique: true, where: "(replaces_choice_id IS NOT NULL)"
+    t.check_constraint "(treatment::text = 'employer_contribution'::text) = (expense_account_id IS NOT NULL)", name: "books_account_choices_expense_check"
+    t.check_constraint "choice_key::text <> ''::text", name: "books_account_choices_key_check"
+    t.check_constraint "treatment::text = ANY (ARRAY['use_account'::character varying, 'company_advance'::character varying, 'owed_to_lender'::character varying, 'reimbursement_claim'::character varying, 'new_expense'::character varying, 'employer_contribution'::character varying]::text[])", name: "books_account_choices_treatment_check"
+  end
+
+  create_table "books_accounts", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "name", limit: 500, null: false
+    t.string "number", limit: 50
+    t.string "account_type", limit: 20, null: false
+    t.datetime "retired_at"
+    t.bigint "retired_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower((name)::text)", name: "idx_books_accounts_active_name", unique: true, where: "(retired_at IS NULL)"
+    t.index "company_id, lower((number)::text)", name: "idx_books_accounts_active_number", unique: true, where: "((retired_at IS NULL) AND (number IS NOT NULL))"
+    t.index ["company_id"], name: "idx_books_accounts_company"
+    t.index ["created_by_user_id"], name: "idx_books_accounts_created_by"
+    t.index ["id", "company_id"], name: "idx_books_accounts_tenant_key", unique: true
+    t.index ["retired_by_user_id"], name: "idx_books_accounts_retired_by", where: "(retired_by_user_id IS NOT NULL)"
+    t.check_constraint "(retired_at IS NULL) = (retired_by_user_id IS NULL)", name: "books_accounts_retired_check"
+    t.check_constraint "account_type::text = ANY (ARRAY['asset'::character varying, 'liability'::character varying, 'equity'::character varying, 'income'::character varying, 'expense'::character varying]::text[])", name: "books_accounts_type_check"
+    t.check_constraint "name::text = btrim(name::text) AND name::text <> ''::text AND name::text !~ '[[:cntrl:]]'::text", name: "books_accounts_name_check"
+    t.check_constraint "number IS NULL OR number::text = btrim(number::text) AND number::text <> ''::text AND number::text !~ '[[:cntrl:]]'::text", name: "books_accounts_number_check"
+  end
+
+  create_table "books_signed_entries", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "kind", limit: 30, null: false
+    t.bigint "source_id", null: false
+    t.integer "revision", null: false
+    t.date "entry_date", null: false
+    t.jsonb "lines", null: false
+    t.bigint "debit_cents", null: false
+    t.bigint "credit_cents", null: false
+    t.string "fingerprint", limit: 64, null: false
+    t.string "payroll_fingerprint", limit: 64, null: false
+    t.bigint "signed_by_user_id", null: false
+    t.string "signed_by_name", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "pay_period_id", "kind", "source_id", "revision"], name: "idx_books_signed_entries_revision", unique: true
+    t.index ["id", "company_id"], name: "idx_books_signed_entries_tenant_key", unique: true
+    t.index ["signed_by_user_id"], name: "idx_books_signed_entries_signed_by"
+    t.check_constraint "debit_cents = credit_cents AND debit_cents > 0", name: "books_signed_entries_balance_check"
+    t.check_constraint "fingerprint::text ~ '^[0-9a-f]{64}$'::text AND payroll_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "books_signed_entries_fingerprint_check"
+    t.check_constraint "jsonb_typeof(lines) = 'array'::text AND jsonb_array_length(lines) >= 2", name: "books_signed_entries_lines_check"
+    t.check_constraint "kind::text = ANY (ARRAY['payday'::character varying, 'paycheck_reversal'::character varying, 'payroll_void'::character varying]::text[])", name: "books_signed_entries_kind_check"
+    t.check_constraint "revision >= 1", name: "books_signed_entries_revision_check"
+  end
+
+  create_table "books_signed_entry_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "signed_entry_id", null: false
+    t.string "event_type", limit: 20, null: false
+    t.string "reason", limit: 500
+    t.bigint "recorded_by_user_id", null: false
+    t.string "recorded_by_name", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id"], name: "idx_books_signed_entry_events_company"
+    t.index ["recorded_by_user_id"], name: "idx_books_signed_entry_events_recorded_by"
+    t.index ["signed_entry_id", "company_id"], name: "idx_books_signed_entry_events_tenant"
+    t.index ["signed_entry_id"], name: "idx_books_signed_entry_events_entry", unique: true
+    t.check_constraint "event_type::text <> 'withdrawn'::text OR btrim(COALESCE(reason, ''::character varying)::text) <> ''::text", name: "books_signed_entry_events_reason_check"
+    t.check_constraint "event_type::text = ANY (ARRAY['withdrawn'::character varying, 'exported'::character varying]::text[])", name: "books_signed_entry_events_type_check"
+  end
+
   create_table "cable_connection_tickets", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.datetime "created_at", null: false
@@ -1549,7 +1634,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying, 'payroll.certified_payroll'::character varying, 'timekeeping.cutoff_controls'::character varying, 'timekeeping.clock_rules'::character varying, 'timekeeping.final_pay_rehearsal'::character varying, 'hr.form_requests'::character varying, 'payroll.certified_payroll.portal_exports'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying, 'payroll.certified_payroll'::character varying, 'timekeeping.cutoff_controls'::character varying, 'timekeeping.clock_rules'::character varying, 'timekeeping.final_pay_rehearsal'::character varying, 'hr.form_requests'::character varying, 'payroll.certified_payroll.portal_exports'::character varying, 'payroll.accounting_entries'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -12701,6 +12786,19 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
   add_foreign_key "audit_logs", "companies"
   add_foreign_key "audit_logs", "organizations"
   add_foreign_key "audit_logs", "users"
+  add_foreign_key "books_account_choices", "books_account_choices", column: ["replaces_choice_id", "company_id", "choice_key"], primary_key: ["id", "company_id", "choice_key"], name: "fk_books_account_choices_replaces", on_delete: :restrict
+  add_foreign_key "books_account_choices", "books_accounts", column: ["account_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_books_account_choices_account", on_delete: :restrict
+  add_foreign_key "books_account_choices", "books_accounts", column: ["expense_account_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_books_account_choices_expense_account", on_delete: :restrict
+  add_foreign_key "books_account_choices", "companies", on_delete: :restrict
+  add_foreign_key "books_account_choices", "users", column: "chosen_by_user_id", name: "fk_books_account_choices_chosen_by", on_delete: :restrict
+  add_foreign_key "books_accounts", "companies", on_delete: :restrict
+  add_foreign_key "books_accounts", "users", column: "created_by_user_id", name: "fk_books_accounts_created_by", on_delete: :restrict
+  add_foreign_key "books_accounts", "users", column: "retired_by_user_id", name: "fk_books_accounts_retired_by", on_delete: :restrict
+  add_foreign_key "books_signed_entries", "companies", on_delete: :restrict
+  add_foreign_key "books_signed_entries", "users", column: "signed_by_user_id", name: "fk_books_signed_entries_signed_by", on_delete: :restrict
+  add_foreign_key "books_signed_entry_events", "books_signed_entries", column: ["signed_entry_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_books_signed_entry_events_entry", on_delete: :restrict
+  add_foreign_key "books_signed_entry_events", "companies", on_delete: :restrict
+  add_foreign_key "books_signed_entry_events", "users", column: "recorded_by_user_id", name: "fk_books_signed_entry_events_recorded_by", on_delete: :restrict
   add_foreign_key "cable_connection_tickets", "companies"
   add_foreign_key "cable_connection_tickets", "users"
   add_foreign_key "certified_payroll_certifying_officials", "companies", on_delete: :restrict

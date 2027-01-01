@@ -275,6 +275,11 @@ class StaffRolePolicy
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
     "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration,
     "api/v1/admin/release_notes" => :manage_release_notes,
+    # Payroll accounting entries (Books step 1): the people who run payroll keep its accounts and sign its entries.
+    "api/v1/admin/books/accounts" => :payroll_operations,
+    "api/v1/admin/books/choices" => :payroll_operations,
+    "api/v1/admin/books/entries" => :payroll_operations,
+    "api/v1/admin/books/signed_entries" => :payroll_operations,
     # Certified payroll setup (CP-0.3): reading is payroll operations, changing it is client configuration.
     "api/v1/admin/certified_payroll/projects" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/regimes" => :manage_client_configuration,
