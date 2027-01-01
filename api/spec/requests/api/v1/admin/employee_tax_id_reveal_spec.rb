@@ -113,6 +113,16 @@ RSpec.describe "Showing a worker's full tax ID", type: :request, employee_terms_
     expect(AuditLogPresenter.new(log, staff_view: true).headline).to include("#{support.name} signed in as #{coworker.name}")
   end
 
+  it "sends no number when the record couldn't name the real person" do
+    coworker = staff(:accountant)
+    outsider = create(:user, company: create(:company), role: :org_admin, clerk_id: "user_reveal_outsider")
+    [ { iss: ClerkSignInAs::DASHBOARD_ISSUER, sub: "user_dashboard_fixture" }, { sub: outsider.clerk_id }, { sub: "user_unknown" } ].each do |act|
+      reveal(headers: headers_for(coworker, act: act))
+      expect_refused(:forbidden)
+      expect(response.parsed_body["error"]).to eq("Sign in as yourself to see this number, so the record shows who looked.")
+    end
+  end
+
   it "sends no number when the view can't be recorded" do
     allow(AuditLog).to receive(:record!).and_call_original
     allow(AuditLog).to receive(:record!).with(hash_including(action: "employees#reveal_tax_id")).and_raise(ActiveRecord::StatementInvalid, "synthetic")
@@ -191,7 +201,7 @@ RSpec.describe "Showing a worker's full tax ID", type: :request, employee_terms_
     it "is checked in every request spec" do
       expect(FullTaxIdGuard.leaks({ "data" => [ { "ssn" => "900701234" } ] })).to eq([ "data.0.ssn" ])
       expect(FullTaxIdGuard.leaks({ "note" => "EIN 98-0000913" })).to eq([ "note" ])
-      expect(FullTaxIdGuard.leaks({ "ssn_note" => "2026: 900-70-1234" })).to eq([ "ssn_note" ])
+      [ "2026: 900-70-1234", "2026: 900701234" ].each { |text| expect(FullTaxIdGuard.leaks({ "ssn_note" => text })).to eq([ "ssn_note" ]) }
       expect(FullTaxIdGuard.leaks({ "ssn_last_four" => "1234", "id" => 900_701_234, "phone" => "671-555-0100" })).to be_empty
     end
   end

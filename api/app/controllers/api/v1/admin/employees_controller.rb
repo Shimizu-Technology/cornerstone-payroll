@@ -100,6 +100,9 @@ module Api
 
           tax_id = field == "ssn" ? @employee.ssn_encrypted : @employee.contractor_ein
           return render json: { error: "No #{label} is saved for this person" }, status: :not_found if tax_id.blank?
+          if Current.clerk_sign_in_as && !Current.clerk_sign_in_as.names_person_for?(current_company.organization_id)
+            return render json: { error: "Sign in as yourself to see this number, so the record shows who looked." }, status: :forbidden
+          end
           return unless record_tax_id_reveal(field)
 
           render json: { data: { field: field, tax_id: tax_id } }

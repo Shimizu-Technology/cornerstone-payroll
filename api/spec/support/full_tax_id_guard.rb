@@ -22,7 +22,7 @@ module FullTaxIdGuard
   end
 
   def self.full_number?(key, text)
-    return true if key.match?(TAX_ID_KEY) && text.gsub(/\D/, "").length == 9
+    return true if key.match?(TAX_ID_KEY) && (text.gsub(/\D/, "").length == 9 || text.match?(/(?<!\d)\d{9}(?!\d)/))
 
     text.match?(FORMATTED) && !key.match?(TYPED_TEXT_KEY)
   end
