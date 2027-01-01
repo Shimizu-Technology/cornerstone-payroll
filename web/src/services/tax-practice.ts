@@ -757,6 +757,8 @@ export interface TaxHomeData {
   /** total: everything that waits on this person. skipped: how many of those were put off in this visit. */
   next_up: { total: number; skipped: number; items: TaxNextUpItem[] };
   tasks: DailyTask[];
+  /** How many tasks this person has today. More than tasks has when they don't all fit. */
+  task_total?: number;
 }
 
 export type TaxBulkAction = 'assign_preparer' | 'assign_reviewer' | 'move_stage' | 'set_due_date' | 'set_priority' | 'request_signature';

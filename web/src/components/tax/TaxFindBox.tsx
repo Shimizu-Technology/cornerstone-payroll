@@ -123,6 +123,8 @@ export function TaxFindBox({ onSomeoneNew }: { onSomeoneNew: (typed: string) => 
           value={typed}
           onChange={(event) => change(event.target.value)}
           onKeyDown={onKeyDown}
+          // They've moved on, so an answer that comes late doesn't open anything.
+          onBlur={() => { openFor.current = null; }}
         />
       </div>
       {/* Always here, so a screen reader hears the first answer too. */}
