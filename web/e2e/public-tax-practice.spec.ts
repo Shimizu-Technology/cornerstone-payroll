@@ -170,9 +170,18 @@ for (const viewport of VIEWPORTS) {
       await mockApi(page, { role: 'org_admin', taxStaff: true });
       await page.goto('/tax/clients');
       await expect(page.getByRole('heading', { name: 'Tax clients' })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true })).toBeVisible();
-      // One navigation surface: the Payroll sidebar and its menu toggle don't render inside Tax Practice (UI-04).
-      await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
+      const menuToggle = page.getByRole('button', { name: /open navigation/i });
+      await expect(menuToggle).toHaveCount(viewport.width === 390 ? 1 : 0);
+      if (viewport.width === 390) await menuToggle.click();
+      const menu = page.getByRole('navigation', { name: 'Main menu' });
+      await expect(menu.getByRole('group', { name: 'Tax', exact: true })).toBeVisible();
+      await expect(menu.getByRole('link', { name: 'Clients', exact: true })).toHaveAttribute('aria-current', 'page');
+      const payrollClient = menu.getByText('Payroll client', { exact: true });
+      await expect(menu.getByRole('link', { name: 'Client overview', exact: true })).toHaveCount(0);
+      await payrollClient.click();
+      await expect(menu.getByRole('link', { name: 'Client overview', exact: true })).toBeVisible();
+      await payrollClient.click();
+      if (viewport.width === 390) await page.getByRole('button', { name: 'Close navigation' }).click();
       expect(await horizontalOverflow(page)).toBe(0);
 
       await page.getByRole('button', { name: /More filters/ }).click();
@@ -187,7 +196,7 @@ for (const viewport of VIEWPORTS) {
         }));
         expect(sticky).toEqual({ head: 'sticky', first: 'sticky' });
       } else {
-        expect(await smallTargets(page, 'main [aria-pressed], main button, nav[aria-label="Tax Practice"] a')).toEqual([]);
+        expect(await smallTargets(page, 'main [aria-pressed], main button')).toEqual([]);
       }
 
       await page.getByRole('link', { name: /Example Trading LLC/ }).first().click();
@@ -281,7 +290,7 @@ for (const viewport of VIEWPORTS) {
       const seen = await mockApi(page, { role: 'org_admin', taxStaff: true, workspaceOn: false });
       await page.goto('/settings/tax-practice');
       await expect(page.getByRole('heading', { name: 'Tax Practice setup' })).toBeVisible();
-      await expect(page.getByRole('link', { name: 'Tax Practice', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('group', { name: 'Tax', exact: true })).toHaveCount(0);
       await expect(page.getByRole('link', { name: /Open Tax Practice/ })).toHaveCount(0);
       expect(seen.taxRequests).toEqual([]);
     });
@@ -291,8 +300,14 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/app');
       await expect(page).toHaveURL(/\/tax$/);
       await expect(page.getByRole('heading', { name: 'Tax Home' })).toBeVisible();
-      await expect(page.getByRole('link', { name: /Pay periods|Employees|Client overview/i })).toHaveCount(0);
+      if (viewport.width === 390) await page.getByRole('button', { name: /Open navigation/ }).click();
+      const menu = page.getByRole('navigation', { name: 'Main menu' });
+      await expect(menu.getByRole('group', { name: 'Tax', exact: true })).toBeVisible();
+      await expect(menu.getByRole('link', { name: /Pay periods|Employees|Client overview/i })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Go to payroll home' })).toHaveCount(0);
+      await page.getByRole('button', { name: /Open account menu/ }).click();
       await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Notifications' })).toHaveCount(0);
       expect(await horizontalOverflow(page)).toBe(0);
     });
 

@@ -358,6 +358,7 @@ export interface TaxReturnSummary {
   updated_at?: string;
   /** Only on Notice Responses. */
   notice_routing?: TaxNoticeRouting;
+  notice_number?: string | null;
 }
 
 export interface TaxFeeLineItem { label: string; amount_cents: number; notes?: string | null }

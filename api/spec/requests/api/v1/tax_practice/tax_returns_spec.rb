@@ -338,6 +338,65 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
     expect(reads.map(&:metadata).to_json).not_to include("Avery")
   end
 
+  it "finds returns by the client's name or formatted phone and letters by number" do
+    as_tax_staff(organization) { client.update!(phone: "671-555-0100") }
+    tax_return = create_return!(form_type: "1040")
+    letter = create_return!(return_type: "notice", form_type: "CP2000", notice_category: "income_tax",
+      notice_number: "DRT-EXAMPLE-143")
+    headers = tax_sign_in(preparer)
+
+    [ "Avery Sample", "Sample Avery", "6715550100", "(671) 555-0100" ].each do |query|
+      get returns_path, headers: headers, params: { q: query }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("returns").pluck("id")).to match_array([ tax_return.fetch("id"), letter.fetch("id") ])
+    end
+
+    get returns_path, headers: headers, params: { q: "DRT-EXAMPLE-143" }
+    expect(response).to have_http_status(:ok)
+    match = response.parsed_body.fetch("returns").sole
+    expect(match).to include("id" => letter.fetch("id"), "notice_number" => "DRT-EXAMPLE-143")
+    expect(tax_audit_entries.last.metadata.to_json).not_to include("DRT-EXAMPLE-143")
+  end
+
+  it "keeps both searches behind the Tax grant and inside the Tax staff member's firm" do
+    create_return!(form_type: "1040")
+    outsider = create(:user, organization: other_org, company: nil, role: :tax_only, clerk_id: "user_tr_outsider")
+    portal_client = create(:user, organization: organization, company: company, role: :client, clerk_id: "user_tr_client")
+    employee = create(:user, organization: organization, company: company, role: :employee, clerk_id: "user_tr_employee")
+    tax_workspace_on!(other_org)
+    tax_grant!(outsider, other_org)
+
+    paths = [ [ "/api/v1/tax_practice/clients", "clients" ], [ returns_path, "returns" ] ]
+    query = { q: "Sample Avery" }
+    paths.each do |path, key|
+      get path, headers: tax_sign_in(outsider).merge("X-Organization-Id" => organization.id.to_s), params: query
+      expect(response).to have_http_status(:forbidden)
+      get path, headers: tax_sign_in(outsider), params: query
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch(key)).to be_empty
+
+      [ payroll_only, portal_client, employee ].each do |user|
+        get path, headers: tax_sign_in(user), params: query
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).not_to have_key(key)
+      end
+
+      get path, params: query
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    TenantScope.as_system(reason: "Spec revoke") do
+      TaxStaffAccessGrant.find_by!(user: preparer).update!(status: "revoked", revoked_at: Time.current, revoked_by: reviewer)
+    end
+    headers = tax_sign_in(preparer)
+    paths.each do |path, key|
+      get path, headers: headers, params: query
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "tax_grant_required")
+      expect(response.parsed_body).not_to have_key(key)
+    end
+  end
+
   it "returns a logged 404 for another organization's return and refuses Payroll-only staff" do
     foreign_client = create_client!(other_org, first_name: "Hidden", last_name: "Person")
     foreign = as_tax_staff(other_org) { TaxReturn.create!(organization: other_org, tax_client: foreign_client, tax_year: 2026) }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { Link, Navigate, useParams, useSearchParams } from 'react-router';
+import { Link, Navigate, useOutletContext, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, Banknote, FileSignature, FileText, FolderLock, History, Pencil, UserCheck, UserRound, Wallet } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -35,6 +35,7 @@ type Tab = typeof TABS[number];
 
 export function TaxReturnDetail(): ReactElement {
   const { returnId: rawId, tab: rawTab } = useParams();
+  const setLetterReturnId = useOutletContext<((id: number | null) => void) | null>();
   const context = useTaxPractice();
   const returnId = Number(rawId);
   const [params, setParams] = useSearchParams();
@@ -43,6 +44,12 @@ export function TaxReturnDetail(): ReactElement {
   const [loaded, setLoaded] = useState<TaxReturnRecord>();
   // Only the return the URL names, so nothing from the last return shows while the next one loads.
   const taxReturn = loaded?.id === returnId ? loaded : undefined;
+  const isNotice = taxReturn?.return_type === 'notice';
+  useEffect(() => {
+    if (!isNotice || !setLetterReturnId) return;
+    setLetterReturnId(returnId);
+    return () => setLetterReturnId(null);
+  }, [isNotice, returnId, setLetterReturnId]);
   const [loadError, setLoadError] = useState<{ message: string; missing: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
@@ -145,7 +152,6 @@ export function TaxReturnDetail(): ReactElement {
   }
   if (!taxReturn) return <WorkspaceLoader label="Loading return" />;
 
-  const isNotice = taxReturn.return_type === 'notice';
   const tabs: WorkspaceTab[] = [
     { id: 'overview', label: 'Overview', href: taxReturnPath(taxReturn.id), icon: FileText, end: true },
     { id: 'income', label: 'Income sources', href: taxReturnPath(taxReturn.id, 'income'), icon: Banknote, count: taxReturn.income_sources.length },

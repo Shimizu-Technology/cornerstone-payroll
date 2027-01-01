@@ -74,7 +74,7 @@ module TaxReturnPayload
 
   # The routing cue for Notice Responses; nothing for other returns.
   def notice_routing(tax_return)
-    tax_return.notice? ? { notice_routing: TaxReturn::NOTICE_ROUTING } : {}
+    tax_return.notice? ? { notice_routing: TaxReturn::NOTICE_ROUTING, notice_number: tax_return.notice_number } : {}
   end
 
   def stage_reference(stage)

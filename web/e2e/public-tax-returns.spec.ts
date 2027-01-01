@@ -382,8 +382,15 @@ for (const viewport of VIEWPORTS) {
       await mockApi(page);
       await page.goto('/tax/returns');
       await expect(page.getByRole('heading', { name: 'Returns', exact: true })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Returns/ })).toHaveAttribute('aria-current', 'page');
-      await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
+      const menuToggle = page.getByRole('button', { name: /open navigation/i });
+      await expect(menuToggle).toHaveCount(phone ? 1 : 0);
+      if (phone) await menuToggle.click();
+      await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Returns', exact: true })).toHaveAttribute('aria-current', 'page');
+      if (phone) {
+        expect(await smallTargets(page, '[data-nav-group="tax"] a')).toEqual([]);
+        await page.getByRole('button', { name: 'Close navigation' }).click();
+        await expect(page.locator('[data-dialog-portal]')).toHaveCount(0);
+      }
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) {
         await expect(page.getByRole('list', { name: 'Returns' }).getByText('Due Apr 15, 2027').first()).toBeVisible();

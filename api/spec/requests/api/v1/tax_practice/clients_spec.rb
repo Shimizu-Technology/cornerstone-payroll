@@ -113,11 +113,11 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
   end
 
   it "lists and searches the organization's clients, never another organization's, without logging the search text" do
-    create_client!(first_name: "Morgan", last_name: "Alpha", email: "morgan@example.test")
+    create_client!(first_name: "Morgan", last_name: "Alpha", email: "morgan@example.test", phone: "(671) 555-0100")
     create_client!(client_type: "business", first_name: nil, last_name: nil, business_name: "Beta Sample Co")
     archived = create_client!(first_name: "Casey", last_name: "Gamma")
     as_tax_staff(organization) { archived.archive!(preparer) }
-    create_client!(other_org, first_name: "Morgan", last_name: "Hidden")
+    create_client!(other_org, first_name: "Morgan", last_name: "Hidden", phone: "6715550100")
 
     headers = tax_sign_in(preparer)
     get clients_path, headers: headers
@@ -128,6 +128,14 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
     expect(response.parsed_body.fetch("clients").pluck("display_name")).to eq([ "Alpha, Morgan" ])
     expect(tax_audit_entries.last.metadata).to include("searched" => true, "result_count" => 1)
     expect(tax_audit_entries.last.metadata.to_json).not_to include("morgan")
+
+    [ "Morgan Alpha", "Alpha, Morgan", "6715550100", "671-555-0100" ].each do |query|
+      get clients_path, headers: headers, params: { q: query }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("clients").pluck("display_name")).to eq([ "Alpha, Morgan" ])
+    end
+    get clients_path, headers: headers, params: { q: "Morgan %" }
+    expect(response.parsed_body.fetch("clients")).to be_empty
 
     get clients_path, headers: headers, params: { archived: "archived" }
     expect(response.parsed_body.fetch("clients").pluck("display_name")).to eq([ "Gamma, Casey" ])
