@@ -61,7 +61,7 @@ for (const width of [320, 390]) {
     await expectFitsViewport(page, width);
 
     await page.goto('/settings/clients');
-    await expect(page.getByText('3 active / 10 total', { exact: true })).toBeVisible();
+    await expect(page.getByText('3 active (10 total)', { exact: true }).filter({ visible: true })).toBeVisible();
     await expectFitsViewport(page, width);
 
     await page.goto('/settings/audit-logs');

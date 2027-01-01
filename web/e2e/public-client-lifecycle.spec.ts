@@ -183,6 +183,8 @@ for (const width of [390, 1280]) {
 
     await page.getByRole('link', { name: 'Back', exact: true }).click();
     await page.getByRole('button', { name: 'Show employees' }).click();
+    // On a phone the filters fold away, and the button says which are on: every status, and the firm's review.
+    if (width < 640) await page.getByRole('button', { name: 'Filters (2 on)' }).click();
     await expect(page.getByRole('combobox', { name: 'Review by your payroll firm' })).toHaveValue('true');
     await page.getByRole('button', { name: 'Rowan Fixture' }).click();
     await expect(page.getByText(staffNote)).toBeVisible();

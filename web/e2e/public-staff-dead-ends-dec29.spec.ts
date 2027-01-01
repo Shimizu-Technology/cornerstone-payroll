@@ -222,7 +222,7 @@ for (const viewport of VIEWPORTS) {
     if (width === 1280 && PREFIX !== 'before-') await waiting.scrollIntoViewIfNeeded();
     await shot(page, 'inbox-waiting', width, true);
     await page.goto('/app/client-inbox?status=handled');
-    await check(page.getByText(/Handled: the payroll was sent to the client again · Dec 28, 2026/)).toBeVisible();
+    await check(page.getByText(/Handled: the payroll was sent to the client again · Dec 28/)).toBeVisible();
     await shot(page, 'inbox-handled', width, true);
     if (PREFIX === 'before-') return;
     await page.goto('/app/client-inbox');

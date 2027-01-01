@@ -287,20 +287,8 @@ for (const width of [390, 1280]) {
       const results = page.locator('#payroll-results > summary');
       await expect(results).toBeVisible();
       if (!(await results.evaluate(el => (el.parentElement as HTMLDetailsElement).open))) await results.press('Enter');
-      const actions = page.getByLabel('More actions for Piper Example').filter({ visible: true }).first();
-      await actions.scrollIntoViewIfNeeded();
-      await actions.press('Enter');
-      const correct = actions.locator('..').getByRole('button', { name: 'Correct', exact: true });
-      if (width === 390 && !before) {
-        // On phones, a page scroll can arrive after keyboard focus enters the menu.
-        await expect(correct).toBeVisible();
-        await correct.focus();
-        await page.evaluate(() => new Promise<void>(resolve => {
-          document.addEventListener('scroll', () => resolve(), { once: true });
-          window.scrollBy(0, window.scrollY >= 20 ? -20 : 20);
-        }));
-        await expect(correct).toBeFocused();
-      }
+      const correct = page.getByRole('button', { name: 'Correct Piper Example’s pay' }).filter({ visible: true }).first();
+      await correct.scrollIntoViewIfNeeded();
       await correct.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Issue Corrective Paycheck' });
       const tips = dialog.getByLabel('Reported tips', { exact: true });

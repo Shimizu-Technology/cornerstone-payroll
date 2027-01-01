@@ -309,6 +309,7 @@ for (const viewport of VIEWPORTS) {
       await shot(page, 'users-cards', width, true);
       if (width !== 390) {
         // On a wide screen Activity is a side panel with the page showing beside it; a click there closes it.
+        await page.getByLabel('More actions for Jordan Sample').filter({ visible: true }).click();
         const opener = page.getByRole('button', { name: 'Activity' }).filter({ visible: true }).first();
         await opener.click();
         const panel = page.getByRole('dialog', { name: /^Activity for / });

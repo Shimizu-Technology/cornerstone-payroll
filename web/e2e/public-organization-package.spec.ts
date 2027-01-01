@@ -225,6 +225,11 @@ async function mockApi(page: Page, world: World) {
       } else {
         body = switchesFor(world);
       }
+    } else if (path.endsWith(`/admin/organizations/${organizationId}/config_defaults`)) {
+      body = {
+        organization_id: organizationId, organization_name: 'Example Firm', as_of: today, current_version: null, effective: null,
+        scheduled: [], history: [], catalog: { version: 1, options: [], provenance_labels: [] }, inheriting_company_count: 0,
+      };
     } else if (path.endsWith('/admin/companies/8/entitlements')) {
       body = {
         company_id: 8, company_name: managed[1].name, organization_id: organizationId, legacy: true, practice_copy: false, demo: false, version: null,
@@ -272,6 +277,8 @@ test.describe('Organization package journeys (J5)', () => {
     await page.getByRole('navigation').getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
     await page.getByRole('navigation').getByRole('link', { name: 'Firm plan & defaults' }).click();
     await expect(page.getByRole('heading', { name: 'Firm plan & defaults', level: 1 })).toBeVisible();
+    // The page opens on the settings a firm can change; the plan is one tab along.
+    await page.getByRole('tab', { name: 'Your plan' }).click();
     const modules = page.getByRole('region', { name: 'Firm features' });
     await expect(modules.getByText('Included with Firm Operations')).toBeVisible();
     await expect(page.getByRole('meter', { name: 'Clients' })).toHaveAttribute('aria-valuetext', '3 of 5');
@@ -432,7 +439,8 @@ test.describe('Organization package journeys (J5)', () => {
       addon_module_keys: ['company.website', 'company.register_import', 'company.certified_payroll'],
     }));
     await mockApi(page, baseWorld({ companies }));
-    await page.setViewportSize({ width: 390, height: 844 });
+    // Phones show cards, so this is the narrowest screen that shows the table.
+    await page.setViewportSize({ width: 660, height: 844 });
     await page.goto('/settings/organization-package?tab=package');
     const table = page.getByRole('table');
     await expect(table).toBeVisible();
@@ -478,7 +486,7 @@ test.describe('Organization package journeys (J5)', () => {
     // Each company name is a 44px tap target, in a pinned column wide enough that names don't wrap letter by letter.
     const link = (await table.getByRole('link', { name: 'Example Client 01' }).boundingBox())!;
     const column = (await table.locator('tbody th[scope="row"]').first().boundingBox())!;
-    console.log(`Managed companies at 390px: link ${link.height}px tall, company column ${column.width}px wide`);
+    console.log(`Managed companies at 660px: link ${link.height}px tall, company column ${column.width}px wide`);
     expect(link.height).toBeGreaterThanOrEqual(44);
     expect(column.width).toBeGreaterThanOrEqual(140);
     await expectNoHorizontalOverflow(page);
@@ -506,7 +514,7 @@ test.describe('Organization package journeys (J5)', () => {
     });
     await page.goto(`/app#support-view=${'p'.repeat(43)}`);
     await expect(page.getByRole('region', { name: 'View only' })).toContainText('Viewing as Example Client Manager');
-    await page.goto('/settings/organization-package?tab=package');
+    await page.goto('/settings/organization-package');
     await expect(page).toHaveURL(/\/settings\/organization-package$/);
     await expect(page.getByText('Organization settings aren’t available in a support view.')).toBeVisible();
     await expect(page.getByRole('tablist', { name: 'Organization settings' })).toHaveCount(0);
@@ -520,14 +528,24 @@ test.describe('Organization package journeys (J5)', () => {
       await mockApi(page, world);
       await page.setViewportSize({ width, height });
       await page.goto('/settings/organization-package?tab=package');
-      await expect(page.getByRole('table')).toBeVisible();
+      if (width === 390) {
+        // One card per client: the name opens its plan, and nothing needs sideways scrolling.
+        await expect(page.getByRole('table')).toHaveCount(0);
+        const card = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: /Harbor Bakery/ }) });
+        await expect(card).toBeVisible();
+        const box = (await card.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      } else await expect(page.getByRole('table')).toBeVisible();
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
       // The company column stays put while the table scrolls sideways inside its own box (UI-03).
-      const firstCell = page.getByRole('rowheader', { name: 'Example Client' });
-      const left = (await firstCell.boundingBox())!.x;
-      await page.getByRole('table').evaluate((table) => { table.parentElement!.scrollLeft = 400; });
-      expect((await firstCell.boundingBox())!.x).toBeCloseTo(left, 0);
+      if (width !== 390) {
+        const firstCell = page.getByRole('rowheader', { name: 'Example Client' });
+        const left = (await firstCell.boundingBox())!.x;
+        await page.getByRole('table').evaluate((table) => { table.parentElement!.scrollLeft = 400; });
+        expect((await firstCell.boundingBox())!.x).toBeCloseTo(left, 0);
+      }
       await page.getByRole('button', { name: 'Change package' }).click();
       await expect(page.getByRole('form', { name: 'Change organization package' })).toBeVisible();
       await expectNoHorizontalOverflow(page);

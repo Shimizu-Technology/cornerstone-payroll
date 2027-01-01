@@ -582,7 +582,7 @@ test('Check printing setup offers a way back to the pay period and labels printe
     await expect(back).toBeVisible();
     await expect(back).toHaveAttribute('href', '/companies/1/pay-runs/703?tab=checks');
     await expect(page.getByText('Note: Load paper face down, logo first')).toBeVisible();
-    const stockLine = page.getByText(/Stock: Bottom-of-page check/);
+    const stockLine = page.getByText(/^Bottom-of-page check\. /);
     await expect(stockLine).toBeVisible();
     await stockLine.evaluate((element) => element.setAttribute('data-stock-contrast-probe', ''));
     const { ratio: stockContrast } = await textContrast(page, '[data-stock-contrast-probe]');
