@@ -1,6 +1,6 @@
 import api from './api';
 import { breakDisplayName } from '@/lib/timekeeping-break-names';
-import type { AttendanceSummary } from './timekeeping-schedule';
+import { formatBoardDay, formatGuamTime, isoToGuamLocal, type AttendanceSummary } from './timekeeping-schedule';
 
 export type TodayAttentionCategoryKey =
   | 'open_clocks'
@@ -173,19 +173,31 @@ export function formatBreakLabel(breakType: string | null, configuredName?: stri
   return breakDisplayName(breakType, configuredName, 'Break');
 }
 
+/** Show the day only when the start was before the board's current Guam day. */
+export function formatWorkingSince(startedAt: string, asOf: string): string {
+  const startDay = isoToGuamLocal(startedAt).slice(0, 10);
+  const boardDay = isoToGuamLocal(asOf).slice(0, 10);
+  const time = formatGuamTime(startedAt);
+  if (startDay >= boardDay) return time;
+
+  // Date-only ISO strings parse as UTC, so this compares calendar days without a browser time zone.
+  const daysAgo = (Date.parse(boardDay) - Date.parse(startDay)) / 86_400_000;
+  return daysAgo === 1 ? `yesterday ${time}` : `${formatBoardDay(startDay)}, ${time}`;
+}
+
 export function formatStaleReason(reason: string | null): string {
   switch (reason) {
     case 'overdue_auto_close':
-      return '12h+ · auto-clock-out overdue';
+      return 'May have forgotten to clock out';
     case 'approaching_auto_close':
-      return 'Nearing 12h auto-clock-out';
+      return 'Automatic clock-out due soon';
     case 'schedule':
-      return 'Past scheduled end';
+      return 'Still clocked in past scheduled end';
     case 'long_unscheduled':
-      return 'Long unscheduled clock';
+      return 'Long shift with no set schedule';
     case 'elapsed':
-      return 'Long-running open clock';
+      return 'Clocked in for a long time';
     default:
-      return 'Needs attention';
+      return 'Check clock-out time';
   }
 }

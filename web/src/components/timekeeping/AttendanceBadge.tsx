@@ -11,7 +11,7 @@ export function AttendanceBadge({ attendance }: { attendance: AttendanceSummary 
   if (attendance.status === 'unscheduled') {
     return attendance.unscheduled_review_required
       ? <Badge variant="warning">Unscheduled – needs review</Badge>
-      : <Badge variant="outline">Unscheduled – flexible hours</Badge>;
+      : <Badge variant="outline">No set schedule</Badge>;
   }
   return <Badge variant={attendance.status === 'late' ? 'danger' : 'success'}>{ATTENDANCE_LABELS[attendance.status]}</Badge>;
 }
