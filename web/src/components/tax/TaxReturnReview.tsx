@@ -29,7 +29,6 @@ function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }:
   const next = approve ? review.next_stage : null;
   const moving = next && !review.signature_needed_to_move ? next : null;
   const emailingStageId = moving?.notify_client ? moving.id : undefined;
-  const hasEmailChoice = Boolean(emailingStageId && (preview?.preview?.will_email || preview?.failed));
 
   useEffect(() => {
     if (!emailingStageId) return;
@@ -63,7 +62,8 @@ function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }:
             expected_updated_at: review.expected_updated_at,
             expected_next_stage_id: next?.id ?? null,
             review_reason: needsText ? text.trim() : undefined,
-            skip_client_email: !hasEmailChoice || !emailClient,
+            // When an email can't go out, the server records the real reason (on hold, no address), not that staff chose to skip it.
+            skip_client_email: !emailingStageId || !emailClient,
           });
           onSaved(saved.return, saved.message);
         } else {
