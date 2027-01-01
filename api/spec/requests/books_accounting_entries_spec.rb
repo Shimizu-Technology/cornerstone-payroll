@@ -1,0 +1,163 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# Books step 1, part B1: every endpoint, for the right people and for
+# everyone who must get nothing. Synthetic data only.
+RSpec.describe "Books accounting entries", type: :request do
+  include EmployeeLinkHelpers
+  include BooksPayrollHelpers
+
+  let(:company) { create(:company, demo: true, auto_create_fit_check: false) }
+  let(:actor) { create(:user, company: company, role: "accountant", clerk_id: "user_books_staff", name: "Sample Signer") }
+  let(:period) { simple_books_run }
+  let(:base) { "/api/v1/admin/books" }
+
+  # Logins that work, so a refusal below is about the page and not the sign-in.
+  around do |example|
+    saved = ENV[DemoOutbound::ENV_KEY]
+    ENV[DemoOutbound::ENV_KEY] = "client@books-demo.example,employee@books-demo.example"
+    example.run
+  ensure
+    ENV[DemoOutbound::ENV_KEY] = saved
+  end
+
+  def headers(user = actor, target = company)
+    bearer(user.clerk_id).merge("X-Company-Id" => target.id.to_s)
+  end
+
+  def call(method, path, user: actor, target: company, **params)
+    method == :get ? get("#{base}/#{path}", params: params, headers: headers(user, target)) :
+      public_send(method, "#{base}/#{path}", params: params, headers: headers(user, target), as: :json)
+    response.parsed_body
+  end
+
+  # Every endpoint, with values that would work for the client's own staff.
+  def endpoints
+    account = books_account("Payroll checking", "asset")
+    match_simple = { kind: "payday", source_id: period.id, fingerprint: "0" * 64 }
+    copy = signed_copy!
+    [
+      [ :get, "accounts", {} ], [ :post, "accounts", { name: "New", account_type: "asset" } ],
+      [ :patch, "accounts/#{account.id}", { name: "Renamed", lock_version: 0 } ],
+      [ :get, "choices", {} ], [ :get, "choices/history", { key: "category:net_pay" } ],
+      [ :post, "choices", { key: "category:net_pay", treatment: "use_account", account_id: account.id } ],
+      [ :get, "entries/#{period.id}", {} ], [ :post, "entries/#{period.id}/sign", match_simple ],
+      [ :post, "signed_entries/#{copy.id}/withdraw", { reason: "Wrong account" } ]
+    ]
+  end
+
+  def signed_copy!
+    BooksSignedEntry.create!(company: company, pay_period_id: period.id, kind: "payday", source_id: period.id, revision: 1,
+      entry_date: period.pay_date, lines: [ { side: "debit" }, { side: "credit" } ], debit_cents: 100, credit_cents: 100,
+      fingerprint: "a" * 64, payroll_fingerprint: "b" * 64, signed_by: actor, signed_by_name: actor.name)
+  end
+
+  def books_rows
+    [ BooksAccount, BooksAccountChoice, BooksSignedEntry, BooksSignedEntryEvent ].map { |model| model.order(:id).map(&:attributes) }
+  end
+
+  it "goes from empty to a signed entry and back, with one audit entry for each change" do
+    open_books_switch!
+    period
+    ids = { "Wages" => "expense", "Guam withholding" => "liability", "Payroll checking" => "asset" }.to_h do |name, type|
+      body = call(:post, "accounts", name: name, account_type: type)
+      expect(response).to have_http_status(:created)
+      [ name, body.dig("account", "id") ]
+    end
+    expect(call(:get, "accounts")["accounts"].pluck("name")).to eq([ "Guam withholding", "Payroll checking", "Wages" ])
+    call(:patch, "accounts/#{ids["Wages"]}", name: "Payroll:Wages", number: "6000", lock_version: 0)
+    expect(response.parsed_body["account"]).to include("name" => "Payroll:Wages", "number" => "6000", "active" => true, "lock_version" => 1)
+
+    missing = call(:get, "entries/#{period.id}")["entries"].sole["missing"]
+    missing.pluck("key").zip(ids.values).each do |key, id|
+      call(:post, "choices", key: key, treatment: "use_account", account_id: id, expected_id: nil)
+      expect(response).to have_http_status(:created)
+    end
+    body = call(:get, "choices")
+    expect(body["categories"]).to include("key" => "category:net_pay", "label" => "Take-home pay")
+    expect(body["choices"].map { |row| [ row["key"], row["account"]["name"], row["chosen_by"] ] }).to include([ "category:net_pay", "Payroll checking", "Sample Signer" ])
+
+    body = call(:get, "entries/#{period.id}")
+    entry = body["entries"].sole
+    expect(body).to include("refused_reason" => nil, "tips" => { "reported_cents" => 0, "already_paid_cents" => 0, "in_paychecks_cents" => 0 }, "withdrawn" => [])
+    expect(body["register"]).to include("key" => "gross_pay", "label" => "Gross pay", "payroll_cents" => 10_000, "entry_cents" => 10_000, "ties" => true)
+    expect(entry).to include("status" => "ready", "debit_cents" => 10_000, "credit_cents" => 10_000, "signed" => nil)
+
+    call(:post, "entries/#{period.id}/sign", **entry.slice("kind", "source_id", "fingerprint").symbolize_keys)
+    expect(response).to have_http_status(:created)
+    signed = response.parsed_body["signed"]
+    expect(signed).to include("signed_by" => "Sample Signer", "fingerprint" => entry["fingerprint"], "lines" => entry["lines"], "event" => nil)
+    call(:post, "entries/#{period.id}/sign", **entry.slice("kind", "source_id", "fingerprint").symbolize_keys)
+    expect([ response.status, response.parsed_body["error"] ]).to eq([ 409, "Sample Signer already signed this entry." ])
+
+    call(:post, "signed_entries/#{signed["id"]}/withdraw", reason: "")
+    expect([ response.status, response.parsed_body["error"] ]).to eq([ 422, "Enter a reason of up to 500 characters." ])
+    call(:post, "signed_entries/#{signed["id"]}/withdraw", reason: "Wrong account")
+    expect(response.parsed_body.dig("signed", "event")).to include("type" => "withdrawn", "reason" => "Wrong account", "by" => "Sample Signer")
+    body = call(:get, "entries/#{period.id}")
+    expect([ body["entries"].sole["status"], body["withdrawn"].sole["id"] ]).to eq([ "ready", signed["id"] ])
+
+    first = call(:get, "choices/history", key: "category:net_pay")["choices"].sole
+    call(:post, "choices", key: "category:net_pay", treatment: "use_account", account_id: ids["Wages"], expected_id: first["id"])
+    expect(call(:get, "choices/history", key: "category:net_pay")["choices"].map { |row| row["account"]["name"] }).to eq([ "Payroll:Wages", "Payroll checking" ])
+
+    expect(AuditLog.where(company: company).where("action LIKE 'books%'").group(:action).count).to eq(
+      "books_account#create" => 3, "books_account#update" => 1, "books_account_choice#create" => 4, "books_signed_entry#sign" => 1, "books_signed_entry#withdraw" => 1
+    )
+  end
+
+  it "answers 403 module_off everywhere while the switch is off, as it is for every client" do
+    endpoints.each do |method, path, params|
+      expect { call(method, path, **params) }.not_to change { books_rows }
+      expect([ response.status, response.parsed_body["code"] ]).to eq([ 403, "module_off" ]), path
+    end
+    real = create(:company, organization: company.organization)
+    expect { ModuleSwitch.turn_on!(real, ModuleSwitch::ACCOUNTING_ENTRIES_KEY, actor: create(:user, company: real, role: "super_admin"), expected_id: nil) }
+      .to raise_error(ModuleSwitch::Invalid, /demo companies only/)
+  end
+
+  it "gives nothing to another client's staff, another firm, its super admin, a client login or an employee" do
+    open_books_switch!
+    sibling = create(:company, organization: company.organization)
+    strangers = {
+      other_client: create(:user, company: sibling, role: "accountant", clerk_id: "user_books_sibling"),
+      other_firm: create(:user, role: "admin", clerk_id: "user_books_outsider"),
+      other_firm_super: create(:user, role: "super_admin", clerk_id: "user_books_super"),
+      client_login: books_login("client", client_access_level: "manager", email: "client@books-demo.example", clerk_id: "user_books_client"),
+      employee: books_login("employee", email: "employee@books-demo.example", clerk_id: "user_books_employee")
+    }
+    endpoints.product(strangers.to_a).each do |(method, path, params), (who, user)|
+      expect { call(method, path, user: user, **params) }.not_to change { books_rows }
+      expect(response.status).to eq(403), "#{who} got #{response.status} from #{method} #{path}"
+      expect(response.body).not_to include("Payroll checking")
+    end
+  end
+
+  it "never reaches another client's records through a client the person does have" do
+    open_books_switch!
+    requests = endpoints
+    account_id = BooksAccount.sole.id
+    own = create(:company, organization: company.organization, demo: true)
+    user = create(:user, company: own, role: "accountant", clerk_id: "user_books_own")
+    open_books_switch!(own, by: user)
+
+    expect(requests.to_h { |method, path, params| call(method, path, user: user, target: own, **params) && [ "#{method} #{path}", response.status ] }).to eq(
+      "get accounts" => 200, "post accounts" => 201, "patch accounts/#{account_id}" => 404, "get choices" => 200, "get choices/history" => 200,
+      "post choices" => 422, "get entries/#{period.id}" => 404, "post entries/#{period.id}/sign" => 404,
+      "post signed_entries/#{BooksSignedEntry.sole.id}/withdraw" => 404
+    )
+    expect(call(:get, "accounts", user: user, target: own)["accounts"].pluck("name")).to eq([ "New" ])
+    expect(call(:get, "choices", user: user, target: own)["choices"]).to eq([])
+    expect(BooksSignedEntryEvent.count).to eq(0)
+  end
+
+  it "says why a payroll can't make an entry, and 404 for one that isn't there" do
+    open_books_switch!
+    draft = create(:pay_period, company: company)
+    expect(call(:get, "entries/#{draft.id}")).to include("refused_reason" => "Only finalized payroll can make an accounting entry.", "entries" => [], "register" => nil)
+    expect(response).to have_http_status(:ok)
+    call(:get, "entries/0")
+    expect(response).to have_http_status(:not_found)
+  end
+end

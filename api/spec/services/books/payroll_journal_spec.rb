@@ -188,8 +188,8 @@ RSpec.describe Books::PayrollJournal, type: :request do
     entry = result(period)
     expect(entry.status).to eq(:needs_choices)
     expect(entry.choices.map(&:key)).to contain_exactly(
-      "employer_contribution:payroll_field:snapshot:Health contribution",
-      "employer_contribution:payroll_field:snapshot:Life contribution"
+      "employer_contribution:payroll_field:snapshot:benefit:Health contribution",
+      "employer_contribution:payroll_field:snapshot:benefit:Life contribution"
     )
   end
 
@@ -257,10 +257,10 @@ RSpec.describe Books::PayrollJournal, type: :request do
     )
   end
 
-  it "separates identically labeled choices by worker type and tax treatment" do
+  it "separates identically labeled choices by worker, worker type and tax treatment" do
     period = run_for
     contractor = create(:employee, :contractor, company: company)
-    paycheck(period, earnings: { "other" => 100 }, total_deductions: 20, net_pay: 80, payroll_adjustments: [
+    item = paycheck(period, earnings: { "other" => 100 }, total_deductions: 20, net_pay: 80, payroll_adjustments: [
       { label: "Uniform", treatment: "pre_tax_deduction", amount: 10 },
       { label: "Uniform", treatment: "post_tax_deduction", amount: 10 }
     ])
@@ -271,10 +271,59 @@ RSpec.describe Books::PayrollJournal, type: :request do
     entry = result(period)
     expect(entry.status).to eq(:needs_choices)
     expect(entry.choices.map(&:key)).to contain_exactly(
-      "earning:Other", "contractor:earning:Other",
-      "payroll_adjustments:pre_tax_deduction:Uniform", "payroll_adjustments:post_tax_deduction:Uniform",
-      "contractor:payroll_adjustments:post_tax_deduction:Uniform"
+      "earning:unlinked:Other", "contractor:earning:unlinked:Other",
+      "payroll_adjustments:#{item.employee_id}:pre_tax_deduction:Uniform", "payroll_adjustments:#{item.employee_id}:post_tax_deduction:Uniform",
+      "contractor:payroll_adjustments:#{contractor.id}:post_tax_deduction:Uniform"
     )
+  end
+
+  it "never gives two deleted fields with one label but a different treatment, category or person the same key" do
+    period = run_for
+    mirrored = lambda do |item, category, treatment|
+      type = DeductionType.new(company: company, name: "Payroll Field: Plan #{item.id}", sub_category: category,
+        category: treatment.delete_suffix("_deduction")).tap { |row| row.save!(validate: false) }
+      row = item.payroll_item_deductions.create!(deduction_type: type, category: type.category, amount: 5, label: "Plan")
+      field = item.payroll_item_field_entries.build(label: "Plan", kind: "deduction", category: category, tax_treatment: treatment, amount: 5)
+      PayrollComponentMirrors.record!(field, row)
+      field.save!(validate: false)
+    end
+    first = paycheck(period, total_deductions: 5, net_pay: 95)
+    second = paycheck(period, total_deductions: 5, net_pay: 95)
+    third = paycheck(period, total_deductions: 5, net_pay: 95)
+    mirrored.call(first, "garnishment", "post_tax_deduction")
+    mirrored.call(second, "benefit", "post_tax_deduction")
+    mirrored.call(third, "benefit", "pre_tax_deduction")
+    post(period)
+
+    entry = result(period)
+    expect(entry.reason).to be_nil
+    expect(entry.choices.map(&:key)).to contain_exactly(
+      "payroll_field:snapshot:#{first.employee_id}:post_tax_deduction:garnishment:Plan",
+      "payroll_field:snapshot:#{second.employee_id}:post_tax_deduction:benefit:Plan",
+      "payroll_field:snapshot:#{third.employee_id}:pre_tax_deduction:benefit:Plan"
+    )
+  end
+
+  it "tells an earning typed on the paycheck from a payroll field with the same label" do
+    period = run_for
+    typed = paycheck(period, earnings: { "other" => 100 }, custom_earnings: [ { label: "Other", amount: 100 } ])
+    field = paycheck(period, earnings: { "other" => 100 })
+    field.payroll_item_field_entries.create!(label: "Other", kind: "addition", category: "phone", tax_treatment: "taxable_addition", amount: 100)
+    post(period)
+
+    expect(typed.reload.custom_earnings).to be_present
+    expect(result(period).choices.map(&:key)).to contain_exactly("earning:custom_earnings:Other", "earning:payroll_field:snapshot:phone:Other")
+  end
+
+  it "reads only the imported run IDs from onboarding evidence" do
+    period = run_for
+    paycheck(period)
+    post(period)
+    statements = sql_during { result(period) }
+    onboarding = statements.grep(/prior_provider_history_onboardings/)
+    expect(onboarding.size).to eq(1)
+    expect(onboarding.first).to include("evidence -> 'source_run_ids'")
+    expect(onboarding.first).not_to match(/SELECT "prior_provider_history_onboardings"\.\*/)
   end
 
   it "uses saved signed correction lines and the corrective payday" do

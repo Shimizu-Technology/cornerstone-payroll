@@ -17,12 +17,16 @@ module Books
       @company_id = company_id
     end
 
+    # Yields the loaded payroll and its result inside the same read, for
+    # checks that must see the same saved amounts.
     def call(pay_period_id:)
       read do |periods|
         period = periods.find_by(id: pay_period_id)
         next refused(nil, UNAVAILABLE) unless period
 
-        evaluate([ period ]).first
+        result = evaluate([ period ]).first
+        yield period, result if block_given?
+        result
       end
     rescue Refusal => error
       refused(nil, error.message)
@@ -53,13 +57,7 @@ module Books
 
     def read
       AgencyNotices::QueueQuery.with_consistent_read_snapshot do
-        actor = User.find_by(id: @user&.id, organization_id: @user&.organization_id, active: true)
-        unless StaffRolePolicy.allowed?(actor, :payroll_operations) && actor.payroll_access_allowed?(deactivate_closed_practice: false)
-          raise Refusal, UNAVAILABLE
-        end
-
-        companies = Company.where(organization_id: actor.organization_id, id: actor.accessible_company_ids)
-        company_id = companies.where(id: @company_id).pick(:id)
+        _actor, company_id = Access.find(user: @user, company_id: @company_id)
         raise Refusal, UNAVAILABLE unless company_id
 
         TenantScope.with_company(company_id) { yield PayPeriod.where(company_id: company_id) }
@@ -85,8 +83,8 @@ module Books
       changed_dates = changed_pay_dates(company_id, dates_to_check)
       repaired_items = AuditLog.where(company_id: company_id, record_type: "PayrollItem",
         record_id: item_ids | original_items.keys, action: PaycheckLabelRepair::ACTION).pluck(:record_id).to_set
-      imported = PriorProviderHistoryOnboarding.where(company_id: company_id).pluck(:evidence)
-        .flat_map { |evidence| Array(evidence["source_run_ids"]) }.map(&:to_i).to_set
+      imported = PriorProviderHistoryOnboarding.where(company_id: company_id).pluck(Arel.sql("evidence -> 'source_run_ids'"))
+        .flatten.compact.map(&:to_i).to_set
       legacy_items = PayrollItemLegacyDisposition.where(company_id: company_id, payroll_item_id: item_ids).pluck(:payroll_item_id).to_set
       pending_items = TimeTrackingFinancialCorrectionLink.where(company_id: company_id, payroll_item_id: item_ids, accepted_at: nil)
         .pluck(:payroll_item_id).to_set

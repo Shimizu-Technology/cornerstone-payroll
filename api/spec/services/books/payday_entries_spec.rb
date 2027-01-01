@@ -1,0 +1,178 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe Books::PaydayEntries do
+  include BooksPayrollHelpers
+
+  let(:company) { create(:company, demo: true, auto_create_fit_check: false) }
+  let(:actor) { create(:user, company: company, role: "admin") }
+
+  before { open_books_switch! }
+
+  def line(entry, category)
+    entry.lines.find { |row| row["category"] == category }
+  end
+
+  it "asks for each account once, then is ready with the accounts on its lines" do
+    period = books_run
+    2.times { books_paycheck(period, withholding_tax: 20, total_deductions: 20, net_pay: 80) }
+    post_books_run!(period)
+
+    entry = books_entries(period).sole
+    expect(entry.status).to eq("not_ready")
+    expect(entry.missing.pluck(:message)).to eq([
+      "Choose an account for Regular wages.", "Choose an account for Guam income tax withheld.", "Choose an account for Take-home pay."
+    ])
+    expect(entry.missing.first).to include(key: "category:wages_regular", treatments: %w[use_account])
+
+    accounts = match_simple_accounts!
+    entry = books_entries(period).sole
+    expect(entry).to have_attributes(status: "ready", missing: [], kind: "payday", source_id: period.id, debit_cents: 20_000, credit_cents: 20_000)
+    expect(line(entry, "wages_regular")).to include("description" => "Regular", "side" => "debit", "amount_cents" => 10_000, "treatment" => "use_account",
+      "account" => { "id" => accounts[:wages].id, "name" => "Payroll:Wages", "number" => "6000", "type" => "expense" })
+    expect(line(entry, "net_pay")).to include("description" => "Take-home pay", "side" => "credit", "amount_cents" => 8_000)
+  end
+
+  it "uses a side's own account before the category's, with the side taken before any reversal" do
+    period = simple_books_run
+    match_simple_accounts!
+    other = books_account("Wages paid", "expense")
+    choose_books_account("category:wages_regular:debit", other)
+    choose_books_account("category:wages_regular:credit", books_account("Wages taken back", "expense"))
+    sign_books_entry!(period)
+    void_books_run!(period)
+
+    payday, reversal = books_entries(period)
+    expect([ line(payday, "wages_regular"), line(reversal, "wages_regular") ].map { |row| [ row["side"], row["account"]["name"] ] })
+      .to eq([ [ "debit", "Wages paid" ], [ "credit", "Wages paid" ] ])
+  end
+
+  it "matches employer tax expense and payable separately" do
+    period = books_run
+    books_paycheck(period, social_security_tax: 10, employer_social_security_tax: 10, total_deductions: 10, net_pay: 90)
+    post_books_run!(period)
+    choose_books_account("category:social_security_employer_expense", books_account("Payroll taxes"))
+    choose_books_account("category:social_security_employer", books_account("FICA owed", "liability"))
+
+    entry = books_entries(period).sole
+    expect(line(entry, "social_security_employer_expense")["account"]["name"]).to eq("Payroll taxes")
+    expect(line(entry, "social_security_employer")["account"]["name"]).to eq("FICA owed")
+    expect(entry.missing.pluck(:key)).to eq(%w[category:wages_regular category:social_security_employee category:net_pay])
+  end
+
+  it "asks an open question in plain words, and puts an employer contribution's answer on both lines" do
+    period = books_run
+    item = books_paycheck(period, total_deductions: 5, net_pay: 95)
+    books_deduction(item, "garnishment", 5)
+    books_deduction(item, "benefit", 12, category: "employer_contribution")
+    post_books_run!(period)
+    match_simple_accounts!
+
+    entry = books_entries(period).sole
+    garnishment, benefit = entry.missing
+    expect(garnishment[:message]).to eq("Garnishment: Which account should this deduction go to? Use the one for whoever it's owed to.")
+    expect(benefit).to include(treatments: %w[employer_contribution], message: /\ABenefit: Which expense and payable accounts/)
+
+    choose_books_account(garnishment[:key], books_account("Garnishments owed", "liability"))
+    choose_books_account(benefit[:key], books_account("Benefits owed", "liability"), treatment: "employer_contribution", expense: books_account("Benefits"))
+    entry = books_entries(period).sole
+    expect(entry.status).to eq("ready")
+    expect(line(entry, "benefit_employer_expense")["account"]["name"]).to eq("Benefits")
+    expect(line(entry, "benefit_employer")["account"]["name"]).to eq("Benefits owed")
+  end
+
+  it "says so when a matched account was retired" do
+    period = simple_books_run
+    cash = match_simple_accounts![:cash]
+    Books::Accounts.update!(user: actor, company: company, id: cash.id, attrs: { active: false }, expected_lock_version: cash.lock_version)
+
+    entry = books_entries(period).sole
+    expect(entry.status).to eq("not_ready")
+    expect(entry.missing.pluck(:message)).to eq([ "Payroll checking is retired. Choose another account for Take-home pay." ])
+  end
+
+  it "shows tips, and ties the entry to the register and the posted liabilities" do
+    period = books_run
+    books_paycheck(period, earnings: { "regular" => 100, "tips" => 50, "non_taxable" => 10 }, gross_pay: 150, reported_tips: 50, tips_paid_out: 30,
+      non_taxable_pay: 10, withholding_tax: 20, social_security_tax: 10, employer_social_security_tax: 10, total_deductions: 60, net_pay: 100)
+    post_books_run!(period)
+
+    service = described_class.new(user: actor, company: company)
+    payroll = service.payroll(period.id)
+    expect(payroll.tie_outs[:tips]).to eq(reported_cents: 5_000, already_paid_cents: 3_000, in_paychecks_cents: 2_000)
+    expect(payroll.tie_outs[:register].map { |check| [ check.key, check.payroll_cents, check.entry_cents, check.ties? ] }).to eq([
+      [ "gross_pay", 15_000, 15_000, true ], [ "total_deductions", 6_000, 6_000, true ], [ "net_pay", 10_000, 10_000, true ]
+    ])
+    expect(payroll.tie_outs[:liabilities].map { |check| [ check.key, check.payroll_cents, check.entry_cents ] }).to eq([
+      [ "guam_income_tax_withheld", 2_000, 2_000 ], [ "social_security_employee", 1_000, 1_000 ], [ "social_security_employer", 1_000, 1_000 ]
+    ])
+  end
+
+  it "ties a tracked loan to its recorded payment, and stops when they differ" do
+    period = books_run
+    item = books_paycheck(period, loan_payment: 30, total_deductions: 30, net_pay: 70)
+    loan = EmployeeLoan.create!(company: company, employee: item.employee, name: "Practice advance",
+      tracking_mode: "recurring_no_balance", payment_amount: 30, first_deduction_date: period.pay_date)
+    books_deduction(item, "loan", 30, loan: loan)
+    post_books_run!(period)
+    match_simple_accounts!
+    choose_books_account("loan:#{loan.id}", books_account("Advances", "asset"), treatment: "company_advance")
+
+    entry = books_entries(period).sole
+    expect(entry.loans.sole).to have_attributes(payroll_cents: 0, entry_cents: 3_000)
+    expect(entry.missing.pluck(:message)).to eq([ "Loan: the amount in this entry doesn't match the loan record." ])
+
+    LoanTransaction.create!(employee_loan: loan, transaction_type: "payment", amount: 30, transaction_date: period.pay_date, pay_period: period, payroll_item: item)
+    entry = books_entries(period).sole
+    expect(entry.loans.sole).to be_ties
+    expect(entry.status).to eq("ready")
+  end
+
+  it "has nothing to sign for a payroll with no amounts" do
+    period = books_run
+    books_paycheck(period, earnings: {}, gross_pay: 0, net_pay: 0)
+    post_books_run!(period)
+
+    expect(books_entries(period).sole.missing.pluck(:message)).to eq([ "This payroll has no amounts to book." ])
+  end
+
+  it "waits for the payday to be signed before a void's entry, then reverses the accounts that were signed" do
+    period = simple_books_run
+    accounts = match_simple_accounts!
+    void_books_run!(period)
+    _payday, reversal = books_entries(period)
+    expect(reversal).to have_attributes(kind: "payroll_void", status: "not_ready")
+    expect(reversal.missing.pluck(:message)).to eq([ "Sign the payday entry first, so this reverses the same accounts." ])
+
+    sign_books_entry!(period)
+    choose_books_account("category:net_pay", books_account("New checking", "asset"))
+    payday, reversal = books_entries(period)
+    expect(payday.status).to eq("signed")
+    expect(reversal.status).to eq("ready")
+    expect(line(reversal, "net_pay")).to include("side" => "debit", "amount_cents" => 8_000, "account" => include("id" => accounts[:cash].id))
+  end
+
+  it "keeps a fixed number of queries for a 60-person payroll and writes nothing" do
+    match_simple_accounts!
+    counts = [ [ 0, 2 ], [ 14, 60 ] ].map do |date, people|
+      period = books_run(date)
+      people.times { books_paycheck(period, withholding_tax: 20, total_deductions: 20, net_pay: 80) }
+      post_books_run!(period)
+      statements = books_sql_during do
+        expect(books_entries(period).sole).to have_attributes(status: "ready", debit_cents: people * 10_000, credit_cents: people * 10_000)
+      end
+      expect(statements.grep(/\b(?:INSERT INTO|UPDATE|DELETE FROM|FOR SHARE)\b/i)).to be_empty
+      statements.grep(/\bSELECT\b/i).size
+    end
+    expect(counts.uniq.size).to eq(1), "#{counts.inspect} queries for 2 and 60 people"
+    expect(counts.first).to be < 50
+  end
+
+  # Payroll must never wait on, or call into, a client's accounting.
+  it "is not used anywhere in payroll's own code" do
+    own = %r{/(?:services/books/|models/books_|controllers/api/v1/admin/books/)}
+    users = Dir[Rails.root.join("app/**/*.rb")].reject { |path| path.match?(own) }.select { |path| File.read(path).gsub(/^\s*#.*/, "").match?(/\bBooks::|\bBooks(?:Account|Signed)/) }
+    expect(users.map { |path| Pathname(path).relative_path_from(Rails.root).to_s }).to eq([ "app/services/audit_tracked_models.rb" ])
+  end
+end

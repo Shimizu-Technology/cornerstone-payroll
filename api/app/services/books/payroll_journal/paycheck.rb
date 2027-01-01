@@ -6,6 +6,8 @@ module Books
       POSTING = PayrollLiabilityPostingService
       EMPLOYEE_TAX_AND_RETIREMENT_FIELDS = POSTING::CORE_COMPONENTS.values.map(&:first).excluding(:insurance_payment).freeze
 
+      DEDUCTION_QUESTION = "Which account should this deduction go to? Use the one for whoever it's owed to."
+
       def initialize(item, date, entries)
         @item = item
         @date = date
@@ -78,7 +80,7 @@ module Books
             if row.label == PayrollEarningsRounding::HISTORICAL_LABEL
               category = @item.contractor? ? "contractor_rounding" : "wages_rounding"
             else
-              decision = choice("earning:#{row.label}", "Which account should this earning use?")
+              decision = choice("earning:#{earning_sources(row)}:#{row.label}", "Which account should this earning use?")
             end
           end
           add(category, :debit, row.amount, label: row.label, choice: decision, source_ids: { earning_id: row.id })
@@ -90,6 +92,19 @@ module Books
         add("tips_in_paycheck", :debit, sum_rows(tips) - paid_tips,
           choice: choice("tips_in_paycheck", "Which account holds the tips paid through this paycheck?"),
           source_ids: { earning_ids: tips.map(&:id), payroll_item_fields: %w[reported_tips tips_paid_out] })
+      end
+
+      # Where an "other" earning came from. Two with one label can be different
+      # things, such as a typed-in amount and a payroll field of some category.
+      def earning_sources(row)
+        named = ->(label) { label.to_s.strip.casecmp?(row.label.strip) }
+        sources = []
+        sources << "custom_earnings" if Array(@item.custom_earnings).any? { |entry| entry.is_a?(Hash) && named.call(entry["label"]) }
+        sources << "payroll_adjustments" if adjustments("taxable_addition").any? { |entry| named.call(entry["label"]) }
+        sources += @fields.select { |field| field.taxable_addition? && named.call(field.label) }.map do |field|
+          "payroll_field:#{field.payroll_field_definition_id || 'snapshot'}:#{field.category}"
+        end
+        sources.uniq.sort.join("+").presence || "unlinked"
       end
 
       def untaxed_pay
@@ -114,7 +129,7 @@ module Books
           end
 
           employer = category.end_with?("_employer")
-          decision = choice("insurance:legacy", "Who receives this insurance deduction?") if field == :insurance_payment
+          decision = choice("insurance:#{@item.employee_id}", "Who receives this insurance deduction? Use the account for what you owe them.") if field == :insurance_payment
           fields = field == :medicare_tax ? %w[medicare_tax additional_medicare_tax] : [ field.to_s ]
           liability_lines(entry, employer: employer, choice: decision, source_ids: { payroll_item_fields: fields })
           employee_total += saved unless employer
@@ -128,9 +143,14 @@ module Books
           entry = posting(key, saved, category: category)
           identity, definition, row = key.split(":")
           source_key = identity == "payroll_field" ? :payroll_field_entry_id : :deduction_id
-          if identity == "payroll_field" && definition == "snapshot"
+          # A field or deduction type can change category later, and deleted
+          # fields keep only their label, so the key carries both.
+          if identity == "payroll_field"
             field = @fields.find { |saved_field| saved_field.id == row.to_i }
-            definition = "snapshot:#{field.label}"
+            definition = [ definition, field.category, (field.label if definition == "snapshot") ].compact.join(":")
+          else
+            type = @deductions.find { |saved_row| saved_row.id == row.to_i }.deduction_type
+            definition = "#{definition}:#{type.sub_category || 'other'}"
           end
           decision = choice("employer_contribution:#{identity}:#{definition}", "Which expense and payable accounts should this employer contribution use?")
           liability_lines(entry, employer: true, choice: decision, source_ids: { source_key => row.to_i })
@@ -189,8 +209,17 @@ module Books
         end
         entry = posting(key, saved, category: category) if category
         entry ||= @insurance_entry if kind == "insurance" && !field
-        identity = field ? "payroll_field:#{field.payroll_field_definition_id || field.label}" : "deduction_type:#{row.deduction_type_id}"
-        question = choice(identity, "Which account and payee should this deduction use?")
+        # The treatment and category are part of the key: a field or deduction
+        # type can change either. A deleted field keeps only its label, which
+        # can mean a different payee for another person.
+        identity = if field&.payroll_field_definition_id
+          "payroll_field:#{field.payroll_field_definition_id}:#{field.tax_treatment}:#{field.category}"
+        elsif field
+          "payroll_field:snapshot:#{@item.employee_id}:#{field.tax_treatment}:#{field.category}:#{field.label}"
+        else
+          "deduction_type:#{row.deduction_type_id}:#{row.category}:#{kind || 'other'}"
+        end
+        question = choice(identity, DEDUCTION_QUESTION)
         if kind == "loan" || loan_id
           question = choice(loan_id ? "loan:#{loan_id}" : identity, "Is this a company advance or owed to a lender?")
           ids = ids.merge(employee_loan_id: loan_id) if loan_id
@@ -207,8 +236,9 @@ module Books
               raise Refusal, "A saved deduction is missing its label or amount."
             end
             value = decimal(row.fetch("amount"))
-            key = [ field, row["treatment"], row.fetch("label") ].compact.join(":")
-            decision = choice(key, "Which account and payee should this deduction use?")
+            # Only a typed label names these, so the answer covers one person.
+            key = [ field, @item.employee_id, (row["treatment"] if field == "payroll_adjustments"), row.fetch("label") ].compact.join(":")
+            decision = choice(key, DEDUCTION_QUESTION)
             add("employee_deduction", :credit, value, label: row.fetch("label"), choice: decision, source_ids: { payroll_item_fields: [ field ] })
             value
           end

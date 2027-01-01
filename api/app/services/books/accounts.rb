@@ -1,0 +1,57 @@
+# frozen_string_literal: true
+
+module Books
+  # A client's accounts. Staff add, rename, renumber, retire and restore them.
+  module Accounts
+    ATTRIBUTES = %i[name number account_type].freeze
+    STALE = "This account changed since you opened it. Reload and try again."
+    TAKEN = "Another active account already uses that name or number."
+
+    module_function
+
+    def create!(user:, company:, attrs:)
+      Write.call(user: user, company: company) do |actor, locked, switch|
+        account = BooksAccount.new(attrs.to_h.symbolize_keys.slice(*ATTRIBUTES).merge(company: locked, created_by: actor))
+        save!(account)
+        Write.audit!(actor, locked, switch, "books_account#create", account, subject: account.name,
+          after_values: account.slice(*ATTRIBUTES))
+        account
+      end
+    end
+
+    def update!(user:, company:, id:, attrs:, expected_lock_version:)
+      attrs = attrs.to_h.symbolize_keys
+      Write.call(user: user, company: company) do |actor, locked, switch|
+        account = BooksAccount.where(company_id: locked.id).find(id)
+        raise Write::Conflict, STALE unless expected_lock_version.to_s == account.lock_version.to_s
+
+        account.assign_attributes(attrs.slice(*ATTRIBUTES))
+        if attrs.key?(:active)
+          retire = ActiveModel::Type::Boolean.new.cast(attrs[:active]) == false
+          account.assign_attributes(retired_at: (account.retired_at || Time.current if retire),
+            retired_by: (account.retired_by || actor if retire))
+        end
+        next account unless account.changed?
+
+        save!(account)
+        changes = account.saved_changes.slice("name", "number", "account_type", "retired_at")
+        Write.audit!(actor, locked, switch, "books_account#update", account, subject: account.name,
+          changed_fields: changes.keys, before_values: changes.transform_values(&:first), after_values: changes.transform_values(&:last))
+        account
+      end
+    end
+
+    def save!(account)
+      ApplicationRecord.transaction(requires_new: true) { account.save! }
+    rescue ActiveRecord::RecordInvalid => error
+      raise Write::Invalid, error.record.errors.full_messages.to_sentence
+    rescue ActiveRecord::RecordNotUnique
+      raise Write::Conflict, TAKEN
+    end
+
+    def json(account)
+      { id: account.id, name: account.name, number: account.number, account_type: account.account_type,
+        active: !account.retired?, lock_version: account.lock_version }
+    end
+  end
+end

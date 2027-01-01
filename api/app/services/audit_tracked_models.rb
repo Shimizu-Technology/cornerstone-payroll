@@ -40,6 +40,7 @@ class AuditTrackedModels
       classification_id basic_hourly_rate fringe_hourly_rate is_conformance conformance_sf1444_status
       conformance_retroactive_from
     ].freeze,
+    "BooksAccount" => %w[name number account_type retired_at].freeze,
     "CheckCatchUp" => %w[original_date assumed_date reversed_at].freeze,
     "CheckNonClearingProof" => %w[
       operation_kind original_amount_cents proof_kind pending_presentment_disposition confirmed_on
@@ -515,7 +516,8 @@ class AuditTrackedModels
       AuditLog TaxAuditLog TaxConfigAuditLog WebsiteAuditLog
     ],
     "Each row is the kept history of a change made elsewhere, with who, when and why, and is never edited." => %w[
-      AdminOverride AgencyNoticeEvent AireHistoryOperation AireHistoryReview AirePayrollCutoffOverride CheckEvent
+      AdminOverride AgencyNoticeEvent AireHistoryOperation AireHistoryReview AirePayrollCutoffOverride
+      BooksAccountChoice BooksSignedEntry BooksSignedEntryEvent CheckEvent
       CheckReconciliationEvent DemoShapeConversion EmployeeConfigurationReviewResolution
       EmployeeDocumentRequirementEvent EmployeeHrTaskEvent EmployeeTaxIdHistory HistoricalPaycheckAdjustmentEvent
       InvoiceEvent NonEmployeeCheckEdit PayPeriodCorrectionEvent PayPeriodFulfillmentStepEvent PayrollFilingEvent
