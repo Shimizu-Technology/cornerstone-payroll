@@ -740,6 +740,7 @@ module YearEnd
         w9_on_file: w2 ? nil : employee.w9_on_file?,
         kind: w2 ? "employee" : "contractor",
         missing_fields: missing,
+        details_checked: check_details,
         address_line1: employee.address_line1,
         address_line2: employee.address_line2,
         city: employee.city,
