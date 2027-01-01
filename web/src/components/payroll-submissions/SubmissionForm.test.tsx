@@ -12,7 +12,11 @@ import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmiss
 import type { ClientDocument } from '@/services/api';
 
 const mocks = vi.hoisted(() => ({ submit: vi.fn(), employees: vi.fn(), downloadTemplate: vi.fn(), checkHoursReport: vi.fn(), loans: vi.fn() }));
-const viewer = vi.hoisted(() => ({ only: false }));
+const viewer = vi.hoisted(() => ({ only: false, messagesOff: false }));
+vi.mock('@/hooks/useMessageFirmBlock', () => ({ useMessageFirmBlock: () => viewer.messagesOff ? 'no_messages' : null }));
+vi.mock('@/hooks/useFirmContact', () => ({ useFirmContact: () => ({
+  ready: true, contact: { firm_name: 'Tasa Bookkeeping', support_phone: '671-555-0100', support_email: 'office@example.test' },
+}) }));
 vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => viewer.only }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeOrganizationName: 'Tasa Bookkeeping' }) }));
 vi.mock('@/services/payrollSubmissions', async original => ({
@@ -26,7 +30,7 @@ const findFieldError = (): Promise<HTMLElement> => waitFor(() => { const node = 
 const period = { ref: '9', submissions: [] } as unknown as PeriodDetail;
 const pdf = () => new File(['%PDF'], 'revel.pdf', { type: 'application/pdf' });
 const workbook = () => new File(['workbook'], 'tips.XLSX');
-beforeEach(() => { viewer.only = false; vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.loans.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } }); });
+beforeEach(() => { viewer.only = false; viewer.messagesOff = false; vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.loans.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); mocks.checkHoursReport.mockResolvedValue({ data: { start_date: null, end_date: null, matches: null } }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send to Tasa Bookkeeping' }));
 const add = (name: string | RegExp) => fireEvent.click(within(screen.getByRole('group', { name: 'Add something else' })).getByRole('button', { name }));
@@ -1592,6 +1596,15 @@ it('opens an update with a way straight to the changes, promising nothing about 
 it('says nothing about keeping files on a first send', () => {
   render(<SubmissionForm period={period} onSent={vi.fn()} />);
   expect(screen.queryByText('Adding hours or another change?')).toBeNull();
+});
+
+it('shows the firm’s contact on the payday form when messaging is unavailable', () => {
+  viewer.messagesOff = true;
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect(screen.queryByRole('link', { name: /send Tasa Bookkeeping a message/ })).toBeNull();
+  expect(screen.getByText('Don’t see that button? Call or email Tasa Bookkeeping.')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Call Tasa Bookkeeping' }).getAttribute('href')).toBe('tel:6715550100');
 });
 
 it('says where to tell the firm someone left, beside the changes, in a new tab that keeps the form', () => {

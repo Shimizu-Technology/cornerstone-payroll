@@ -711,6 +711,25 @@ RSpec.describe "1099 payees, sign-off and official copies", :check_write_guard, 
       get "/api/v1/admin/reports/#{kind}", params: { year: 2026, mode: mode }
     end
 
+    it "shows the 1096 transmitter requirements before download and uses only this firm's details" do
+      submitter = FilingSubmitter.find_by!(organization: company.organization)
+      submitter.update!(contact_name: nil, contact_phone: nil)
+      FilingSubmitter.create!(organization: create(:organization), contact_name: "Sample Contact", contact_phone: "6715550102", tcc: "ABCDE")
+      totals = lambda do
+        step("print_and_file").dig("data", "documents").select { |document| document["key"] == "form_1096_totals" }.sole
+      end
+
+      expect(totals.call).to include("draft" => true, "missing_firm_fields" => %w[contact_name contact_phone])
+      submitter.update!(contact_name: "Example Contact", contact_phone: "6715550103", tcc: nil)
+      expect(totals.call).to include("draft" => true, "missing_firm_fields" => [])
+      expect(totals.call).not_to have_key("missing_transmitter_code")
+      mark_ready
+      expect(response).to have_http_status(:ok), response.body
+      expect(totals.call).to include("draft" => false, "available" => false, "missing_transmitter_code" => true)
+      submitter.update!(tcc: "ABCDE")
+      expect(totals.call).to include("draft" => false, "available" => true, "missing_firm_fields" => [])
+    end
+
     it "is 409 before mark ready, downloadable after it, and 409 again once an input changes" do
       efile("final")
       expect(response).to have_http_status(:conflict)

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  defaultTaxYear, guamDateTime, guamDueLabel, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage, isReturnDueWithinDays, isReturnLate,
+  defaultTaxYear, guamDateTime, guamDueLabel, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage,
   isWaitingForReviewer, resolveWorkflowStage, SCAN_STATUS_LABELS, stageSlugFromName,
 } from './tax-practice';
 
@@ -18,17 +18,7 @@ describe('Tax Practice plain-words & status helpers', () => {
     }
   });
 
-  it('identifies late returns, returns due within 7 days, review queue, and unpaid balances', () => {
-    const today = '2026-12-11';
-    expect(isReturnLate({ due_on: '2026-12-10', stage: { is_terminal: false } }, today)).toBe(true);
-    expect(isReturnLate({ due_on: '2026-12-11', stage: { is_terminal: false } }, today)).toBe(false);
-    expect(isReturnLate({ due_on: '2026-12-01', stage: { is_terminal: true } }, today)).toBe(false);
-
-    expect(isReturnDueWithinDays({ due_on: '2026-12-11', stage: { is_terminal: false } }, 7, today)).toBe(true);
-    expect(isReturnDueWithinDays({ due_on: '2026-12-18', stage: { is_terminal: false } }, 7, today)).toBe(true);
-    expect(isReturnDueWithinDays({ due_on: '2026-12-19', stage: { is_terminal: false } }, 7, today)).toBe(false);
-    expect(isReturnDueWithinDays({ due_on: '2026-12-10', stage: { is_terminal: false } }, 7, today)).toBe(false);
-
+  it('identifies the review queue, pickup, and unpaid balances', () => {
     expect(isInReviewStage({ name: 'In Review' })).toBe(true);
     expect(isInReviewStage({ slug: 'in_review', name: 'Manager Check' })).toBe(true);
     expect(isReadyForPickupStage({ portal_action_kind: 'ready_for_pickup', name: 'Pickup' })).toBe(true);

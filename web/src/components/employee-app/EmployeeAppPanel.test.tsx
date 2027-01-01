@@ -4,12 +4,13 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { UserRole } from '@/types';
 import { ApiError } from '@/services/api';
 import { employeeAppRolloutApi, type EmployeeAppAccess } from '@/services/employee-app-rollout-api';
 import { EmployeeAppPanel } from './EmployeeAppPanel';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-const auth = vi.hoisted(() => ({ isClientViewer: false }));
+const auth = vi.hoisted(() => ({ isClientViewer: false, user: { role: 'client' as UserRole } }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => auth }));
 vi.mock('@/services/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/api')>()),
@@ -30,7 +31,21 @@ function openPanel(access: EmployeeAppAccess, audience: 'client' | 'admin' = 'cl
 }
 
 describe('Employee app panel', () => {
-  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); auth.isClientViewer = false; });
+  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); auth.isClientViewer = false; auth.user.role = 'client'; });
+
+  it.each([
+    ['org_admin', 'admin', true],
+    ['super_admin', 'admin', true],
+    ['accountant', 'admin', false],
+    ['client', 'client', false],
+  ] as const)('offers the existing sign-in helper to %s only when allowed', async (role, audience, allowed) => {
+    auth.user.role = role;
+    openPanel({ ...employee, status: 'active' }, audience);
+    await screen.findByText('Active');
+    const help = screen.queryByRole('link', { name: 'Sign-in help' });
+    if (allowed) expect(help?.getAttribute('href')).toBe('/settings/users#sign-in-help');
+    else expect(help).toBeNull();
+  });
 
   it('lets a client manager unlock and turn off access, and sends resets and printed codes to Cornerstone', async () => {
     const manager = { ...employee, invite_delivery: 'email' as const, status: 'locked' as const, locked_until: '2099-06-30T09:00:00Z', can_unlock: true, can_revoke: true };

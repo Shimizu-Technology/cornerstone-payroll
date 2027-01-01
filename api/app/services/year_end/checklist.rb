@@ -1198,7 +1198,8 @@ module YearEnd
         efile = format == "txt"
         unavailable = reason || (restriction && (efile ? "#{restriction} — it contains full TINs." : "#{restriction}."))
         unavailable ||= demo_efile_reason if efile
-        profile_needed = efile && unavailable.nil?
+        # A live 1096 uses the Pub 1220 generator. Demo totals come directly from payees.
+        profile_needed = unavailable.nil? && (efile || !company.demo?)
         missing_fields = filing_submitter.missing_fields & Form1099Pub1220Generator::REQUIRED_TRANSMITTER_FIELDS if profile_needed
         missing_transmitter_code = profile_needed && final && filing_submitter.tcc.blank?
         document = {
@@ -1213,8 +1214,11 @@ module YearEnd
         }
         next [ document ] unless missing_transmitter_code
 
+        blocked_document = document.merge(missing_transmitter_code: true)
+        next [ blocked_document ] unless efile
+
         [
-          document.merge(missing_transmitter_code: true),
+          blocked_document,
           document.merge(
             title: "Draft 1099 e-file for GuamTax", description: "Check the file while you wait for the transmitter code.",
             draft: true, available: true,

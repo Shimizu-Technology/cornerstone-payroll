@@ -202,7 +202,12 @@ test.describe('employee app on a phone', () => {
     await contact.getByRole('button', { name: 'Change mobile phone' }).click();
     await page.getByLabel('Mobile phone').fill('671-555-0177');
     await snap(page, '07-phone-edit');
-    await page.getByRole('button', { name: 'Save phone' }).click();
+    await page.getByRole('button', { name: 'Save phone' }).evaluate((button: HTMLButtonElement) => {
+      if (!button.form) throw new Error('The Save phone form is missing');
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        button.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }
+    });
 
     // The API asked for step-up; the prompt shows, and Cancel saves nothing.
     const prompt = page.getByRole('dialog', { name: "Confirm it's you" });
