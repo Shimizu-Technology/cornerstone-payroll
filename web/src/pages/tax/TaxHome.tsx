@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
-import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
+import { TaxNewReturnDialog } from '@/components/tax/TaxNewReturnDialog';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   boardDateLabel, DAILY_PRIORITY_LABELS, DAILY_STATUS_LABELS, featureUnavailable, formatCents, guamDueLabel, guamToday,
@@ -426,12 +426,12 @@ export function TaxHome(): ReactElement {
         onClose={() => setCreatingClient(false)}
         onSaved={(client) => navigate(taxClientPath(client.id))}
       />
-      <TaxReturnFormDialog
+      <TaxNewReturnDialog
         open={creatingReturn}
         stages={stages}
         people={staffPeople}
         onClose={() => setCreatingReturn(false)}
-        onSaved={(saved) => navigate(taxReturnPath(saved.id, saved.return_type === 'notice' ? 'documents' : undefined))}
+        onStarted={(started) => navigate(taxReturnPath(started.id))}
       />
     </div>
   );

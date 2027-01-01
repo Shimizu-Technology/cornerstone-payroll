@@ -263,7 +263,7 @@ describe('Tax Home overview', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
 
     await userEvent.click(screen.getByRole('button', { name: /New return/ }));
-    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
+    const dialog = await screen.findByRole('dialog', { name: 'New return' });
     expect(within(within(dialog).getByLabelText('Reviewer')).getByRole('option', { name: 'Colleague Checker' })).toBeTruthy();
   });
 

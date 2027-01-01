@@ -11,7 +11,7 @@ import { TaxReturns } from './TaxReturns';
 
 const mocks = vi.hoisted(() => ({
   api: {
-    listReturns: vi.fn(), listWorkflowStages: vi.fn(), getClient: vi.fn(), listClients: vi.fn(), createReturn: vi.fn(),
+    listReturns: vi.fn(), listWorkflowStages: vi.fn(), getClient: vi.fn(), listClients: vi.fn(), createReturn: vi.fn(), startReturn: vi.fn(),
     updateReturn: vi.fn(), transitionReturn: vi.fn(), listStaffMembers: vi.fn(), bulkUpdateReturns: vi.fn(), getBulkRun: vi.fn(),
   },
 }));
@@ -130,10 +130,11 @@ describe('Returns pipeline', () => {
     expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ return_type: 'notice', due_on: null }));
   });
 
-  it('keeps the due date already entered before switching a new return to a notice', async () => {
+  it('keeps a due date entered while the notice form was set to another type', async () => {
     mocks.api.createReturn.mockResolvedValue(summary({ return_type: 'notice', due_on: '2027-04-15' }));
-    renderList('/tax/returns?new=return&client=5');
-    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
+    renderList('/tax/returns?new=notice&client=5');
+    const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
+    await userEvent.selectOptions(within(dialog).getByLabelText('Type'), 'individual');
     fireEvent.change(within(dialog).getByLabelText('Due date'), { target: { value: '2027-04-15' } });
     await userEvent.selectOptions(within(dialog).getByLabelText('Type'), 'notice');
     expect(within(dialog).getByText(/keep the due date you entered/)).toBeTruthy();
@@ -146,57 +147,20 @@ describe('Returns pipeline', () => {
     renderList('/tax/returns?new=notice');
     const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
     expect(within(dialog).getByLabelText('Kind of notice')).toBeTruthy();
-    expect(screen.queryByRole('dialog', { name: 'New tax return' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'New return' })).toBeNull();
   });
 
-  it('keeps the new-return draft across a reload', async () => {
-    const first = renderList('/tax/returns?new=return');
-    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
-    await userEvent.type(within(dialog).getByLabelText('Form (optional)'), '1040');
-    first.unmount();
-    renderList('/tax/returns?new=return');
-    const restored = await screen.findByRole('dialog', { name: 'New tax return' });
-    expect(within(restored).getByText(/We kept the return you were creating/)).toBeTruthy();
-    expect((within(restored).getByLabelText('Form (optional)') as HTMLInputElement).value).toBe('1040');
-  });
-
-  it('never carries one client’s saved draft over to another client', async () => {
-    sessionStorage.setItem('tax-practice:3:1:new-return-draft', JSON.stringify({
-      tax_client_id: 4, client_name: 'Other Sample Client', tax_year: '2024', return_type: 'notice', form_type: '1120',
-      notes: 'Private note about client A', notice_number: 'CP-A-001', payroll_notice_reference: 'AGENCY-A-7',
-    }));
+  it('opens the new return for the client whose page it came from, and then the return it started', async () => {
+    mocks.api.getClient.mockResolvedValue({ id: 5, display_name: 'Sample Taxpayer', client_type: 'individual' });
+    mocks.api.startReturn.mockResolvedValue({ return: summary({ id: 99 }), client: {}, document_requests: [], client_email: null, repeated: false });
     renderList('/tax/returns?client=5&new=return');
-    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
-    expect(within(dialog).queryByText(/We kept the return you were creating/)).toBeNull();
+    const dialog = await screen.findByRole('dialog', { name: 'New return' });
     expect(await within(dialog).findByText('Sample Taxpayer')).toBeTruthy();
-    expect((within(dialog).getByLabelText('Form (optional)') as HTMLInputElement).value).toBe('');
-    expect((within(dialog).getByLabelText('Notes for your team (optional)') as HTMLTextAreaElement).value).toBe('');
-    expect((within(dialog).getByLabelText('Tax year') as HTMLInputElement).value).not.toBe('2024');
-    expect(within(dialog).queryByLabelText('Notice number (optional)')).toBeNull();
-    expect(sessionStorage.getItem('tax-practice:3:1:new-return-draft') ?? '').not.toContain('client A');
-  });
-
-  it('keeps a saved draft for the same client', async () => {
-    sessionStorage.setItem('tax-practice:3:1:new-return-draft', JSON.stringify({ tax_client_id: 5, client_name: 'Sample Taxpayer', form_type: '1040-SR' }));
-    renderList('/tax/returns?client=5&new=return');
-    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
-    expect(within(dialog).getByText(/We kept the return you were creating/)).toBeTruthy();
-    expect((within(dialog).getByLabelText('Form (optional)') as HTMLInputElement).value).toBe('1040-SR');
-  });
-
-  it('asks for the client before creating, and explains a duplicate return plainly', async () => {
-    mocks.api.listClients.mockResolvedValue({ items: [{ id: 5, display_name: 'Sample Taxpayer' }], page: 1, perPage: 8, total: 1 });
-    mocks.api.createReturn.mockRejectedValue(new ApiError('Validation failed', 422, undefined, { code: 'tax_return_duplicate' }));
-    renderList('/tax/returns?new=return');
-    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create return' }));
-    expect(await within(dialog).findByText('Choose the client this return is for.')).toBeTruthy();
-    await userEvent.click(await within(dialog).findByRole('button', { name: 'Sample Taxpayer' }));
-    await userEvent.clear(within(dialog).getByLabelText('Tax year'));
-    await userEvent.type(within(dialog).getByLabelText('Tax year'), '2026');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create return' }));
-    expect(await within(dialog).findByText(/already has a 2026 individual return/)).toBeTruthy();
-    expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ tax_client_id: 5, tax_year: 2026, return_type: 'individual', jurisdiction: 'both' }));
+    expect(within(dialog).getByRole('radio', { name: 'A client we have' }).getAttribute('aria-checked')).toBe('true');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start the return' }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns/99'));
+    expect(mocks.api.startReturn).toHaveBeenCalledWith(expect.objectContaining({ tax_client_id: 5 }));
+    expect(mocks.api.createReturn).not.toHaveBeenCalled();
   });
 
   it('explains a failed load with a way to try again', async () => {
@@ -266,17 +230,13 @@ describe('Returns pipeline', () => {
     expect(within(screen.getByRole('table', { name: 'Returns' })).queryByText('On Track Client')).toBeNull();
   });
 
-  it('allows setting Reviewer right when creating a new return', async () => {
-    mocks.api.listClients.mockResolvedValue({ items: [{ id: 5, display_name: 'Sample Taxpayer' }], page: 1, perPage: 8, total: 1 });
-    mocks.api.createReturn.mockResolvedValue(summary({ id: 99 }));
+  it('offers the people on the Tax team as preparer and reviewer on a new return', async () => {
+    serverNowHas(summary({ reviewed_by: { id: 4, name: 'Example Checker' } }));
     renderList('/tax/returns?new=return');
-    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
-    await userEvent.click(await within(dialog).findByRole('button', { name: 'Sample Taxpayer' }));
-    await userEvent.selectOptions(within(dialog).getByLabelText('Reviewer'), '3');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create return' }));
-    await waitFor(() => expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({
-      tax_client_id: 5, reviewed_by_id: 3,
-    })));
+    const dialog = await screen.findByRole('dialog', { name: 'New return' });
+    for (const label of ['Assigned to', 'Reviewer']) {
+      expect(await within(within(dialog).getByLabelText(label)).findByRole('option', { name: 'Example Checker' })).toBeTruthy();
+    }
   });
 
   it('pages past 1,000 returns with the server’s total, one request per page', async () => {

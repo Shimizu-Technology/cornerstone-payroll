@@ -54,6 +54,9 @@ export const returnListReturnKey = (scope: TaxStorageScope) => storageKey(scope,
 /** The unsaved new-return draft. */
 export const newReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-return-draft');
 
+/** Where the unsaved "New return" form is kept: the return, whoever it's for and the papers, never a birth date. */
+export const startReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'start-return-draft');
+
 /** The financial book chosen for invoicing tax returns, when the organization has more than one. */
 export const invoiceBookKey = (scope: TaxStorageScope) => storageKey(scope, 'invoice-finance-book');
 
