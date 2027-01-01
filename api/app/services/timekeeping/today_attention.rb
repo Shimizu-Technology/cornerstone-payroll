@@ -935,11 +935,13 @@ module Timekeeping
       summary = if pending_count.zero?
         "No leave requests waiting for review."
       else
-        timing = []
-        timing << "#{upcoming_soon} starting within 7 days" if upcoming_soon.positive?
-        timing << (past == 1 ? "This day has passed" : "#{past} for dates that have passed") if past.positive?
         waiting = "#{pluralize(pending_count, 'leave request')} waiting for a decision"
-        timing.empty? ? waiting : "#{waiting}. #{timing.join('; ')}."
+        waiting += " (#{upcoming_soon} starting within 7 days)" if upcoming_soon.positive?
+        if past.positive?
+          past_note = past == 1 ? "This day has passed." : "#{past} requests cover days that have passed."
+          waiting += ". #{past_note}"
+        end
+        waiting
       end
 
       {
