@@ -4,6 +4,7 @@ module Books
   class PayrollJournal
     class Paycheck
       POSTING = PayrollLiabilityPostingService
+      EMPLOYEE_TAX_AND_RETIREMENT_FIELDS = POSTING::CORE_COMPONENTS.values.map(&:first).excluding(:insurance_payment).freeze
 
       def initialize(item, date, entries)
         @item = item
@@ -25,7 +26,8 @@ module Books
         raise Refusal, "A saved liability has no matching paycheck component." if @entries.any?
 
         recovery = choice("negative_net_pay", "Which account should track the amount to recover or offset?") if net.negative?
-        add("net_pay", :credit, net, choice: recovery)
+        category = @item.contractor? ? "contractor_net_pay" : "net_pay"
+        add(category, :credit, net, choice: recovery)
         @lines
       end
 
@@ -34,6 +36,9 @@ module Books
       def validate_components!
         unless %i[gross_pay net_pay total_deductions].all? { |field| @item.public_send(field)&.finite? }
           raise Refusal, "Required gross pay, deductions or take-home pay are missing."
+        end
+        if @item.contractor? && EMPLOYEE_TAX_AND_RETIREMENT_FIELDS.any? { |field| amount(field).nonzero? }
+          raise Refusal, "Contractor pay contains employee taxes or built-in retirement amounts."
         end
         unless @deductions.all? { |row| row.deduction_type&.company_id == @item.company_id }
           raise Refusal, "A saved deduction is missing its deduction type."
@@ -50,13 +55,20 @@ module Books
         %w[bonus service_charge].zip(%i[bonus service_charge_wages]).each do |category, field|
           reconcile!(sum_rows(wages.select { |row| row.category == category }), amount(field), category.humanize)
         end
-        reconcile!(sum_rows(tips), amount(:reported_tips), "reported tips") unless @item.contractor?
+        reported_tips = amount(:reported_tips)
+        # Older calculations did not save the cash-tips snapshot. A stored
+        # zero is an amount and must agree with the register just like any other.
+        if !@item.cash_tips_reported.nil? && amount(:cash_tips_reported) != reported_tips
+          raise Refusal, "The saved reported tips disagree with the cash-tips snapshot."
+        end
+        reconcile!(sum_rows(tips), reported_tips, "reported tips") unless @item.contractor?
         paid_tips = amount(:tips_paid_out)
-        if @item.contractor? && (amount(:reported_tips).nonzero? || paid_tips.nonzero? || tips.any?)
+        if @item.contractor? && (reported_tips.nonzero? || paid_tips.nonzero? || tips.any?)
           raise Refusal, "Contractor tips cannot be tied to the saved earnings."
         end
-        if !@item.correction_entry? && paid_tips > sum_rows(tips)
-          raise Refusal, "Tips already paid exceed recorded tips."
+        unless @item.correction_entry?
+          raise Refusal, "Tips already paid cannot be negative on this paycheck." if paid_tips.negative?
+          raise Refusal, "Tips already paid exceed recorded tips." if paid_tips > sum_rows(tips)
         end
 
         wages.each do |row|
@@ -64,7 +76,7 @@ module Books
           category = @item.contractor? ? "contractor_#{row.category}" : "wages_#{row.category}"
           if row.category == "other"
             if row.label == PayrollEarningsRounding::HISTORICAL_LABEL
-              category = "wages_rounding"
+              category = @item.contractor? ? "contractor_rounding" : "wages_rounding"
             else
               decision = choice("earning:#{row.label}", "Which account should this earning use?")
             end
@@ -116,6 +128,10 @@ module Books
           entry = posting(key, saved, category: category)
           identity, definition, row = key.split(":")
           source_key = identity == "payroll_field" ? :payroll_field_entry_id : :deduction_id
+          if identity == "payroll_field" && definition == "snapshot"
+            field = @fields.find { |saved_field| saved_field.id == row.to_i }
+            definition = "snapshot:#{field.label}"
+          end
           decision = choice("employer_contribution:#{identity}:#{definition}", "Which expense and payable accounts should this employer contribution use?")
           liability_lines(entry, employer: true, choice: decision, source_ids: { source_key => row.to_i })
         end
@@ -191,7 +207,8 @@ module Books
               raise Refusal, "A saved deduction is missing its label or amount."
             end
             value = decimal(row.fetch("amount"))
-            decision = choice("#{field}:#{row.fetch('label')}", "Which account and payee should this deduction use?")
+            key = [ field, row["treatment"], row.fetch("label") ].compact.join(":")
+            decision = choice(key, "Which account and payee should this deduction use?")
             add("employee_deduction", :credit, value, label: row.fetch("label"), choice: decision, source_ids: { payroll_item_fields: [ field ] })
             value
           end
@@ -255,6 +272,7 @@ module Books
       end
 
       def choice(key, question)
+        key = "contractor:#{key}" if @item.contractor?
         Choice.new(key: key, question: question)
       end
 

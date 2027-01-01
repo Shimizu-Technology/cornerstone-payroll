@@ -69,16 +69,43 @@ RSpec.describe Books::PayrollJournal, type: :request do
     journal = entry.journals.fetch(0)
     expect(entry.status).to eq(:needs_choices)
     expect(journal).to have_attributes(date: period.pay_date, debit_cents: 120_200, credit_cents: 120_200)
+    expect(journal.lines.map { |line| [ line.category, line.side, line.amount_cents ] }).to contain_exactly(
+      [ "wages_regular", :debit, 70_000 ],
+      [ "wages_overtime", :debit, 10_000 ],
+      [ "wages_salary", :debit, 10_000 ],
+      [ "wages_bonus", :debit, 5_000 ],
+      [ "wages_service_charge", :debit, 5_000 ],
+      [ "untaxed_pay", :debit, 4_000 ],
+      [ "tips_in_paycheck", :debit, 5_000 ],
+      [ "guam_income_tax_withheld", :credit, 7_000 ],
+      [ "guam_income_tax_withheld", :credit, 1_000 ],
+      [ "social_security_employee", :credit, 6_000 ],
+      [ "social_security_employer_expense", :debit, 6_000 ],
+      [ "social_security_employer", :credit, 6_000 ],
+      [ "medicare_employee", :credit, 1_000 ],
+      [ "medicare_employer_expense", :debit, 1_000 ],
+      [ "medicare_employer", :credit, 1_000 ],
+      [ "additional_medicare_employee", :credit, 500 ],
+      [ "retirement_employee", :credit, 4_000 ],
+      [ "roth_retirement_employee", :credit, 1_000 ],
+      [ "retirement_employer_expense", :debit, 2_500 ],
+      [ "retirement_employer", :credit, 2_500 ],
+      [ "roth_retirement_employer_expense", :debit, 500 ],
+      [ "roth_retirement_employer", :credit, 500 ],
+      [ "insurance", :credit, 2_000 ],
+      [ "garnishment", :credit, 1_500 ],
+      [ "child_support", :credit, 1_000 ],
+      [ "benefit_employer_expense", :debit, 1_200 ],
+      [ "benefit_employer", :credit, 1_200 ],
+      [ "loan", :credit, 3_000 ],
+      [ "loan_deduction", :credit, 1_000 ],
+      [ "employee_deduction", :credit, 500 ],
+      [ "employee_deduction", :credit, 500 ],
+      [ "net_pay", :credit, 79_000 ]
+    )
     expect(journal.lines).to include(
-      have_attributes(category: "net_pay", side: :credit, amount_cents: 79_000,
-        source_ids: include(payroll_item_id: item.id, employee_id: item.employee_id)),
-      have_attributes(category: "tips_in_paycheck", side: :debit, amount_cents: 5_000),
-      have_attributes(category: "medicare_employee", side: :credit, amount_cents: 1_000),
-      have_attributes(category: "additional_medicare_employee", side: :credit, amount_cents: 500),
-      have_attributes(category: "loan", side: :credit, amount_cents: 3_000,
-        source_ids: include(deduction_id: loan_row.id, employee_loan_id: loan.id)),
-      have_attributes(category: "retirement_employer_expense", side: :debit, amount_cents: 2_500),
-      have_attributes(category: "roth_retirement_employer", side: :credit, amount_cents: 500)
+      have_attributes(category: "net_pay", source_ids: include(payroll_item_id: item.id, employee_id: item.employee_id)),
+      have_attributes(category: "loan", source_ids: include(deduction_id: loan_row.id, employee_loan_id: loan.id))
     )
     expected = posting.entries.to_h { |row| [ row.id, (row.amount * 100).to_i ] }
     posted_credits = journal.lines.select { |line| line.side == :credit && line.source_ids[:liability_entry_id] }
@@ -108,6 +135,62 @@ RSpec.describe Books::PayrollJournal, type: :request do
     expect(entry.status).to eq(:ready)
     expect(entry.journals.first.lines.map(&:category)).to contain_exactly("wages_regular", "net_pay")
     expect(entry.journals.first.debit_cents).to eq(10_000)
+  end
+
+  it "refuses a mismatch between the two saved reported-tip amounts" do
+    period = run_for
+    paycheck(period, reported_tips: 40, cash_tips_reported: 0, earnings: { "regular" => 100, "tips" => 40 }, gross_pay: 140, net_pay: 140)
+    post(period)
+
+    expect(result(period)).to have_attributes(status: :refused, journals: [], reason: /saved reported tips disagree/)
+  end
+
+  it "refuses negative tips already paid on a regular paycheck even if the saved amounts balance" do
+    period = run_for
+    item = paycheck(period, total_deductions: -10, net_pay: 110)
+    item.update_columns(tips_paid_out: -10)
+    post(period)
+
+    expect(result(period)).to have_attributes(status: :refused, journals: [], reason: /Tips already paid cannot be negative/)
+  end
+
+  it "accepts older paychecks with no cash-tips snapshot and explicit zeros on untipped paychecks" do
+    period = run_for
+    paycheck(period, reported_tips: 40, cash_tips_reported: nil, earnings: { "regular" => 100, "tips" => 40 }, gross_pay: 140, net_pay: 140)
+    paycheck(period, reported_tips: 0, cash_tips_reported: 0)
+    post(period)
+
+    expect(result(period)).to have_attributes(status: :needs_choices, choices: contain_exactly(have_attributes(key: "tips_in_paycheck")))
+  end
+
+  it "omits a net-pay line when withholdings leave zero take-home pay" do
+    period = run_for
+    paycheck(period, withholding_tax: 100, total_deductions: 100, net_pay: 0)
+    post(period)
+
+    entry = result(period)
+    expect(entry.status).to eq(:ready)
+    expect(entry.journals.first.lines.map { |line| [ line.category, line.side, line.amount_cents ] }).to contain_exactly(
+      [ "wages_regular", :debit, 10_000 ],
+      [ "guam_income_tax_withheld", :credit, 10_000 ]
+    )
+  end
+
+  it "keeps the saved labels of employer contributions whose field definitions are gone" do
+    period = run_for
+    item = paycheck(period)
+    [ "Health contribution", "Life contribution" ].each do |label|
+      item.payroll_item_field_entries.create!(label: label, kind: "employer_contribution", category: "benefit",
+        tax_treatment: "employer_contribution", amount: 10, employee_paid: false, employer_paid: true)
+    end
+    post(period)
+
+    entry = result(period)
+    expect(entry.status).to eq(:needs_choices)
+    expect(entry.choices.map(&:key)).to contain_exactly(
+      "employer_contribution:payroll_field:snapshot:Health contribution",
+      "employer_contribution:payroll_field:snapshot:Life contribution"
+    )
   end
 
   it "keeps an itemized payroll field and its mirror as one garnishment" do
@@ -141,6 +224,59 @@ RSpec.describe Books::PayrollJournal, type: :request do
     )
   end
 
+  it "refuses contractors with employee payroll taxes or built-in retirement amounts" do
+    contractor = create(:employee, :contractor, company: company)
+    cases = [
+      { withholding_tax: 10, total_deductions: 10, net_pay: 90 },
+      { employer_medicare_tax: 10 },
+      { roth_retirement_payment: 10, total_deductions: 10, net_pay: 90 },
+      { employer_retirement_match: 10 }
+    ]
+    cases.each_with_index do |amounts, offset|
+      period = run_for(14 * offset)
+      paycheck(period, earnings: { "contract_fee" => 100 }, employee: contractor, **amounts)
+      post(period)
+
+      expect(result(period)).to have_attributes(status: :refused, journals: [], reason: /Contractor pay contains employee taxes or built-in retirement/)
+    end
+  end
+
+  it "uses contractor categories for take-home pay and saved rounding" do
+    period = run_for
+    contractor = create(:employee, :contractor, company: company)
+    item = paycheck(period, earnings: { "contract_fee" => 99.99 }, employee: contractor)
+    item.payroll_item_earnings.create!(category: "other", label: PayrollEarningsRounding::HISTORICAL_LABEL, amount: 0.01)
+    post(period)
+
+    entry = result(period)
+    expect(entry.status).to eq(:ready)
+    expect(entry.journals.first.lines.map { |line| [ line.category, line.side, line.amount_cents ] }).to contain_exactly(
+      [ "contractor_contract_fee", :debit, 9_999 ],
+      [ "contractor_rounding", :debit, 1 ],
+      [ "contractor_net_pay", :credit, 10_000 ]
+    )
+  end
+
+  it "separates identically labeled choices by worker type and tax treatment" do
+    period = run_for
+    contractor = create(:employee, :contractor, company: company)
+    paycheck(period, earnings: { "other" => 100 }, total_deductions: 20, net_pay: 80, payroll_adjustments: [
+      { label: "Uniform", treatment: "pre_tax_deduction", amount: 10 },
+      { label: "Uniform", treatment: "post_tax_deduction", amount: 10 }
+    ])
+    paycheck(period, earnings: { "other" => 100 }, employee: contractor, total_deductions: 10, net_pay: 90,
+      payroll_adjustments: [ { label: "Uniform", treatment: "post_tax_deduction", amount: 10 } ])
+    post(period)
+
+    entry = result(period)
+    expect(entry.status).to eq(:needs_choices)
+    expect(entry.choices.map(&:key)).to contain_exactly(
+      "earning:Other", "contractor:earning:Other",
+      "payroll_adjustments:pre_tax_deduction:Uniform", "payroll_adjustments:post_tax_deduction:Uniform",
+      "contractor:payroll_adjustments:post_tax_deduction:Uniform"
+    )
+  end
+
   it "uses saved signed correction lines and the corrective payday" do
     original_period = run_for
     original = paycheck(original_period)
@@ -156,8 +292,26 @@ RSpec.describe Books::PayrollJournal, type: :request do
     expect(entry.journals.first.lines).to contain_exactly(
       have_attributes(category: "wages_regular", side: :credit, amount_cents: 4_000, date: corrected.pay_date),
       have_attributes(category: "guam_income_tax_withheld", side: :debit, amount_cents: 1_000),
-      have_attributes(category: "net_pay", side: :debit, amount_cents: 3_000, source_ids: include(payroll_item_id: item.id))
+      have_attributes(category: "net_pay", side: :debit, amount_cents: 3_000,
+        source_ids: include(payroll_item_id: item.id), choice: have_attributes(key: "negative_net_pay", question: /recover or offset/))
     )
+  end
+
+  it "refuses a corrective paycheck when the original payday was restated without an audit log" do
+    original_period = run_for
+    original = paycheck(original_period)
+    post(original_period)
+    corrected = run_for(14, cycle: "supplemental", run_purpose: "correction", corrects_pay_period: original_period)
+    paycheck(corrected, employee: original.employee, correction_for_payroll_item: original, correction_reason: "Practice correction",
+      calculation_context_snapshot: { "corrective_paycheck" => { "component_ledger_version" => 1 } })
+    post(corrected)
+    expect(result(corrected).status).to eq(:ready)
+
+    PayPeriodPayDateCorrectionService.call(pay_period: original_period, new_pay_date: original_period.pay_date + 1,
+      reason: "Practice date correction", actor: actor)
+
+    expect(original_period.payroll_liability_postings.find_by!(posting_type: "replacement").metadata).to have_key("old_pay_date")
+    expect(result(corrected)).to have_attributes(status: :refused, journals: [], reason: /original payroll's pay date was changed/)
   end
 
   it "treats a same-amount check reissue as the same net-pay obligation" do
@@ -203,6 +357,31 @@ RSpec.describe Books::PayrollJournal, type: :request do
       debit_cents: 10_000, credit_cents: 10_000)
     expect(reversal.lines.map { |line| line.source_ids.fetch(:payroll_item_id) }.uniq).to eq([ item.id ])
     expect(original.lines.map { |line| line.source_ids.fetch(:payroll_item_id) }).to include(other.id)
+  end
+
+  [ true, false ].each do |all_reversed|
+    it "voids a run after #{all_reversed ? 'all' : 'one of'} its paychecks have reversed" do
+      period = run_for
+      reversed = paycheck(period, withholding_tax: 20, total_deductions: 20, net_pay: 80, check_number: "401")
+      remaining = paycheck(period, withholding_tax: 10, total_deductions: 10, net_pay: 90, check_number: "402") unless all_reversed
+      post(period)
+      reversed.employee.ytd_totals_for(period.pay_date.year).add_payroll_item!(reversed)
+      company_ytd = CompanyYtdTotal.find_or_create_by!(company: company, year: period.pay_date.year)
+      [ reversed, remaining ].compact.each { |row| company_ytd.add_payroll_item!(row) }
+      ReversePaycheckService.call(payroll_item: reversed, actor: actor, reason: "Practice reversal")
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+        pay_period: period, actor: actor, reason: "Practice void")
+
+      entry = result(period)
+      expect(entry.status).to eq(:ready)
+      kinds = all_reversed ? %i[payday paycheck_reversal] : %i[payday paycheck_reversal payroll_void]
+      expect(entry.journals.map(&:kind)).to eq(kinds)
+      unless all_reversed
+        void = entry.journals.last
+        expect(void).to have_attributes(debit_cents: 10_000, credit_cents: 10_000)
+        expect(void.lines.map { |line| line.source_ids.fetch(:payroll_item_id) }.uniq).to eq([ remaining.id ])
+      end
+    end
   end
 
   it "refuses overwritten checks, changed dates, label repairs and unresolved payroll corrections" do

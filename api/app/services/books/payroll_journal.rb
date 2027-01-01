@@ -82,8 +82,7 @@ module Books
         id: periods.flat_map { |period| period.payroll_items.filter_map(&:correction_for_payroll_item_id) })
         .includes(:pay_period, :check_events).index_by(&:id)
       dates_to_check = ids | original_items.values.map(&:pay_period_id)
-      changed_dates = AuditLog.where(company_id: company_id, record_type: "PayPeriod", record_id: dates_to_check,
-        action: "correct_committed_pay_date").pluck(:record_id).map(&:to_i).to_set
+      changed_dates = changed_pay_dates(company_id, dates_to_check)
       repaired_items = AuditLog.where(company_id: company_id, record_type: "PayrollItem",
         record_id: item_ids | original_items.keys, action: PaycheckLabelRepair::ACTION).pluck(:record_id).to_set
       imported = PriorProviderHistoryOnboarding.where(company_id: company_id).pluck(:evidence)
@@ -109,6 +108,15 @@ module Books
       end
     end
 
+    def changed_pay_dates(company_id, period_ids)
+      logged_dates = AuditLog.where(company_id: company_id, record_type: "PayPeriod", record_id: period_ids,
+        action: "correct_committed_pay_date").pluck(:record_id)
+      postings = PayrollLiabilityPosting.where(company_id: company_id, pay_period_id: period_ids)
+      restated_dates = postings.where(posting_type: "replacement").or(postings.where("metadata->'old_pay_date' IS NOT NULL"))
+        .distinct.pluck(:pay_period_id)
+      (logged_dates | restated_dates).to_set
+    end
+
     def validate_period!(period, imported:, changed_dates:, legacy_items:, pending_items:, pending_periods:, original_items:, repaired_items:)
       items = period.payroll_items
       if period.retired_history? || imported.include?(period.id)
@@ -120,7 +128,7 @@ module Books
       if items.empty? || items.any? { |item| item.company_id != period.company_id || legacy_items.include?(item.id) }
         raise Refusal, "This payroll is missing its paycheck detail."
       end
-      if changed_dates.include?(period.id) || period.payroll_liability_postings.any? { |posting| posting.posting_type == "replacement" || posting.metadata.key?("old_pay_date") }
+      if changed_dates.include?(period.id)
         raise Refusal, "The pay date was changed after payroll was finalized."
       end
       if items.any? { |item| repaired_items.include?(item.id) || item.check_events.any? { |event| event.event_type == "replaced" } }
@@ -136,10 +144,13 @@ module Books
             item.calculation_context_snapshot.dig("corrective_paycheck", "component_ledger_version") == 1 &&
             origin&.employee_id == item.employee_id && origin.pay_period_id == period.corrects_pay_period_id &&
             origin.pay_period.committed? && !origin.pay_period.voided? && !origin.payroll_reversed_at? &&
-            !changed_dates.include?(origin.pay_period_id) && !imported.include?(origin.pay_period_id) &&
+            !imported.include?(origin.pay_period_id) &&
             !repaired_items.include?(origin.id) && !origin.pay_period.rollback_review_required? &&
             origin.check_events.none? { |event| event.event_type == "replaced" }
           raise Refusal, "The corrective paycheck is missing a verified original and saved component detail."
+        end
+        if changed_dates.include?(origin.pay_period_id)
+          raise Refusal, "The original payroll's pay date was changed after payroll was finalized."
         end
       end
     end

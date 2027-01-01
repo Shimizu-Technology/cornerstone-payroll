@@ -62,7 +62,7 @@ module Books
             raise Refusal, "The payroll void does not match the original liability postings."
           end
           lines = active_items.flat_map { |item| lines_by_item.fetch(item.id) }
-          reversals << reverse(:payroll_void, @period.voided_at, by_source.fetch(original.id).first, lines)
+          reversals << reverse(:payroll_void, @period.voided_at, by_source.fetch(original.id).first, lines) if lines.any?
         elsif void_postings.any?
           raise Refusal, "This payroll has a liability change that cannot be tied to a saved reversal."
         end
