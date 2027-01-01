@@ -2034,12 +2034,13 @@ function TimekeepingShiftReviewContent({
                 })}
               </div>
 
-              {/* Keep every status visible on a phone. */}
+              {/* Single-line horizontally scrollable filter chip row (Leon's app-wide UI rule + data-scroll-row for mobile CI) */}
               <div
+                data-scroll-row
                 role="group"
                 aria-label="Filter by review status"
                 data-testid="review-filter-chips"
-                className="grid grid-cols-2 items-stretch gap-2 py-0.5 sm:flex sm:flex-wrap"
+                className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               >
                 {STATUS_FILTER_CHIPS.map((chip) => {
                   const active = statusFilter === chip.value;
@@ -2057,7 +2058,7 @@ function TimekeepingShiftReviewContent({
                         changeQueuePage(pageCursors);
                         setStatusFilter(chip.value);
                       }}
-                      className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-full border px-2 text-sm font-semibold transition sm:min-h-9 sm:px-3.5 sm:text-xs ${
+                      className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
                         active
                           ? 'border-primary-700 bg-primary-700 text-white'
                           : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
@@ -2079,7 +2080,7 @@ function TimekeepingShiftReviewContent({
                   );
                 })}
 
-                <span className="hidden h-5 w-px shrink-0 self-center bg-neutral-200 sm:block" aria-hidden="true" />
+                <span className="h-5 w-px shrink-0 bg-neutral-200" aria-hidden="true" />
 
                 <button
                   type="button"
@@ -2088,7 +2089,7 @@ function TimekeepingShiftReviewContent({
                     changeQueuePage([undefined]);
                     setExceptionsOnly((prev) => !prev);
                   }}
-                  className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-full border px-2 text-sm font-semibold transition sm:min-h-9 sm:px-3.5 sm:text-xs ${
+                  className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
                     exceptionsOnly
                       ? 'border-warning-600 bg-warning-600 text-white'
                       : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'

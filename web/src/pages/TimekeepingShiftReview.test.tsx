@@ -561,7 +561,7 @@ describe('TimekeepingShiftReview', () => {
     expect(await screen.findByText('Pay period is locked.')).toBeTruthy();
   });
 
-  it('keeps the status controls visible, filters by status and search, and reaches older shifts through an empty page', async () => {
+  it('keeps the status filters on one scrolling line, filters by status and search, and reaches older shifts through an empty page', async () => {
     const recent = buildShift();
     const older = buildShift({ id: '70', employee: { id: 26, full_name: 'Jo Reyes', status: 'active' } });
     let resolveOldFilter!: (workspace: TimekeepingReviewWorkspace) => void;
@@ -580,7 +580,7 @@ describe('TimekeepingShiftReview', () => {
     expect(await screen.findByText('Ana Cruz')).toBeTruthy();
 
     const chipRow = screen.getByTestId('review-filter-chips');
-    expect(chipRow.hasAttribute('data-scroll-row')).toBe(false);
+    expect(chipRow.hasAttribute('data-scroll-row')).toBe(true);
     expect(within(chipRow).getByRole('button', { name: /^Has alerts/ })).toBeTruthy();
 
     // Client-side search filters cleanly and notes current-page scope

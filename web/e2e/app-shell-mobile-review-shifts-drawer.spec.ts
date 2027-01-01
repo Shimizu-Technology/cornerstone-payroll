@@ -13,7 +13,7 @@ for (const viewport of MOBILE_VIEWPORTS) {
       await mockPhoneLayoutApi(page);
     });
 
-    test('every filter chip stays in view, page has zero horizontal overflow, and Fix drawer inputs align cleanly', async ({ page }) => {
+    test('filter chips stay single-line, page has zero horizontal overflow, and Fix drawer inputs align cleanly', async ({ page }) => {
       await page.goto('/companies/1/timekeeping-review');
       await expect(page.getByRole('heading', { level: 1, name: 'Review shifts' })).toBeVisible();
       await expect(page.getByText('Ana Cruz').first()).toBeVisible();
@@ -25,14 +25,26 @@ for (const viewport of MOBILE_VIEWPORTS) {
       }));
       expect(pageOverflow.scrollWidth).toBeLessThanOrEqual(pageOverflow.innerWidth);
 
+      // Single-line filter chip row with data-scroll-row
       const chipRow = page.getByTestId('review-filter-chips');
       await expect(chipRow).toBeVisible();
-      const chipMetrics = await chipRow.evaluate((row) => ({
-        count: row.querySelectorAll('button').length,
-        overflow: row.scrollWidth - row.clientWidth,
-      }));
-      expect(chipMetrics.count).toBeGreaterThanOrEqual(5);
-      expect(chipMetrics.overflow).toBe(0);
+      const chipMetrics = await chipRow.evaluate((row) => {
+        const buttons = Array.from(row.querySelectorAll('button'));
+        const rects = buttons.map((btn) => {
+          const r = btn.getBoundingClientRect();
+          return { text: btn.textContent?.trim() ?? '', top: r.top, height: r.height };
+        });
+        return {
+          hasDataScrollRow: row.hasAttribute('data-scroll-row'),
+          tops: rects.map((r) => r.top),
+          rects,
+        };
+      });
+      expect(chipMetrics.hasDataScrollRow).toBe(true);
+      expect(chipMetrics.tops.length).toBeGreaterThanOrEqual(5);
+      const minTop = Math.min(...chipMetrics.tops);
+      const maxTop = Math.max(...chipMetrics.tops);
+      expect(maxTop - minTop, `filter chips wrapped: ${JSON.stringify(chipMetrics.rects)}`).toBeLessThanOrEqual(1.5);
 
       // Flagged waiting shift (Ana Cruz has OT/exceptions) must route to Review drawer, never one-click Approve
       await expect(page.getByRole('button', { name: "Approve Ana Cruz's shift" })).toHaveCount(0);
