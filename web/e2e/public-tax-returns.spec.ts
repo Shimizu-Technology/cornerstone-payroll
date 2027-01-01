@@ -180,15 +180,12 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
       state.returns.push(created);
       return json({ return: created }, 201);
     }
-    if (path === '/tax_practice/returns/summary') {
+    if (path === '/tax_practice/home') {
+      const late = taxReturn(71, individual, { due_on: '2026-11-15', late: true });
       return json({
-        counts: {
-          total: 1240, open: 1180, finished: 60, late: 37, due_soon: 112, in_review: 48, ready_for_pickup: 21, unpaid: 305,
-          mine: 140, waiting_for_my_review: 1,
-        },
-        by_stage: [], today: '2026-12-22',
-        late_returns: [taxReturn(71, individual, { due_on: '2026-11-15' })],
-        waiting_for_my_review: [taxReturn(72, business, { reviewed_by: { id: 3, name: 'Example Preparer' } })],
+        today: '2026-12-22', counts: { total: 1240, open: 1180, late: 37, mine: 140, waiting_for_my_review: 1, due_soon: 112, nobody: 20, unpaid: 305 },
+        stages: [{ stage_id: 5, name: 'Ready for Pickup', kind: 'pickup', count: 21 }],
+        next_up: { total: 140, skipped: 0, items: [{ reason: 'late', new_paper: false, return: late }] }, tasks: [],
       });
     }
     if (path === '/tax_practice/returns/bulk' && method === 'POST') {
@@ -500,9 +497,11 @@ for (const viewport of VIEWPORTS) {
     test('J1b: Tax Home shows the server counts past 1,000 returns', async ({ page }) => {
       await mockApi(page);
       await page.goto('/tax');
-      const overview = page.getByRole('region', { name: 'Practice overview' });
-      await expect(overview.getByRole('link', { name: /Late/ })).toContainText('37');
-      await expect(overview.getByRole('link', { name: /Unpaid balance/ })).toContainText('305');
+      const line = page.getByRole('group', { name: 'Jump to returns' });
+      await expect(line.getByRole('link', { name: 'Late 37' })).toBeVisible();
+      await expect(line.getByRole('link', { name: 'Mine 140' })).toBeVisible();
+      await expect(page.getByRole('link', { name: '305 with an unpaid balance' })).toBeVisible();
+      await expect(page.getByText('140 things to do')).toBeVisible();
       expect(await horizontalOverflow(page)).toBe(0);
       await page.screenshot({ path: `test-results/tax-scale/tax-home-${viewport.width}.png`, fullPage: true });
     });
