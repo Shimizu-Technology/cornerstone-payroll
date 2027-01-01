@@ -333,6 +333,7 @@ export function EmployeeForm() {
   // Mark inactive and reactivate are open to all payroll staff; terminate is not.
   const canChangeEmployeeStatus = useSelectedCompanyCapability('manage_employee_status', loadedEmployee?.company_id ?? activeCompanyId) && canWriteCompany(activeCompany, 'manage_employee_status');
   const [initialSsn, setInitialSsn] = useState('');
+  const [showSavedSsn, setShowSavedSsn] = useState(false);
   // Raw while typing so long references aren't rewritten mid-entry; masked otherwise.
   const [w4SourceFocused, setW4SourceFocused] = useState(false);
   const [storedSsnLastFour, setStoredSsnLastFour] = useState<string | null>(null);
@@ -502,7 +503,8 @@ export function EmployeeForm() {
       loadedProfileRef.current = { form: loadedForm, revision: revisionOf(loadedContact) };
       setForm(loadedForm);
       setInitialSsn(loadedSsn);
-      setStoredSsnLastFour(employee.ssn_last_four || null);
+      setStoredSsnLastFour(employee.ssn_last_four || loadedSsn.slice(-4) || null);
+      setShowSavedSsn(false);
       setStoredEinLastFour(maskTaxIds ? (employee.contractor_ein_last_four || null) : null);
       setInitialEmploymentType(employee.employment_type);
       setW4ChangeReason('');
@@ -601,6 +603,7 @@ export function EmployeeForm() {
     });
     setInitialSsn('');
     setStoredSsnLastFour(null);
+    setShowSavedSsn(false);
     setInitialEmploymentType('hourly');
     setPayItemPending(false);
     setPayItemRefreshVersion(0);
@@ -917,9 +920,10 @@ export function EmployeeForm() {
     && formWageRates[0].label.trim() === placeholderLabel;
   const priorHourly = loadedEmployee?.employment_type === 'hourly'
     || (loadedEmployee?.employment_type === 'contractor' && loadedEmployee.contractor_pay_type === 'hourly');
-  const scalarPayChanged = formPayRate !== (priorHourly && supportsMultipleHourlyRates && savedPrimary
+  const priorPayRate = priorHourly && supportsMultipleHourlyRates && savedPrimary
     ? roundCurrencyValue(toNumberOrZero(savedPrimary.rate))
-    : savedPayRate);
+    : savedPayRate;
+  const scalarPayChanged = formPayRate !== priorPayRate;
 
   const basisEdits: Partial<EmployeeFormData> = {};
   if (loadedEmployee && loadedEmployee.employment_type !== form.employment_type) basisEdits.employment_type = form.employment_type;
@@ -969,7 +973,7 @@ export function EmployeeForm() {
     return from !== Number(rate.rate) ? [{ label: scalarOnly ? undefined : rate.label, from, to: Number(rate.rate) }] : [];
   });
   if (scalarPayChanged && !changedRates.some((rate) => rate.label === formPrimaryRate?.label || scalarOnly)) {
-    changedRates.unshift({ label: undefined, from: toNumberOrZero(payChangeDates?.current_rate ?? savedPayRate), to: formPayRate });
+    changedRates.unshift({ label: undefined, from: priorPayRate, to: formPayRate });
   }
   const clientW4Date = w4ElectionReceived ? form.w4_effective_on || '' : '';
   const canCorrectPay = !isClient && (compensationHistory?.can_correct ?? canManageClientConfiguration);
@@ -1899,6 +1903,10 @@ export function EmployeeForm() {
   const formErrorCount = Object.values(errors).filter((messages) => messages.length > 0).length;
 
   const employeeDisplayName = [form.first_name, form.last_name].filter(Boolean).join(' ') || 'this employee';
+  const savedEmployeeName = loadedEmployee && [loadedEmployee.first_name, loadedEmployee.middle_name, loadedEmployee.last_name, loadedEmployee.name_suffix].filter(Boolean).join(' ');
+  const staffEdit = !isClient && isEditing;
+  const canShowSavedSsn = staffEdit && !maskTaxIds && Boolean(initialSsn);
+  const savedSsnMasked = canShowSavedSsn && !showSavedSsn && Boolean(storedSsnLastFour);
   const isW2Employee = form.employment_type !== 'contractor';
   const dateOfBirthError = getFieldError('date_of_birth');
   const taxIdUsesSsn = isW2Employee || form.contractor_type !== 'business';
@@ -1921,7 +1929,10 @@ export function EmployeeForm() {
   const documentReadiness = loadedEmployee?.document_readiness;
   const documentsNeeded = documentReadiness && !documentReadiness.ready_for_payroll ? documentReadiness.required - documentReadiness.satisfied : 0;
 
-  if (isLoading) {
+  const loadingAnotherEmployee = isEditing && loadedEmployee && (
+    loadedEmployee.id !== Number(id) || (loadedEmployee.company_id != null && loadedEmployee.company_id !== companyId)
+  );
+  if (isLoading || loadingAnotherEmployee) {
     return (
       <div className="flex items-center justify-center min-h-screen">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
@@ -1932,11 +1943,26 @@ export function EmployeeForm() {
   const notesEmployee = isEditing && id && !isClient && loadedEmployee?.id === parseInt(id, 10) && loadedEmployee.company_id === companyId ? loadedEmployee : null;
   const staffNotesTotal = notesCount?.companyId === companyId && notesCount?.employeeId === notesEmployee?.id ? notesCount?.total : null;
 
+  const payTimingFields = <>
+    {clientPayChanged && lifecycleContext?.own_record && <p className="mt-4 text-sm text-neutral-600">{sentenceStart(firm)} will review when the new pay rate should take effect.</p>}
+    {payChangeDates && (
+      <PayChangeEffectiveDate
+        dates={payChangeDates}
+        primaryRateChanged={payBasisChanged || scalarPayChanged || changedRates.some(({ label }) => label === formPrimaryRate?.label)}
+        canCorrect={canCorrectPay}
+        requireReason={!isClient}
+        changedRates={changedRates}
+        value={payChangeTiming}
+        onChange={updatePayChangeTiming}
+        errors={errors}
+      />
+    )}
+  </>;
+
   return (
-    // Clears the fixed save bar (and the home indicator) below the form and, when editing, its documents and notes cards.
-    <div ref={pageRef} className="pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-32">
+    <div ref={pageRef} className={staffEdit ? 'pb-8' : 'pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-32'}>
       <Header
-        title={isEditing ? `Edit ${form.employment_type === 'contractor' ? 'Contractor' : 'Employee'}` : 'Add Employee / Contractor'}
+        title={isEditing ? `Edit ${savedEmployeeName || (form.employment_type === 'contractor' ? 'Contractor' : 'Employee')}` : 'Add Employee / Contractor'}
         description={isEditing ? `Update ${form.employment_type === 'contractor' ? 'contractor' : 'employee'} information` : 'Add a new employee or 1099 contractor'}
         actions={
           <div className="flex flex-wrap gap-2">
@@ -1969,7 +1995,7 @@ export function EmployeeForm() {
       {!clientManaged && loadedEmployee?.intake_readiness?.profile_incomplete && <div role="status" className="mx-4 mt-4 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-900 sm:mx-6 lg:mx-8"><p className="font-semibold">Complete this profile as information arrives</p><p>Still missing: {loadedEmployee.intake_readiness.missing_fields.map((field) => intakeFieldLabels[field] || field).join(', ')}. You can save the approved missing fields incrementally.</p></div>}
       {!clientManaged && intake.error && <div className="mx-4 mt-4 sm:mx-6 lg:mx-8"><ActionFeedback tone="error" message="Employee entry settings could not be loaded. Full details are required for new entries." /><Button variant="outline" onClick={() => void intake.reload()}>Retry entry settings</Button></div>}
 
-      <nav aria-label="Employee form sections" data-scroll-row={clientManaged ? undefined : true} className={`border-b border-neutral-200 bg-white px-4 py-2 sm:hidden ${clientManaged ? '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center' : 'overflow-x-auto'}`}>
+      <nav aria-label="Employee form sections" data-scroll-row={clientManaged ? undefined : true} className={`border-b border-neutral-200 bg-white px-4 py-2 sm:px-6 lg:px-8 ${staffEdit ? '' : 'sm:hidden'} ${clientManaged ? '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center' : 'overflow-x-auto'}`}>
         <div className={`flex gap-2 text-xs font-semibold ${clientManaged ? 'flex-wrap' : 'w-max'}`}>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-personal">Personal</a>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-employment">Employment</a>
@@ -2017,6 +2043,7 @@ export function EmployeeForm() {
         </div>
       )}
 
+      <div>
       <form id="employee-form" noValidate onSubmit={handleSubmit} className={`max-w-4xl p-4 sm:p-6 lg:p-8${clientManaged ? ' [&_input]:min-w-0 [&_button]:min-h-11' : ''}${verifyItemId ? ' [&_input]:text-base! [&_select]:text-base! [&_textarea]:text-base!' : ''}`}>
         {!isEditing && hasPressedSave && formErrorCount > 0 && (
           <Alert tone="error" id="employee-form-errors" tabIndex={-1} className="mb-4">
@@ -2113,17 +2140,23 @@ export function EmployeeForm() {
                     <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="employee-field-4">
                       Social Security Number {!allowsUnverifiedBlank('ssn') && <span className="text-danger-600">*</span>}
                     </label>
-                    <Input id="employee-field-4"
-                      name="ssn"
-                      type={taxIdInputType}
-                      required={!allowsUnverifiedBlank('ssn') && !(maskTaxIds && storedSsnLastFour && !form.ssn)}
-                      placeholder={maskTaxIds && storedSsnLastFour ? `Saved ending in ${storedSsnLastFour} — enter replacement` : 'XXX-XX-XXXX'}
-                      value={form.ssn || ''}
-                      onChange={(e) => handleChange('ssn', formatSSN(e.target.value))}
-                      error={getFieldError('ssn')}
-                      inputMode="numeric"
-                      autoComplete="off"
-                    />
+                    <div className="flex items-start gap-2 [&>div]:min-w-0 [&>div]:flex-1">
+                      <Input id="employee-field-4"
+                        name="ssn"
+                        type={canShowSavedSsn ? 'text' : taxIdInputType}
+                        required={!allowsUnverifiedBlank('ssn') && !(maskTaxIds && storedSsnLastFour && !form.ssn)}
+                        placeholder={maskTaxIds && storedSsnLastFour ? `Saved ending in ${storedSsnLastFour} — enter replacement` : 'XXX-XX-XXXX'}
+                        value={savedSsnMasked ? `•••-••-${storedSsnLastFour}` : form.ssn || ''}
+                        readOnly={savedSsnMasked}
+                        onChange={(e) => handleChange('ssn', formatSSN(e.target.value))}
+                        error={getFieldError('ssn')}
+                        inputMode="numeric"
+                        autoComplete="off"
+                      />
+                      {canShowSavedSsn && <Button type="button" variant="outline" className="min-h-11 shrink-0"
+                        aria-controls="employee-field-4" aria-label={`${showSavedSsn ? 'Hide' : 'Show'} Social Security number`}
+                        onClick={() => setShowSavedSsn((shown) => !shown)}>{showSavedSsn ? 'Hide' : 'Show'}</Button>}
+                    </div>
                     {maskTaxIds && storedSsnLastFour && !form.ssn && (
                       <p className="mt-1 text-xs text-gray-500">
                         Saved SSN ending in {storedSsnLastFour}. {clientManaged
@@ -2142,7 +2175,7 @@ export function EmployeeForm() {
                     </label>
                     <Input id="employee-field-5"
                       name="ssn_confirmation"
-                      type={taxIdInputType}
+                      type={savedSsnMasked ? 'password' : taxIdInputType}
                       required={ssnConfirmationRequired}
                       placeholder="XXX-XX-XXXX"
                       value={form.ssn_confirmation || ''}
@@ -2329,7 +2362,7 @@ export function EmployeeForm() {
                     name="pay_rate"
                     required
                     aria-invalid={Boolean(getFieldError('pay_rate'))}
-                    value={form.pay_rate}
+                    value={isEditing ? form.pay_rate : form.pay_rate || null}
                     onValueChange={(value) => handleChange('pay_rate', value ?? 0)}
                     min={clientManaged ? undefined : 0}
                     fixedDecimalsOnBlur={2}
@@ -2396,6 +2429,7 @@ export function EmployeeForm() {
                 </p>
               </div>
             </div>
+            {!supportsMultipleHourlyRates && payTimingFields}
             {newHireForApproval && form.payment_delivery_method === 'direct_deposit' &&
               <div className="mt-3"><DirectDepositSetupNote /></div>}
             {clientManaged && form.payment_delivery_method === 'direct_deposit' &&
@@ -2497,7 +2531,7 @@ export function EmployeeForm() {
                         </label>
                         <NumericInput id={`employee-field-10-${rate.temp_id}`}
                           required
-                          value={rate.rate}
+                          value={isEditing ? rate.rate : rate.rate || null}
                           onValueChange={(value) => updateWageRate(rate.temp_id, { rate: value ?? 0 })}
                           min={0}
                           fixedDecimalsOnBlur={2}
@@ -2528,19 +2562,7 @@ export function EmployeeForm() {
                 </div>
               </div>
             )}
-            {clientPayChanged && lifecycleContext?.own_record && <p className="mt-4 text-sm text-neutral-600">{sentenceStart(firm)} will review when the new pay rate should take effect.</p>}
-            {payChangeDates && (
-              <PayChangeEffectiveDate
-                dates={payChangeDates}
-                primaryRateChanged={payBasisChanged || scalarPayChanged || changedRates.some(({ label }) => label === formPrimaryRate?.label)}
-                canCorrect={canCorrectPay}
-                requireReason={!isClient}
-                changedRates={changedRates}
-                value={payChangeTiming}
-                onChange={updatePayChangeTiming}
-                errors={errors}
-              />
-            )}
+            {supportsMultipleHourlyRates && payTimingFields}
           </CardContent>
         </Card>
 
@@ -2588,142 +2610,9 @@ export function EmployeeForm() {
           <Card id="employee-pay-items" className="mb-6 scroll-mt-28 border-neutral-200">
             <CardHeader>
               <CardTitle>Additions and deductions</CardTitle>
-              <CardDescription>Every employee can have their own additions, deductions, and employer contributions. Save the employee first, then add items on their pay setup page.</CardDescription>
+              <CardDescription>Save the employee first, then open their edit page to add recurring pay items.</CardDescription>
             </CardHeader>
           </Card>
-        )}
-
-        {!isClient && isEditing && loadedEmployee && (
-          <EmployeePayItemsPanel
-            key={`${companyId}:${id}`}
-            employeeId={Number(id)} companyId={companyId}
-            employeeName={`${loadedEmployee.first_name} ${loadedEmployee.last_name}`.trim()}
-            companyName={activeCompany?.name || user?.company_name || 'this client'}
-            refreshVersion={payItemRefreshVersion} onPendingChange={setPayItemPending} disabled={isSaving || showQuickPayrollField || quickPayrollFieldSaving}
-            existingRecurringItems={[
-              ...defaultPayrollAdjustments.map((row) => ({ name: row.label, kind: row.treatment.endsWith('_addition') ? 'addition' as const : 'deduction' as const, amount: row.amount, treatment: row.treatment, active: row.active, notes: row.notes, onUpdateSetup: row.active ? () => startLegacyPayItemMove({ kind: 'adjustment', row }) : undefined })),
-              ...legacyCustomEarnings.map((row) => ({ name: row.label, kind: 'addition' as const, amount: row.amount, treatment: 'taxable_addition' as const, active: true, onUpdateSetup: () => startLegacyPayItemMove({ kind: 'custom_earning', row }) })),
-            ]}
-          />
-        )}
-        {!isClient && isEditing && showQuickPayrollField && (
-          <Card className="mb-6"><CardContent>
-              {showQuickPayrollField && (
-                <div ref={quickPayrollFieldRef} className="mt-4 rounded-2xl border border-blue-200 bg-white p-4 shadow-sm">
-                  <div className="mb-4 flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-base font-semibold text-slate-950">{legacyPayItemSource ? 'Update recurring item setup' : 'Add an employee-only pay item'}</h3>
-                      <p className="mt-1 text-sm leading-6 text-slate-600">
-                        {legacyPayItemSource
-                          ? 'This updates one existing item without adding it twice. Its amount and tax treatment stay the same. Choose its category and payday dates; you can edit the saved item afterward.'
-                          : 'This item belongs only to this employee. It saves immediately; save the employee form separately for any other changes.'}
-                      </p>
-                    </div>
-                    <Button type="button" variant="ghost" size="sm" onClick={closeQuickPayrollField}>
-                      <X className="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    <div className="md:col-span-2 xl:col-span-1">
-                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-11">Field name</label>
-                      <Input id="employee-field-11" value={quickPayrollField.name} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, name: event.target.value }))} placeholder="Auto loan, 401(k), phone allowance" />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-34">Type</label>
-                      <Select id="employee-field-34" value={quickPayrollField.kind} disabled={Boolean(legacyPayItemSource)} onChange={(event) => updateQuickPayrollFieldKind(event.target.value as PayrollFieldKind)}>
-                        <option value="addition">Addition</option>
-                        <option value="deduction">Deduction</option>
-                        <option value="employer_contribution">Employer contribution</option>
-                      </Select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-35">Treatment</label>
-                      <Select id="employee-field-35" value={quickPayrollField.tax_treatment} disabled={Boolean(legacyPayItemSource)} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, tax_treatment: event.target.value as PayrollFieldTaxTreatment }))}>
-                        {quickPayrollField.kind === 'addition' && <>
-                          <option value="taxable_addition">Taxable addition</option>
-                          <option value="non_taxable_addition">Non-taxable addition</option>
-                        </>}
-                        {quickPayrollField.kind === 'deduction' && <>
-                          <option value="post_tax_deduction">Post-tax deduction</option>
-                          <option value="pre_tax_deduction">Pre-tax deduction</option>
-                        </>}
-                        {quickPayrollField.kind === 'employer_contribution' && <option value="employer_contribution">Employer contribution</option>}
-                      </Select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-36">Category</label>
-                      <Select id="employee-field-36" value={quickPayrollField.category} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, category: event.target.value as PayrollFieldCategory, reporting_group: null }))}>
-                        {legacyPayItemSource && <option value="">Choose a category</option>}
-                        {['loan', 'retirement', 'insurance', 'rent', 'allotment', 'reimbursement', 'garnishment', 'child_support', 'phone', 'benefit', 'other'].map((category) => (
-                          <option key={category} value={category}>{category.replace(/_/g, ' ')}</option>
-                        ))}
-                      </Select>
-                    </div>
-                    {quickPayrollField.category === 'retirement' && <div>
-                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-37">Report group</label>
-                      <Select id="employee-field-37" value={quickPayrollField.reporting_group || ''} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, reporting_group: event.target.value ? event.target.value as PayrollFieldReportingGroup : null }))}>
-                        {reportingGroupOptions.map((option) => (
-                          <option key={option.value || 'none'} value={option.value}>{option.label}</option>
-                        ))}
-                      </Select>
-                      <p className="mt-3 rounded-xl bg-primary-50 p-3 text-sm leading-6 text-primary-900">Enable catch-up in Pay setup → Retirement plan. Adding a field creates another contribution; it does not split or replace an existing deduction. Confirm existing manual paycheck entries before adding a replacement.</p>
-                    </div>}
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-38">Default</label>
-                      <Select id="employee-field-38" value={quickPayrollField.amount_type} disabled={Boolean(legacyPayItemSource)} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, amount_type: event.target.value as PayrollFieldAmountType }))}>
-                        <option value="fixed">Fixed amount</option>
-                        <option value="percentage">Percentage</option>
-                        <option value="manual">Set during payroll</option>
-                      </Select>
-                    </div>
-                    {quickPayrollField.amount_type === 'percentage' ? (
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-12">Default %</label>
-                        <NumericInput id="employee-field-12" value={quickPayrollField.default_percentage} onValueChange={(value) => setQuickPayrollField((prev) => ({ ...prev, default_percentage: value ?? 0 }))} min={0} />
-                      </div>
-                    ) : quickPayrollField.amount_type === 'fixed' ? (
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-13">Default amount</label>
-                        <NumericInput id="employee-field-13" value={quickPayrollField.default_amount} disabled={Boolean(legacyPayItemSource)} onValueChange={(value) => setQuickPayrollField((prev) => ({ ...prev, default_amount: value ?? 0 }))} min={0} fixedDecimalsOnBlur={2} />
-                      </div>
-                    ) : (
-                      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
-                        Amount starts blank/zero and is filled during payroll review.
-                      </div>
-                    )}
-                  </div>
-                  <div className="mt-4 grid gap-4 md:grid-cols-2">
-                    <label className="text-xs font-medium text-gray-600">Payee (optional)
-                      <Input value={quickPayrollField.payee_name} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, payee_name: event.target.value }))} placeholder="Who receives this deduction or contribution?" />
-                    </label>
-                    <label className="text-xs font-medium text-gray-600">Reference number (optional)
-                      <Input value={quickPayrollField.reference_number} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, reference_number: event.target.value }))} placeholder="Account or case reference" />
-                    </label>
-                  </div>
-                  <div className="mt-4 grid gap-4 md:grid-cols-2">
-                    <label className="text-xs font-medium text-gray-600">First payday (optional)
-                      <Input type="date" value={quickPayrollField.start_date} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, start_date: event.target.value }))} />
-                    </label>
-                    <label className="text-xs font-medium text-gray-600">Last payday (optional)
-                      <Input type="date" min={quickPayrollField.start_date || undefined} value={quickPayrollField.end_date} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, end_date: event.target.value }))} />
-                    </label>
-                    <label className="text-xs font-medium text-gray-600 md:col-span-2">Source or setup notes (optional)
-                      <Input value={quickPayrollField.notes} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, notes: event.target.value }))} placeholder="Why this item applies" />
-                    </label>
-                  </div>
-                  {legacyPayItemSource && <p role="note" className="mt-3 text-xs leading-5 text-amber-800">Old notes are reference only; dates mentioned there never controlled the old calculation. Set first and last payday above if the replacement needs limits. For a loan balance that should stop at payoff, connect a verified loan in Loans after this move.</p>}
-                  {quickPayrollFieldError && <ActionFeedback retryKey={quickPayrollFieldErrorFeedbackAttempt} tone="error" message={quickPayrollFieldError} />}
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <Button type="button" size="sm" onClick={createQuickPayrollField} disabled={quickPayrollFieldSaving || !quickPayrollField.name.trim() || !quickPayrollField.category}>
-                      {quickPayrollFieldSaving ? 'Saving…' : legacyPayItemSource ? 'Save setup' : 'Create and assign'}
-                    </Button>
-                    <Button type="button" variant="outline" size="sm" onClick={closeQuickPayrollField}>
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              )}
-          </CardContent></Card>
         )}
 
         {/* Contractor Information — only shown for 1099 contractors */}
@@ -2842,6 +2731,7 @@ export function EmployeeForm() {
               </p>
             </CardHeader>
             <CardContent>
+              {!isEditing && <p className="mb-4 text-sm text-neutral-700">Until a W-4 is on file, payroll takes out income tax as if the employee were single with no adjustments.</p>}
               {w4DigitalEnabled ? (
                 <>
                 {!isClient && canManageClientConfiguration && isEditing && loadedEmployee && (
@@ -3330,13 +3220,13 @@ export function EmployeeForm() {
       </form>
 
       <div
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-neutral-200 bg-white/95 shadow-[0_-12px_35px_rgba(15,23,42,0.12)] backdrop-blur-md lg:left-[var(--sidebar-width)]"
+        className={`bottom-0 z-30 border-t border-neutral-200 bg-white/95 shadow-[0_-12px_35px_rgba(15,23,42,0.12)] backdrop-blur-md ${staffEdit ? 'sticky' : 'fixed inset-x-0 lg:left-[var(--sidebar-width)]'}`}
         role="region"
         aria-label="Employee form actions"
       >
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-4 pt-3 [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between lg:px-8">
           <p className="hidden text-sm text-neutral-600 sm:block">
-            Required fields are marked <span className="font-semibold text-danger-600">*</span>
+            {staffEdit ? 'Update saves your employee details.' : <>Required fields are marked <span className="font-semibold text-danger-600">*</span></>}
           </p>
           <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] gap-3 sm:flex sm:justify-end">
             <Button type="button" variant="outline" className="h-11 w-full sm:w-auto" onClick={() => navigate(returnTo)} disabled={isSaving || payItemPending || showQuickPayrollField}>
@@ -3349,6 +3239,140 @@ export function EmployeeForm() {
           </div>
         </div>
       </div>
+      </div>
+
+      {staffEdit && loadedEmployee && (
+        <section className="max-w-4xl px-4 pt-8 sm:px-6 lg:px-8" aria-label="Pay items that save immediately">
+          <EmployeePayItemsPanel
+            key={`${companyId}:${id}`}
+            employeeId={Number(id)} companyId={companyId}
+            employeeName={`${loadedEmployee.first_name} ${loadedEmployee.last_name}`.trim()}
+            companyName={activeCompany?.name || user?.company_name || 'this client'}
+            refreshVersion={payItemRefreshVersion} onPendingChange={setPayItemPending} disabled={isSaving || showQuickPayrollField || quickPayrollFieldSaving}
+            existingRecurringItems={[
+              ...defaultPayrollAdjustments.map((row) => ({ name: row.label, kind: row.treatment.endsWith('_addition') ? 'addition' as const : 'deduction' as const, amount: row.amount, treatment: row.treatment, active: row.active, notes: row.notes, onUpdateSetup: row.active ? () => startLegacyPayItemMove({ kind: 'adjustment', row }) : undefined })),
+              ...legacyCustomEarnings.map((row) => ({ name: row.label, kind: 'addition' as const, amount: row.amount, treatment: 'taxable_addition' as const, active: true, onUpdateSetup: () => startLegacyPayItemMove({ kind: 'custom_earning', row }) })),
+            ]}
+          />
+          {showQuickPayrollField && (
+          <Card className="mb-6"><CardContent>
+                <div ref={quickPayrollFieldRef} className="mt-4 rounded-2xl border border-blue-200 bg-white p-4 shadow-sm">
+                  <div className="mb-4 flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-950">{legacyPayItemSource ? 'Update recurring item setup' : 'Add an employee-only pay item'}</h3>
+                      <p className="mt-1 text-sm leading-6 text-slate-600">
+                        {legacyPayItemSource
+                          ? 'This updates one existing item without adding it twice. Its amount and tax treatment stay the same. Choose its category and payday dates; you can edit the saved item afterward.'
+                          : 'This item belongs only to this employee. It saves immediately; save the employee form separately for any other changes.'}
+                      </p>
+                    </div>
+                    <Button type="button" variant="ghost" size="sm" onClick={closeQuickPayrollField}>
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    <div className="md:col-span-2 xl:col-span-1">
+                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-11">Field name</label>
+                      <Input id="employee-field-11" value={quickPayrollField.name} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, name: event.target.value }))} placeholder="Auto loan, 401(k), phone allowance" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-34">Type</label>
+                      <Select id="employee-field-34" value={quickPayrollField.kind} disabled={Boolean(legacyPayItemSource)} onChange={(event) => updateQuickPayrollFieldKind(event.target.value as PayrollFieldKind)}>
+                        <option value="addition">Addition</option>
+                        <option value="deduction">Deduction</option>
+                        <option value="employer_contribution">Employer contribution</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-35">Treatment</label>
+                      <Select id="employee-field-35" value={quickPayrollField.tax_treatment} disabled={Boolean(legacyPayItemSource)} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, tax_treatment: event.target.value as PayrollFieldTaxTreatment }))}>
+                        {quickPayrollField.kind === 'addition' && <>
+                          <option value="taxable_addition">Taxable addition</option>
+                          <option value="non_taxable_addition">Non-taxable addition</option>
+                        </>}
+                        {quickPayrollField.kind === 'deduction' && <>
+                          <option value="post_tax_deduction">Post-tax deduction</option>
+                          <option value="pre_tax_deduction">Pre-tax deduction</option>
+                        </>}
+                        {quickPayrollField.kind === 'employer_contribution' && <option value="employer_contribution">Employer contribution</option>}
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-36">Category</label>
+                      <Select id="employee-field-36" value={quickPayrollField.category} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, category: event.target.value as PayrollFieldCategory, reporting_group: null }))}>
+                        {legacyPayItemSource && <option value="">Choose a category</option>}
+                        {['loan', 'retirement', 'insurance', 'rent', 'allotment', 'reimbursement', 'garnishment', 'child_support', 'phone', 'benefit', 'other'].map((category) => (
+                          <option key={category} value={category}>{category.replace(/_/g, ' ')}</option>
+                        ))}
+                      </Select>
+                    </div>
+                    {quickPayrollField.category === 'retirement' && <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-37">Report group</label>
+                      <Select id="employee-field-37" value={quickPayrollField.reporting_group || ''} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, reporting_group: event.target.value ? event.target.value as PayrollFieldReportingGroup : null }))}>
+                        {reportingGroupOptions.map((option) => (
+                          <option key={option.value || 'none'} value={option.value}>{option.label}</option>
+                        ))}
+                      </Select>
+                      <p className="mt-3 rounded-xl bg-primary-50 p-3 text-sm leading-6 text-primary-900">Enable catch-up in Pay setup → Retirement plan. Adding a field creates another contribution; it does not split or replace an existing deduction. Confirm existing manual paycheck entries before adding a replacement.</p>
+                    </div>}
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-38">Default</label>
+                      <Select id="employee-field-38" value={quickPayrollField.amount_type} disabled={Boolean(legacyPayItemSource)} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, amount_type: event.target.value as PayrollFieldAmountType }))}>
+                        <option value="fixed">Fixed amount</option>
+                        <option value="percentage">Percentage</option>
+                        <option value="manual">Set during payroll</option>
+                      </Select>
+                    </div>
+                    {quickPayrollField.amount_type === 'percentage' ? (
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-12">Default %</label>
+                        <NumericInput id="employee-field-12" value={quickPayrollField.default_percentage} onValueChange={(value) => setQuickPayrollField((prev) => ({ ...prev, default_percentage: value ?? 0 }))} min={0} />
+                      </div>
+                    ) : quickPayrollField.amount_type === 'fixed' ? (
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-gray-600" htmlFor="employee-field-13">Default amount</label>
+                        <NumericInput id="employee-field-13" value={quickPayrollField.default_amount} disabled={Boolean(legacyPayItemSource)} onValueChange={(value) => setQuickPayrollField((prev) => ({ ...prev, default_amount: value ?? 0 }))} min={0} fixedDecimalsOnBlur={2} />
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
+                        Amount starts blank/zero and is filled during payroll review.
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    <label className="text-xs font-medium text-gray-600">Payee (optional)
+                      <Input value={quickPayrollField.payee_name} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, payee_name: event.target.value }))} placeholder="Who receives this deduction or contribution?" />
+                    </label>
+                    <label className="text-xs font-medium text-gray-600">Reference number (optional)
+                      <Input value={quickPayrollField.reference_number} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, reference_number: event.target.value }))} placeholder="Account or case reference" />
+                    </label>
+                  </div>
+                  <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    <label className="text-xs font-medium text-gray-600">First payday (optional)
+                      <Input type="date" value={quickPayrollField.start_date} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, start_date: event.target.value }))} />
+                    </label>
+                    <label className="text-xs font-medium text-gray-600">Last payday (optional)
+                      <Input type="date" min={quickPayrollField.start_date || undefined} value={quickPayrollField.end_date} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, end_date: event.target.value }))} />
+                    </label>
+                    <label className="text-xs font-medium text-gray-600 md:col-span-2">Source or setup notes (optional)
+                      <Input value={quickPayrollField.notes} onChange={(event) => setQuickPayrollField((prev) => ({ ...prev, notes: event.target.value }))} placeholder="Why this item applies" />
+                    </label>
+                  </div>
+                  {legacyPayItemSource && <p role="note" className="mt-3 text-xs leading-5 text-amber-800">Old notes are reference only; dates mentioned there never controlled the old calculation. Set first and last payday above if the replacement needs limits. For a loan balance that should stop at payoff, connect a verified loan in Loans after this move.</p>}
+                  {quickPayrollFieldError && <ActionFeedback retryKey={quickPayrollFieldErrorFeedbackAttempt} tone="error" message={quickPayrollFieldError} />}
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <Button type="button" size="sm" onClick={createQuickPayrollField} disabled={quickPayrollFieldSaving || !quickPayrollField.name.trim() || !quickPayrollField.category}>
+                      {quickPayrollFieldSaving ? 'Saving…' : legacyPayItemSource ? 'Save setup' : 'Create and assign'}
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" onClick={closeQuickPayrollField}>
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+          </CardContent></Card>
+        )}
+        </section>
+      )}
 
       {isEditing && id && (
         <div className="px-6 pb-8 lg:px-8">

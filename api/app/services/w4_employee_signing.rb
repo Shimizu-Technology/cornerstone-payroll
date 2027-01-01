@@ -448,11 +448,11 @@ class W4EmployeeSigning
     return identity unless election && election.source != "default_withholding"
 
     if election.withholding_exempt?
-      return identity.merge("withholding_exempt" => true, "exempt_intent" => true, "nonresident_alien" => false)
+      return identity.merge("withholding_exempt" => true, "exempt_intent" => true)
         .merge(W4EmployeeEntries::ADJUSTABLE.index_with(nil))
     end
 
-    entries = election.attributes.slice(*W4EmployeeEntries::ADJUSTABLE, "nonresident_alien")
+    entries = election.attributes.slice(*W4EmployeeEntries::ADJUSTABLE)
     EmployeeW4Signature::MONEY_FIELDS.each do |field|
       amount = entries[field]
       entries[field] = amount&.positive? ? format("%.2f", amount) : nil

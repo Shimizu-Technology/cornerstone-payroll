@@ -240,7 +240,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
 
   const stoppedCount = assignments.filter((row) => !row.active || !fieldFor(row).active).length + existingRecurringItems.filter((item) => !item.active).length;
   return <Card id={PAY_ITEMS_ID} tabIndex={-1} className="mb-6 scroll-mt-28 border-neutral-200">
-    <CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Additions and deductions</CardTitle><CardDescription>Manage this person’s recurring pay items. Each item saves here immediately.</CardDescription></div>
+    <CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Additions and deductions</CardTitle><CardDescription>Each pay item saves here immediately, separately from your employee details.</CardDescription></div>
       {canManageFields && !disabled && <Link className="text-sm font-semibold text-primary-700 underline underline-offset-4" to={`/companies/${companyId}/payroll-fields`}>Client-wide payroll fields</Link>}
     </div></CardHeader>
     <CardContent className="space-y-4">

@@ -472,7 +472,7 @@ describe('FormsTrackerPage', () => {
     const listed = screen.getAllByTestId('forms-row');
     expect(listed).toHaveLength(2);
     for (const item of listed) {
-      expect(within(item).getByText('Signed, ready to review')).toBeTruthy();
+      expect(within(item).getByText('Signed, needs your review')).toBeTruthy();
       expect(within(item).getByRole('link', { name: 'Review W-4' })).toBeTruthy();
     }
   });

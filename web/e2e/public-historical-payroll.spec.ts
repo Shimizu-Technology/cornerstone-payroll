@@ -579,7 +579,7 @@ test('hides QuickBooks setup review outside a migrated employee needing review',
   await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, { data: migratedEmployee('complete') }));
 
   await page.goto(seededEmployeeEditPath);
-  await expect(page.getByRole('heading', { name: 'Edit Employee' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Edit Migrated Employee' })).toBeVisible();
   await expect(page.getByText('QuickBooks setup needs review')).toHaveCount(0);
 
   await page.goto('/employees/new');

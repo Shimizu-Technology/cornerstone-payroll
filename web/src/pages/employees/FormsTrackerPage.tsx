@@ -61,7 +61,8 @@ const WORDING_NOTE: Record<string, string> = {
   exempt_renewal: ' The email gives the renewal deadline and says that after it, withholding is as if single with no adjustments unless they renew.',
 };
 // OnboardingForms::Tracker::PENDING_REVIEW
-const PENDING_REVIEW = 'Signed, ready to review';
+const PENDING_REVIEW = 'Signed, needs your review';
+const PENDING_REVIEW_REQUEST = 'Signed, ready to review';
 const WAITING_FOR_REVIEW = 'Signed, waiting for review';
 // OnboardingForms::BlankFormsPdf::MAX_PEOPLE: the most one packet holds.
 const BLANK_FORMS_MAX = 100;
@@ -312,52 +313,6 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={() => setNotice(null)}>Dismiss</button>
               </Alert>
             )}
-            {!viewOnly && !tracker.online_w4_open && (
-              <Alert tone="info">
-                Online W-4 signing isn't on for this company yet. A W-4 invite sets up the app, and the email says workers
-                can give you a paper W-4 until signing opens.
-              </Alert>
-            )}
-            {!viewOnly && !tracker.app_enabled && (tracker.w4_link_enabled ? (
-              <Alert tone="info">
-                The employee app isn't turned on for this company, so W-4 invites go out as an emailed link. Workers open it,
-                confirm a code sent to their email, and sign without an app login.
-              </Alert>
-            ) : (
-              <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
-            ))}
-
-            {canSendW9 && tracker.w9_unavailable && tracker.counts.w9 > 0 && (
-              <Alert tone="info">W-9 invites can't go out from here yet. {tracker.w9_unavailable}</Alert>
-            )}
-
-            {!viewOnly && (
-              <RedoSetting tracker={tracker} canChange={Boolean(permissions?.can_change_setting)} api={api}
-                onChanged={(text) => {
-                  setNotice({ tone: 'success', text });
-                  // The suggested selection follows the setting: pick it again from the fresh rows.
-                  seeded.current = false;
-                  reload();
-                }}
-                onError={(text) => setNotice({ tone: 'error', text })} />
-            )}
-
-            {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch}
-              canCancel={tracker.batch.form_kind === 'w9' ? canSendW9 : canSend} api={api}
-              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
-            {/* The other form's last batch: a mixed send's W-4 results stay here after its W-9 batch starts. */}
-            {!viewOnly && tracker.other_batch && <BatchCard batch={tracker.other_batch} canCancel={false} api={api}
-              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
-
-            {!viewOnly && tracker.counts.never_received > 0 && (
-              <Card>
-                <CardContent className="space-y-1 py-4">
-                  <p className="font-semibold text-neutral-900">No W-4 ever received: {tracker.counts.never_received}</p>
-                  <p className="text-sm text-neutral-700">{neverReceivedDetail(tracker.counts, firm)}</p>
-                </CardContent>
-              </Card>
-            )}
-
             <div className="space-y-3">
               <div
                 data-testid="forms-filter-chips"
@@ -425,6 +380,52 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 )}
               </CardContent>
             </Card>
+
+            {!viewOnly && !tracker.online_w4_open && (
+              <Alert tone="info">
+                Online W-4 signing isn't on for this company yet. A W-4 invite sets up the app, and the email says workers
+                can give you a paper W-4 until signing opens.
+              </Alert>
+            )}
+            {!viewOnly && !tracker.app_enabled && (tracker.w4_link_enabled ? (
+              <Alert tone="info">
+                The employee app isn't turned on for this company, so W-4 invites go out as an emailed link. Workers open it,
+                confirm a code sent to their email, and sign without an app login.
+              </Alert>
+            ) : (
+              <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
+            ))}
+
+            {canSendW9 && tracker.w9_unavailable && tracker.counts.w9 > 0 && (
+              <Alert tone="info">W-9 invites can't go out from here yet. {tracker.w9_unavailable}</Alert>
+            )}
+
+            {!viewOnly && (
+              <RedoSetting tracker={tracker} canChange={Boolean(permissions?.can_change_setting)} api={api}
+                onChanged={(text) => {
+                  setNotice({ tone: 'success', text });
+                  // The suggested selection follows the setting: pick it again from the fresh rows.
+                  seeded.current = false;
+                  reload();
+                }}
+                onError={(text) => setNotice({ tone: 'error', text })} />
+            )}
+
+            {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch}
+              canCancel={tracker.batch.form_kind === 'w9' ? canSendW9 : canSend} api={api}
+              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+            {/* The other form's last batch: a mixed send's W-4 results stay here after its W-9 batch starts. */}
+            {!viewOnly && tracker.other_batch && <BatchCard batch={tracker.other_batch} canCancel={false} api={api}
+              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+
+            {!viewOnly && tracker.counts.never_received > 0 && (
+              <Card>
+                <CardContent className="space-y-1 py-4">
+                  <p className="font-semibold text-neutral-900">No W-4 ever received: {tracker.counts.never_received}</p>
+                  <p className="text-sm text-neutral-700">{neverReceivedDetail(tracker.counts, firm)}</p>
+                </CardContent>
+              </Card>
+            )}
 
             {canSend && (
               <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 p-3 shadow-sm backdrop-blur">
@@ -581,7 +582,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
         </div>
         {!viewOnly && (
           <div className="space-y-0.5 text-sm text-neutral-700">
-            {row.request_line && row.request_line !== statusLabel && !(reviewing && row.form === 'w4' && row.request_line === PENDING_REVIEW) && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
+            {row.request_line && row.request_line !== statusLabel && !(reviewing && row.form === 'w4' && row.request_line === PENDING_REVIEW_REQUEST) && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
             {turn && <p className="font-medium text-neutral-900" data-testid="forms-row-turn">{turn}</p>}
             {row.search && (
               <p className="text-neutral-600">
@@ -592,7 +593,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
             {nextAction && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
-            {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && <p className="text-amber-800">{row.send_block}</p>}
+            {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && !(reviewing && row.send_block === PENDING_REVIEW_REQUEST) && <p className="text-amber-800">{row.send_block}</p>}
             {/* A W-9 row's reason it can't get an invite, unless it's done or the whole company's reason (shown once above). */}
             {row.form === 'w9' && canSendW9 && row.send_block && !isDone(row) && row.send_block !== row.request_line
               && row.send_block !== w9Unavailable && <p className="text-amber-800">{row.send_block}</p>}
