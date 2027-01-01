@@ -82,8 +82,9 @@ class TaxLetterListQuery
           FROM tax_return_workflow_events
           WHERE tax_return_workflow_events.tax_return_id = tax_returns.id
             AND tax_return_workflow_events.organization_id = tax_returns.organization_id
-            AND event_type = 'return_created'
-          ORDER BY id
+            AND event_type IN ('return_created', 'notice_updated')
+            AND jsonb_typeof(metadata -> 'letter') = 'object'
+          ORDER BY id DESC
           LIMIT 1
         ) AS letter ON TRUE
       SQL
@@ -93,7 +94,7 @@ class TaxLetterListQuery
              ELSE concat_ws(' ', tax_clients.first_name, tax_clients.last_name) END AS client_name,
         CASE WHEN letter.details ->> 'agency' = 'ssa' AND tax_returns.jurisdiction = 'federal' THEN 'ssa'
              ELSE tax_returns.jurisdiction END AS agency, tax_returns.notice_number AS number,
-        COALESCE(letter.details ->> 'subject', NULLIF(tax_returns.form_type, 'general'), 'Letter to read') AS subject,
+        COALESCE(letter.details ->> 'subject', NULLIF(regexp_replace(tax_returns.form_type, ' · [0-9a-f]{32}$', ''), 'general'), 'Letter to read') AS subject,
         tax_returns.assigned_to_id, users.name AS assignee_name, tax_returns.due_on,
         COALESCE(tax_workflow_stages.is_terminal, FALSE) AS answered
       SQL
@@ -105,7 +106,7 @@ class TaxLetterListQuery
 
     words = @search.tr(",", " ").split.presence || [ @search ]
     names = words.reduce(rows) { |scope, word| scope.where("client_name ILIKE ?", pattern(word)) }
-    names.or(rows.where("number ILIKE ?", pattern(@search)))
+    names.or(rows.where("number ILIKE :term OR subject ILIKE :term", term: pattern(@search)))
   end
 
   def pattern(term)
@@ -156,7 +157,15 @@ class TaxLetterListQuery
     date, kind, id, extra = Base64.urlsafe_decode64(raw).split("/", -1)
     raise InvalidCursor if extra || !%w[tax payroll].include?(kind) || !id&.match?(TenantScope::POSITIVE_ID) || id.to_i > 2**63 - 1
 
-    [ date.present? ? Date.iso8601(date) : nil, kind, id.to_i ]
+    if date.present?
+      # PostgreSQL and its date decoder cannot represent arbitrary Ruby Date years.
+      raise InvalidCursor unless date.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+
+      date = Date.iso8601(date)
+      raise InvalidCursor unless date.year.positive?
+    end
+
+    [ date.presence, kind, id.to_i ]
   rescue ArgumentError
     raise InvalidCursor
   end

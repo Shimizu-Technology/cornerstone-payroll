@@ -716,7 +716,6 @@ function TaxReturnsList(): ReactElement {
         </Alert>
       )}
 
-      {returnType === 'notice' && <p className="text-sm text-neutral-700">Letters about your clients’ tax returns. <PayrollAgencyLettersLink /></p>}
 
       <fieldset ref={chipsRef} disabled={bulkBusy} aria-label="Filter returns" className="min-w-0 space-y-3 disabled:opacity-80">
         {moreOpen && (

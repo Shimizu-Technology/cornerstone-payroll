@@ -97,7 +97,7 @@ describe('the New return form', () => {
   it('keeps everything typed across a reload except the birth date', () => {
     const typed = draft({ date_of_birth: '1990-01-02', fee: '175' });
     const stored = storedStartDraft(typed);
-    expect(stored).not.toContain('1990');
+    expect(JSON.parse(stored)).not.toHaveProperty('date_of_birth');
     expect(readStartDraft(stored)).toEqual({ ...typed, date_of_birth: '' });
     expect(readStartDraft('not json')).toBeNull();
     expect(readStartDraft('[]')).toBeNull();

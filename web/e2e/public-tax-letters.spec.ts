@@ -44,22 +44,23 @@ class LettersFixture {
   starts: Data[] = [];
   uploads = 0;
   failUpload = false;
+  refuseUpdate = false;
 
   constructor(private payroll: boolean, empty = false) {
     this.tax = empty ? [] : [{ ...TAX }];
   }
 
-  async open(page: Page, path: string) {
+  async open(page: Page, path: string): Promise<void> {
     await page.clock.setFixedTime(new Date(`${TODAY}T02:00:00Z`));
     await page.route('**/api/v1/**', (route) => this.answer(route));
     await page.goto(path);
   }
 
-  private async answer(route: Route) {
+  private async answer(route: Route): Promise<void> {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.replace('/api/v1', '');
-    const json = (body: unknown, status = 200) => route.fulfill({ json: body, status });
+    const json = (body: unknown, status = 200): Promise<void> => route.fulfill({ json: body, status });
     if (path === '/auth/me') {
       return json({
         user: { id: 3, name: 'Example Preparer', email: 'preparer@example.test', role: this.payroll ? 'org_admin' : 'tax_only',
@@ -130,6 +131,7 @@ class LettersFixture {
       if (request.method() === 'PATCH') {
         const update = request.postDataJSON().tax_return as Data;
         this.updates.push(update);
+        if (this.refuseUpdate) return json({ error: 'That assignee is unavailable.' }, 422);
         if ('assigned_to_id' in update) {
           row.assigned_to_id = update.assigned_to_id as number | null;
           row.assignee_name = STAFF.find((person) => person.id === row.assigned_to_id)?.name ?? null;
@@ -144,14 +146,14 @@ class LettersFixture {
   }
 }
 
-async function evidence(page: Page, name: string) {
+async function evidence(page: Page, name: string): Promise<void> {
   const dir = process.env.E2E_EVIDENCE_DIR;
   if (!dir) return;
   await mkdir(dir, { recursive: true });
   await page.screenshot({ path: join(dir, name), fullPage: true, animations: 'disabled' });
 }
 
-async function fits(page: Page) {
+async function fits(page: Page): Promise<void> {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
 }
 
@@ -167,14 +169,13 @@ for (const viewport of VIEWPORTS) {
       await expect(row).toContainText(LONG_NAME);
       await expect(row).toContainText('No answer-by date yet');
       const select = row.getByRole('combobox');
-      await row.getByRole('link').focus();
-      await page.keyboard.press('Tab');
+      await row.getByRole('button', { name: /Change answer-by date/ }).press('Shift+Tab');
       await expect(select).toBeFocused();
       await select.selectOption('7');
       await expect.poll(() => firm.updates).toContainEqual({ assigned_to_id: 7 });
+      await expect(select).toHaveValue('7');
       const date = row.getByRole('button', { name: /Change answer-by date/ });
-      await row.getByRole('link').focus();
-      await page.keyboard.press('Tab');
+      await expect(select).toBeFocused();
       await page.keyboard.press('Tab');
       await expect(date).toBeFocused();
       await page.keyboard.press('Enter');
@@ -227,6 +228,55 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('3 days left')).toBeVisible();
       await evidence(page, `after-list-${viewport.width}.png`);
       await fits(page);
+    });
+
+    test('closing after a failed upload shows the already saved letter', async ({ page }) => {
+      const firm = new LettersFixture(true, true);
+      firm.failUpload = true;
+      await firm.open(page, '/tax/letters?client=12&new=1');
+      const dialog = page.getByRole('dialog', { name: 'Log a letter' });
+      await dialog.getByRole('textbox', { name: 'What the letter is about' }).fill('Already saved');
+      await dialog.getByLabel('Letter number').fill('DEMO-SAVED');
+      await dialog.getByLabel('The letter has no date').check();
+      await dialog.getByLabel('Scan or photo').setInputFiles(PDF);
+      await dialog.getByRole('button', { name: 'Log the letter' }).click();
+      await expect(dialog.getByRole('alert')).toContainText('Letter saved.');
+      if (viewport.width === 390) await dialog.getByRole('button', { name: 'Close' }).click();
+      else await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole('link', { name: /DEMO-SAVED/ })).toBeVisible();
+      expect(firm.starts).toHaveLength(1);
+      expect(firm.starts[0]).toMatchObject({ letter: { no_answer_by: true } });
+    });
+
+    test('a refused assignment leaves the row and keyboard focus in place', async ({ page }) => {
+      const firm = new LettersFixture(true);
+      firm.refuseUpdate = true;
+      await firm.open(page, '/tax/letters?client=12');
+      const row = page.getByRole('list', { name: 'Letters' }).getByRole('listitem');
+      const owner = row.getByRole('combobox');
+      await row.getByRole('button', { name: /Change answer-by date/ }).press('Shift+Tab');
+      await owner.selectOption('7');
+      await expect(page.getByRole('alert').filter({ hasText: 'That assignee is unavailable.' })).toBeVisible();
+      await expect(owner).toHaveValue('');
+      await expect(owner).toBeFocused();
+    });
+
+    test('someone new can switch from a business to a person without carrying the hidden name', async ({ page }) => {
+      const firm = new LettersFixture(true);
+      await firm.open(page, '/tax/letters?new=1');
+      const dialog = page.getByRole('dialog', { name: 'Log a letter' });
+      await dialog.getByRole('button', { name: 'Someone new' }).click();
+      await dialog.getByLabel('Client type').selectOption('business');
+      await dialog.getByLabel('Business name').fill('Example Business');
+      await dialog.getByLabel('Client type').selectOption('individual');
+      await dialog.getByLabel('First name').fill('Demo');
+      await dialog.getByLabel('Last name').fill('Person');
+      await dialog.getByRole('textbox', { name: 'What the letter is about' }).fill('Example follow-up');
+      await dialog.getByLabel('The letter has no date').check();
+      await dialog.getByRole('button', { name: 'Log the letter' }).click();
+      await expect(page).toHaveURL(/\/tax\/returns\/72$/);
+      expect(firm.starts[0]).toMatchObject({ client: { first_name: 'Demo', last_name: 'Person', business_name: null } });
     });
 
     test('Tax-only staff see the empty state, and payroll routing gives them a person to ask', async ({ page }) => {

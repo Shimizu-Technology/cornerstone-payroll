@@ -238,4 +238,98 @@ RSpec.describe "Tax Practice Letters", type: :request do
     expect(response.parsed_body.dig("return", "due_on")).to be_nil
     expect(response.parsed_body.dig("return", "id")).not_to eq(created)
   end
+
+  it "rejects out-of-range cursors but accepts a cursor from a row with no date" do
+    headers = tax_sign_in(tax_user)
+    invalid = Base64.urlsafe_encode64("999999999-01-01/tax/1", padding: false)
+    get path, headers: headers, params: { after: invalid }
+    expect(response).to have_http_status(:unprocessable_content)
+
+    first = tax_letter
+    second = tax_letter(form_type: "Another letter")
+    get path, headers: headers, params: { per_page: 1 }
+    expect(response.parsed_body.fetch("letters")).to contain_exactly(include("id" => first.id))
+    get path, headers: headers, params: { per_page: 1, after: response.parsed_body.dig("meta", "after") }
+    expect(response.parsed_body.fetch("letters")).to contain_exactly(include("id" => second.id))
+  end
+
+  it "matches search punctuation literally and counts renamed finished stages" do
+    tax_letter(form_type: "Other letter", notice_number: "ABCZ7")
+    finished = as_tax_staff(organization) do
+      %w[Filed Replied Resolved].each_with_index.map do |name, index|
+        TaxWorkflowStage.create!(organization: organization, name: name, slug: name.downcase,
+          position: index + 1, is_terminal: true)
+      end
+    end
+    letters = finished.map.with_index do |stage, index|
+      tax_letter(form_type: "Letter #{index}", tax_workflow_stage_id: stage.id, notice_number: "AB%_'#{index}")
+    end
+    headers = tax_sign_in(tax_user)
+    get path, headers: headers, params: { tab: "answered", q: "%_'" }
+    expect(response.parsed_body.fetch("letters").pluck("id")).to match_array(letters.map(&:id))
+    expect(response.parsed_body.fetch("counts")).to include("answered" => 3, "to_answer" => 0)
+  end
+
+  it "drops payroll rows when the staff role changes after the initial payroll check" do
+    tax_grant!(payroll_user, organization)
+    create(:company_assignment, company: company, user: payroll_user)
+    payroll_letter(company)
+    tax_letter
+    headers = tax_sign_in(payroll_user)
+    allow(AgencyNotices::QueueQuery).to receive(:access_denial).and_wrap_original do |check, user, **options|
+      result = check.call(user, **options)
+      TenantScope.as_system(reason: "Spec Payroll role revoked after initial access check") do
+        User.where(id: user.id).update_all(role: User.roles.fetch("tax_only"))
+      end
+      result
+    end
+    get path, headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("letters").pluck("kind")).to eq([ "tax" ])
+    expect(response.parsed_body.dig("meta", "can_open_payroll")).to be(false)
+  end
+
+  it "keeps request keys out of duplicate letter titles and history" do
+    headers = tax_sign_in(tax_user)
+    start = "/api/v1/tax_practice/returns/start"
+    keys = %w[0123456789abcdef0123456789abcdef fedcba9876543210fedcba9876543210]
+    request_body = {
+      tax_client_id: client.id,
+      tax_return: { tax_year: today.year, return_type: "notice", notice_received_on: today.iso8601 },
+      letter: { agency: "ssa", subject: "Wrong subject", printed_on: today.iso8601, no_answer_by: true }
+    }
+    ids = keys.map do |key|
+      post start, headers: headers, params: request_body.merge(request_key: key), as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(response.body).not_to include(key)
+      response.parsed_body.dig("return", "id")
+    end
+    letter_path = "/api/v1/tax_practice/returns/#{ids.last}"
+    get letter_path, headers: headers
+    expect(response.body).not_to include(*keys)
+  end
+
+  it "corrects letter facts through append-only history and refuses stale edits" do
+    headers = tax_sign_in(tax_user)
+    created = tax_letter(form_type: "Wrong subject", jurisdiction: "federal")
+    letter_path = "/api/v1/tax_practice/returns/#{created.id}"
+    get letter_path, headers: headers
+    version = response.parsed_body.dig("return", "notice_routing", "letter", "version")
+    correction = { tax_return: { return_type: "notice" }, expected_updated_at: version,
+      letter: { agency: "ssa", subject: "Corrected subject", printed_on: (today - 2).iso8601 } }
+    patch letter_path, headers: headers, params: correction, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    detail = response.parsed_body.fetch("return")
+    expect(detail.dig("notice_routing", "letter")).to include(correction.fetch(:letter).stringify_keys)
+    expect(detail.fetch("events")).to include(include("old_value" => "Wrong subject", "new_value" => "Corrected subject"),
+      include("old_value" => "Not entered", "new_value" => (today - 2).strftime("%b %-d, %Y")))
+    patch letter_path, headers: headers, params: correction, as: :json
+    expect(response).to have_http_status(:conflict)
+    get path, headers: headers, params: { q: "Corrected subject" }
+    expect(response.parsed_body.fetch("letters")).to contain_exactly(include("id" => created.id, "agency" => "ssa"))
+    get path, headers: headers, params: { q: "Wrong subject" }
+    expect(response.parsed_body.fetch("letters")).to be_empty
+    get "/api/v1/tax_practice/returns", headers: headers, params: { q: "Corrected subject" }
+    expect(response.parsed_body.fetch("returns").pluck("id")).to contain_exactly(created.id)
+  end
 end

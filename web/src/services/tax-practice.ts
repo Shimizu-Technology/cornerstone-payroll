@@ -357,6 +357,7 @@ export interface TaxNoticeRouting {
     agency: string;
     subject: string;
     printed_on: string | null;
+    version?: string;
     received_on: string | null;
     number: string | null;
     answer_by: string | null;
@@ -1047,8 +1048,11 @@ export const taxPracticeApi = {
     api.post<{ return: TaxReturnDetail }>(`${base}/returns`, { tax_return: input }).then((response) => response.return),
   /** Someone new or a client we have, their return, its fee and the papers to ask for, in one save. */
   startReturn: (input: TaxReturnStartInput): Promise<TaxReturnStarted> => api.post<TaxReturnStarted>(`${base}/returns/start`, input),
-  updateReturn: (id: number, input: TaxReturnInput) =>
-    api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input }).then((response) => response.return),
+  updateReturn: (id: number, input: TaxReturnInput, letterEdit?: {
+    expected_updated_at: string;
+    letter: Pick<TaxLetterStartInput, 'subject' | 'printed_on'> & { agency: string };
+  }) =>
+    api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input, ...letterEdit }).then((response) => response.return),
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
   transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),

@@ -21,7 +21,7 @@ module TaxReturnPayload
     bill ||= TaxReturns::Bill.for(tax_return) unless tax_return.has_attribute?(:bill_balance_cents)
     {
       id: tax_return.id, tax_client_id: tax_return.tax_client_id, client_display_name: tax_return.tax_client.display_name,
-      tax_year: tax_return.tax_year, return_type: tax_return.return_type, form_type: tax_return.form_type,
+      tax_year: tax_return.tax_year, return_type: tax_return.return_type, form_type: tax_return.display_form_type,
       jurisdiction: tax_return.jurisdiction, source: tax_return.source, priority: tax_return.priority,
       due_on: tax_return.due_on&.iso8601, late: tax_return.late?, stage: stage_reference(tax_return.stage),
       assigned_to: user_reference(tax_return.assigned_to, tax_return.legacy_assigned_actor_name),
@@ -60,15 +60,12 @@ module TaxReturnPayload
       income_sources: income_sources.map { |source| income_source(source) }, events: events.map { |item| event(item) }
     )
     if tax_return.notice?
-      letter = tax_return.workflow_events.where(event_type: "return_created").order(:id).pick(:metadata)&.fetch("letter", nil)
-      if letter
-        payload[:notice_routing] = payload.fetch(:notice_routing).merge(
-          letter: letter.merge(
-            "agency" => (letter["agency"] == "ssa" && tax_return.jurisdiction == "federal" ? "ssa" : tax_return.jurisdiction),
-            "received_on" => payload[:notice_received_on], "number" => payload[:notice_number], "answer_by" => payload[:due_on]
-          )
+      payload[:notice_routing] = payload.fetch(:notice_routing).merge(
+        letter: TaxReturns::LetterDetails.read(tax_return).merge(
+          "received_on" => payload[:notice_received_on], "number" => payload[:notice_number], "answer_by" => payload[:due_on],
+          "version" => TaxReturns::LetterDetails.version(tax_return)
         )
-      end
+      )
     end
     payload
   end
@@ -81,7 +78,8 @@ module TaxReturnPayload
   def event(event)
     {
       id: event.id, event_type: event.event_type, description: event.description, old_value: event.old_value,
-      new_value: event.new_value, metadata: event.metadata, actor_type: event.actor_type,
+      new_value: event.event_type == "return_created" && event.metadata["letter"] ? event.new_value&.sub(/ · [0-9a-f]{32}\z/, "") : event.new_value,
+      metadata: event.metadata.except("request_key", "request_digest"), actor_type: event.actor_type,
       actor_user_id: event.actor_user_id, actor_name: event.actor_name || event.legacy_actor_name,
       occurred_at: event.occurred_at.iso8601
     }

@@ -138,7 +138,7 @@ module Api
             tax_client_id: @client.id, client_type: @client.client_type, display_name: @client.display_name,
             linked: true, company: company && company_reference(company), consent: consent_reference(consent),
             returns: returns.map do |tax_return|
-              tax_return.slice(:id, :tax_year, :return_type, :form_type, :jurisdiction, :filing_status).symbolize_keys
+              tax_return.slice(:id, :tax_year, :return_type, :jurisdiction, :filing_status).symbolize_keys.merge(form_type: tax_return.display_form_type)
                 .merge(filed_at: tax_return.filed_at&.iso8601)
             end
           }

@@ -120,8 +120,25 @@ class TaxReturn < ApplicationRecord
 
     like = "%#{sanitize_sql_like(term)}%"
     scope = joins(:tax_client)
-    scope.where("tax_returns.form_type ILIKE :like OR tax_returns.notice_number ILIKE :like", like: like)
-      .or(scope.merge(TaxClient.matching_name_or_phone(term)))
+    matching = scope.where(<<~SQL.squish, like: like)
+      tax_returns.notice_number ILIKE :like OR (
+        CASE WHEN tax_returns.return_type = 'notice' THEN
+          COALESCE((
+            SELECT metadata -> 'letter' ->> 'subject'
+            FROM tax_return_workflow_events
+            WHERE tax_return_id = tax_returns.id AND organization_id = tax_returns.organization_id
+              AND event_type IN ('return_created', 'notice_updated')
+              AND jsonb_typeof(metadata -> 'letter') = 'object'
+            ORDER BY id DESC LIMIT 1
+          ), regexp_replace(tax_returns.form_type, ' · [0-9a-f]{32}$', ''))
+        ELSE tax_returns.form_type END
+      ) ILIKE :like
+    SQL
+    matching.or(scope.merge(TaxClient.matching_name_or_phone(term)))
+  end
+
+  def display_form_type
+    notice? ? form_type&.sub(/ · [0-9a-f]{32}\z/, "") : form_type
   end
 
   def notice?

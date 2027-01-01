@@ -119,7 +119,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
   end
 
   def self.return_label(tax_return)
-    "#{tax_return.tax_year} #{tax_return.return_type} #{tax_return.form_type}"
+    "#{tax_return.tax_year} #{tax_return.return_type} #{tax_return.display_form_type}"
   end
   private_class_method :actor_attributes, :return_label
 end

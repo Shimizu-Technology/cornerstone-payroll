@@ -37,7 +37,8 @@ function extractStaffAppRoutePatterns(source: string): string[] {
   if (!routesBlockMatch) {
     throw new Error('Could not locate <Routes> block in App.tsx');
   }
-  const block = routesBlockMatch[1];
+  const extractedTaxRoutes = /const taxPracticeRoutes = \(([\s\S]*?)\n\);/.exec(source)?.[1];
+  const block = routesBlockMatch[1].replaceAll('{taxPracticeRoutes}', extractedTaxRoutes ?? '');
   const patterns: string[] = [];
   const stack: string[] = [];
 
@@ -145,6 +146,7 @@ describe('analytics route-inventory parity', () => {
     const appSource = readFileSync(path.join(srcDir, 'App.tsx'), 'utf8');
     const patterns = extractStaffAppRoutePatterns(appSource);
     expect(patterns.length).toBeGreaterThan(40);
+    expect(patterns).toContain('/tax/letters');
 
     for (const pattern of patterns) {
       for (const samplePath of sampleConcretePath(pattern)) {

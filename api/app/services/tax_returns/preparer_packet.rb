@@ -636,7 +636,7 @@ module TaxReturns
 
     def return_label
       type = RETURN_TYPE_LABELS.fetch(@tax_return.return_type, "Return")
-      form = @tax_return.form_type
+      form = @tax_return.display_form_type
       form.present? && form != "general" ? "#{type} · Form #{form}" : type
     end
 

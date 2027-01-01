@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { Mail, Plus } from 'lucide-react';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
@@ -23,6 +23,7 @@ const TABS: { id: TaxLetterTab; label: string }[] = [
   { id: 'to_answer', label: 'To answer' }, { id: 'mine', label: 'Mine' }, { id: 'answered', label: 'Answered' },
 ];
 const SHORT_DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const rowKey = (letter: TaxLetter) => `${letter.kind}:${letter.id}`;
 
 function answerBy(letter: TaxLetter, today: string): { date: string; urgency?: string } {
   if (letter.answered) return { date: 'Answered' };
@@ -78,7 +79,12 @@ export function TaxLetters(): ReactElement {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<string[]>([]);
-  const after = cursors.at(-1);
+  const cursorScope = useRef({ tab, client });
+  const currentScope = cursorScope.current.tab === tab && cursorScope.current.client === client;
+  const after = currentScope ? cursors.at(-1) : undefined;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const pendingFocus = useRef<{ key: string; index: number; control: 'owner' | 'date' }>(null);
   const [result, setResult] = useState<TaxLetterPage>();
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -95,7 +101,16 @@ export function TaxLetters(): ReactElement {
     setParams(next, { replace: true });
   };
   const log = () => setParam('new', '1');
-  const close = () => setParam('new');
+  const close = (saved: boolean) => {
+    setParam('new');
+    if (saved) setRefresh((value) => value + 1);
+  };
+
+  useEffect(() => {
+    if (currentScope) return;
+    cursorScope.current = { tab, client };
+    setCursors([]);
+  }, [client, currentScope, tab]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -112,10 +127,7 @@ export function TaxLetters(): ReactElement {
     taxPracticeApi.listLetters({ tab, client: client || undefined, q: query || undefined, after }, controller.signal)
       .then((page) => { if (!controller.signal.aborted) setResult(page); })
       .catch(() => {
-        if (!controller.signal.aborted) {
-          setLoadFailed(true);
-          setResult(undefined);
-        }
+        if (!controller.signal.aborted) setLoadFailed(true);
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -130,6 +142,16 @@ export function TaxLetters(): ReactElement {
     return () => controller.abort();
   }, [client]);
 
+  useEffect(() => {
+    if (loading || !pendingFocus.current) return;
+    const { key, index, control } = pendingFocus.current;
+    pendingFocus.current = null;
+    const rows = Array.from(list.current?.querySelectorAll<HTMLLIElement>('li') ?? []);
+    const row = rows.find((item) => item.dataset.letterKey === key);
+    const sameControl = row?.querySelector<HTMLElement>(control === 'owner' ? 'select' : 'button');
+    (sameControl ?? rows[Math.min(index, rows.length - 1)]?.querySelector('a') ?? heading.current)?.focus();
+  }, [loading, result]);
+
   async function update(letter: TaxLetter, changes: TaxReturnInput) {
     if (savingId !== undefined) return;
     setSavingId(letter.id);
@@ -139,7 +161,12 @@ export function TaxLetters(): ReactElement {
       await taxPracticeApi.updateReturn(letter.id, changes);
       setEditing(undefined);
       setFeedback(changes.due_on === undefined ? 'Assignment saved.' : 'Answer-by date saved.');
-      setCursors([]);
+      const key = rowKey(letter);
+      pendingFocus.current = {
+        key, index: Math.max(0, (result?.letters ?? []).findIndex((row) => rowKey(row) === key)),
+        control: changes.due_on === undefined ? 'owner' : 'date',
+      };
+      setLoading(true);
       setRefresh((value) => value + 1);
     } catch (error) {
       setSaveError(validationMessage(error, 'The letter couldn’t be updated. Try again.'));
@@ -154,7 +181,7 @@ export function TaxLetters(): ReactElement {
   return (
     <div className="mx-auto w-full min-w-0 max-w-6xl space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-display text-[1.65rem] font-extrabold tracking-tight text-neutral-950 sm:text-3xl">Letters</h1>
+        <h1 ref={heading} tabIndex={-1} className="font-display text-[1.65rem] font-extrabold tracking-tight text-neutral-950 sm:text-3xl">Letters</h1>
         <Button onClick={log}><Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />Log a letter</Button>
       </header>
       {client && (
@@ -166,33 +193,32 @@ export function TaxLetters(): ReactElement {
       <FilterChipRow ariaLabel="Filter letters">
         {TABS.map(({ id, label }) => <FilterChip key={id} label={label} active={id === tab}
           count={result?.counts[id]} onClick={() => { setCursors([]); setParam('tab', id === 'to_answer' ? undefined : id); }} />)}
-        <div className="w-64 shrink-0">
-          <Input aria-label="Search letters" type="search" placeholder="Client name or letter number" className="min-h-11"
-            value={search} onChange={(event) => setSearch(event.target.value)} />
-        </div>
       </FilterChipRow>
+      <Input aria-label="Search letters" type="search" placeholder="Client name, letter number or subject" className="min-h-11 sm:max-w-sm"
+        value={search} onChange={(event) => setSearch(event.target.value)} />
       <div className="sr-only" role="status">{feedback}</div>
       {saveError && !editing && <Alert tone="error">{saveError}</Alert>}
-      {loadFailed ? (
+      {loadFailed && (
         <Alert tone="error" className="flex flex-wrap items-center justify-between gap-3">
           Letters couldn’t be loaded.
           <Button type="button" variant="outline" onClick={() => setRefresh((value) => value + 1)}>Try again</Button>
         </Alert>
-      ) : loading ? (
+      )}
+      {!result && loading ? (
         <WorkspaceLoader label="Loading letters" minHeightClassName="min-h-40" />
-      ) : letterRows.length === 0 ? (
+      ) : result && letterRows.length === 0 ? (
         <div className="space-y-3 rounded-2xl border border-dashed border-neutral-300 bg-white p-5 text-sm text-neutral-700">
           <p>{query ? 'No letters match that search.' : 'Letters from tax agencies appear here with who has them and when to answer.'}</p>
           <Button variant="outline" onClick={log}>Log a letter</Button>
         </div>
-      ) : (
-        <ul aria-label="Letters" className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
+      ) : result && (
+        <ul ref={list} aria-label="Letters" aria-busy={loading} className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
           {letterRows.map((row) => {
             const due = answerBy(row, result?.meta.today ?? '');
             const payroll = row.kind === 'payroll';
             const name = row.client_name;
             return (
-              <li key={`${row.kind}:${row.id}`} className="relative grid min-w-0 gap-1.5 px-3 py-2.5 first:rounded-t-2xl last:rounded-b-2xl hover:bg-neutral-50 lg:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_minmax(0,10rem)] lg:items-center">
+              <li key={rowKey(row)} data-letter-key={rowKey(row)} className="relative grid min-w-0 gap-1.5 px-3 py-2.5 first:rounded-t-2xl last:rounded-b-2xl hover:bg-neutral-50 lg:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_minmax(0,10rem)] lg:items-center">
                 <Link to={payroll ? `${PAYROLL_LETTERS_PATH}?notice=${row.id}` : taxReturnPath(row.id)}
                   className="flex min-h-11 min-w-0 items-start gap-2.5 rounded-md py-1 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                   <Mail aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-neutral-500" />
@@ -214,7 +240,7 @@ export function TaxLetters(): ReactElement {
                     <div className={cn('relative z-10 min-w-0', !row.assigned_to_id && '[&_select]:border-warning-300 [&_select]:bg-warning-50 [&_select]:font-semibold')}>
                       <PersonSelect ariaLabel={`Who has it for ${name}`} value={row.assigned_to_id ? String(row.assigned_to_id) : ''}
                         current={row.assigned_to_id && row.assignee_name ? { id: row.assigned_to_id, name: row.assignee_name } : null}
-                        userId={context.user_id} people={people} disabled={savingId !== undefined}
+                        userId={context.user_id} people={people}
                         onChange={(value) => { void update(row, { assigned_to_id: Number(value) || null }); }} />
                     </div>
                   )}
@@ -223,7 +249,7 @@ export function TaxLetters(): ReactElement {
                       {due.date}{due.urgency && <span className="block font-bold text-danger-800">{due.urgency}</span>}
                     </span>
                   ) : (
-                    <button type="button" aria-label={`Change answer-by date for ${name}: ${due.date}`}
+                    <button type="button" aria-label={`Change answer-by date for ${name}: ${[due.date, due.urgency].filter(Boolean).join(', ')}`}
                       onClick={() => { setSaveError(undefined); setEditing(row); }}
                       className="relative z-10 min-h-11 min-w-0 rounded-md px-2 py-1 text-left text-sm font-medium text-neutral-800 underline decoration-neutral-400 underline-offset-4 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                       {due.date}{due.urgency && <span className="block font-bold text-danger-800 no-underline">{due.urgency}</span>}

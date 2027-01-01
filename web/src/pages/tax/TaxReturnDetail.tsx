@@ -161,7 +161,8 @@ export function TaxReturnDetail(): ReactElement {
     { id: 'consents', label: 'Client consents', href: taxReturnPath(taxReturn.id, 'consents'), icon: FileSignature },
     { id: 'history', label: 'History', href: taxReturnPath(taxReturn.id, 'history'), icon: History },
   ];
-  const title = `${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}${taxReturn.form_type && taxReturn.form_type !== 'general' ? ` · Form ${taxReturn.form_type}` : ''}`;
+  const headingForm = taxReturn.return_type === 'notice' ? taxReturn.notice_routing?.letter?.subject : taxReturn.form_type;
+  const title = `${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}${headingForm && headingForm !== 'general' ? ` · Form ${headingForm}` : ''}`;
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -318,7 +319,6 @@ export function TaxReturnDetail(): ReactElement {
         open={editing}
         focusDueDate={editingDueDate}
         taxReturn={taxReturn}
-        stages={stages}
         people={staffPeople}
         onClose={() => setParams({}, { replace: true })}
         onSaved={(next) => { saved(next); setNotice('Changes saved.'); setParams({}, { replace: true }); }}

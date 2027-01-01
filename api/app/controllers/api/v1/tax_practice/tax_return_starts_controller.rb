@@ -29,7 +29,6 @@ module Api
         LOCK_NAMESPACE = 0x54535254
         MAX_MATCHES = 20
         DIGEST_SALT = "tax return start request v1"
-        LETTER_AGENCIES = { "guam_drt" => "guam", "irs" => "federal", "ssa" => "federal", "other" => "other" }.freeze
 
         # What stopped the start, once its transaction has rolled back.
         class Stopped < StandardError
@@ -121,25 +120,23 @@ module Api
           unless letter && params.dig(:tax_return, :return_type) == "notice"
             return refuse("letter_invalid", "Choose what the letter is about")
           end
-          return refuse("letter_agency_invalid", "Choose who sent the letter") unless LETTER_AGENCIES.key?(letter["agency"])
+          return refuse("letter_agency_invalid", "Choose who sent the letter") unless TaxReturns::LetterDetails::AGENCIES.key?(letter["agency"])
           unless letter["subject"].is_a?(String) && letter["subject"].squish.length.between?(1, 200)
             return refuse("letter_subject_invalid", "Enter what the letter is about")
           end
-          if letter["printed_on"].present? && !letter_date?(letter["printed_on"])
+          if letter["printed_on"].present? && !TaxReturns::LetterDetails.date?(letter["printed_on"])
             return refuse("letter_printed_on_invalid", "Check the date on the letter")
           end
 
+          unless TaxReturns::LetterDetails.date?(params.dig(:tax_return, :notice_received_on))
+            return refuse("letter_received_on_invalid", "Check the day the letter came in")
+          end
+
           answer_by = params.dig(:tax_return, :due_on)
-          if letter["no_answer_by"] == true ? answer_by.present? : !letter_date?(answer_by)
+          if letter["no_answer_by"] == true ? answer_by.present? : !TaxReturns::LetterDetails.date?(answer_by)
             return refuse("letter_answer_by_required", "Enter the answer-by date or say the letter has no date")
           end
           true
-        end
-
-        def letter_date?(value)
-          value.is_a?(String) && value.match?(/\A\d{4}-\d{2}-\d{2}\z/) && Date.iso8601(value).year.positive?
-        rescue Date::Error
-          false
         end
 
         def refuse(code, error)
@@ -203,10 +200,16 @@ module Api
           # Keep the existing return uniqueness rule. Two physical letters can
           # have the same subject, so use a distinct form label on a collision.
           form = letter["subject"].squish.first(60)
-          same_form = TaxReturn.for_organization(tax_organization).exists?(tax_client_id: client.id,
-            tax_year: attributes[:tax_year], return_type: "notice", form_type: form)
-          form = "#{form.first(24)} · #{request_key}" if same_form
-          attributes.merge(form_type: form, jurisdiction: LETTER_AGENCIES.fetch(letter["agency"]))
+          same_year = TaxReturn.for_organization(tax_organization).where(
+            tax_client_id: client.id, tax_year: attributes[:tax_year], return_type: "notice"
+          )
+          if same_year.exists?(form_type: form)
+            stem = form.first(42)
+            number = 2
+            number += 1 while same_year.exists?(form_type: "#{stem} · Letter #{number}")
+            form = "#{stem} · Letter #{number}"
+          end
+          attributes.merge(form_type: form, jurisdiction: TaxReturns::LetterDetails::AGENCIES.fetch(letter["agency"]))
         end
 
         def add_return!(tax_return)

@@ -28,7 +28,7 @@ interface Props {
   open: boolean;
   clientId?: number | null;
   client?: NewReturnClient;
-  onClose: () => void;
+  onClose: (saved: boolean) => void;
   onSaved: (saved: TaxReturnSummary, withFile: boolean) => void;
   payroll?: { canOpen: boolean; canLog: boolean };
 }
@@ -51,6 +51,7 @@ type Field = 'client' | 'first_name' | 'last_name' | 'business_name' | 'agency' 
 type Errors = Partial<Record<Field, string>>;
 
 const SERVER_FIELDS: Record<string, Field> = {
+  letter_received_on_invalid: 'receivedOn',
   letter_agency_invalid: 'agency',
   letter_subject_invalid: 'subject',
   letter_printed_on_invalid: 'printedOn',
@@ -97,7 +98,9 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
   useEffect(() => {
     if (busy || lastFocused.current === focusRequest) return;
     lastFocused.current = focusRequest;
-    (form.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? formProblem.current)?.focus();
+    const field = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? formProblem.current;
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView?.({ block: 'center' });
   }, [busy, focusRequest]);
 
   function change<K extends keyof Details>(field: K, value: Details[K]) {
@@ -149,6 +152,12 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
       if (!details.subject.trim()) found.subject = 'Enter what the letter is about.';
       if (!details.receivedOn) found.receivedOn = 'Enter the day it came in.';
       if (!details.answerBy && !details.noAnswerBy) found.answerBy = 'Enter the answer-by date or say the letter has no date.';
+      for (const key of ['printedOn', 'receivedOn', 'answerBy'] as const) {
+        if (key === 'answerBy' && details.noAnswerBy) continue;
+        const date = details[key];
+        const year = Number(date.slice(0, 4));
+        if (date && (year < 1990 || year > 2100)) found[key] = 'Enter a date with a year from 1990 to 2100.';
+      }
       if (Object.keys(found).length) {
         refuse(found, 'Check the highlighted fields.');
         return;
@@ -186,7 +195,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
         }
         if (code === 'start_already_saved' && data?.return) {
           setSaved(data.return);
-          refuse({}, 'The letter was saved before your last changes. Open it to edit those details.');
+          refuse({}, 'The letter was saved before your last changes. Choose Open letter, then Edit details to make your changes.');
           return;
         }
         const message = validationMessage(error, 'The letter couldn’t be saved. Check your connection and try again.');
@@ -205,16 +214,17 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
   };
   const locked = busy || Boolean(saved);
   const changedClient = who.who === 'new';
+  const close = () => onClose(Boolean(saved));
 
   return (
     <TaxDialog
       open
-      onOpenChange={(next) => { if (!next) onClose(); }}
+      onOpenChange={(next) => { if (!next) close(); }}
       busy={busy}
       wide
       title="Log a letter"
       footer={<>
-        <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>{saved ? 'Close' : 'Cancel'}</Button>
+        <Button type="button" variant="ghost" onClick={close} disabled={busy}>{saved ? 'Close' : 'Cancel'}</Button>
         {saved && <Button type="button" variant="outline" onClick={() => onSaved(saved, false)} disabled={busy}>Open letter</Button>}
         {route === 'tax' && (!saved || file) && <Button type="submit" form={FORM_ID} loading={busy}>{saved ? 'Try again' : 'Log the letter'}</Button>}
       </>}
@@ -241,7 +251,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
           <>
             {(failure || known) && (
               <div ref={formProblem} tabIndex={-1} className="space-y-2">
-                {failure && <Alert tone="error" role="alert">{failure}</Alert>}
+                {failure && !Object.values(errors).some(Boolean) && <Alert tone="error" role="alert">{failure}</Alert>}
                 {known && <KnownClients
                   message={known.message} matches={known.matches} name={newClientName(who)} busy={busy}
                   onUse={(match) => {
@@ -266,14 +276,14 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
                     onPick={chooseClient} showDetails emptyHint="No active client matches."
                   />}
                 </div>
-                <Button type="button" variant="outline" className={changedClient || who.tax_client_id ? '' : 'mt-6'}
+                {(changedClient || !who.tax_client_id) && <Button type="button" variant="outline" className={changedClient ? '' : 'mt-6'}
                   onClick={() => changeWho({ who: changedClient ? 'have' : 'new' })}>
                   {changedClient ? 'Find a client' : 'Someone new'}
-                </Button>
+                </Button>}
               </div>
               {changedClient && (
                 <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-                  <Select label="Client type" value={who.client_type} onChange={(event) => changeWho({ client_type: event.target.value as StartDraft['client_type'] })}>
+                  <Select label="Client type" value={who.client_type} onChange={(event) => changeWho({ client_type: event.target.value as StartDraft['client_type'], business_name: '' })}>
                     <option value="individual">Person</option>
                     <option value="business">Business</option>
                   </Select>

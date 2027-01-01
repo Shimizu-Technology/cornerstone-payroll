@@ -237,7 +237,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
       // The key outlives a reload, even when nothing was typed.
       writeTaxSession(draftKey, storedStartDraft(sending));
       let known = stages;
-      if (known.length === 0 && sending.stage_id === null) {
+      if (known.length === 0 && sending.stage_id !== '') {
         // The page's list hasn't loaded, or couldn't. Without it the return would start in no stage.
         const leaving = new AbortController();
         stageLoad.current = leaving;
@@ -249,6 +249,9 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
         }
         // They went back before anything was sent, so nothing is started.
         if (leaving.signal.aborted) return;
+      }
+      if (sending.stage_id && !startStage(sending, known)) {
+        return refuse({}, 'That stage is no longer available. Choose another stage or No stage yet.');
       }
       try {
         const started = await taxPracticeApi.startReturn(startInput(sending, known, today));
