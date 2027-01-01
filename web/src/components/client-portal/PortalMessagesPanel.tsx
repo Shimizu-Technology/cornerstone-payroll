@@ -160,8 +160,11 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(initialThreadId || urlThreadId);
   const [selectedThread, setSelectedThread] = useState<ClientPortalThread | null>(null);
-  // Runs after the reply box's own first-show focus.
-  useEffect(() => { if (selectedThread && selectedThread.id === urlThreadId) composeOnce.current = false; }, [selectedThread, urlThreadId]);
+  // Which message box that link's cursor goes in: a conversation's, the new
+  // one's, or not known until the pay period loads. Null once it has gone there.
+  const [composeIn, setComposeIn] = useState<number | 'new' | 'period' | null>(() => (
+    composeOnce.current ? urlThreadId ?? (urlPeriodRef && periodApi ? 'period' : 'new') : null
+  ));
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
@@ -258,11 +261,13 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
             composeHeadingSkip.current = period.thread_id;
             setReplyKeptFor(period.thread_id);
           }
+          setComposeIn(current => (current === 'period' ? period.thread_id ?? null : current));
           setLinkedPeriod(null);
           setNewFormOpen(false);
           openConversation(period.thread_id);
           return;
         }
+        setComposeIn(current => (current === 'period' ? 'new' : current));
         setLinkedPeriod(period);
         setNewFormOpen(true);
         setMobileConversationOpen(false);
@@ -319,6 +324,13 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       conversationHeading.current?.focus({ preventScroll: true });
     }
   }, [desktop, mobileConversationOpen, selectedThreadId]);
+
+  // Runs after the message box has taken the cursor, so it never takes it again.
+  useEffect(() => {
+    if (composeIn === null || (composeIn === 'new' ? loadingLinkedPeriod || readOnly : composeIn !== selectedThreadId)) return;
+    composeOnce.current = false;
+    setComposeIn(null);
+  }, [composeIn, loadingLinkedPeriod, readOnly, selectedThreadId]);
 
   // A link to one request brings that request into view once, after the
   // conversation heading above has had focus: the answer form when this person
@@ -777,7 +789,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                 label={`Message ${audienceLabel}`}
                 placeholder={`Message ${audienceLabel}`}
                 submitLabel="Send"
-                autoFocus={composeOnce.current && !urlThreadId}
+                autoFocus={composeIn === 'new'}
                 disabled={unavailable || (Boolean(urlPeriodRef && periodApi) && Boolean(linkedPeriodError))}
                 onSend={createThread}
                 actions={staff ? <Button type="button" variant="ghost" className="hidden lg:inline-flex" disabled={unavailable} onClick={() => setRequestOpen({ threadId: null, subject: null })}><FileQuestion className="mr-2 h-4 w-4" aria-hidden />Request a file</Button> : undefined}
@@ -899,7 +911,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
                   ) : (
                     <MessageComposer key={selectedThread.id} draftKey={`${draftScope}:thread:${selectedThread.id}`} documentsApi={documentsApi} textOnly={textOnly}
                       label={`Reply ${audienceLabel}`} placeholder={`Reply ${audienceLabel}`} submitLabel="Send" disabled={unavailable}
-                      autoFocus={composeOnce.current && selectedThread.id === urlThreadId}
+                      autoFocus={composeIn === selectedThread.id}
                       onSend={payload => sendReply(selectedThread, payload)} />
                   ))}
                 </div>

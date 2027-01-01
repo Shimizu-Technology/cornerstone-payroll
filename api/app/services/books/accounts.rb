@@ -7,23 +7,30 @@ module Books
     STALE = "This account changed since you opened it. Reload and try again."
     TAKEN = "Another active account already uses that name or number."
 
+    class InvalidNumber < Write::Invalid; end
+    class TakenNumber < Write::Conflict; end
+
     module_function
 
     def create!(user:, company:, attrs:)
       Write.call(user: user, company: company) do |actor, locked, switch|
-        account = BooksAccount.new(attrs.to_h.symbolize_keys.slice(*ATTRIBUTES).merge(company: locked, created_by: actor))
-        save!(account)
-        Write.audit!(actor, locked, switch, "books_account#create", account, subject: audit_name(account),
-          after_values: account.slice(:number, :account_type))
-        account
+        create_under_lock!(actor, locked, switch, attrs)
       end
+    end
+
+    def create_under_lock!(actor, company, switch, attrs)
+      account = BooksAccount.new(attrs.to_h.symbolize_keys.slice(*ATTRIBUTES).merge(company: company, created_by: actor))
+      save!(account)
+      Write.audit!(actor, company, switch, "books_account#create", account, subject: audit_name(account),
+        after_values: account.slice(:number, :account_type))
+      account
     end
 
     def update!(user:, company:, id:, attrs:, expected_lock_version:)
       attrs = attrs.to_h.symbolize_keys
       Write.call(user: user, company: company) do |actor, locked, switch|
         account = BooksAccount.where(company_id: locked.id).find(id)
-        raise Write::Conflict, STALE unless expected_lock_version.to_s == account.lock_version.to_s
+        raise Write::Stale, STALE unless expected_lock_version.to_s == account.lock_version.to_s
 
         account.assign_attributes(attrs.slice(*ATTRIBUTES))
         if attrs.key?(:active)
@@ -44,9 +51,13 @@ module Books
     def save!(account)
       ApplicationRecord.transaction(requires_new: true) { account.save! }
     rescue ActiveRecord::RecordInvalid => error
-      raise Write::Invalid, error.record.errors.full_messages.to_sentence
-    rescue ActiveRecord::RecordNotUnique
-      raise Write::Conflict, TAKEN
+      errors = error.record.errors
+      exception = errors.attribute_names == [ :number ] ? InvalidNumber : Write::Invalid
+      raise exception, errors.full_messages.to_sentence
+    rescue ActiveRecord::RecordNotUnique => error
+      constraint = error.cause.result.error_field(PG::Result::PG_DIAG_CONSTRAINT_NAME) if error.cause.is_a?(PG::UniqueViolation)
+      exception = constraint == "idx_books_accounts_active_number" ? TakenNumber : Write::Conflict
+      raise exception, TAKEN
     end
 
     # An account can be named after a person ("Employee advances:..."), so the
