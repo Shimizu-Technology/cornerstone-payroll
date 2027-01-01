@@ -11,9 +11,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
+import { SearchNote } from '@/components/tax/SearchNote';
 import { PortalInviteDialog } from '@/components/tax/portal-invites/PortalInviteDialog';
 import { PortalInviteProgress } from '@/components/tax/portal-invites/PortalInviteProgress';
 import { PortalStatusBadge } from '@/components/tax/portal-invites/PortalStatusBadge';
+import { useListSearch } from '@/hooks/useListSearch';
 import { PORTAL_STATUS_CHOICES, readPortalStatus } from '@/lib/tax-portal-invites';
 import type { PortalInviteBatch } from '@/services/tax-portal-invites';
 import {
