@@ -28,9 +28,15 @@ module Timekeeping
     # times are left out (a company can name a break anything, such as a health
     # check), and so are the site, the attendance evidence and the stale flag,
     # which can come from their schedule. Add a field here only on purpose.
+    #
+    # A shift open past StuckShifts::THRESHOLD adds the forgotten clock-out flag
+    # (it comes from the clock-in time already on the row, never the schedule)
+    # and the names of who can fix it, so the viewer knows who to ask.
     VIEW_ONLY_FIELDS = %w[
       employee_id full_name shift_id status clocked_in_at elapsed_seconds work_category_name
     ].freeze
+    OVERDUE_REASON = "overdue_auto_close"
+    REVIEWERS_TO_ASK = 3
 
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
@@ -51,15 +57,16 @@ module Timekeeping
     def whos_working_payload(company:, actor:)
       whole_team = @audience == :staff && self.class.whole_team_viewer?(actor)
       assigned_group_ids = authorize_reader!(company: company, actor: actor, action_name: "whos_working", group_required: !whole_team)
-      whos_working_for_groups(company: company, assigned_group_ids: assigned_group_ids, whole_team: whole_team)
+      whos_working_for_groups(company: company, assigned_group_ids: assigned_group_ids, whole_team: whole_team, actor: actor)
     end
 
     # Live, uncached Who's Working board for a caller's already-authorized
     # review groups. Shared by staff Team Activity, Today attention, and the
     # company-scoped time supervisor workspace (#881). `whole_team` adds
     # everyone clocked in outside those groups as view-only rows; the caller
-    # decides it with whole_team_viewer?.
-    def whos_working_for_groups(company:, assigned_group_ids:, whole_team: false, now: Time.current.floor(6))
+    # decides it with whole_team_viewer?. `actor` marks their own shift, which
+    # nobody can clock out for themselves here.
+    def whos_working_for_groups(company:, assigned_group_ids:, whole_team: false, actor: nil, now: Time.current.floor(6))
       today = PayrollBusinessClock.date_for(now)
       group_ids = Array(assigned_group_ids).uniq
 
@@ -113,9 +120,22 @@ module Timekeeping
         categories_by_subject = if switches_open
           assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
         end
-        working = active_shifts.map do |shift|
-          row = serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open)
-          reviewable_shift_ids.include?(shift.id) ? row : row.slice(*VIEW_ONLY_FIELDS).merge("view_only" => true)
+        own_employee_ids = actor ? EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set : Set.new
+        rows = active_shifts.map do |shift|
+          [ shift, serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open) ]
+        end
+        ask_names = reviewer_names_by_shift(
+          company, rows.filter_map { |shift, row| shift if row["stale_reason"] == OVERDUE_REASON && !reviewable_shift_ids.include?(shift.id) }, actor
+        )
+        working = rows.map do |shift, row|
+          if reviewable_shift_ids.include?(shift.id)
+            own_employee_ids.include?(row["employee_id"]) ? row.merge("own_record" => true) : row
+          else
+            view_only = row.slice(*VIEW_ONLY_FIELDS).merge("view_only" => true)
+            next view_only unless ask_names.key?(shift.id)
+
+            view_only.merge("stale" => true, "stale_reason" => OVERDUE_REASON, "ask_names" => ask_names.fetch(shift.id))
+          end
         end
         reviews_here = group_ids.any? || client_manager_company_scope?
         # What a reviewer needs to start or end someone's break. It names the
@@ -290,6 +310,27 @@ module Timekeeping
           historical_assignments_by_subject: history
         )
       end
+    end
+
+    # Who can fix each of these clock-outs: the active reviewers of the shift's
+    # review group, resolved the way the review queue does. An empty list means
+    # nobody reviews that worker yet.
+    def reviewer_names_by_shift(company, shifts, actor)
+      return {} if shifts.empty?
+
+      history = assignment_history(company, shifts.map(&:clock_subject_id))
+      group_by_shift = shifts.to_h do |shift|
+        [ shift.id, Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, historical_assignments_by_subject: history) ]
+      end
+      names = TimekeepingReviewGroupReviewer.active
+        .where(company_id: company.id, review_group_id: group_by_shift.values.compact.uniq)
+        .where.not(user_id: actor&.id)
+        .joins(:user).merge(User.active)
+        .order("users.name", :id)
+        .pluck(:review_group_id, "users.name")
+        .group_by(&:first)
+        .transform_values { |rows| rows.map(&:second).uniq.first(REVIEWERS_TO_ASK) }
+      group_by_shift.transform_values { |group_id| names.fetch(group_id, []) }
     end
 
     # A scheduled shift belongs to the review group of the worker's
@@ -611,7 +652,7 @@ module Timekeeping
 
     def evaluate_open_clock_risk(shift:, now:, elapsed_seconds:, policy:)
       if elapsed_seconds >= Timekeeping::StuckShifts::THRESHOLD.to_i
-        return [ true, "overdue_auto_close" ]
+        return [ true, OVERDUE_REASON ]
       end
 
       if policy

@@ -48,6 +48,10 @@ export interface WhosWorkingShiftRow {
   attendance?: AttendanceSummary | null;
   /** Outside this person's review groups: they see who is in and whether they're on a break, nothing more. */
   view_only?: boolean;
+  /** The viewer's own shift: nobody clocks themselves out from these pages. */
+  own_record?: boolean;
+  /** On a view-only row open too long: who can fix the clock-out. Empty when nobody reviews this person yet. */
+  ask_names?: string[];
 }
 
 /** Scheduled and not clocked in. Only ever people in this person's own review groups. */
@@ -183,6 +187,30 @@ export function formatWorkingSince(startedAt: string, asOf: string): string {
   // Date-only ISO strings parse as UTC, so this compares calendar days without a browser time zone.
   const daysAgo = (Date.parse(boardDay) - Date.parse(startDay)) / 86_400_000;
   return daysAgo === 1 ? `yesterday ${time}` : `${formatBoardDay(startDay)}, ${time}`;
+}
+
+/** The server's rule for a shift open too long (12 hours): it was probably never clocked out. */
+export function isForgottenClockOut(row: { stale_reason?: string | null }): boolean {
+  return row.stale_reason === 'overdue_auto_close';
+}
+
+/** "Started yesterday at 1:00 PM": always names the day, so a long shift can't read as this morning's. */
+export function formatShiftStarted(startedAt: string, asOf: string): string {
+  const startDay = isoToGuamLocal(startedAt).slice(0, 10);
+  const boardDay = isoToGuamLocal(asOf).slice(0, 10);
+  const daysAgo = Math.round((Date.parse(boardDay) - Date.parse(startDay)) / 86_400_000);
+  const day = daysAgo <= 0 ? 'today' : daysAgo === 1 ? 'yesterday' : formatBoardDay(startDay);
+  return `Started ${day} at ${formatGuamTime(startedAt)}.`;
+}
+
+/** Who to ask, for someone who can see the shift but may not clock this person out. Null when they may. */
+export function whoCanFixClockOut(row: Pick<WhosWorkingShiftRow, 'view_only' | 'own_record' | 'ask_names'>): string | null {
+  if (row.own_record) return 'This is your own shift. Ask another manager to fix it.';
+  if (!row.view_only) return null;
+  const names = row.ask_names ?? [];
+  if (names.length === 0) return 'Nobody approves their time yet, so nobody can fix this here.';
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
+  return `Ask ${list} to fix it.`;
 }
 
 export function formatStaleReason(reason: string | null): string {

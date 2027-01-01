@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { Plus, Trash2 } from 'lucide-react';
 import { Link } from 'react-router';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { ForgottenClockOut } from '@/components/timekeeping/ForgottenClockOut';
 import { ReviewerNeeded } from '@/components/timekeeping/ReviewerNeeded';
 import { ShortLunchNote } from '@/components/timekeeping/ShortLunchNote';
 import { LiveDuration } from '@/components/timekeeping/LiveDuration';
@@ -12,11 +13,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
+import { formatGuamInstant } from '@/lib/guam-instant';
 import { monotonicNowMs } from '@/lib/live-elapsed';
 import { notifyTimekeepingLiveChange, subscribeTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { resolveWorkChoicesAt, singleChoiceDefaults, type WorkChoiceCatalog } from '@/lib/timekeeping-work-choices';
 import { ApiError } from '@/services/api';
-import { breakSecondsAsOf, formatBreakLabel, formatStaleReason, formatWorkingSince } from '@/services/timekeeping-today';
+import { breakSecondsAsOf, formatBreakLabel, formatStaleReason, formatWorkingSince, isForgottenClockOut } from '@/services/timekeeping-today';
 import {
   formatBoardDay,
   formatGuamTime,
@@ -141,7 +143,7 @@ function defaultBreakWindow(shiftStart: string, shiftEnd: string): { startLocal:
 // of the open shift now or at the corrected time they actually stopped.
 type PunchTarget =
   | { kind: 'in'; employeeId: number; name: string }
-  | { kind: 'out'; employeeId: number; name: string; shiftId: string; workingSince: string };
+  | { kind: 'out'; employeeId: number; name: string; shiftId: string; workingSince: string; forgotten: boolean };
 
 // A work category switch the worker missed on their open shift (p3.02).
 interface SwitchTarget {
@@ -159,6 +161,8 @@ interface BreakTarget {
   name: string;
   shiftId: string;
   clockedInAt: string;
+  /** When the board was answered, so a start on an earlier day names its day. */
+  asOf: string;
   onBreakSince?: string | null;
   activeBreakType?: StaffAssistedBreakType | null;
 }
@@ -625,7 +629,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   function openPunch(target: PunchTarget) {
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     actionKeyRef.current = newActionKey();
-    setPunchTime(guamNowLocal());
+    // Open too long: "now" is surely not when they stopped, so the time starts empty.
+    setPunchTime(target.kind === 'out' && target.forgotten ? '' : guamNowLocal());
     setPunchReason('');
     setPunchError('');
     setPunchTarget(target);
@@ -650,8 +655,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
           clocked_out_at: at, reason: punchReason.trim(),
         });
       setFeedback(punchTarget.kind === 'in'
-        ? `Clocked ${punchTarget.name} in at ${formatGuamTime(result.shift.clocked_in_at)}. The shift goes to shift review.`
-        : `Clocked ${punchTarget.name} out at ${formatGuamTime(result.shift.clocked_out_at ?? at)}${result.corrected ? ' (corrected time)' : ''}. The shift goes to shift review.`);
+        ? `Clocked ${punchTarget.name} in at ${formatGuamInstant(result.shift.clocked_in_at)}. The shift goes to shift review.`
+        : `Clocked ${punchTarget.name} out at ${formatGuamInstant(result.shift.clocked_out_at ?? at)}${result.corrected ? ' (corrected time)' : ''}. The shift goes to shift review.`);
       returnFocusRef.current = statusRef.current;
       setPunchTarget(null);
       notifyTimekeepingLiveChange(punchTarget.kind === 'in' ? 'clock_in' : 'clock_out', liveSourceIdRef.current);
@@ -874,7 +879,18 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             <p className="text-sm text-neutral-600">Nobody is clocked in.</p>
           ) : (
             <ul className="divide-y">
-              {workingRows.map((row) => (
+              {workingRows.map((row) => {
+                const canAct = !row.view_only && !row.own_record;
+                const forgotten = isForgottenClockOut(row);
+                const openClockOut = () => openPunch({
+                  kind: 'out',
+                  employeeId: row.employee_id,
+                  name: row.full_name,
+                  shiftId: row.shift_id,
+                  workingSince: formatWorkingSince(row.clocked_in_at, working.as_of),
+                  forgotten,
+                });
+                return (
                 <li key={row.shift_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                   <span className="min-w-0">
                     <span className="font-medium">{row.full_name}</span>{' '}
@@ -925,10 +941,10 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     </span>
                   </span>
                   <span className="flex min-w-0 flex-wrap items-center gap-2">
-                    {row.stale && <Badge variant="danger" wrap>{formatStaleReason(row.stale_reason ?? null)}</Badge>}
+                    {row.stale && !forgotten && <Badge variant="danger" wrap>{formatStaleReason(row.stale_reason ?? null)}</Badge>}
                     <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
                     <AttendanceBadge attendance={row.attendance} />
-                    {!row.view_only && row.status === 'working' && startBreakOptions.length > 0 && (
+                    {canAct && row.status === 'working' && startBreakOptions.length > 0 && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -939,12 +955,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                           name: row.full_name,
                           shiftId: row.shift_id,
                           clockedInAt: row.clocked_in_at,
+                          asOf: working.as_of,
                         })}
                       >
                         Start break
                       </Button>
                     )}
-                    {!row.view_only && row.status === 'on_break' && (
+                    {canAct && row.status === 'on_break' && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -955,6 +972,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                           name: row.full_name,
                           shiftId: row.shift_id,
                           clockedInAt: row.clocked_in_at,
+                          asOf: working.as_of,
                           onBreakSince: row.on_break_since,
                           activeBreakType: (row.break_type as StaffAssistedBreakType | null) ?? null,
                         })}
@@ -962,7 +980,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         End break
                       </Button>
                     )}
-                    {!row.view_only && row.status === 'working' && (row.allowed_work_categories ?? []).some((category) => category.id !== row.work_category_id) && (
+                    {canAct && row.status === 'working' && (row.allowed_work_categories ?? []).some((category) => category.id !== row.work_category_id) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -974,22 +992,21 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         Switch work
                       </Button>
                     )}
-                    {!row.view_only && <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => openPunch({
-                        kind: 'out',
-                        employeeId: row.employee_id,
-                        name: row.full_name,
-                        shiftId: row.shift_id,
-                        workingSince: formatWorkingSince(row.clocked_in_at, working.as_of),
-                      })}
-                    >
-                      Clock out
-                    </Button>}
+                    {canAct && !forgotten && <Button variant="outline" size="sm" onClick={openClockOut}>Clock out</Button>}
                   </span>
+                  {forgotten && (
+                    <div className="w-full">
+                      <ForgottenClockOut
+                        row={row}
+                        asOf={working.as_of}
+                        onFix={canAct ? openClockOut : undefined}
+                        reviewersPath={audience === 'staff' ? `/companies/${working.company_id}/timekeeping-assignments#review-groups` : undefined}
+                      />
+                    </div>
+                  )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
 
@@ -1511,7 +1528,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             <DialogTitle>{punchTarget?.kind === 'in' ? 'Clock in' : 'Clock out'} {punchTarget?.name}</DialogTitle>
             <DialogDescription>
               {punchTarget?.kind === 'out'
-                ? `In since ${punchTarget.workingSince}. Clock them out now, or at the time they actually stopped. The punch is saved under your name with your reason.`
+                ? `In since ${punchTarget.workingSince}. ${punchTarget.forgotten ? 'Enter when they actually stopped.' : 'Clock them out now, or at the time they actually stopped.'} The punch is saved under your name with your reason.`
                 : 'Clock the worker in now, or earlier today if they forgot. The punch is saved under your name with your reason.'}
             </DialogDescription>
           </DialogHeader>
@@ -1604,8 +1621,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </DialogTitle>
             <DialogDescription>
               {breakTarget?.kind === 'start'
-                ? `Clocked in at ${formatGuamTime(breakTarget.clockedInAt)}. Start a break now, or at the time they stepped away. Saved under your name with your reason.`
-                : `On ${breakTypeLabel(breakTarget?.activeBreakType).toLowerCase()}${breakTarget?.onBreakSince ? ` since ${formatGuamTime(breakTarget.onBreakSince)}` : ''}. End the break now, or at the time they returned. Saved under your name with your reason.`}
+                ? `In since ${formatWorkingSince(breakTarget.clockedInAt, breakTarget.asOf)}. Start a break now, or at the time they stepped away. Saved under your name with your reason.`
+                : `On ${breakTypeLabel(breakTarget?.activeBreakType).toLowerCase()}${breakTarget?.onBreakSince ? ` since ${formatWorkingSince(breakTarget.onBreakSince, breakTarget.asOf)}` : ''}. End the break now, or at the time they returned. Saved under your name with your reason.`}
             </DialogDescription>
           </DialogHeader>
           <form

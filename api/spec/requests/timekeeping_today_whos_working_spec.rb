@@ -849,6 +849,38 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response.parsed_body.dig("whos_working", "working").size).to eq(2)
     end
 
+    it "says who can fix a clock-out left open over 12 hours, without the break, place or schedule" do
+      admin = staff_user(:org_admin, "whole")
+      travel_to(now_guam + 11.hours)
+      get board_paths.first, headers: staff_headers(admin)
+      expect(response.parsed_body["working"]).to all(satisfy { |row| !row.key?("stale") && !row.key?("ask_names") })
+
+      # 12 hours, and well past a day: the same words either way.
+      [ 12.hours, 26.hours ].each do |open_for|
+        travel_to(now_guam + open_for)
+        board_paths.each do |path|
+          get path, headers: staff_headers(admin)
+          rows = response.parsed_body["working"].index_by { |row| row["full_name"] }
+          expect(rows.values.map(&:keys)).to all(match_array(%w[
+            employee_id full_name shift_id status clocked_in_at elapsed_seconds work_category_name view_only stale stale_reason ask_names
+          ]))
+          expect(rows[ana.full_name]).to include("stale_reason" => "overdue_auto_close", "ask_names" => [ "Carl Config", "Rosa Admin", "Sam Supervisor" ])
+          expect(rows[ben.full_name]).to include("stale_reason" => "overdue_auto_close", "ask_names" => [ "Carl Config", "Rosa Admin" ])
+          expect(response.body).not_to include("Harbor Kitchen", "scheduled_shift", "@demo-clock.example")
+        end
+      end
+
+      # Someone who reviews them gets the full row to act on, and no one to ask.
+      get board_paths.first, headers: staff_headers(config_only_accountant)
+      expect(response.parsed_body["working"]).to all(include("stale" => true, "stale_reason" => "overdue_auto_close"))
+      expect(response.parsed_body["working"]).to all(satisfy { |row| !row.key?("ask_names") && !row.key?("own_record") })
+
+      # With nobody left to review South, the list is empty rather than wrong.
+      TenantScope.with_company(company.id) { TimekeepingReviewGroupReviewer.where(review_group_id: @south).update_all(status: "revoked", revoked_at: Time.current, revoked_by_user_id: org_admin.id) }
+      get board_paths.first, headers: staff_headers(admin)
+      expect(response.parsed_body["working"].find { |row| row["full_name"] == ben.full_name }["ask_names"]).to eq([])
+    end
+
     it "shows a groupless admin's Today with the board and no review work" do
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(staff_user(:org_admin, "whole"))
       expect(response).to have_http_status(:ok), response.body
@@ -1413,6 +1445,8 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(open_cat).to include("count" => 0, "severity" => "info")
       expect(open_cat["details"]).to include("open_count" => 0, "stale_count" => 0, "overdue_count" => 0)
       expect(body["whos_working"]["working"].map { |row| row["full_name"] }).to eq([ sam_emp.full_name ])
+      # Nobody clocks themselves out here, so their own row says whose it is.
+      expect(body["whos_working"]["working"].sole).to include("own_record" => true, "stale_reason" => "overdue_auto_close")
 
       # When another worker (Ana) in Sam's review group ALSO has an overdue open shift,
       # open_clocks counts ONLY Ana (1) and links to stuck review, while Who's Working shows both.
@@ -1435,6 +1469,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       )
       expect(open_item["details"]).to include("open_count" => 1, "stale_count" => 1, "overdue_count" => 1)
       expect(body["whos_working"]["working"].map { |row| row["full_name"] }).to contain_exactly(sam_emp.full_name, ana.full_name)
+      expect(body["whos_working"]["working"].find { |row| row["full_name"] == ana.full_name }).not_to have_key("own_record")
     end
 
     it "stays dark (404 module_switched_off) for real companies with phone clock switched off" do

@@ -223,7 +223,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       employee_id: 55, shift_id: '501', clocked_out_at: '2026-12-07T10:00:00+10:00', reason: 'Left at 10',
     });
     expect(clockOut.mock.calls[1][0].action_key).not.toBe(clockOut.mock.calls[0][0].action_key);
-    expect(await screen.findByText(/Clocked Ana Cruz out at 10:00 AM \(corrected time\)/)).toBeTruthy();
+    expect(await screen.findByText(/Clocked Ana Cruz out at Dec 7, 10:00 AM \(corrected time\)/)).toBeTruthy();
   });
 
   it('records a work category switch the worker missed, with a reason, and offers it only for categories they may switch to', async () => {
@@ -346,6 +346,49 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
     await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(2));
     expect(getActivity).toHaveBeenCalledTimes(1);
+  });
+
+  const forgotten = { ...whosWorking.working[0], clocked_in_at: '2026-12-06T13:00:00+10:00', worked_seconds_so_far: 75_900, stale: true, stale_reason: 'overdue_auto_close' as const };
+
+  it('says a shift left open started yesterday, and opens the clock-out with no time filled in', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, working: [forgotten, whosWorking.working[1]] });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const user = userEvent.setup();
+    render(<TimekeepingTeam />);
+    const warning = await screen.findByTestId('forgotten-clock-out');
+    expect(warning.textContent).toContain('Started yesterday at 1:00 PM. May have forgotten to clock out.');
+    await user.click(within(warning).getByRole('button', { name: 'Fix clock-out for Ana Cruz' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/^In since yesterday 1:00 PM\./)).toBeTruthy();
+    expect((within(dialog).getByLabelText('Stopped (Guam time)') as HTMLInputElement).value).toBe('');
+  });
+
+  it('names the day in the Start break window when the shift did not start today', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, working: [{ ...forgotten, stale: false, stale_reason: null }] });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const user = userEvent.setup();
+    render(<TimekeepingTeam />);
+    await user.click((await screen.findAllByRole('button', { name: /^Start break/ }))[0]);
+    expect((await screen.findByRole('dialog')).textContent).toMatch(/yesterday 1:00 PM/);
+  });
+
+  it('tells someone who may not fix a shift left open who to ask, with no button', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({
+      ...whosWorking, whole_team: true, review_groups_assigned: true,
+      working: [
+        { ...forgotten, own_record: true },
+        { employee_id: 77, full_name: 'Cora Lim', shift_id: '502', status: 'working', clocked_in_at: forgotten.clocked_in_at, elapsed_seconds: 75_900,
+          work_category_name: null, view_only: true, stale: true, stale_reason: 'overdue_auto_close', ask_names: ['Rosa Admin'] },
+      ],
+    });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    render(<MemoryRouter><TimekeepingTeam /></MemoryRouter>);
+    const warnings = (await screen.findAllByTestId('forgotten-clock-out')).map((box) => box.textContent);
+    expect(warnings).toEqual([
+      expect.stringContaining('This is your own shift. Ask another manager to fix it.'),
+      expect.stringContaining('Ask Rosa Admin to fix it.'),
+    ]);
+    expect(screen.queryByRole('button', { name: /clock.out|start break/i })).toBeNull();
   });
 
   it('offers buttons only for people in the owner’s own review groups', async () => {
