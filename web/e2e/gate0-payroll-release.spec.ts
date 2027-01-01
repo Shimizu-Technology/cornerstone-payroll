@@ -405,7 +405,8 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
 
   test('closes a staged employee import when the company changes', async ({ page }): Promise<void> => {
     await page.goto(`/companies/${fixture.company_id}/employees`);
-    await page.getByRole('button', { name: 'Bulk Import' }).click();
+    await page.getByRole('button', { name: 'More for employees' }).click();
+    await page.getByRole('menuitem', { name: 'Add many from a file' }).click();
     await expect(page.getByRole('heading', { name: 'Bulk Import Employees' })).toBeVisible();
 
     await page.evaluate((path): void => {

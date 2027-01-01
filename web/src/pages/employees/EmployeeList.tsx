@@ -18,6 +18,7 @@ import {
   Clock3
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/action-menu';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -125,6 +126,12 @@ export function EmployeeList() {
     return state?.portalNotice ?? null;
   });
   const [showBulkImport, setShowBulkImport] = useState(false);
+  // Set from More: the roles and departments form, or the temporary rule for incomplete entry.
+  const [panel, setPanel] = useState<'organization' | 'entry' | null>(null);
+  useEffect(() => { setPanel(null); }, [companyId]);
+  const canChangeEntryRules = useSelectedCompanyCapability('manage_client_administration', companyId) && canWriteCompany(activeCompany, 'manage_client_administration');
+  // Phones only: filters stay folded until asked for, so the first name is near the top.
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [attention, setAttention] = useState<{ companyId: number; count: number }>();
   const [attentionRetry, setAttentionRetry] = useState(0);
   const [attentionError, setAttentionError] = useState<number>();
@@ -385,6 +392,31 @@ export function EmployeeList() {
     return next;
   });
 
+  const iconClass = 'h-4 w-4';
+  const contactDetailsWaiting = companyMeta?.needs_contact_details_count ?? 0;
+  const canReviewForms = !isClient && hasCapability?.('payroll_operations');
+  // Staff find these under More; clients have few enough to keep as buttons.
+  const headerLinks: ActionMenuItem[] = [
+    { key: 'contact', label: `${isClient ? 'Employee contact details' : 'Contact details'}${contactDetailsWaiting > 0 ? ` (${contactDetailsWaiting} to finish)` : ''}`,
+      icon: <Mail className={iconClass} />, onSelect: () => navigate(employeeContactDetailsPath(companyId)) },
+    ...(isClient || hasCapability?.('payroll_operations') ? [{ key: 'tracker', label: 'W-4 and W-9 tracker',
+      icon: <FileCheck2 className={iconClass} />, onSelect: () => navigate(formsTrackerPath(companyId)) }] : []),
+    ...(!isClient ? [{ key: 'work-profiles', label: 'Work profiles',
+      icon: <Clock3 className={iconClass} />, onSelect: () => navigate(workProfilesPath(companyId)) }] : []),
+    ...(canReviewForms && activeCompany?.w4_digital_enabled === true ? [{ key: 'w4-reviews', label: 'W-4s to review',
+      icon: <FileCheck2 className={iconClass} />, onSelect: () => navigate(w4ReviewsPath(companyId)) }] : []),
+    ...(canReviewForms && activeCompany?.w9_digital_enabled === true ? [{ key: 'w9-reviews', label: 'W-9s to review',
+      icon: <FileCheck2 className={iconClass} />, onSelect: () => navigate(w9ReviewsPath(companyId)) }] : []),
+    ...((isClient ? !isClientViewer : hasCapability?.('payroll_operations')) && activeCompany?.w4_digital_enabled === true ? [{ key: 'exempt', label: 'Exempt W-4 Renewals',
+      icon: <FileCheck2 className={iconClass} />, onSelect: () => navigate(w4ExemptRenewalsPath(companyId)) }] : []),
+    ...(!isClient && canAddEmployee ? [
+      { key: 'bulk', label: 'Add many from a file', icon: <Upload className={iconClass} />, onSelect: () => setShowBulkImport(true) },
+      { key: 'organization', label: 'Roles and departments', icon: <Users className={iconClass} />, onSelect: () => setPanel('organization') },
+    ] : []),
+    ...(!isClient && canChangeEntryRules ? [{ key: 'entry', label: 'Allow incomplete entry temporarily', icon: <Clock3 className={iconClass} />, onSelect: () => setPanel('entry') }] : []),
+  ];
+  const activeFilters = [status !== 'active', employmentType, departmentId, needsAttention, intakeStatus, configurationReviewStatus].filter(Boolean).length;
+
   return (
     <div>
       <Header
@@ -393,54 +425,12 @@ export function EmployeeList() {
           ? isClientViewer || activeCompany?.client_view_only
             ? 'View employees and their setup. Your access is view only.'
             : `Add, edit, terminate, and rehire employees directly. Incomplete setup blocks pay until finished or an admin at ${firm} overrides it. ${sentenceStart(firm)} verifies the changes afterwards.`
-          : "Manage your company's employees"}
+          : 'Choose a name to open their record.'}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" onClick={() => navigate(employeeContactDetailsPath(companyId))}>
-              <Mail className="w-4 h-4 mr-2" />
-              {isClient ? 'Employee contact details' : 'Contact Details'}
-              {typeof companyMeta?.needs_contact_details_count === 'number' && companyMeta.needs_contact_details_count > 0 && (
-                <Badge variant="warning" className="ml-2">
-                  {companyMeta.needs_contact_details_count}
-                </Badge>
-              )}
-            </Button>
-            {(isClient || hasCapability?.('payroll_operations')) && (
-              <Button variant="outline" onClick={() => navigate(formsTrackerPath(companyId))}>
-                <FileCheck2 className="mr-2 h-4 w-4" />
-                W-4 and W-9 tracker
-              </Button>
-            )}
-            {!isClient && (
-              <Button variant="outline" onClick={() => navigate(workProfilesPath(companyId))}>
-                <Clock3 className="mr-2 h-4 w-4" />
-                Work profiles
-              </Button>
-            )}
-            {!isClient && hasCapability?.('payroll_operations') && activeCompany?.w4_digital_enabled === true && (
-              <Button variant="outline" onClick={() => navigate(w4ReviewsPath(companyId))}>
-                <FileCheck2 className="mr-2 h-4 w-4" />
-                W-4s to review
-              </Button>
-            )}
-            {!isClient && hasCapability?.('payroll_operations') && activeCompany?.w9_digital_enabled === true && (
-              <Button variant="outline" onClick={() => navigate(w9ReviewsPath(companyId))}>
-                <FileCheck2 className="mr-2 h-4 w-4" />
-                W-9s to review
-              </Button>
-            )}
-            {(isClient ? !isClientViewer : hasCapability?.('payroll_operations')) && activeCompany?.w4_digital_enabled === true && (
-              <Button variant="outline" onClick={() => navigate(w4ExemptRenewalsPath(companyId))}>
-                <FileCheck2 className="w-4 h-4 mr-2" />
-                Exempt W-4 Renewals
-              </Button>
-            )}
-            {canAddEmployee && !isClient && (
-              <Button variant="outline" onClick={() => setShowBulkImport(true)}>
-                <Upload className="w-4 h-4 mr-2" />
-                Bulk Import
-              </Button>
-            )}
+            {isClient && headerLinks.map((link) => (
+              <Button key={link.key} variant="outline" onClick={link.onSelect}>{link.icon}<span className="ml-2">{link.label}</span></Button>
+            ))}
             {onboardingPermissions?.add_contractor && !readOnlyWorkspace && (
               <Button variant="outline" onClick={() => setShowAddContractor(true)}>
                 <Plus className="w-4 h-4 mr-2" />
@@ -453,6 +443,7 @@ export function EmployeeList() {
                 Add Employee
               </Button>
             )}
+            {!isClient && <ActionMenu size="md" items={headerLinks} menuLabel="More for employees" ariaLabel="More for employees" />}
           </div>
         }
       />
@@ -471,9 +462,10 @@ export function EmployeeList() {
             <Button variant="outline" className="min-h-11" onClick={() => setAttentionRetry((count) => count + 1)}>Try again</Button>
           </div>
         </ActionFeedback>}
-        {!clientManaged && <EmployeeIntakeSettingsPanel key={`intake-${companyId}`} companyId={companyId} isClient={isClient} readOnly={readOnlyWorkspace} />}
-        {canAddEmployee && !isClientViewer && (
-          <EmployeeOrganizationPanel key={`org-${companyId}`} companyId={companyId} isClient={isClient} employees={companyEmployees}
+        {!clientManaged && <EmployeeIntakeSettingsPanel key={`intake-${companyId}-${panel === 'entry'}`} companyId={companyId} isClient={isClient} readOnly={readOnlyWorkspace}
+          quiet={!isClient && panel !== 'entry'} startOpen={panel === 'entry'} onClose={() => setPanel(null)} />}
+        {canAddEmployee && !isClientViewer && (isClient || panel === 'organization') && (
+          <EmployeeOrganizationPanel key={`org-${companyId}`} onClose={isClient ? undefined : () => setPanel(null)} companyId={companyId} isClient={isClient} employees={companyEmployees}
             onSaved={() => { void fetchEmployees(); void fetchDepartments(); }} />
         )}
         {/* Filters */}
@@ -490,7 +482,10 @@ export function EmployeeList() {
             />
           </div>
           
-          <div className="grid min-w-0 grid-cols-1 gap-4 sm:flex sm:flex-1 sm:basis-96 sm:flex-wrap">
+          <Button variant="outline" className="w-full sm:hidden" aria-expanded={filtersOpen} aria-controls="employee-filters" onClick={() => setFiltersOpen((open) => !open)}>
+            {filtersOpen ? 'Hide filters' : activeFilters > 0 ? `Filters (${activeFilters} on)` : 'Filters'}
+          </Button>
+          <div id="employee-filters" className={`min-w-0 grid-cols-1 gap-4 sm:flex sm:flex-1 sm:basis-96 sm:flex-wrap ${filtersOpen ? 'grid' : 'hidden'}`}>
             <Select
               aria-label="Employee status"
               value={status}
@@ -539,7 +534,7 @@ export function EmployeeList() {
               <option value="true">Needs attention</option>
             </Select>}
 
-            {!isClient && <Select value={intakeStatus} onChange={(event) => updateFilter('intake_status', event.target.value)} className="w-full sm:w-44" aria-label="Profile completeness"><option value="">All profiles</option><option value="incomplete">Incomplete profiles</option></Select>}
+            {!isClient && <Select value={intakeStatus} onChange={(event) => updateFilter('intake_status', event.target.value)} className="w-full sm:w-44" aria-label="Profile completeness"><option value="">Any details</option><option value="incomplete">Details missing</option></Select>}
             {!isClient && (
               <Select
                 value={configurationReviewStatus}
@@ -547,8 +542,8 @@ export function EmployeeList() {
                 className="w-full sm:w-44"
                 aria-label="Setup review status"
               >
-                <option value="">All setup reviews</option>
-                <option value="needs_review">Needs setup review</option>
+                <option value="">Any setup</option>
+                <option value="needs_review">Setup to check</option>
               </Select>
             )}
           </div>
@@ -612,7 +607,7 @@ export function EmployeeList() {
               {hasActiveFilters
                 ? 'Try adjusting your filters.'
                 : !canAddEmployee
-                  ? 'No employees are available in this workspace.'
+                  ? 'There are no employees here yet.'
                 : 'Get started by adding your first employee.'}
             </p>
             {!hasActiveFilters && canAddEmployee && (
