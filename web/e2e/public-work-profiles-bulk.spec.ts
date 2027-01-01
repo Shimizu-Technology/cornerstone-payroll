@@ -213,7 +213,7 @@ for (const viewport of VIEWPORTS) {
       });
       await page.goto('/companies/1/employees/work-profiles');
       const row = page.getByTestId('work-profile-row').filter({ hasText: 'Employee 08' });
-      await row.getByRole('checkbox').check();
+      await row.getByRole('checkbox', { name: /^Select / }).check();
       await expect(row.getByTestId('confirm-in-place-note')).toContainText('keeps its start date');
       await row.getByTestId('confirm-in-place-note').evaluate((element) => element.scrollIntoView({ block: 'center' }));
       await capture(page, 'work-profiles-confirm-in-place', viewport.width);
@@ -231,7 +231,7 @@ for (const viewport of VIEWPORTS) {
       })));
       await page.goto('/companies/1/employees/work-profiles');
       const row = page.getByTestId('work-profile-row').filter({ hasText: 'Employee 02' });
-      await row.getByRole('checkbox').check();
+      await row.getByRole('checkbox', { name: /^Select / }).check();
       await row.getByLabel('Start date for Employee 02').fill('2026-12-14');
       await expect(row.getByTestId('backdate-warning')).toContainText('before this workweek');
       // Centre the warning so the sticky selection bar doesn't cover it.
