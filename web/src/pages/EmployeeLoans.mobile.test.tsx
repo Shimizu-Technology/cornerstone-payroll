@@ -67,6 +67,7 @@ it('puts Stop at the top of a recurring deduction and still asks for confirmatio
 
   render(<EmployeeLoans />);
   fireEvent.click(await screen.findByRole('button', { name: /Casey Sample/ }));
+  fireEvent.click(await screen.findByText('Stop this deduction'));
   const reason = await screen.findByRole('textbox', { name: 'Reason to stop permanently' });
   const details = screen.getByText('Recurring deduction without a known balance');
   expect(reason.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

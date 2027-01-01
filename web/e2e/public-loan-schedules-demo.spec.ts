@@ -851,6 +851,10 @@ for (const width of [390, 1280]) {
     const row = page.getByRole('button', { name: /Employee Alpha.*Sample equipment deduction/ });
     await row.click();
     const reason = page.getByRole('textbox', { name: 'Reason to stop permanently' });
+    const open = page.getByText('Stop this deduction', { exact: true });
+    await expect(open).toBeVisible();
+    await expect(reason).toBeHidden();
+    await open.click();
     await expect(reason).toBeVisible();
 
     const evidence = process.env.P289_CAPTURE;

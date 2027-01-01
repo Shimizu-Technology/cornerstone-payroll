@@ -2429,6 +2429,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
       await transition('Resume', 'reactivate', 'active');
       await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      await page.getByText('Stop this deduction', { exact: true }).click();
       await page.getByLabel('Reason to stop permanently', { exact: true }).fill('Synthetic client authorization');
       await transition('Stop Permanently', 'stop', 'stopped');
       await expect(page.getByRole('combobox').nth(1)).toHaveValue('stopped');

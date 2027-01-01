@@ -818,11 +818,14 @@ export default function EmployeeLoans() {
                     )}
 
                     {loan.tracking_mode === 'recurring_no_balance' && !['paid_off', 'stopped'].includes(loan.status) && (
-                      <div className="mb-4 grid gap-2 rounded-2xl border border-red-200 bg-red-50 p-3 sm:grid-cols-[1fr_auto] sm:items-end">
-                        <label className="space-y-1.5 text-sm font-medium text-red-950">Reason to stop permanently<Input value={stopReason} onChange={(event) => setStopReason(event.target.value)} placeholder="Example: Client confirmed final deduction" /></label>
-                        <Button variant="danger" onClick={() => void handleStop(expandedLoan)} disabled={!stopReason.trim() || loanActionId === loan.id || recordingLoanTransaction}>Stop Permanently</Button>
-                        <p className="text-xs leading-5 text-red-800 sm:col-span-2">Use Pause for a temporary hold. Stop Permanently closes this schedule and requires a new authorized setup to resume later.</p>
-                      </div>
+                      <details className="mb-4">
+                        <summary className="inline-flex min-h-11 cursor-pointer items-center text-sm font-semibold text-red-800 underline underline-offset-2">Stop this deduction</summary>
+                        <div className="mt-2 grid gap-2 rounded-2xl border border-red-200 bg-red-50 p-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                          <label className="space-y-1.5 text-sm font-medium text-red-950">Reason to stop permanently<Input value={stopReason} onChange={(event) => setStopReason(event.target.value)} placeholder="Example: Client confirmed final deduction" /></label>
+                          <Button variant="danger" onClick={() => void handleStop(expandedLoan)} disabled={!stopReason.trim() || loanActionId === loan.id || recordingLoanTransaction}>Stop Permanently</Button>
+                          <p className="text-xs leading-5 text-red-800 sm:col-span-2">Use Pause for a temporary hold. Stop Permanently closes this schedule and requires a new authorized setup to resume later.</p>
+                        </div>
+                      </details>
                     )}
 
                     <div className={`mb-4 flex items-start gap-3 rounded-2xl border px-4 py-3 text-sm ${expandedLoan.tracking_mode === 'balance_tracked' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-blue-200 bg-blue-50 text-blue-950'}`}>
