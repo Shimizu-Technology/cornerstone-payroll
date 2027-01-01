@@ -184,11 +184,8 @@ describe('Notice Responses', () => {
     }));
     renderDetail();
     const cue = await screen.findByRole('region', { name: 'Where this notice belongs' });
-    expect(within(cue).getByText(/Log it in Tax agency letters, not here/)).toBeTruthy();
-    expect(within(cue).getByText(/Notices about Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters belong in Tax agency letters/)).toBeTruthy();
-    // On the return's page the reference field is under Edit details, not "below".
-    expect(within(cue).getByText(/“Payroll notice reference” under Edit details/)).toBeTruthy();
-    expect(within(cue).getByText(/Income-tax and Guam GRT notices stay here/)).toBeTruthy();
+    expect(cue.textContent).toContain('Use Tax agency letters for payroll.');
+    expect(cue.textContent).toContain('If a letter covers both, log the payroll part there and add its reference here.');
   });
 
   it('shows no routing cue on an ordinary return', async () => {
