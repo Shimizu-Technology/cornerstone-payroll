@@ -19,8 +19,9 @@ module Timekeeping
       TEXT_MUTED = "666666"
       CELL = { size: 8, padding: [ 4, 4 ], border_color: BORDER, text_color: TEXT_DARK }.freeze
       ESTIMATE_CELL_LABEL = MISSING_CLOCK_OUT_LABEL.sub(", ", ",\n").freeze
-      # The Letter page has 540 points between the margins. Keep the status
-      # note from squeezing the dates, times and hours into narrower columns.
+      # The Letter page has 540 points between the margins. Keep a long name or
+      # the estimate note from squeezing the hours into narrower columns.
+      SUMMARY_COLUMN_WIDTHS = [ 120, 36, 44, 46, 44, 44, 48, 48, 48, 62 ].freeze
       TIMESHEET_COLUMN_WIDTHS = [ 76, 42, 42, 53, 60, 42, 44, 45, 49, 87 ].freeze
 
       def initialize(payload, kind:)
@@ -115,7 +116,7 @@ module Timekeeping
         end
         total_label = WorkforceHoursExport.clock_out_total_note(shifts) ? "Total\n#{ESTIMATE_CELL_LABEL}" : "Total"
         rows << [ total_label, *summary_figures(totals) ]
-        styled_table(pdf, rows, numeric_from: 1, total_row: true)
+        styled_table(pdf, rows, numeric_from: 1, total_row: true, column_widths: SUMMARY_COLUMN_WIDTHS)
         pdf.move_down 8
         if totals["denied_shift_count"].positive?
           denied = "Denied shifts, not counted: #{totals['denied_shift_count']} (#{totals['denied_hours']} hours)"

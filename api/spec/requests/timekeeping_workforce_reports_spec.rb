@@ -377,6 +377,19 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
       timesheet = pdf_text(download("timesheet_pdf")).squish
       expect(timesheet).to match(/Denied \(not counted\).*?#{label}.*?Total .*?0 counted/)
       expect(timesheet).not_to include("Check the actual time before signing")
+
+      summary = pdf_text(download("hours_summary_pdf")).squish
+      expect(summary).to include("Denied shifts, not counted: 1 (12.00 hours) · #{label}")
+      expect(summary.scan(label).size).to eq(1)
+    end
+
+    it "keeps every heading and figure of the summary PDF whole beside a long name with an estimate" do
+      employee_a.update!(first_name: "Maria Concepcion", last_name: "Santos")
+      add_auto_closure!(create_shift!(subject: @subject_a, in_at: ts("2026-12-10", "06:00"), out_at: ts("2026-12-10", "18:00")))
+
+      page = pdf_text(download("hours_summary_pdf"))
+      expect(page).to match(/^ *Worker +Shifts +Regular +Overtime +Worked +Paid +Unpaid +Approved +Waiting +Needs *$/)
+      expect(page).to match(/^ *Maria Concepcion Santos +1 +12\.00 +0\.00 +12\.00 +0\.00 +0\.00 +0\.00 +12\.00 +0\.00 *$/)
     end
 
     it "gives the same totals in the summary PDF, timesheets PDF, summary CSV and the sum of the detailed CSV" do
