@@ -294,8 +294,9 @@ describe('one return', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows a letter with no steps', async () => {
-    await openReturn(quietReturn({ title: '2026 tax letter', letter: true, headline: 'We’re answering your letter', steps: null }));
+  it('shows which letter it is, with no steps', async () => {
+    await openReturn(quietReturn({ title: '2026 tax letter', letter_about: 'Missing page · IRS · dated Dec 1, 2026', letter: true, headline: 'We’re answering your letter', steps: null }));
+    expect(screen.getByText('Missing page · IRS · dated Dec 1, 2026')).toBeTruthy();
     expect(screen.queryByRole('list', { name: 'Where your return is' })).toBeNull();
   });
 
@@ -583,33 +584,143 @@ describe('sending a paper', () => {
     expect(await screen.findByText('We can’t take files for a moment, so nothing was sent. We already have “W-2”.')).toBeTruthy();
   });
 
-  it('keeps the form, its file and its upload when what we need changes', async () => {
-    const come = (taxReturn: TaxPortalReturn) => {
-      mocks.portal.getReturn.mockResolvedValue(taxReturn);
-      act(() => { window.document.dispatchEvent(new Event('visibilitychange')); });
-      return screen.findByRole('heading', { level: 1, name: taxReturn.headline });
-    };
-    await openReturn(quietReturn());
-    const more = await screen.findByRole('form', { name: 'Send another paper' });
-    await choose(more, pdf('spare.pdf'));
-    await come(clientReturn());
-    // "Send a paper" is at the top now; the one with a file in it stays too.
-    expect(sendForm('Send another paper')).toBe(more);
-    expect(within(more).getByText('spare.pdf')).toBeTruthy();
+  /** The client comes back to the page and the server says something new. */
+  const comeBack = (taxReturn: TaxPortalReturn) => {
+    mocks.portal.getReturn.mockResolvedValue(taxReturn);
+    act(() => { window.document.dispatchEvent(new Event('visibilitychange')); });
+    return screen.findByRole('heading', { level: 1, name: taxReturn.headline });
+  };
+  const busy503 = new ApiError('Service unavailable', 503);
 
-    const any = sendForm('Send a paper');
+  it('has one form for any paper, which moves to where it is wanted only when it has no file in it', async () => {
+    const forAny = () => screen.queryAllByRole('form', { name: /^Send (a|another) paper$/ });
+    await openReturn(quietReturn());
+    const form = await screen.findByRole('form', { name: 'Send another paper' });
+    await choose(form, pdf('spare.pdf'));
+    await comeBack(clientReturn());
+    expect(forAny()).toEqual([form]);
+    expect(within(form).getByText('spare.pdf')).toBeTruthy();
+
+    // Still there while it is sent, whatever we need by then.
     let fail: (reason: unknown) => void = () => undefined;
     mocks.portal.upload.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
-    await choose(any, pdf('scan.pdf'));
-    await userEvent.selectOptions(within(any).getByLabelText('What is it?'), 'w2');
-    await userEvent.click(within(any).getByRole('button', { name: 'Send it' }));
-    await come(askedReturn([asked()]));
-    expect(sendForm('Send a paper')).toBe(any);
-    act(() => fail(new ApiError('Service unavailable', 503)));
-    expect(await within(any).findByText('We can’t take files for a moment, so nothing was sent. Try again in a few minutes.')).toBeTruthy();
-    expect(within(any).getByText('scan.pdf')).toBeTruthy();
-    // What we now ask for by name can be matched to it.
-    expect(within(any).getByRole('option', { name: 'W-2', hidden: false, selected: false })).toBeTruthy();
+    await userEvent.selectOptions(within(form).getByLabelText('What is it?'), 'w2');
+    await userEvent.click(within(form).getByRole('button', { name: 'Send it' }));
+    await comeBack(askedReturn([asked()]));
+    await comeBack(clientReturn());
+    expect(forAny()).toEqual([form]);
+
+    // Refused, it has no file any more, so an error alone doesn't keep it there. The error goes along.
+    act(() => fail(new ApiError('That kind of file can’t be used', 422, undefined, { code: 'tax_document_file_invalid' })));
+    await waitFor(() => expect(forAny()).toEqual([sendForm('Send a paper')]));
+    expect(within(sendForm('Send a paper')).getByText(/That kind of file can’t be used/)).toBeTruthy();
+    expect(screen.getAllByText(/That kind of file can’t be used/)).toHaveLength(1);
+  });
+
+  it('takes the form away when sending is turned off before the file was sent, and says so', async () => {
+    await openReturn(quietReturn());
+    await choose(await screen.findByRole('form', { name: 'Send another paper' }), pdf('spare.pdf'));
+    await comeBack(quietReturn({ headline: 'We’re finishing your return', documents_enabled: false }));
+    expect(screen.queryByRole('form')).toBeNull();
+    expect(screen.getByText('You can’t send papers here right now.')).toBeTruthy();
+  });
+
+  it('locks every other form, and its note, while a file is on its way', async () => {
+    await openReturn(askedReturn([asked()]));
+    const card = sendForm('Send W-2');
+    await choose(card, pdf());
+    await userEvent.click(within(card).getByText('Add a note'));
+    const more = await screen.findByRole('form', { name: 'Send another paper' });
+    await choose(more, pdf('spare.pdf'));
+    await userEvent.selectOptions(within(more).getByLabelText('What is it?'), 'id');
+    let fail: (reason: unknown) => void = () => undefined;
+    mocks.portal.upload.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    await userEvent.click(within(more).getByRole('button', { name: 'Send it' }));
+    const controls = () => [within(card).getByLabelText<HTMLInputElement>('Note for our office'), ...within(card).getAllByRole<HTMLButtonElement>('button')];
+    expect(controls()).toHaveLength(3);
+    expect(controls().map((control) => control.disabled)).toEqual([true, true, true]);
+    act(() => fail(busy503));
+    await waitFor(() => expect(controls().map((control) => control.disabled)).toEqual([false, false, false]));
+  });
+
+  it('never takes the focus from where the client has gone since', async () => {
+    let finish: (result: unknown) => void = () => undefined;
+    mocks.portal.upload.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    await openReturn(askedReturn([asked()]));
+    const form = sendForm('Send W-2');
+    await choose(form, pdf());
+    await userEvent.click(within(form).getByRole('button', { name: 'Send it' }));
+    const elsewhere = screen.getByRole('link', { name: /Permissions/ });
+    elsewhere.focus();
+    const received = asked({ status: 'received', document_id: 530 });
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([received]));
+    await act(async () => { finish({ document: clientFile({ id: 530, filename: 'w2.pdf' }), document_request: { outcome: 'received', request: received } }); });
+    expect(await screen.findByText(/^Thanks, we got “W-2”/)).toBeTruthy();
+    expect(window.document.activeElement).toBe(elsewhere);
+  });
+
+  it('forgets a file that wasn’t sent once another is chosen anywhere on the page', async () => {
+    await openReturn(askedReturn([asked(), photoId]));
+    const card = sendForm('Send W-2');
+    await choose(card, pdf());
+    mocks.portal.upload.mockRejectedValue(busy503);
+    await userEvent.click(within(card).getByRole('button', { name: 'Send it' }));
+    expect(await within(card).findByText(/nothing was sent/)).toBeTruthy();
+    await choose(await screen.findByRole('form', { name: 'Send another paper' }), pdf('spare.pdf'));
+    expect(screen.queryByText(/nothing was sent/)).toBeNull();
+    await comeBack(askedReturn([photoId]));
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Send W-2' })).toBeNull());
+    expect(screen.queryByText(/nothing was sent/)).toBeNull();
+  });
+
+  it('forgets why a file wasn’t sent once it is sent again', async () => {
+    await openReturn(askedReturn([asked()]));
+    const card = sendForm('Send W-2');
+    await choose(card, pdf());
+    mocks.portal.upload.mockRejectedValueOnce(busy503);
+    await userEvent.click(within(card).getByRole('button', { name: 'Send it' }));
+    expect(await within(card).findByText(/nothing was sent/)).toBeTruthy();
+    const received = asked({ status: 'received', document_id: 531 });
+    mocks.portal.upload.mockResolvedValue({ document: clientFile({ id: 531, filename: 'w2.pdf' }), document_request: { outcome: 'received', request: received } });
+    mocks.portal.getReturn.mockResolvedValue(askedReturn([received]));
+    await userEvent.click(within(card).getByRole('button', { name: 'Send it' }));
+    expect(await screen.findByText(/^Thanks, we got “W-2”/)).toBeTruthy();
+    // The thank-you goes when the next file is chosen, and the old problem doesn't come back in its place.
+    await choose(await screen.findByRole('form', { name: 'Send another paper' }), pdf('spare.pdf'));
+    expect(screen.queryByText(/Thanks, we got|nothing was sent/)).toBeNull();
+  });
+
+  it('sends a note only with the file it was typed for', async () => {
+    await openReturn(askedReturn([asked()]));
+    const form = sendForm('Send W-2');
+    const typeNote = async (words: string) => {
+      const note = within(form).getByLabelText<HTMLInputElement>('Note for our office');
+      if (!note.closest('details')!.open) await userEvent.click(within(form).getByText('Add a note'));
+      await userEvent.type(note, words);
+    };
+    const note = () => within(form).getByLabelText<HTMLInputElement>('Note for our office').value;
+    await choose(form, pdf('first.pdf'));
+    await typeNote('About the first one');
+    await choose(form, pdf('second.pdf'));
+    expect(note()).toBe('');
+
+    // Refused by the office's check.
+    await typeNote('About the second one');
+    mocks.portal.upload.mockRejectedValueOnce(new ApiError('That kind of file can’t be used', 422, undefined, { code: 'tax_document_file_invalid' }));
+    await userEvent.click(within(form).getByRole('button', { name: 'Send it' }));
+    await within(form).findByText(/That kind of file can’t be used/);
+    await choose(form, pdf('third.pdf'));
+    expect(note()).toBe('');
+
+    // Dropped because we asked again.
+    await typeNote('About the third one');
+    await comeBack(askedReturn([asked({ ask_round: 2, ask_again_reason: 'the picture was blurry' })]));
+    await waitFor(() => expect(within(form).queryByText('third.pdf')).toBeNull());
+    await choose(form, pdf('fourth.pdf'));
+    expect(note()).toBe('');
+    mocks.portal.upload.mockResolvedValue({ document: clientFile({ id: 532 }), document_request: { outcome: 'received', request: asked({ status: 'received', ask_round: 2 }) } });
+    await userEvent.click(within(form).getByRole('button', { name: 'Send it' }));
+    await waitFor(() => expect(mocks.portal.upload).toHaveBeenLastCalledWith(11, 71, expect.objectContaining({ description: undefined })));
   });
 
   it.each([

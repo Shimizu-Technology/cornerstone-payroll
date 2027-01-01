@@ -136,13 +136,15 @@ RSpec.describe TaxPortal::ReturnPresenter do
 
     # The stage itself asks for the signature, whether or not anyone marked it asked for.
     it "still says the return needs a signature in the stage that asks for one" do
-      ready = tax_return!("ready_to_sign")
+      signing = stage!("Come and sign", position: 90, portal_action_kind: "ready_to_sign")
+      ready = tax_return!(signing)
+      expect(ready.signature_status).to eq("not_needed")
       ask!(ready)
       expect(seen(ready)).to include(headline: "We need one paper from you",
         line: "We still need it for your return. We also need your signature.")
       expect(seen(ready, can_upload: false)).to include(headline: "We’re waiting for one paper",
         line: "We still need it for your return. We’re also waiting for a signature.")
-      waived = tax_return!("ready_to_sign", tax_year: 2025, signature_status: "waived")
+      waived = tax_return!(signing, tax_year: 2025, signature_status: "waived")
       ask!(waived)
       expect(seen(waived)).to include(line: "We still need it for your return.")
     end

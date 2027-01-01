@@ -7,11 +7,16 @@ import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { PortalBill } from '@/components/tax-portal/PortalBill';
 import { PortalDocumentRequests } from '@/components/tax-portal/PortalDocumentRequests';
 import { PortalDocuments } from '@/components/tax-portal/PortalDocuments';
+import { PortalNews } from '@/components/tax-portal/PortalNews';
 import { PortalSteps } from '@/components/tax-portal/PortalSteps';
+import { PortalUploadForm, type PortalUploads } from '@/components/tax-portal/PortalUploadForm';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
-import { ALL_RETURNS, parseProfileId, PORTAL_CONSENTS_PATH, PORTAL_RETURNS_PATH, PORTAL_SETTINGS_PATH, PORTAL_SHARE_PATH, portalPath, type SentNews } from '@/lib/tax-portal';
+import { ALL_RETURNS, parseProfileId, PORTAL_CONSENTS_PATH, PORTAL_RETURNS_PATH, PORTAL_SETTINGS_PATH, PORTAL_SHARE_PATH, portalPath, type PortalSaid } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
-import { isViewOnlyLink, taxPortalApi, type TaxPortalReturn, type TaxPortalUploadResult } from '@/services/tax-portal';
+import { isViewOnlyLink, taxPortalApi, type TaxPortalDocumentRequest, type TaxPortalReturn, type TaxPortalUploadResult } from '@/services/tax-portal';
+
+/** What is said about the last file, for which return and form, and where that form was. */
+type Said = PortalSaid & { returnId: number | null; request?: TaxPortalDocumentRequest; onTop: boolean; next?: string };
 
 /** The return with the request the file was for as the server now has it. */
 function withAnswer(taxReturn: TaxPortalReturn, { document_request: answer }: TaxPortalUploadResult): TaxPortalReturn {
@@ -46,22 +51,23 @@ export function TaxPortalReturnDetail(): ReactElement {
   const refreshReturn = useCallback(() => setAttempt((value) => value + 1), []);
   const taxReturn = loaded?.id === returnId ? loaded : undefined;
   const [sent, setSent] = useState<TaxPortalUploadResult>();
-  // One thing said at a time, beside the button the file was sent from.
-  const [lastSaid, setSaid] = useState<{ returnId: number | null; from: 'asked' | 'more'; news: SentNews }>();
+  // One file is sent at a time, and one thing is said at a time: what became of the last one.
+  // `request` is the paper whose own form it is about; without one, it's the form for any paper.
+  const [sending, setSending] = useState<{ request?: TaxPortalDocumentRequest }>();
+  const [lastSaid, setSaid] = useState<Said>();
   const said = lastSaid?.returnId === returnId ? lastSaid : undefined;
   const hush = useCallback(() => setSaid(undefined), []);
-
-  const uploadedFrom = (from: 'asked' | 'more') => (result: TaxPortalUploadResult, news: SentNews) => {
-    setSaid({ returnId, from, news });
-    setSent(result);
-    // The page says so at once; the refresh brings the rest of it along.
-    setLoaded((current) => current && withAnswer(current, result));
-    refreshReturn();
-  };
   // "Thanks" ends once the same thing is needed again.
-  const neededAgain = said?.news.tone === 'success'
-    && taxReturn?.document_requests.some((request) => request.id === said.news.requestId && request.status === 'needed');
+  const neededAgain = said?.tone === 'success'
+    && taxReturn?.document_requests.some((request) => request.id === said.requestId && request.status === 'needed');
   useEffect(() => { if (neededAgain) hush(); }, [neededAgain, hush]);
+
+  // The form for any paper is at the top when that is what we need, and under their papers otherwise.
+  // It moves only when it has no file in it.
+  const [holding, setHolding] = useState(false);
+  const wantedOnTop = taxReturn?.papers_needed === 'any';
+  const [onTop, setOnTop] = useState(wantedOnTop);
+  if (!holding && onTop !== wantedOnTop) setOnTop(wantedOnTop);
 
   useEffect(() => {
     if (!returnId) return undefined;
@@ -120,29 +126,59 @@ export function TaxPortalReturnDetail(): ReactElement {
   const firmName = branding?.name ?? 'our office';
   const viewOnly = isViewOnlyLink(link);
   const canSend = !viewOnly && taxReturn.documents_enabled;
+  const requests = taxReturn.document_requests;
+  const needed = requests.filter((request) => request.status === 'needed');
+
+  // A file that wasn't sent says so on its own form, or in place of that form once it has gone.
+  const failed = said?.tone === 'error' ? said : undefined;
+  const onItsForm = failed && canSend && (!failed.request || needed.some((request) => request.id === failed.request?.id));
+  const news = onItsForm ? undefined : said;
+  const inNow = requests.some((request) => request.id === failed?.request?.id);
+  const newsNext = failed?.request && canSend ? (inNow ? `We already have “${failed.request.label}”.` : `We don’t need “${failed.request.label}” any more.`) : undefined;
+
+  const uploads = (request?: TaxPortalDocumentRequest): PortalUploads => {
+    const from = { returnId, request, onTop: onTop || request !== undefined };
+    return {
+      link, taxReturn,
+      locked: sending !== undefined && sending.request?.id !== request?.id,
+      failure: failed && failed.request?.id === request?.id ? [failed.text, failed.next].filter(Boolean).join(' ') : undefined,
+      onPick: hush,
+      onBusyChange: (busy) => {
+        setSending(busy ? { request } : undefined);
+        if (busy) hush();
+      },
+      onUploaded: (result, sentNow) => {
+        setSaid({ ...from, ...sentNow });
+        setSent(result);
+        // The page says so at once; the refresh brings the rest of it along.
+        setLoaded((current) => current && withAnswer(current, result));
+        refreshReturn();
+      },
+      onFailed: ({ what, next }) => setSaid({ ...from, tone: 'error', text: what, next }),
+    };
+  };
+  const anyPaper = (canSend || (sending && !sending.request)) && (
+    <PortalUploadForm {...uploads()} requests={needed} startLabel={onTop ? 'Send a paper' : 'Send another paper'} primary={onTop} onHoldChange={setHolding} />
+  );
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       {(taxReturn.other_returns_count ?? 0) > 0 && others('Your other returns')}
       <div className="pb-1 [overflow-wrap:anywhere]">
         <p className="text-sm font-semibold text-neutral-600">{taxReturn.title}</p>
+        {taxReturn.letter_about && <p className="text-sm text-neutral-600">{taxReturn.letter_about}</p>}
         <h1 className="mt-0.5 font-display text-2xl font-extrabold leading-tight text-neutral-950 sm:text-3xl">{taxReturn.headline}</h1>
         <p className="mt-2 text-base leading-7 text-neutral-700">{taxReturn.line}</p>
         {taxReturn.office_words && <p className="mt-2 whitespace-pre-line text-base leading-7 text-neutral-700">{taxReturn.office_words}</p>}
         {viewOnly && <p className="mt-2 text-base leading-7 text-neutral-700">You can look at this and download its papers. Only the taxpayer can send papers, sign or share.</p>}
-        {!viewOnly && !taxReturn.documents_enabled && taxReturn.papers_needed === 'named' && (
-          <p className="mt-2 text-base leading-7 text-neutral-700">You can’t send papers here right now. Bring them to our office, or call us.</p>
+        {!viewOnly && !taxReturn.documents_enabled && (
+          <p className="mt-2 text-base leading-7 text-neutral-700">You can’t send papers here right now.{taxReturn.papers_needed === 'named' && ' Bring them to our office, or call us.'}</p>
         )}
       </div>
 
-      <PortalDocumentRequests
-        link={link}
-        taxReturn={taxReturn}
-        canSend={canSend}
-        news={said?.from === 'asked' ? said.news : undefined}
-        onPick={hush}
-        onUploaded={uploadedFrom('asked')}
-      />
+      <PortalNews news={news?.onTop ? news : undefined} next={newsNext} />
+      <PortalDocumentRequests requests={requests} canSend={canSend} sending={sending?.request} uploads={uploads} />
+      {onTop && anyPaper && <div className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">{anyPaper}</div>}
 
       {taxReturn.steps && <PortalSteps steps={taxReturn.steps} />}
 
@@ -154,13 +190,13 @@ export function TaxPortalReturnDetail(): ReactElement {
         firmName={firmName}
         canSend={canSend}
         sent={sent}
-        waitingOn={said?.news.documentId}
-        news={said?.from === 'more' ? said.news : undefined}
-        onPick={hush}
-        onUploaded={uploadedFrom('more')}
+        waitingOn={said?.documentId}
         onRefused={hush}
         onDocumentsChanged={refreshReturn}
-      />
+      >
+        {!onTop && anyPaper}
+        <PortalNews news={news?.onTop ? undefined : news} next={newsNext} />
+      </PortalDocuments>
 
       <ul aria-label="More" className="divide-y divide-neutral-200 overflow-hidden rounded-2xl border border-neutral-200 bg-white">
         {!viewOnly && <MoreLink to={portalPath(PORTAL_SHARE_PATH, link.id)} label="Share with someone" detail="Like your husband or wife" />}

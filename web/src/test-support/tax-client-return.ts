@@ -17,7 +17,7 @@ export function clientReturn(overrides: Partial<TaxPortalReturn> = {}): TaxPorta
   return {
     id: 71, title: '2026 tax return', letter: false, headline: 'We need papers from you', line: 'Send them here, or bring them to our office.',
     office_words: null, action_needed: true, finished: false, steps: steps('papers'), documents_enabled: true, papers_needed: 'any',
-    document_requests: [], bill: null, fee_for: overrides.bill ? 'preparing your return' : null, other_returns_count: 0, ...overrides,
+    document_requests: [], bill: null, fee_for: overrides.bill ? 'preparing your return' : null, letter_about: null, other_returns_count: 0, ...overrides,
   };
 }
 

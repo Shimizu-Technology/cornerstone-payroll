@@ -40,6 +40,10 @@ describe('plainDay and plainMoment', () => {
     expect(plainMoment('2027-02-17T20:00:00Z')).toBe('Feb 18');
     expect(plainMoment('2026-11-17T20:00:00Z')).toBe('Nov 18, 2026');
   });
+  it('says nothing for a time it can’t read', () => {
+    expect(plainMoment('not a time')).toBe('');
+    expect(plainMoment('')).toBe('');
+  });
   it('goes by the year it is in Guam', () => {
     // Already January 1, 2027 in Guam.
     vi.useFakeTimers({ now: new Date('2026-12-31T15:00:00Z') });

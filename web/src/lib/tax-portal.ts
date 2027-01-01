@@ -1,6 +1,5 @@
 import { formatDate, shortDate } from '@/lib/display-date';
 import { formatCents, guamToday } from '@/lib/tax-practice';
-import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import type {
   TaxPortalAccountLink, TaxPortalAuthorizationBasis, TaxPortalBill, TaxPortalConsent, TaxPortalLink, TaxPortalRelationship,
@@ -168,16 +167,15 @@ export function portalApiCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-const isThisYear = (day: string) => day.slice(0, 4) === guamToday().slice(0, 4);
-
 /** "Mar 10", with its year whenever that isn't this year in Guam, so an overdue day never reads as one to come. */
 export function plainDay(day: string): string {
-  return isThisYear(day) ? shortDate(day) : formatDate(day);
+  return day.slice(0, 4) === guamToday().slice(0, 4) ? shortDate(day) : formatDate(day);
 }
 
-/** When something happened, on Guam's calendar: "Feb 18", with its year when that isn't this one. */
+/** When something happened, on Guam's calendar: "Feb 18", with its year when that isn't this one. Blank if the time can't be read. */
 export function plainMoment(timestamp: string): string {
-  return formatGuamDate(timestamp, isThisYear(guamToday(new Date(timestamp))) ? { year: undefined } : undefined);
+  const moment = new Date(timestamp);
+  return Number.isFinite(moment.getTime()) ? plainDay(guamToday(moment)) : '';
 }
 
 /** What the file did for the paper it was sent for, when that isn't simply "we got it". */
@@ -187,11 +185,11 @@ const OUTCOME_TEXT: Record<Exclude<TaxPortalRequestOutcome, 'received'>, (label:
   not_needed: (label) => `Your file was sent. We don’t need “${label}” any more, so there’s nothing else to do for it.`,
 };
 
-/** What a sent file came to: whose file it was, the paper it was for, and whether that is now in. */
-export interface SentNews { documentId: number; requestId?: number; tone: 'success' | 'warning'; text: string }
+/** What a file came to: what to tell the client, and the file and the paper it was for once it is in. */
+export interface PortalSaid { tone: 'success' | 'warning' | 'error'; text: string; documentId?: number; requestId?: number }
 
 /** What to tell the client once a file is in. `request` is what they sent it for, if we asked for it by name. */
-export function sentNews(result: TaxPortalUploadResult, request?: Pick<TaxPortalDocumentRequest, 'id' | 'label'>): SentNews {
+export function sentNews(result: TaxPortalUploadResult, request?: Pick<TaxPortalDocumentRequest, 'id' | 'label'>): PortalSaid {
   const outcome = result.document_request?.outcome;
   const about = { documentId: result.document.id, requestId: request?.id };
   if (outcome && outcome !== 'received') return { ...about, tone: 'warning', text: OUTCOME_TEXT[outcome](request?.label ?? '') };

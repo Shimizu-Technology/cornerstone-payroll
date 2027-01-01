@@ -119,6 +119,8 @@ export interface TaxPortalReturn {
   bill: TaxPortalBill | null;
   /** What the bill is for, to follow "our fee for": "preparing your return". Null without a bill. */
   fee_for: string | null;
+  /** On a letter's own page only: what it's about, who sent it and its date, as far as staff wrote them down. */
+  letter_about?: string | null;
   /** On a return's own page only: how many others this person can open. */
   other_returns_count?: number;
 }
