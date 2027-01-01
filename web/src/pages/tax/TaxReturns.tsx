@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
-import { TaxNewReturnDialog } from '@/components/tax/TaxNewReturnDialog';
+import { TaxNewReturnDialog, type NewReturnClient } from '@/components/tax/TaxNewReturnDialog';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { PayrollAgencyLettersLink } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
@@ -27,7 +27,7 @@ import { formatDate } from '@/lib/display-date';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  taxPracticeApi, type Paged, type TaxBulkAction, type TaxBulkRun, type TaxBulkSelection, type TaxClientType, type TaxPaymentStatus,
+  taxPracticeApi, type Paged, type TaxBulkAction, type TaxBulkRun, type TaxBulkSelection, type TaxPaymentStatus,
   type TaxReturnFilters, type TaxReturnSummary, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 
@@ -187,7 +187,7 @@ export function TaxReturns(): ReactElement {
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
-  const [clientName, setClientName] = useState<{ id: number; name: string; type: TaxClientType }>();
+  const [clientName, setClientName] = useState<NewReturnClient>();
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
   // Set before any await, so a double tap can't start a second save before the re-render.
   const savingRef = useRef(false);

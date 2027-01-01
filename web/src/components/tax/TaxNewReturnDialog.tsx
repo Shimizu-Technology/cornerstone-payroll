@@ -31,6 +31,9 @@ const FORM_ID = 'tax-start-return-form';
 const PAPER_MAX = 120;
 const JURISDICTIONS: TaxJurisdiction[] = ['guam', 'federal', 'both', 'other'];
 
+/** A client chosen before the form opens. */
+export interface NewReturnClient { id: number; name: string; type: TaxClientType }
+
 interface TaxNewReturnDialogProps {
   open: boolean;
   stages: TaxWorkflowStage[];
@@ -38,7 +41,7 @@ interface TaxNewReturnDialogProps {
   /** Start with this client (from the client's page). */
   clientId?: number | null;
   /** That client, once it has loaded. */
-  client?: { id: number; name: string; type: TaxClientType };
+  client?: NewReturnClient;
   onClose: () => void;
   onStarted: (started: TaxReturnSummary) => void;
 }
