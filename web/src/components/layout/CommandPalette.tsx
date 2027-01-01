@@ -20,7 +20,7 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
-import { useTaxFind } from '@/hooks/useTaxFind';
+import { NO_TAX_NUMBERS, useTaxFind } from '@/hooks/useTaxFind';
 import { useSupportSession } from '@/lib/support-session';
 import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
@@ -466,12 +466,13 @@ export function CommandPalette({
   const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
+    : taxFind.taxNumber ? NO_TAX_NUMBERS
     : taxSearchAllowed ? 'Try a page, a client name, a phone number, or a letter number.'
       : taxOnly ? 'Try a different page name.'
         : isClient ? 'Try another word, like payroll, W-2, or deadline.'
           : 'Find looks for pages and clients, not people. Try another word, like payroll, printer, W-2, or a client name.';
   // Find never searches people. Staff looking for one go to the client's Employees list, searched for what they typed.
-  const employeeSearchPath = !isCompanyMode && !isClient && !taxOnly && activeCompanyId && typed
+  const employeeSearchPath = !isCompanyMode && !isClient && !taxOnly && activeCompanyId && typed && !taxFind.taxNumber
     ? employeesPath(activeCompanyId, new URLSearchParams({ search: typed }).toString())
     : null;
   const normalizedQuery = normalize(query);
@@ -591,6 +592,9 @@ export function CommandPalette({
             )}
             {taxFind.searching && (
               <p role="status" className="px-3 py-2 text-sm text-neutral-600">Searching Tax Practice…</p>
+            )}
+            {taxFind.taxNumber && filteredCommands.length > 0 && (
+              <p role="status" className="px-3 py-2 text-sm text-neutral-600">{NO_TAX_NUMBERS}</p>
             )}
             {taxAnswer?.failed && (
               <p role="status" className="px-3 py-2 text-sm text-neutral-600">Tax search couldn’t load.</p>

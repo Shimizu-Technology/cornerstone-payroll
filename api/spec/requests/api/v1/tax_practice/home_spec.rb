@@ -182,6 +182,36 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
       expect(order(reviewer).map(&:first)).to eq([ theirs.id, letter.id ])
     end
 
+    it "gives a reviewer only what needs a review, not everything in the review stage" do
+      answered = letter!("in_review", assigned_to: preparer, reviewed_by: reviewer, filing_status: "accepted", signature_status: "waived")
+      # An old return from before the rule, in the firm's own "In review" stage. Only the import can set the mark.
+      second_look = as_tax_staff(organization) do
+        stages.fetch("in_review").update!(name: "Checking")
+        TaxWorkflowStage.create!(organization: organization, name: "In review", slug: "second_look", position: stages.fetch("in_review").position + 1,
+          requires_review_before_entry: true, color: "#0f766e")
+      end
+      exempt = TaxReturn.new(organization: organization, tax_client: mina, tax_year: 2019, stage: second_look, received_at: Time.current,
+        assigned_to: preparer, reviewed_by: reviewer, signature_status: "waived", legacy_source_id: "701", review_rule_exempt: true)
+      TenantScope.as_tax_system(reason: "Import a historical Tax return in the spec", actor: "spec") do
+        TaxReturn.connection.execute("SET LOCAL app.tax_return_history_import = 'on'")
+        exempt.save!(validate: false)
+        TaxReturn.connection.execute("SET LOCAL app.tax_return_history_import = ''")
+      end
+      rejected = letter!("in_review", assigned_to: preparer, reviewed_by: reviewer, filing_status: "rejected", signature_status: "waived")
+      sent_back = return!("in_review", assigned_to: preparer, reviewed_by: reviewer)
+      as_tax_staff(organization) { TaxReturnWorkflowEvent.record!(sent_back, reviewer, "sent_back", "Sent back: Check the year") }
+      sent_back_letter = letter!("in_review", assigned_to: preparer, reviewed_by: reviewer)
+      as_tax_staff(organization) { TaxReturnWorkflowEvent.record!(sent_back_letter, reviewer, "sent_back", "Sent back: Wrong form") }
+      to_review = return!("in_review", assigned_to: preparer, reviewed_by: reviewer)
+      to_check = letter!("in_review", assigned_to: preparer, reviewed_by: reviewer)
+
+      expect(order(reviewer)).to eq([ [ to_review.id, "review" ], [ to_check.id, "review" ] ])
+      # They're still the preparer's to finish.
+      keys = waiting.to_h { |item| [ item.dig("return", "id"), item.dig("return", "next_step", "key") ] }
+      expect(keys).to eq(answered.id => "letter_close", exempt.id => "file", rejected.id => "fix_filing", sent_back.id => "fix",
+        sent_back_letter.id => "fix", to_check.id => "letter")
+    end
+
     it "shows a near letter nobody has to everyone, and to one person once somebody takes it" do
       letter = letter!(due_on: today + 2)
       letter!(due_on: today + 30)
@@ -321,9 +351,11 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
   end
 
   describe "how many times it asks the database" do
+    # Cached ones count too: whether two reads of the same stages share the
+    # query cache depends on the order the rows came in, not on how many there are.
     def queries
       seen = 0
-      counter = ->(*, payload) { seen += 1 unless payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name]) }
+      counter = ->(*, payload) { seen += 1 unless %w[SCHEMA TRANSACTION].include?(payload[:name]) }
       ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { yield }
       seen
     end
@@ -343,6 +375,17 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
         TaxReturn.find(made.first.first)
       end
       paper!(first) if from.zero?
+    end
+
+    # Nothing to look up means nothing is asked about it.
+    it "stops early when nobody matches and when nothing waits on this person" do
+      asked = []
+      listener = ->(*, payload) { asked << payload[:sql] }
+      ActiveSupport::Notifications.subscribed(listener, "sql.active_record") do
+        home
+        get_json("/api/v1/tax_practice/clients", preparer, q: "nobody at all", with_open_return: true)
+      end
+      expect(asked.grep(/FROM "(tax_document_requests|tax_return_documents|tax_return_workflow_events)"|DISTINCT ON/)).to eq([])
     end
 
     it "asks the same number of times for 50 returns as for 1,000" do

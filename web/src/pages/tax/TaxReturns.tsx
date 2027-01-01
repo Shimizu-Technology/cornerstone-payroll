@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { ChevronLeft, ChevronRight, Mail, Plus, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -242,6 +242,22 @@ export function TaxReturns(): ReactElement {
     setSelectedIds(new Set());
     setAllMatching(false);
   }, [filterKey]);
+
+  // A ticked return that leaves the page it was ticked on isn't ticked any more, so a change never reaches one
+  // nobody can see. Ticks on other pages stay.
+  const ticked = useRef(selectedIds);
+  const shownPage = useRef<TaxReturnPage>(undefined);
+  useLayoutEffect(() => { ticked.current = selectedIds; }, [selectedIds]);
+  useLayoutEffect(() => {
+    const before = shownPage.current;
+    shownPage.current = result;
+    if (!before || !result || before.page !== result.page) return;
+    const now = new Set(result.items.map((item) => item.id));
+    const gone = before.items.filter((item) => !now.has(item.id) && ticked.current.has(item.id)).map((item) => item.id);
+    if (gone.length === 0) return;
+    setSelectedIds((current) => new Set([...current].filter((id) => !gone.includes(id))));
+    setSelectionHint(gone.length === 1 ? 'A return you’d selected left this page, so it isn’t selected now.' : `${gone.length} returns you’d selected left this page, so they aren’t selected now.`);
+  }, [result]);
 
   const filtered = query !== '' || Boolean(
     year || stageId || returnType || jurisdiction || payment || assigned || clientId

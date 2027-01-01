@@ -172,6 +172,22 @@ describe('Who are you helping?', () => {
     expect((within(dialog).getByLabelText('Last name') as HTMLInputElement).value).toBe('Quan');
   });
 
+  it.each(['123-45-6789', '900 70 1234', '12-3456789', '123456789', 'Mina 123-45-6789'])('never searches for or keeps a tax number: %s', async (text) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderHome();
+    const box = screen.getByRole('combobox');
+    const live = within(box.closest('div')?.parentElement as HTMLElement).getByRole('status');
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await aMinute(1_000);
+    // The same live region as before anything was typed, so it's read out.
+    expect(live.textContent).toBe('You can’t search by tax number. Use a name, phone or letter number.');
+    expect(mocks.taxApi.listClients).not.toHaveBeenCalled();
+    expect(mocks.taxApi.listReturns).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /as someone new/ })).toBeNull();
+    expect(JSON.stringify({ ...sessionStorage })).not.toMatch(/\d{4}/);
+  });
+
   it('says when the search isn’t working, and tries again', async () => {
     mocks.taxApi.listClients.mockRejectedValueOnce(new Error('offline'));
     renderHome();
@@ -248,6 +264,41 @@ describe('your next one', () => {
     expect(sessionStorage.getItem('tax-practice:7:1:home-skipped')).toBeNull();
   });
 
+  it('drops an older skip’s answer, and stops asking when the page closes', async () => {
+    const view = renderHome();
+    await screen.findByText('9 things to do');
+    const answers: ((value: TaxHomeData) => void)[] = [];
+    mocks.taxApi.getHome.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
+    const signals = mocks.taxApi.getHome.mock.calls.slice(-2).map((call) => call[1] as AbortSignal);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    await act(async () => { answers[1](homeOf({ next_up: { total: 9, skipped: 2, items: FOUR.slice(2) } })); });
+    await act(async () => { answers[0](homeOf({ next_up: { total: 50, skipped: 1, items: FOUR.slice(1) } })); });
+    expect(nextCard().textContent).toContain('9 things to do');
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
+    view.unmount();
+    expect((mocks.taxApi.getHome.mock.lastCall?.[1] as AbortSignal).aborted).toBe(true);
+  });
+
+  it('takes the page down when a skip finds the login has ended', async () => {
+    renderHome();
+    await screen.findByText('9 things to do');
+    mocks.taxApi.getHome.mockRejectedValue(new ApiError('Signed out', 401));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
+    expect(await screen.findByText(/Your work couldn’t be loaded/)).toBeTruthy();
+    expect(screen.queryByText('Cruz, Ben')).toBeNull();
+  });
+
+  it('reads out the next one and “nothing is waiting” in the same place', async () => {
+    renderHome();
+    const live = (await screen.findByRole('heading', { name: 'Harbor Kitchen LLC' })).closest('[aria-live]');
+    mocks.taxApi.getHome.mockResolvedValue(homeOf({ next_up: { total: 1, skipped: 1, items: [] } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
+    await waitFor(() => expect(live?.textContent).toContain('You’ve skipped everything'));
+    expect(live?.isConnected).toBe(true);
+  });
+
   it('says plainly when nothing waits, when all of it was skipped, and on a firm’s first day', async () => {
     mocks.taxApi.getHome.mockResolvedValueOnce(homeOf({ next_up: { total: 0, skipped: 0, items: [] } }));
     const view = renderHome();
@@ -279,6 +330,15 @@ describe('today’s tasks', () => {
     expect(mocks.workApi.updateDailyTask).toHaveBeenLastCalledWith(50, { status: 'in_progress' });
     expect(screen.getByRole('link', { name: 'Open client for Call about the extension' }).getAttribute('href')).toBe('/tax/clients/1');
     expect(screen.getByRole('link', { name: 'Everyone’s' }).getAttribute('href')).toBe('/tax/daily-tasks');
+  });
+
+  it('saves a double press once', async () => {
+    renderHome();
+    const box = await screen.findByRole('checkbox', { name: 'Call about the extension' });
+    mocks.workApi.updateDailyTask.mockReturnValue(new Promise(() => undefined));
+    // Both before React draws the page again.
+    act(() => { box.click(); box.click(); });
+    expect(mocks.workApi.updateDailyTask).toHaveBeenCalledTimes(1);
   });
 
   it('puts the tick back when it wasn’t saved, and says so', async () => {
@@ -346,6 +406,27 @@ describe('staying current', () => {
     expect(screen.queryByText('Harbor Kitchen LLC')).toBeNull();
   });
 
+  it('shows a tick straight away on a list that is being held', async () => {
+    renderHome();
+    const box = await screen.findByRole('checkbox', { name: 'Call about the extension' }) as HTMLInputElement;
+    box.matches = (selector: string) => selector === ':focus-visible' || Element.prototype.matches.call(box, selector);
+    act(() => { box.focus(); });
+    // Somebody else took this one off the list and added another.
+    mocks.taxApi.getHome.mockResolvedValue(homeOf({ tasks: [task({ id: 51, title: 'Scan the W-2' }), task({ id: 52, title: 'New one' })] }));
+    await aMinute();
+    expect(screen.getByText(/Your tasks changed\./)).toBeTruthy();
+    for (const [id, title] of [[50, 'Call about the extension'], [51, 'Scan the W-2']] as const) {
+      mocks.workApi.updateDailyTask.mockResolvedValue(task({ id, title, status: 'completed', done: true }));
+      const tick = screen.getByRole('checkbox', { name: title }) as HTMLInputElement;
+      await act(async () => { fireEvent.click(tick); });
+      expect(tick.checked).toBe(true);
+    }
+    expect(screen.queryByText('New one')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the latest' }));
+    expect((screen.getByRole('checkbox', { name: 'Scan the W-2' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText('New one')).toBeTruthy();
+  });
+
   it('never undoes a tick that is being saved, or asks while a form is open', async () => {
     renderHome();
     const box = await screen.findByRole('checkbox', { name: 'Call about the extension' });
@@ -396,22 +477,33 @@ describe('who’s in', () => {
     expect(screen.queryByText('Who’s in')).toBeNull();
   });
 
-  it('takes turns with the page, one request at a time, each once a minute', async () => {
+  it('reads the page first every minute, and Who’s in beside it every third time', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mocks.companies = [firm];
     mocks.whosWorking.mockResolvedValue(board);
+    const calls = () => [mocks.taxApi.getHome.mock.calls.length, mocks.whosWorking.mock.calls.length];
     renderHome();
     await screen.findByRole('list', { name: 'Who’s in' });
-    expect([mocks.taxApi.getHome.mock.calls.length, mocks.whosWorking.mock.calls.length]).toEqual([1, 1]);
+    expect(calls()).toEqual([1, 1]);
     await aMinute(30_500);
-    expect([mocks.taxApi.getHome.mock.calls.length, mocks.whosWorking.mock.calls.length]).toEqual([2, 1]);
+    expect(calls()).toEqual([1, 1]);
+    await aMinute(30_500);
+    expect(calls()).toEqual([2, 1]);
+    // Coming back to the tab reads the page, not Who's in.
+    await aMinute(10_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(calls()).toEqual([3, 1]);
+    // Who's in never holds the page up or takes its place, even when it fails.
     mocks.whosWorking.mockRejectedValue(new ApiError('Down', 500));
-    await aMinute(30_500);
-    expect([mocks.taxApi.getHome.mock.calls.length, mocks.whosWorking.mock.calls.length]).toEqual([2, 2]);
+    await aMinute(61_000);
+    expect(calls()).toEqual([4, 2]);
     expect(screen.getByText('This may be out of date. We’ll keep trying.')).toBeTruthy();
     expect(screen.getByText('Joel Ada')).toBeTruthy();
-    await aMinute(30_500);
-    expect(mocks.taxApi.getHome).toHaveBeenCalledTimes(3);
+    mocks.taxApi.getHome.mockRejectedValueOnce(new ApiError('Down', 503));
+    await aMinute(61_000);
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
+    await aMinute(0);
+    expect(calls()).toEqual([6, 2]);
   });
 });
 

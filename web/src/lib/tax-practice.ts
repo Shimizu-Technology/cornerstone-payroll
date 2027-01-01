@@ -650,3 +650,16 @@ export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Ent
 
 /** Shows the bill to the client. A bill sits on its return, so the return has to be in their portal too. */
 export const SHARE_BILL: TaxReturnInput = { bill_shared: true, portal_visible: true };
+
+const DIGIT_RUN = /\d(?:[\s.\u2010-\u2015\u2212-]*\d)*/g;
+// 123-45-6789 as far as it has been typed (no phone number starts that way), or 12-3456789, inside a longer run of digits.
+const TAX_NUMBER_SHAPE = /(?<!\d)(?:\d{3}[\s.\u2010-\u2015\u2212-]+\d{2}[\s.\u2010-\u2015\u2212-]+(?:\d{4}(?!\d)|\d{1,3}$)|\d{2}[\s.\u2010-\u2015\u2212-]+\d{7}(?!\d)|\d{9}(?!\d))/;
+
+/**
+ * Whether text has an SSN, ITIN or EIN in it, however it's spaced: nine digits
+ * in a row, or one of their shapes beside other numbers. Phone numbers have 7,
+ * 10 or 11 digits. Such text is never sent in a web address or kept.
+ */
+export function hasTaxNumber(text: string): boolean {
+  return (text.normalize('NFKC').match(DIGIT_RUN) ?? []).some((run) => run.replace(/\D/g, '').length === 9 || TAX_NUMBER_SHAPE.test(run));
+}

@@ -28,8 +28,10 @@ import { taxPortalAccessApi, type TaxPortalShareRequest } from '@/services/tax-p
 import { taxWorkApi, type DailyTask, type DailyTaskStatus } from '@/services/tax-practice-work';
 import { getFirmWhosWorking, type WhosWorkingBoardData } from '@/services/timekeeping-today';
 
-/** How often each part of the page reads itself again while it's open in front of someone. */
+/** How often the page reads itself again while it's open in front of someone. */
 const REFRESH_MS = 60_000;
+/** Who's in is read with every third refresh: it changes less, and the page's own work comes first. */
+const WHOS_IN_EVERY = 3;
 const MAX_SKIPPED = 200;
 const INVITES_SHOWN = 6;
 const NO_TASKS: DailyTask[] = [];
@@ -92,34 +94,39 @@ function NextUp({ items, total, skipped, firstDay, held, onShowLatest, onSkip, o
         <h2 id="tax-home-next-title" className="text-lg font-bold text-neutral-950">Your next one</h2>
         {total > 0 && <p className="text-sm text-neutral-600">{total} {total === 1 ? 'thing' : 'things'} to do</p>}
       </div>
-      {first ? (
-        <div className="mt-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:px-5">
-          <div aria-live="polite">
+      <div className="mt-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:px-5">
+        {/* One live region for both, so a change from one to the other is read out too. */}
+        <div aria-live="polite">
+          {first ? (
+            <>
+              <p className="text-sm text-neutral-700">
+                {first.new_paper && <><Badge variant="info">New paper</Badge>{' '}</>}
+                <span className="font-semibold">{whatItIs(first)}</span>
+                <DueText item={first} />
+              </p>
+              <h3 className="mt-0.5 font-display text-2xl font-extrabold leading-tight tracking-tight text-neutral-950 wrap-anywhere">{first.return.client_display_name ?? 'Tax client'}</h3>
+              <p className="mt-1 text-base wrap-anywhere text-neutral-950">
+                {first.return.next_step?.text}{first.return.next_step?.text && !/[.!?]$/.test(first.return.next_step.text) ? '.' : ''}{' '}
+                {first.return.next_step?.detail && <span className="text-neutral-600">{first.return.next_step.detail}</span>}
+              </p>
+            </>
+          ) : (
             <p className="text-sm text-neutral-700">
-              {first.new_paper && <><Badge variant="info">New paper</Badge>{' '}</>}
-              <span className="font-semibold">{whatItIs(first)}</span>
-              <DueText item={first} />
+              {skipped > 0
+                ? `You’ve skipped everything that was waiting for you (${skipped}).`
+                : firstDay ? 'No returns yet. Look for a client above, or choose Someone new to start the first one.' : 'Nothing is waiting for you right now.'}
             </p>
-            <h3 className="mt-0.5 font-display text-2xl font-extrabold leading-tight tracking-tight text-neutral-950 wrap-anywhere">{first.return.client_display_name ?? 'Tax client'}</h3>
-            <p className="mt-1 text-base wrap-anywhere text-neutral-950">
-              {first.return.next_step?.text}{first.return.next_step?.text && !/[.!?]$/.test(first.return.next_step.text) ? '.' : ''}{' '}
-              {first.return.next_step?.detail && <span className="text-neutral-600">{first.return.next_step.detail}</span>}
-            </p>
-          </div>
+          )}
+        </div>
+        {first && (
           <div className="mt-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
             <ButtonLink to={taxReturnPath(first.return.id)}>
               <ArrowRight aria-hidden="true" className="mr-2 h-4 w-4" />Open it
             </ButtonLink>
             <Button type="button" variant="ghost" onClick={() => onSkip(first.return.id)}>Skip for now</Button>
           </div>
-        </div>
-      ) : (
-        <p className="mt-2 rounded-2xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700 sm:px-5">
-          {skipped > 0
-            ? `You’ve skipped everything that was waiting for you (${skipped}).`
-            : firstDay ? 'No returns yet. Look for a client above, or choose Someone new to start the first one.' : 'Nothing is waiting for you right now.'}
-        </p>
-      )}
+        )}
+      </div>
       {rest.length > 0 && (
         <ul aria-label="After that" className="divide-y divide-neutral-200 border-b border-neutral-200">
           {rest.map((item) => (
@@ -261,6 +268,10 @@ export function TaxHome(): ReactElement {
   const [dialog, setDialog] = useState<'new' | 'letter'>();
   const [typed, setTyped] = useState<Partial<StartDraft>>();
   const [savingTasks, setSavingTasks] = useState<ReadonlySet<number>>(new Set());
+  // Set before any await, so a double press can't save twice before the page draws again.
+  const savingRef = useRef(new Set<number>());
+  // Ticks made here, shown over whatever list is on screen until the server's own answer has them.
+  const [ticked, setTicked] = useState<ReadonlyMap<number, DailyTask>>(new Map());
   const [taskFailure, setTaskFailure] = useState<string>();
   // What each ticked task was before, to put it back.
   const taskBefore = useRef(new Map<number, DailyTaskStatus>());
@@ -274,6 +285,7 @@ export function TaxHome(): ReactElement {
     const data = await taxPracticeApi.getHome({ skip: skippedRef.current, refresh }, signal);
     if (signal.aborted || changes.current !== started) return;
     setHome({ data, fresh });
+    setTicked((current) => new Map([...current].filter(([id]) => savingRef.current.has(id) || !data.tasks.some((task) => task.id === id))));
     setOutOfDate(false);
     setLoadError(undefined);
   }, []);
@@ -327,28 +339,29 @@ export function TaxHome(): ReactElement {
       setWhosIn((current) => (refused(error) || current?.companyId !== companyId ? { companyId, board: null, stale: false } : { ...current, stale: true }));
     }
   }, []);
+  const whosInSignal = useRef<AbortSignal>(undefined);
+  const refreshes = useRef(0);
   useEffect(() => {
     if (!firmCompanyId) return;
     const controller = new AbortController();
+    whosInSignal.current = controller.signal;
+    refreshes.current = 0;
     void loadWhosIn(firmCompanyId, controller.signal);
     return () => controller.abort();
   }, [firmCompanyId, loadWhosIn, attempt]);
   const whosInBoard = firmCompanyId && whosIn?.companyId === firmCompanyId ? whosIn.board : null;
 
-  // One request each time. With Who's in on the page the two take turns, twice as often, so each is still read once a minute.
-  const whosInTurn = useRef(false);
   const live = useLiveRefresh({
-    intervalMs: whosInBoard ? REFRESH_MS / 2 : REFRESH_MS,
+    intervalMs: REFRESH_MS,
     enabled: home !== undefined,
     paused: dialog !== undefined || savingTasks.size > 0,
     onRefresh: async (signal) => {
-      if (whosInBoard && firmCompanyId && whosInTurn.current) {
-        whosInTurn.current = false;
-        await loadWhosIn(firmCompanyId, signal);
-        return;
+      refreshes.current += 1;
+      // Beside the page's own read, never instead of it or in its way.
+      if (whosInBoard && firmCompanyId && whosInSignal.current && refreshes.current % WHOS_IN_EVERY === 0) {
+        void loadWhosIn(firmCompanyId, whosInSignal.current);
       }
       await load(signal, { refresh: true, fresh: false });
-      whosInTurn.current = true;
     },
     onError: (error) => {
       if (refused(error)) setAttempt((value) => value + 1);
@@ -367,7 +380,11 @@ export function TaxHome(): ReactElement {
   const myTasks = data?.tasks ?? NO_TASKS;
   const tasks = useHeld(myTasks, myTasks.map((task) => task.id).join(','), tasksInUse && home?.fresh === false);
 
+  const shownTasks = useMemo(() => tasks.shown.map((task) => ticked.get(task.id) ?? task), [tasks.shown, ticked]);
+
   const staffPeople = useTaxStaffPeople(context, { skipReturnsFetch: true });
+  const skipRequest = useRef<AbortController>(undefined);
+  useEffect(() => () => skipRequest.current?.abort(), []);
 
   function keepSkipped(ids: number[]): void {
     const kept = ids.slice(-MAX_SKIPPED);
@@ -377,17 +394,22 @@ export function TaxHome(): ReactElement {
     changes.current += 1;
     // The ones after it show now; the server fills in the last place.
     setHome((current) => (current ? { ...current, fresh: true } : current));
+    skipRequest.current?.abort();
     const controller = new AbortController();
-    load(controller.signal, { refresh: false, fresh: true }).catch(() => setOutOfDate(true));
+    skipRequest.current = controller;
+    load(controller.signal, { refresh: false, fresh: true }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (refused(error)) setAttempt((value) => value + 1);
+      else setOutOfDate(true);
+    });
   }
 
   async function toggleTask(task: DailyTask): Promise<void> {
-    if (savingTasks.has(task.id)) return;
+    if (savingRef.current.has(task.id)) return;
+    savingRef.current.add(task.id);
     const status: DailyTaskStatus = task.done ? taskBefore.current.get(task.id) ?? 'not_started' : 'completed';
     if (!task.done) taskBefore.current.set(task.id, task.status);
-    const show = (changed: DailyTask) => setHome((current) => (current ? {
-      ...current, data: { ...current.data, tasks: current.data.tasks.map((row) => (row.id === changed.id ? changed : row)) },
-    } : current));
+    const show = (changed: DailyTask) => setTicked((current) => new Map(current).set(changed.id, changed));
     changes.current += 1;
     setTaskFailure(undefined);
     setSavingTasks((current) => new Set(current).add(task.id));
@@ -402,6 +424,7 @@ export function TaxHome(): ReactElement {
         : `We couldn’t tell whether “${task.title}” was saved. Check your connection and try again.`);
     } finally {
       changes.current += 1;
+      savingRef.current.delete(task.id);
       setSavingTasks((current) => {
         const left = new Set(current);
         left.delete(task.id);
@@ -493,7 +516,7 @@ export function TaxHome(): ReactElement {
             <div ref={tasksRef} tabIndex={-1} className="min-w-0 outline-none">
               <TodaysTasks
                 today={data.today}
-                tasks={tasks.shown}
+                tasks={shownTasks}
                 saving={savingTasks}
                 failure={taskFailure}
                 held={tasks.held}

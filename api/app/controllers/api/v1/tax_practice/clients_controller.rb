@@ -177,6 +177,8 @@ module Api
         # { client id => { open_return:, open_return_count: } }: of a client's
         # open returns, the one due first (no due date last).
         def open_returns_for(clients)
+          return {} if clients.empty?
+
           open = list_query.state(list_query.base, "open").where(tax_client_id: clients.map(&:id))
           counts = open.group(:tax_client_id).count
           firsts = open.select("DISTINCT ON (tax_returns.tax_client_id) tax_returns.id")

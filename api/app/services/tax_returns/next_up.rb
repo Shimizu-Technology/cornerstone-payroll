@@ -49,6 +49,8 @@ module TaxReturns
 
     def items
       returns = @load_rows.call(candidates)
+      return [] if returns.empty?
+
       next_steps = steps.for(returns)
       new_papers = new_papers(returns)
       returns.filter_map do |tax_return|
@@ -80,12 +82,12 @@ module TaxReturns
       Item.new(tax_return: tax_return, next_step: step, reason: reason, new_paper: new_paper) if reason
     end
 
-    # A letter in the review stage is never told it needs a review, but the
-    # person set as its reviewer still has it waiting for them.
+    # Being in the review stage isn't enough: one sent back, rejected or exempt
+    # needs something else next. A letter is never told it needs a review, but
+    # until it's answered the person set as its reviewer has it to check.
     def for_my_review?(tax_return, step)
-      return false if step[:waiting_on] != "us" || query.stage_ids(:review_queue).exclude?(tax_return.tax_workflow_stage_id) ||
-        tax_return.review_approval_event_id
-      return step[:key] != "with_reviewer" if tax_return.reviewed_by_id == actor.id
+      return false if query.stage_ids(:review_queue).exclude?(tax_return.tax_workflow_stage_id) || tax_return.review_approval_event_id
+      return REVIEW_KEYS.include?(step[:key]) || step[:key] == "letter" if tax_return.reviewed_by_id == actor.id
 
       admin && tax_return.reviewed_by_id.nil? && REVIEW_KEYS.include?(step[:key])
     end
@@ -105,6 +107,8 @@ module TaxReturns
       sent = TaxReturnDocument.for_organization(query.organization).live
         .where(tax_return_id: ids, upload_source: "portal", created_at: NEW_PAPER_DAYS.days.ago..)
         .where.not(scan_status: DocumentsIn::BLOCKED_STATUSES).group(:tax_return_id).maximum(:created_at)
+      return Set.new if sent.empty?
+
       touched = TaxReturnWorkflowEvent.for_organization(query.organization).where(tax_return_id: sent.keys, actor_type: "staff")
         .group(:tax_return_id).maximum(:occurred_at)
       returns.select do |tax_return|

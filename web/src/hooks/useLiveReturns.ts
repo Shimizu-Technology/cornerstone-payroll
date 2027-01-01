@@ -14,14 +14,16 @@ const order = (items: TaxReturnSummary[]) => items.map((item) => item.id).join('
 
 /**
  * The newest answer, without moving anything: the same rows in the same order,
- * each with what it says now. The row whose picker is open keeps what it had.
+ * each with what it says now. The row whose picker is open keeps what it had,
+ * and the total goes with the rows, so it only changes when they do.
  */
 export function updateInPlace(current: TaxReturnPage, next: TaxReturnPage, pickingId?: number): { page: TaxReturnPage; waiting: boolean } {
   const latest = new Map(next.items.map((item) => [item.id, item]));
   const items = current.items.map((item) => (item.id === pickingId ? item : latest.get(item.id) ?? item));
   const picking = current.items.find((item) => item.id === pickingId);
-  const waiting = order(current.items) !== order(next.items) || Boolean(picking && shownIn(picking) !== shownIn(latest.get(picking.id)));
-  return { page: { ...next, page: current.page, items }, waiting };
+  const sameRows = order(current.items) === order(next.items);
+  const waiting = !sameRows || Boolean(picking && shownIn(picking) !== shownIn(latest.get(picking.id)));
+  return { page: { ...next, page: current.page, total: sameRows ? next.total : current.total, items }, waiting };
 }
 
 /** The element that scrolls around this one: the page's own on a phone, the main column on a computer. */

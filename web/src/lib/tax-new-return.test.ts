@@ -4,6 +4,7 @@ import {
   checkStartDraft, emptyStartDraft, readStartDraft, startDueDate, startForm, startInput, startLabel, startPapers, startStage, storedStartDraft,
   typedClient, usualDueDate, type StartDraft,
 } from './tax-new-return';
+import { hasTaxNumber } from './tax-practice';
 import type { TaxWorkflowStage } from '@/services/tax-practice';
 
 const TODAY = '2027-01-05';
@@ -122,5 +123,22 @@ describe('someone new, from what was typed to look for them', () => {
     ['', {}],
   ])('reads “%s”', (typed, expected) => {
     expect(typedClient(typed)).toEqual(expected);
+  });
+});
+
+describe('tax numbers typed to look for someone', () => {
+  it.each([
+    '123-45-6789', '123 45 6789', '123–45–6789', '123.45.6789', '900-70-1234', '12-3456789', '12 3456789', '123456789', '123 456 789',
+    'Mina 123-45-6789', '123-45-6789 Mina', 'Mina123456789', '671-555-0142 123-45-6789', 'CP2000 12-3456789', '123-45-67', '１２３４５６７８９',
+  ])('sees one in %s, and starts nobody from it', (typed) => {
+    expect(hasTaxNumber(typed)).toBe(true);
+    expect(typedClient(typed)).toEqual({});
+  });
+
+  it.each([
+    '555-0142', '5550142', '671-555-0142', '(671) 555-0142', '6715550142', '1-671-555-0142', '+1 (671) 555-0142', '16715550142', '0142',
+    '555-0142 671-555-0188', 'CP2000', 'CP 2000', 'LTR 3219C', 'DRT-2026-0012345', 'L0123456789', '202601234567', 'Mina Toves', '2026 1040',
+  ])('leaves %s alone', (typed) => {
+    expect(hasTaxNumber(typed)).toBe(false);
   });
 });

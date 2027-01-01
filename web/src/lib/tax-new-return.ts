@@ -1,4 +1,4 @@
-import { askCategory, defaultTaxYear, guamToday, parseDollarsToCents, requestKey } from '@/lib/tax-practice';
+import { askCategory, defaultTaxYear, guamToday, hasTaxNumber, parseDollarsToCents, requestKey } from '@/lib/tax-practice';
 import type {
   TaxClientInput, TaxClientType, TaxJurisdiction, TaxPriority, TaxReturnStartInput, TaxReturnType, TaxWorkflowStage,
 } from '@/services/tax-practice';
@@ -76,10 +76,11 @@ const capital = (words: string) => words.replace(/(^|[\s'-])(\p{Ll})/gu, (_, bef
  * What someone typed to look for a client, as the start of a new one: a phone
  * number, an email, a business, or a name as "First Last" or "Last, First".
  * One word alone is the last name, since that's what Home suggests typing.
+ * Nothing is kept from text with a tax number in it.
  */
 export function typedClient(typed: string): Partial<StartDraft> {
   const text = typed.trim().replace(/\s+/g, ' ');
-  if (!text) return {};
+  if (!text || hasTaxNumber(typed)) return {};
   if (/^[+()\d.\s-]+$/.test(text)) return /\d{4}/.test(text.replace(/\D/g, '')) ? { phone: text } : {};
   if (/^\S+@\S+$/.test(text)) return { email: text };
   // A letter number (CP2000) isn't anybody's name.

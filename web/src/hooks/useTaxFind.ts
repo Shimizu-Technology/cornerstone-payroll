@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { hasTaxNumber } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxClientSummary, type TaxReturnSummary } from '@/services/tax-practice';
 
 /** How many clients, and how many returns or letters, one search shows. */
 export const TAX_FIND_LIMIT = 5;
 const WAIT_MS = 250;
 const MAX_QUERY = 100;
+/** What either search says instead of looking for a tax number. */
+export const NO_TAX_NUMBERS = 'You can’t search by tax number. Use a name, phone or letter number.';
 
 interface TaxFindRequest { query: string; organization: number | undefined; userId: number }
 
@@ -28,21 +31,33 @@ export interface UseTaxFindOptions {
 /**
  * The one Tax search, shared by Find (⌘K) and Tax Home: the clients, returns
  * and letters that match what was typed. An answer only counts for the exact
- * search that asked for it, including its firm and login.
+ * search that asked for it, including its firm and login. Text with a tax
+ * number in it is never sent: the search is part of a web address.
  */
 export function useTaxFind({ typed, enabled, organization, userId, withOpenReturn = false }: UseTaxFindOptions): {
   /** Something was typed and the answer isn't here yet. */
   searching: boolean;
+  /** What was typed has a tax number in it, so it wasn't searched for and can't be used to add someone. */
+  taxNumber: boolean;
   answer: TaxFindAnswer | null;
   retry: () => void;
 } {
   const query = typed.trim().slice(0, MAX_QUERY);
   const [attempt, setAttempt] = useState(0);
+  const blocked = enabled && hasTaxNumber(typed);
+  // A phone number passes through nine digits on its way to ten, so wait for a pause before saying so.
+  const [pausedAt, setPausedAt] = useState<string>();
+  useEffect(() => {
+    if (!blocked) return undefined;
+    const timer = globalThis.setTimeout(() => setPausedAt(typed), WAIT_MS);
+    return () => globalThis.clearTimeout(timer);
+  }, [blocked, typed]);
+  const taxNumber = blocked && pausedAt === typed;
   const request = useMemo<TaxFindRequest | null>(() => (
-    enabled && userId && query ? { query, organization: organization ?? undefined, userId } : null
+    enabled && !blocked && userId && query ? { query, organization: organization ?? undefined, userId } : null
     // A new attempt is a new request, so a failed answer doesn't stay.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [enabled, organization, query, userId, attempt]);
+  ), [enabled, blocked, organization, query, userId, attempt]);
   const [found, setFound] = useState<{ request: TaxFindRequest; answer: TaxFindAnswer }>();
 
   useEffect(() => {
@@ -71,5 +86,5 @@ export function useTaxFind({ typed, enabled, organization, userId, withOpenRetur
 
   const answer = request && found?.request === request ? found.answer : null;
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  return { searching: Boolean(request && !answer), answer, retry };
+  return { searching: blocked ? !taxNumber : Boolean(request && !answer), taxNumber, answer, retry };
 }

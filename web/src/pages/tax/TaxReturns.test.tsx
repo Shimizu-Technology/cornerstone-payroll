@@ -904,6 +904,24 @@ describe('staying current', () => {
     expect((within(screen.getByRole('table', { name: 'Returns' })).getByLabelText('Select Cruz, Ben 2026 Individual · Form 1040') as HTMLInputElement).checked).toBe(true);
   });
 
+  it('keeps the old total until the new list shows, then unticks returns that left it', async () => {
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    const tick = (name: string) => fireEvent.click(within(table).getByLabelText(`Select ${name} 2026 Individual · Form 1040`));
+    tick('Sample Taxpayer');
+    tick('Cruz, Ben');
+    mocks.api.listReturns.mockResolvedValue(page(ben));
+    await aMinute(75_000);
+    expect(names()).toEqual(['Sample Taxpayer', 'Cruz, Ben']);
+    expect(screen.getByText(/1–2 of 2/)).toBeTruthy();
+    expect(screen.getByText('Selected 2 of 2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the latest' }));
+    expect(names()).toEqual(['Cruz, Ben']);
+    expect(screen.getByText(/1–1 of 1/)).toBeTruthy();
+    expect(screen.getByText('A return you’d selected left this page, so it isn’t selected now.')).toBeTruthy();
+    expect(screen.getByText('Selected 1 of 1')).toBeTruthy();
+  });
+
   it('never undoes a change that is being saved', async () => {
     renderList();
     await screen.findByRole('table', { name: 'Returns' });

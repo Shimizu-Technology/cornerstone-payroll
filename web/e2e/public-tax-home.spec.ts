@@ -46,11 +46,11 @@ const row = (id: number, client: number, stageId: number, step: string, extra: P
   id, client, tax_year: 2026, due_on: '2027-04-15', stage_id: stageId, person: ME, reviewer: null, owes: 0, paper: false, step, detail: '', ...extra,
 });
 const firstReturns = (): Row[] => [
-  row(11, 2, 1, 'Answer the letter', { letter: 'CP2000', due_on: '2027-01-08', detail: 'Answer by Jan 8. Joel Ada has it.' }),
-  row(12, 1, 3, 'Prepare the return', { tax_year: 2025, due_on: '2026-10-15', detail: 'Joel Ada has it. It needs a review when it’s done.' }),
+  row(11, 2, 1, 'Answer the letter', { letter: 'CP2000', due_on: '2027-01-08', detail: 'Answer by Jan 8. You have it.' }),
+  row(12, 1, 3, 'Prepare the return', { tax_year: 2025, due_on: '2026-10-15', detail: 'You have it. It needs a review when it’s done.' }),
   row(13, 3, 4, 'Ready for your review', { person: 4, reviewer: ME, detail: 'Prepared by Tina Flores. Approve it, or send it back with a note.' }),
-  row(14, 4, 3, 'Prepare the return', { due_on: '2027-02-01', detail: 'Joel Ada has it. It needs a review when it’s done.' }),
-  row(15, 5, 2, 'Papers are all in, start it', { due_on: '2027-01-09', detail: 'Everything we asked for is in. Joel Ada has it.' }),
+  row(14, 4, 3, 'Prepare the return', { due_on: '2027-02-01', detail: 'You have it. It needs a review when it’s done.' }),
+  row(15, 5, 2, 'Papers are all in, start it', { due_on: '2027-01-09', detail: 'Everything we asked for is in. You have it.' }),
   row(16, 3, 5, 'Mina needs to sign', { person: 4, tax_year: 2024 }), row(17, 5, 6, 'File it, then record it here', { person: 4, tax_year: 2024, owes: 17500 }),
   row(18, 1, 7, 'Give Joseph the papers', { person: null, tax_year: 2024 }), row(19, 5, 8, 'Finished', { tax_year: 2023, due_on: '2024-04-15' }),
 ];
@@ -70,6 +70,8 @@ class Firm {
   clock: 'on' | 'off' | 'refused' = 'on';
   down = false;
   reads: string[] = [];
+  /** Everything typed in a search that reached the server. */
+  searched: string[] = [];
   starts: Record<string, unknown>[] = [];
 
   async open(page: Page, path = '/tax'): Promise<void> {
@@ -115,6 +117,7 @@ class Firm {
     const url = new URL(request.url());
     const path = url.pathname.replace(/^\/api\/v1/, '');
     const params = url.searchParams;
+    if (params.has('q')) this.searched.push(params.get('q') as string);
     const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
     if (path === '/auth/me') {
       return json({
@@ -264,6 +267,25 @@ for (const { name, width, height } of VIEWPORTS) {
       expect(firm.starts[0]).toMatchObject({ client: { first_name: 'Rosa', last_name: 'Quan' }, tax_return: { assigned_to_id: null } });
     });
 
+    test('never sends or keeps a tax number typed in the search', async ({ page }) => {
+      const firm = new Firm();
+      await firm.open(page);
+      for (const typed of ['Mina 123-45-6789', '12-3456789', '123456789']) {
+        await box(page).fill(typed);
+        await expect(page.getByText('You can’t search by tax number. Use a name, phone or letter number.')).toBeVisible();
+        await box(page).press('Enter');
+        await expect(page.getByRole('button', { name: /as someone new/ })).toHaveCount(0);
+      }
+      await check(page, 'after-tax-number');
+      expect(firm.searched).toEqual([]);
+      await expect(page).toHaveURL(/\/tax$/);
+      expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).not.toMatch(/6789/);
+      for (const typed of ['671-555-0142', 'CP2000', 'DRT-2026-0012345']) {
+        await box(page).fill(typed);
+        await expect.poll(() => firm.searched).toContain(typed);
+      }
+    });
+
     test('opens the letter form from “A letter came in”', async ({ page }) => {
       await new Firm().open(page);
       await page.getByRole('button', { name: 'A letter came in' }).click();
@@ -362,6 +384,38 @@ for (const { name, width, height } of VIEWPORTS) {
       await check(page, 'after-new-paper', next(page));
     });
 
+    test('shows a tick straight away while the tasks are being held', async ({ page }) => {
+      await page.clock.install({ time: new Date('2027-01-04T01:00:00Z') });
+      const firm = new Firm();
+      await firm.open(page);
+      const tasks = page.getByRole('region', { name: 'Today’s tasks' });
+      const task = tasks.getByRole('checkbox', { name: 'Call DRT about Harbor Kitchen' });
+      await task.focus();
+      firm.tasks.push({ id: 52, title: 'Somebody just added this', status: 'not_started', done: false, tax_client_id: null, due_on: null });
+      await aMinute(page);
+      await expect(tasks.getByText('Your tasks changed.')).toBeVisible();
+      await page.keyboard.press('Space');
+      await expect(task).toBeChecked();
+      await expect(tasks.getByText('Your tasks changed.')).toBeVisible();
+      await expect.poll(() => firm.tasks[0].status).toBe('completed');
+      await tasks.getByRole('button', { name: 'Show the latest' }).click();
+      await expect(tasks.getByRole('checkbox', { name: 'Somebody just added this' })).toBeVisible();
+      await expect(task).toBeChecked();
+    });
+
+    test('reads Home every minute and Who’s in beside it every third time', async ({ page }) => {
+      await page.clock.install({ time: new Date('2027-01-04T01:00:00Z') });
+      const firm = new Firm();
+      await firm.open(page);
+      await expect(page.getByRole('region', { name: 'Who’s in' })).toBeVisible();
+      firm.reads = [];
+      for (let minute = 1; minute <= 3; minute += 1) {
+        await aMinute(page);
+        await expect.poll(() => firm.reads.filter((read) => read === 'home again').length).toBe(minute);
+        await expect.poll(() => firm.reads.filter((read) => read === 'who').length).toBe(minute === 3 ? 1 : 0);
+      }
+    });
+
     test('says it may be out of date when a refresh fails, and recovers', async ({ page }) => {
       await page.clock.install({ time: new Date('2027-01-04T01:00:00Z') });
       const firm = new Firm();
@@ -435,6 +489,23 @@ for (const { name, width, height } of VIEWPORTS) {
         await expect(rows(page)).toHaveCount(41);
         await expect(picker).toHaveValue('4');
         await expect(page.getByText('The list changed while you were using it.')).toHaveCount(0);
+      });
+
+      test('selected returns that leave the list are unselected when the new one shows', async ({ page }) => {
+        await page.clock.install({ time: new Date('2027-01-04T01:00:00Z') });
+        const firm = new Firm();
+        many(firm);
+        await firm.open(page, '/tax/returns');
+        await at(page, 101).getByRole('checkbox').check();
+        await at(page, 102).getByRole('checkbox').check();
+        firm.rows = firm.rows.filter((item) => item.id !== 101);
+        await aMinute(page);
+        await expect(page.getByText('Selected 2 of 40')).toBeVisible();
+        await page.getByRole('button', { name: 'Show the latest' }).click();
+        await expect(page.getByText('Selected 1 of 39')).toBeVisible();
+        await expect(page.getByText('A return you’d selected left this page, so it isn’t selected now.')).toBeVisible();
+        await expect(at(page, 102).getByRole('checkbox')).toBeChecked();
+        await check(page, 'after-list-unselected');
       });
 
       test('a failed refresh keeps the list and says it may be out of date', async ({ page }) => {

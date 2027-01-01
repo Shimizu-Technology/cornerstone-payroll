@@ -170,6 +170,18 @@ describe('Tax results in Find', () => {
     expect(screen.getByRole('button', { name: 'Search Employees for “Example Person”' })).toBeTruthy();
   });
 
+  it('sends no tax number to Tax or to the Employees search, and says why', async () => {
+    access.tax = true;
+    access.listClients.mockResolvedValue({ items: [] });
+    access.listReturns.mockResolvedValue({ items: [] });
+    access.listClients.mockClear();
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'Mina 123-45-6789' } });
+    expect(await screen.findByText('You can’t search by tax number. Use a name, phone or letter number.')).toBeTruthy();
+    expect(access.listClients).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /Search Employees/ })).toBeNull();
+  });
+
   it('selects the first tax result after an empty search and uses the letter form when its number is blank', async () => {
     access.tax = true;
     access.listClients.mockResolvedValue({ items: [] });

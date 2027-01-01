@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router';
 import { Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
-import { useTaxFind } from '@/hooks/useTaxFind';
+import { NO_TAX_NUMBERS, useTaxFind } from '@/hooks/useTaxFind';
 import { shortReturnTitle, stageStyle, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import type { TaxClientSummary, TaxReturnSummary, TaxStageReference } from '@/services/tax-practice';
@@ -57,7 +57,7 @@ export function TaxFindBox({ onSomeoneNew }: { onSomeoneNew: (typed: string) => 
   const openFor = useRef<string | null>(null);
   const activeRow = useRef<HTMLAnchorElement | null>(null);
   const query = typed.trim();
-  const { answer, searching, retry } = useTaxFind({
+  const { answer, searching, taxNumber, retry } = useTaxFind({
     typed, enabled: true, organization: context.organization_id, userId: context.user_id, withOpenReturn: true,
   });
   // Someone already listed doesn't show again for each of their returns; a letter number finds the letter itself.
@@ -124,55 +124,55 @@ export function TaxFindBox({ onSomeoneNew }: { onSomeoneNew: (typed: string) => 
           onKeyDown={onKeyDown}
         />
       </div>
-      {query !== '' && (
-        <div className="mt-2 overflow-hidden rounded-2xl border border-neutral-200 bg-white">
-          {rows.length > 0 && (
-            <div id={listId} role="listbox" aria-label="Clients and letters" className="divide-y divide-neutral-200">
-              {rows.map((row, index) => (
-                <Link
-                  key={row.id}
-                  id={`${listId}-${row.id}`}
-                  ref={index === activeIndex ? activeRow : undefined}
-                  role="option"
-                  aria-selected={index === activeIndex}
-                  tabIndex={-1}
-                  to={row.href}
-                  className={cn('flex min-h-14 items-center justify-between gap-3 px-4 py-2 hover:bg-neutral-50', index === activeIndex && 'bg-primary-50 hover:bg-primary-50')}
-                >
-                  <span className="min-w-0">
-                    <span className="block wrap-anywhere">
-                      <span className="font-semibold text-neutral-950">{row.name}</span>{' '}
-                      <span className="text-sm text-neutral-600">{row.aside}</span>
-                    </span>
-                    <span className="block wrap-anywhere text-sm text-neutral-700">
-                      {row.late && <span className="font-semibold text-danger-700">Late. </span>}{row.next}
-                    </span>
+      {/* Always here, so a screen reader hears the first answer too. */}
+      <div className={query ? 'mt-2 overflow-hidden rounded-2xl border border-neutral-200 bg-white' : undefined}>
+        {rows.length > 0 && (
+          <div id={listId} role="listbox" aria-label="Clients and letters" className="divide-y divide-neutral-200">
+            {rows.map((row, index) => (
+              <Link
+                key={row.id}
+                id={`${listId}-${row.id}`}
+                ref={index === activeIndex ? activeRow : undefined}
+                role="option"
+                aria-selected={index === activeIndex}
+                tabIndex={-1}
+                to={row.href}
+                className={cn('flex min-h-14 items-center justify-between gap-3 px-4 py-2 hover:bg-neutral-50', index === activeIndex && 'bg-primary-50 hover:bg-primary-50')}
+              >
+                <span className="min-w-0">
+                  <span className="block wrap-anywhere">
+                    <span className="font-semibold text-neutral-950">{row.name}</span>{' '}
+                    <span className="text-sm text-neutral-600">{row.aside}</span>
                   </span>
-                  {row.stage && (
-                    <span className="max-w-[40%] shrink-0 truncate rounded-full border px-2.5 py-0.5 text-xs font-semibold" style={stageStyle(row.stage.color)}>
-                      {row.stage.name}
-                    </span>
-                  )}
-                </Link>
-              ))}
-            </div>
-          )}
-          <div role="status" className={cn('px-4 text-sm text-neutral-700', rows.length > 0 ? 'sr-only' : 'py-3')}>
-            {searching && 'Searching…'}
-            {rows.length > 0 && `${rows.length} found. Enter opens the first one.`}
-            {nobody && <p className="wrap-anywhere">Nobody matches “{query}”. Try the last name, or the end of their phone number.</p>}
-            {answer?.failed && <p>Search isn’t working right now. Check your connection and try again.</p>}
+                  <span className="block wrap-anywhere text-sm text-neutral-700">
+                    {row.late && <span className="font-semibold text-danger-700">Late. </span>}{row.next}
+                  </span>
+                </span>
+                {row.stage && (
+                  <span className="max-w-[40%] shrink-0 truncate rounded-full border px-2.5 py-0.5 text-xs font-semibold" style={stageStyle(row.stage.color)}>
+                    {row.stage.name}
+                  </span>
+                )}
+              </Link>
+            ))}
           </div>
-          {nobody && (
-            <div className="px-4 pb-4">
-              <Button type="button" variant="outline" wrap onClick={() => onSomeoneNew(typed)}>
-                <Plus aria-hidden="true" className="mr-2 h-4 w-4 shrink-0" />Add “{query.length > 40 ? `${query.slice(0, 39)}…` : query}” as someone new
-              </Button>
-            </div>
-          )}
-          {answer?.failed && <div className="px-4 pb-4"><Button type="button" variant="outline" onClick={retry}>Try again</Button></div>}
+        )}
+        <div role="status" className={cn('px-4 text-sm text-neutral-700', !query || rows.length > 0 ? 'sr-only' : 'py-3')}>
+          {searching && 'Searching…'}
+          {taxNumber && <p>{NO_TAX_NUMBERS}</p>}
+          {rows.length > 0 && `${rows.length} found. Enter opens the first one.`}
+          {nobody && <p className="wrap-anywhere">Nobody matches “{query}”. Try the last name, or the end of their phone number.</p>}
+          {answer?.failed && <p>Search isn’t working right now. Check your connection and try again.</p>}
         </div>
-      )}
+        {nobody && (
+          <div className="px-4 pb-4">
+            <Button type="button" variant="outline" wrap onClick={() => onSomeoneNew(typed)}>
+              <Plus aria-hidden="true" className="mr-2 h-4 w-4 shrink-0" />Add “{query.length > 40 ? `${query.slice(0, 39)}…` : query}” as someone new
+            </Button>
+          </div>
+        )}
+        {answer?.failed && <div className="px-4 pb-4"><Button type="button" variant="outline" onClick={retry}>Try again</Button></div>}
+      </div>
     </div>
   );
 }
