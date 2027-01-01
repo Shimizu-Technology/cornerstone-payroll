@@ -109,7 +109,8 @@ test('ignores a previous client source response after switching client settings'
     await started;
     await page.getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
     await page.getByRole('link', { name: 'Client list', exact: true }).click();
-    await page.getByRole('button', { name: 'Time tracking settings for Second Client' }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: 'More for Second Client' }).filter({ visible: true }).click();
+    await page.getByRole('menuitem', { name: 'Time tracking settings for Second Client' }).click();
     await expect(page.getByRole('textbox', { name: 'Source name', exact: true })).toHaveValue('Second client source');
     const response = page.waitForResponse((res) => res.url().endsWith('/admin/time_tracking_sources') && res.request().headers()['x-company-id'] === '1');
     release();
@@ -122,7 +123,8 @@ test('ignores a previous client source response after switching client settings'
 test('opens client-specific settings and persists the integration switch in the source configuration', async ({ page }, testInfo) => {
   const { source, errors } = await mockWorkspace(page);
   await page.goto('/settings/clients');
-  await page.getByRole('button', { name: 'Time tracking settings for Review Client' }).filter({ visible: true }).click();
+  await page.getByRole('button', { name: 'More for Review Client' }).filter({ visible: true }).click();
+    await page.getByRole('menuitem', { name: 'Time tracking settings for Review Client' }).click();
   await expect(page).toHaveURL(/\/time-tracking-sources$/);
   const toggle = page.getByRole('switch', { name: /Enable time tracking integration for this client/ });
   await expect(toggle).not.toBeChecked();

@@ -6,13 +6,14 @@ import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, useFeedback, ActionFeedback } from '@/components/ui/action-feedback';
 import { Fragment, useState, useEffect, useCallback, useId, useRef, type ReactElement } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
-import { Plus, Building2, Check, X, Pencil, FlaskConical, ShieldCheck, AlertTriangle, ArrowRight, RefreshCw, Archive, RotateCcw, Clock3 } from 'lucide-react';
+import { Plus, Building2, Check, X, FlaskConical, ShieldCheck, AlertTriangle, ArrowRight, RefreshCw, Archive, RotateCcw, Clock3 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/action-menu';
 import { Button } from '@/components/ui/button';
 import { useSupportSession } from '@/lib/support-session';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { Card } from '@/components/ui/card';
-import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
+import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
@@ -25,7 +26,6 @@ import { HelpTip } from '@/components/ui/help-tip';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { TestWorkspaceGuide, WorkspaceRoleGuide } from '@/components/test-workspaces/TestWorkspaceGuides';
 import { companiesApi, ApiError } from '@/services/api';
-import { RecordCreatorLine } from '@/components/records/RecordCreatorLine';
 import { RecordHistoryPanel } from '@/components/records/RecordHistoryPanel';
 import { PortalAlertRecipientsPanel } from '@/components/client-portal/PortalAlertRecipientsPanel';
 import { ClientCapacityNotice } from '@/components/clients/ClientCapacityNotice';
@@ -89,7 +89,11 @@ const isTestWorkspace = (company: CompanyListItem): boolean =>
   company.test_workspace ?? company.payroll_environment === 'migration_rehearsal';
 
 const testWorkspaceLabel = (company: CompanyListItem): string =>
-  company.test_workspace_purpose_label || 'Test workspace';
+  company.test_workspace_purpose_label || 'Practice copy';
+
+/** The total is worth saying only when some employees aren't active. */
+const employeeCount = (company: CompanyListItem): string => company.total_employees === company.active_employees
+  ? `${company.active_employees} active` : `${company.active_employees} active (${company.total_employees} total)`;
 
 const isReadOnlyWorkspace = (company: CompanyListItem): boolean =>
   company.test_workspace_read_only === true || company.test_workspace_purpose === 'backup_snapshot' || Boolean(company.test_workspace_sealed_at) || Boolean(company.test_workspace_archived_at) || company.test_workspace_expired === true;
@@ -304,9 +308,9 @@ export function Clients() {
   const allPromotionDispositionsSelected = Boolean(promotionPreview?.source_periods.length) &&
     promotionPreview!.source_periods.every(period => Boolean(promotionDispositions[period.id]));
   const groupedCompanies = [
-    { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Production clients', companies: productionCompanies },
-    { label: 'Test workspaces', companies: activeTestWorkspaces },
-    ...(showArchivedWorkspaces ? [{ label: 'Archived test workspaces', companies: archivedTestWorkspaces }] : []),
+    { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Your clients', companies: productionCompanies },
+    { label: 'Practice clients', companies: activeTestWorkspaces },
+    ...(showArchivedWorkspaces ? [{ label: 'Archived practice clients', companies: archivedTestWorkspaces }] : []),
   ].filter(group => group.companies.length > 0);
   const orderedCompanies = groupedCompanies.flatMap(group => group.companies);
   const groupStartLabels = new Map(groupedCompanies.map(group => [group.companies[0].id, group.label]));
@@ -355,7 +359,7 @@ export function Clients() {
       if (workspacePreviewRequestIdRef.current === requestId) setWorkspacePreview(response.test_workspace);
     }).catch(err => {
       if (workspacePreviewRequestIdRef.current === requestId) {
-        setWorkspaceError(err instanceof Error ? err.message : 'Could not preview the test workspace');
+        setWorkspaceError(err instanceof Error ? err.message : 'Could not preview the practice copy');
       }
     }).finally(() => {
       if (workspacePreviewRequestIdRef.current === requestId) setLoadingWorkspacePreview(false);
@@ -514,7 +518,7 @@ export function Clients() {
       await load();
       await refreshCompanies();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not retry the test workspace copy');
+      setError(err instanceof Error ? err.message : 'Could not retry the practice copy');
     } finally {
       setRetryingRehearsalId(null);
     }
@@ -623,7 +627,7 @@ export function Clients() {
       handleCloseWorkspaceBuilder();
       await Promise.all([load(), refreshCompanies()]);
     } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : 'Could not create the test workspace');
+      setWorkspaceError(err instanceof Error ? err.message : 'Could not make the practice copy');
     } finally {
       setCreatingWorkspace(false);
     }
@@ -638,7 +642,7 @@ export function Clients() {
       setArchiveWorkspace(null);
       await Promise.all([load(), refreshCompanies()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not archive the test workspace');
+      setError(err instanceof Error ? err.message : 'Could not archive the practice client');
     } finally {
       setWorkspaceLifecycleId(null);
     }
@@ -651,7 +655,7 @@ export function Clients() {
       await companiesApi.restoreTestWorkspace(company.id);
       await Promise.all([load(), refreshCompanies()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not restore the test workspace');
+      setError(err instanceof Error ? err.message : 'Could not restore the practice client');
     } finally {
       setWorkspaceLifecycleId(null);
     }
@@ -924,20 +928,74 @@ export function Clients() {
     navigate('/time-tracking-sources');
   };
 
+  const openClient = (companyId: number) => {
+    if (switchCompany(companyId)) navigate('/app');
+  };
+
+  // One Open (or the one thing a stuck or archived copy needs), Edit, and the rest under More.
+  const clientActions = (c: CompanyListItem): ReactElement => {
+    const practice = isTestWorkspace(c);
+    const pending = c.migration_rehearsal_status === 'pending';
+    const more: ActionMenuItem[] = [];
+    if (canRenameClient(c)) {
+      more.push({ key: 'rename', label: 'Rename', ariaLabel: `Rename ${c.name}`, unavailable: renaming || pending ? 'Wait for the current change to finish.' : undefined, onSelect: () => handleOpenRename(c) });
+    }
+    if (!practice) {
+      more.push({ key: 'previous-provider', label: 'Payroll from the previous provider', ariaLabel: `Payroll from the previous provider for ${c.name}`, onSelect: () => { switchCompany(c.id); navigate(`/companies/${c.id}/prior-provider-history`); } });
+    }
+    if (canManageClients && !practice) {
+      more.push({ key: 'time-tracking', label: 'Time tracking', ariaLabel: `Time tracking settings for ${c.name}`, onSelect: () => openClientIntegrations(c.id) });
+    }
+    if (canManageClients && !isReadOnlyWorkspace(c) && c.test_workspace_purpose === 'migration_rehearsal' && !c.test_workspace_sealed_at && c.migration_rehearsal_status === 'ready' && c.test_workspace_manifest?.promotion_status !== 'completed') {
+      more.push({ key: 'promote', label: 'Promote rehearsal', ariaLabel: `Promote rehearsal ${c.name}`, onSelect: () => handleOpenPromotion(c) });
+    }
+    if (canManageClients && !supportSession && practice && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot') {
+      more.push({ key: 'archive', label: 'Archive', ariaLabel: `Archive ${c.name}`, unavailable: workspaceLifecycleId === c.id ? 'Wait for the current change to finish.' : undefined, onSelect: () => setArchiveWorkspace(c) });
+    }
+    return (
+      <>
+        {!practice && (
+          <Button size="sm" onClick={() => openClient(c.id)} aria-label={`Open ${c.name}`} disabled={!switchableCompanies.some((company) => company.id === c.id)}>
+            Open
+          </Button>
+        )}
+        {practice && c.migration_rehearsal_status === 'ready' && (
+          <Button size="sm" onClick={() => handleOpenReadyRehearsal(c.id)}>{testWorkspaceOpenLabel(c)}</Button>
+        )}
+        {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
+          <Button size="sm" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id}>
+            {retryingRehearsalId === c.id ? 'Retrying…' : 'Retry copy'}
+          </Button>
+        )}
+        {canManageClients && !supportSession && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
+          <Button size="sm" variant="outline" onClick={() => void handleRestoreWorkspace(c)} disabled={workspaceLifecycleId === c.id}>
+            <RotateCcw className="mr-1 h-3.5 w-3.5" />{workspaceLifecycleId === c.id ? 'Updating…' : isExpiredWorkspace(c) ? 'Extend 90 days' : 'Restore'}
+          </Button>
+        )}
+        {!isReadOnlyWorkspace(c) && (
+          <Button size="sm" variant="outline" onClick={() => handleEdit(c.id)} disabled={saving || loadingEditId === c.id || pending}>
+            {loadingEditId === c.id ? 'Loading...' : 'Edit'}
+          </Button>
+        )}
+        <ActionMenu items={more} ariaLabel={`More for ${c.name}`} menuLabel={`More for ${c.name}`} />
+      </>
+    );
+  };
+
   return (
     <>
       <Header
         organizationWide
-        title="All clients"
-        subtitle={canManageClients ? 'Manage payroll clients' : 'View and update your assigned clients'}
+        title="Client list"
+        subtitle={canManageClients ? 'Open a client, change its details, or add a new one' : 'Open a client or change its details'}
         actions={canManageClients && !showForm && (
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             {!supportSession && <div className="flex flex-col items-stretch gap-2 sm:items-end">
               <Button variant="outline" onClick={handleOpenWorkspaceBuilder} aria-expanded={workspaceBuilderOpen} disabled={productionCompanies.length === 0}>
                 <FlaskConical className="mr-2 h-4 w-4" />
-                Create test workspace
+                Make a practice copy
               </Button>
-              {productionCompanies.length === 0 && <p className="text-xs text-neutral-600">Add a production client before creating a test workspace.</p>}
+              {productionCompanies.length === 0 && <p className="text-xs text-neutral-600">Add a client first. A practice copy is made from one.</p>}
             </div>}
             <Button onClick={handleAddNew}>
               <Plus className="w-4 h-4 mr-2" />
@@ -992,10 +1050,10 @@ export function Clients() {
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <p className="text-xs font-bold text-primary-700">Safe copy</p>
-                  <h2 className="mt-2 text-lg font-semibold tracking-tight text-neutral-950">Create a test workspace</h2>
-                  <p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-600">Copy a production client into an isolated workspace, give the right staff access, and test freely without changing live payroll.</p>
+                  <h2 className="mt-2 text-lg font-semibold tracking-tight text-neutral-950">Make a practice copy</h2>
+                  <p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-600">Copies one of your clients so staff can practice. Nothing done in the copy changes the real client, and it never pays anyone.</p>
                 </div>
-                <Button variant="ghost" size="sm" onClick={handleCloseWorkspaceBuilder} aria-label="Close test workspace setup">
+                <Button variant="ghost" size="sm" onClick={handleCloseWorkspaceBuilder} aria-label="Close practice copy setup">
                   <X className="h-4 w-4" />
                 </Button>
               </div>
@@ -1003,22 +1061,22 @@ export function Clients() {
             <div className="space-y-6 p-4 sm:p-6">
               <div className="grid gap-5 lg:grid-cols-2">
                 <div>
-                  <label htmlFor="test-workspace-source" className="text-xs font-semibold text-neutral-600">Production client</label>
+                  <label htmlFor="test-workspace-source" className="text-xs font-semibold text-neutral-600">Client to copy</label>
                   <Select
                     id="test-workspace-source"
                     className="mt-2"
                     value={workspaceBuilderSourceId ?? ''}
                     onChange={event => handleSelectWorkspaceSource(event.target.value ? Number(event.target.value) : null)}
                   >
-                    <option value="">Select a production client</option>
+                    <option value="">Choose a client</option>
                     {productionCompanies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
                   </Select>
-                  <p className="mt-2 text-xs leading-5 text-neutral-600">The production client is only read while the isolated copy is built.</p>
+                  <p className="mt-2 text-xs leading-5 text-neutral-600">The client itself isn't changed.</p>
                 </div>
                 <div>
-                  <label htmlFor={workspaceNameId} className="text-xs font-semibold text-neutral-600">Workspace name</label>
+                  <label htmlFor={workspaceNameId} className="text-xs font-semibold text-neutral-600">Name for the copy</label>
                   <Input id={workspaceNameId} className="mt-2" value={workspaceName} onChange={event => setWorkspaceName(event.target.value)} disabled={!workspaceBuilderSource} />
-                  <p className="mt-2 text-xs leading-5 text-neutral-600">Use a name that makes the test and owner obvious.</p>
+                  <p className="mt-2 text-xs leading-5 text-neutral-600">Use a name staff won't mistake for the real client.</p>
                 </div>
               </div>
 
@@ -1030,7 +1088,7 @@ export function Clients() {
                       {([
                         ['all_committed', 'Setup + committed payroll history', 'Best for general testing with the same year-to-date starting point.'],
                         ['exclude_recent', 'Leave out the latest payrolls', 'Copy the setup and earlier history, then let someone process new practice payrolls.'],
-                        ['through_pay_period', 'Copy through a chosen payroll', 'Use a specific payroll as the last locked history in the workspace.'],
+                        ['through_pay_period', 'Copy through a chosen payroll', 'Use a specific payroll as the last locked payroll in the copy.'],
                         ['setup_only', 'Setup and employees only', 'Copy employee setup, recurring items, schedules, and settings without payroll history.'],
                       ] as Array<[TestWorkspaceCopyMode, string, string]>).map(([mode, title, description]) => (
                         <label key={mode} className={`cursor-pointer rounded-xl border p-4 transition ${workspaceCopyMode === mode ? 'border-primary-400 bg-primary-50/70 ring-2 ring-primary-100' : 'border-neutral-200 hover:border-primary-200'}`}>
@@ -1090,14 +1148,14 @@ export function Clients() {
                               </div>
                             ))}
                           </div>
-                          <p className="mt-3 text-xs leading-5 text-amber-900">These payrolls are not copied, even when they are Draft or Calculated. Staff can recreate them—or test anything else—in the isolated workspace.</p>
+                          <p className="mt-3 text-xs leading-5 text-amber-900">These payrolls are not copied, even when they are Draft or Calculated. Staff can enter them again in the copy to practice.</p>
                         </div>
                       )}
 
                       {workspacePreview.blockers.length > 0 && (
                         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800"><div className="flex items-center gap-2 font-semibold"><AlertTriangle className="h-4 w-4" />Fix this before copying</div><ul className="mt-2 list-disc space-y-1 pl-6">{workspacePreview.blockers.map(item => <li key={item}>{item}</li>)}</ul></div>
                       )}
-                      <div className="rounded-xl border border-success-100 bg-success-50 p-4 text-sm text-success-800"><div className="flex items-center gap-2 font-semibold"><ShieldCheck className="h-4 w-4" />Production stays protected</div><ul className="mt-2 list-disc space-y-1 pl-6">{workspacePreview.warnings.map(item => <li key={item}>{item}</li>)}</ul></div>
+                      <div className="rounded-xl border border-success-100 bg-success-50 p-4 text-sm text-success-800"><div className="flex items-center gap-2 font-semibold"><ShieldCheck className="h-4 w-4" />Your real client isn't changed</div><ul className="mt-2 list-disc space-y-1 pl-6">{workspacePreview.warnings.map(item => <li key={item}>{item}</li>)}</ul></div>
                     </div>
                   )}
 
@@ -1123,7 +1181,7 @@ export function Clients() {
                       <Select id="test-workspace-expiration" className="mt-2" value={workspaceExpirationDays} onChange={event => setWorkspaceExpirationDays(Number(event.target.value) as 30 | 60 | 90 | 180)}>
                         <option value={30}>30 days</option><option value={60}>60 days</option><option value={90}>90 days</option><option value={180}>180 days</option>
                       </Select>
-                      <p className="mt-2 text-xs leading-5 text-neutral-600">After this date the workspace becomes read-only until an admin restores it.</p>
+                      <p className="mt-2 text-xs leading-5 text-neutral-600">After this date the copy can only be viewed, until an admin restores it.</p>
                     </div>
                   </div>
 
@@ -1132,7 +1190,7 @@ export function Clients() {
 
                   <div className="flex flex-col-reverse gap-3 border-t border-neutral-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
                     <button type="button" onClick={() => void handleOpenRehearsal(workspaceBuilderSource)} className="text-left text-sm font-semibold text-warning-800 hover:text-warning-900">Need an exact migration rehearsal and verified promotion instead?</button>
-                    <div className="flex justify-end gap-3"><Button variant="outline" onClick={handleCloseWorkspaceBuilder}>Cancel</Button><Button onClick={handleCreateWorkspace} disabled={!workspacePreview?.ready || !workspaceName.trim() || !workspaceConfirmed || creatingWorkspace}>{creatingWorkspace ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}{creatingWorkspace ? 'Creating protected copy…' : 'Create test workspace'}</Button></div>
+                    <div className="flex justify-end gap-3"><Button variant="outline" onClick={handleCloseWorkspaceBuilder}>Cancel</Button><Button onClick={handleCreateWorkspace} disabled={!workspacePreview?.ready || !workspaceName.trim() || !workspaceConfirmed || creatingWorkspace}>{creatingWorkspace ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}{creatingWorkspace ? 'Creating protected copy…' : 'Make practice copy'}</Button></div>
                   </div>
                 </>
               )}
@@ -1622,8 +1680,8 @@ export function Clients() {
                   <SettingToggle
                     disabled={!canEditField('historical_payroll_enabled')}
                     checked={form.historical_payroll_enabled === true}
-                    label="Historical payroll workspace"
-                    description="Opens the protected QuickBooks migration workspace for this client. Keep this off until the source bundle is ready for review."
+                    label="Payroll from the previous provider"
+                    description="Shows the pages for bringing in this client's old payroll from QuickBooks. Leave it off until the files are ready."
                     onToggle={() => updateField('historical_payroll_enabled', form.historical_payroll_enabled !== true)}
                   />
 
@@ -1703,13 +1761,11 @@ export function Clients() {
           <PortalAlertRecipientsPanel key={editingId} companyId={editingId} />
         )}
 
-        {canManageClients && <TestWorkspaceGuide />}
-
         {canManageClients && archivedTestWorkspaces.length > 0 && (
           <div className="flex justify-end">
             <Button variant="outline" size="sm" onClick={() => setShowArchivedWorkspaces(value => !value)}>
               <Archive className="mr-2 h-4 w-4" />
-              {showArchivedWorkspaces ? 'Hide archived workspaces' : `Show archived workspaces (${archivedTestWorkspaces.length})`}
+              {showArchivedWorkspaces ? 'Hide archived practice clients' : `Show archived practice clients (${archivedTestWorkspaces.length})`}
             </Button>
           </div>
         )}
@@ -1743,10 +1799,7 @@ export function Clients() {
                             <p className="break-words font-semibold text-neutral-950">{c.name}</p>
                             {c.demo && <DemoBadge />}
                           </div>
-                          {canSeeRecordHistory && <>
-                            <RecordCreatorLine creator={c.creator} />
-                            <RecordHistoryPanel companyId={c.id} recordId={c.id} recordType="companies" />
-                          </>}
+                          {canSeeRecordHistory && <RecordHistoryPanel companyId={c.id} recordId={c.id} recordType="companies" />}
                           {isTestWorkspace(c) && (
                             <p className="mt-0.5 text-xs font-semibold text-amber-700">{testWorkspaceLabel(c)} · {c.migration_rehearsal_status}</p>
                           )}
@@ -1769,61 +1822,9 @@ export function Clients() {
                       </div>
                       <div className="mt-4 grid grid-cols-2 gap-3">
                         <MobileField label="Pay frequency" value={<span className="capitalize">{c.pay_frequency}</span>} />
-                        <MobileField label="Employees" value={`${c.active_employees} active / ${c.total_employees} total`} />
+                        <MobileField label="Employees" value={employeeCount(c)} />
                       </div>
-                      {canEditAssignedClients && (
-                        <MobileCardActions>
-                          {isTestWorkspace(c) && c.migration_rehearsal_status === 'ready' && (
-                            <Button size="sm" onClick={() => handleOpenReadyRehearsal(c.id)}>
-                              {testWorkspaceOpenLabel(c)} <ArrowRight className="ml-1 h-4 w-4" />
-                            </Button>
-                          )}
-                          {canManageClients && !isReadOnlyWorkspace(c) && c.test_workspace_purpose === 'migration_rehearsal' && !c.test_workspace_sealed_at && c.migration_rehearsal_status === 'ready' && c.test_workspace_manifest?.promotion_status !== 'completed' && (
-                            <Button size="sm" variant="outline" onClick={() => handleOpenPromotion(c)}>
-                              <ShieldCheck className="mr-1 h-4 w-4" />Promote rehearsal
-                            </Button>
-                          )}
-                          {!isReadOnlyWorkspace(c) && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleEdit(c.id)}
-                              disabled={saving || loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
-                            >
-                              <Pencil className="mr-1 h-4 w-4" />
-                              {loadingEditId === c.id ? 'Loading...' : 'Edit'}
-                            </Button>
-                          )}
-                          {canRenameClient(c) && (
-                            <Button size="sm" variant="outline" className="text-xs" onClick={() => handleOpenRename(c)} aria-label={`Rename ${c.name}`} disabled={renaming || c.migration_rehearsal_status === 'pending'}>
-                              Rename
-                            </Button>
-                          )}
-                          {!isTestWorkspace(c) && (
-                            <Button size="sm" variant="outline" className="text-xs" aria-label={`Prior-provider history for ${c.name}`} onClick={() => { switchCompany(c.id); navigate(`/companies/${c.id}/prior-provider-history`); }}>Prior-provider history</Button>
-                          )}
-                          {canManageClients && !isTestWorkspace(c) && (
-                            <Button size="sm" variant="outline" onClick={() => openClientIntegrations(c.id)} aria-label={`Time tracking settings for ${c.name}`}>
-                              Time tracking
-                            </Button>
-                          )}
-                          {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
-                            <Button size="sm" variant="outline" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id}>
-                              {retryingRehearsalId === c.id ? 'Retrying…' : 'Retry copy'}
-                            </Button>
-                          )}
-                          {canManageClients && !supportSession && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
-                            <Button size="sm" variant="outline" onClick={() => setArchiveWorkspace(c)} disabled={workspaceLifecycleId === c.id}>
-                              <Archive className="mr-1 h-4 w-4" />Archive
-                            </Button>
-                          )}
-                          {canManageClients && !supportSession && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
-                            <Button size="sm" variant="outline" onClick={() => void handleRestoreWorkspace(c)} disabled={workspaceLifecycleId === c.id}>
-                              <RotateCcw className="mr-1 h-4 w-4" />{workspaceLifecycleId === c.id ? 'Updating…' : isExpiredWorkspace(c) ? 'Extend 90 days' : 'Restore'}
-                            </Button>
-                          )}
-                        </MobileCardActions>
-                      )}
+                      {canEditAssignedClients && <div className="mt-4 flex flex-wrap gap-2 border-t border-neutral-100 pt-4">{clientActions(c)}</div>}
                     </div>
                   </div>
                   </MobileRecordCard>
@@ -1867,10 +1868,7 @@ export function Clients() {
                               <span className="font-medium text-neutral-900">{c.name}</span>
                               {c.demo && <DemoBadge />}
                             </div>
-                            {canSeeRecordHistory && <>
-                              <RecordCreatorLine creator={c.creator} />
-                              <RecordHistoryPanel companyId={c.id} recordId={c.id} recordType="companies" />
-                            </>}
+                            {canSeeRecordHistory && <RecordHistoryPanel companyId={c.id} recordId={c.id} recordType="companies" />}
                             {isTestWorkspace(c) && (
                               <p className="text-xs font-medium text-amber-700">{testWorkspaceLabel(c)} · source: {c.migration_source_company_name || 'linked client'}</p>
                             )}
@@ -1882,8 +1880,7 @@ export function Clients() {
                       </TableCell>
                       <TableCell className="text-neutral-600 capitalize">{c.pay_frequency}</TableCell>
                       <TableCell className="text-center">
-                        <span className="text-neutral-900 font-medium">{c.active_employees} active</span>
-                        <span className="text-neutral-600 text-xs ml-1">/ {c.total_employees} total</span>
+                        <span className="font-medium text-neutral-900">{employeeCount(c)}</span>
                       </TableCell>
                       <TableCell className="text-center">
                         {c.test_workspace_archived_at ? (
@@ -1902,64 +1899,7 @@ export function Clients() {
                       </TableCell>
                       {canEditAssignedClients && (
                         <TableCell className="text-right">
-                          <div className="flex justify-end gap-2">
-                            {isTestWorkspace(c) && c.migration_rehearsal_status === 'ready' && (
-                              <Button size="sm" onClick={() => handleOpenReadyRehearsal(c.id)} className="text-xs">
-                                {testWorkspaceOpenLabel(c)} <ArrowRight className="ml-1 h-3.5 w-3.5" />
-                              </Button>
-                            )}
-                            {canManageClients && !isReadOnlyWorkspace(c) && c.test_workspace_purpose === 'migration_rehearsal' && !c.test_workspace_sealed_at && c.migration_rehearsal_status === 'ready' && c.test_workspace_manifest?.promotion_status !== 'completed' && (
-                              <Button size="sm" variant="outline" onClick={() => handleOpenPromotion(c)} className="text-xs">
-                                <ShieldCheck className="mr-1 h-3.5 w-3.5" />Promote rehearsal
-                              </Button>
-                            )}
-                            {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
-                              <Button size="sm" variant="outline" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id} className="text-xs">
-                                {retryingRehearsalId === c.id ? 'Retrying…' : 'Retry copy'}
-                              </Button>
-                            )}
-                            {canManageClients && !supportSession && isTestWorkspace(c) && !c.test_workspace_archived_at && c.test_workspace_purpose !== 'backup_snapshot' && (
-                              <Button size="sm" variant="outline" onClick={() => setArchiveWorkspace(c)} disabled={workspaceLifecycleId === c.id} className="text-xs">
-                                <Archive className="mr-1 h-3.5 w-3.5" />Archive
-                              </Button>
-                            )}
-                            {canManageClients && !supportSession && (Boolean(c.test_workspace_archived_at) || isExpiredWorkspace(c)) && c.test_workspace_purpose !== 'backup_snapshot' && (
-                              <Button size="sm" variant="outline" onClick={() => void handleRestoreWorkspace(c)} disabled={workspaceLifecycleId === c.id} className="text-xs">
-                                <RotateCcw className="mr-1 h-3.5 w-3.5" />{workspaceLifecycleId === c.id ? 'Updating…' : isExpiredWorkspace(c) ? 'Extend 90 days' : 'Restore'}
-                              </Button>
-                            )}
-                            {!isReadOnlyWorkspace(c) && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleEdit(c.id)}
-                                className="text-xs"
-                                disabled={saving || loadingEditId === c.id || c.migration_rehearsal_status === 'pending'}
-                              >
-                                {loadingEditId === c.id ? (
-                                  <>
-                                    <div className="w-3 h-3 mr-1 animate-spin rounded-full border-2 border-neutral-300 border-t-neutral-600" />
-                                    Loading...
-                                  </>
-                                ) : (
-                                  <><Pencil className="w-3 h-3 mr-1" /> Edit</>
-                                )}
-                              </Button>
-                            )}
-                            {canRenameClient(c) && (
-                              <Button size="sm" variant="outline" className="text-xs" onClick={() => handleOpenRename(c)} aria-label={`Rename ${c.name}`} disabled={renaming || c.migration_rehearsal_status === 'pending'}>
-                                Rename
-                              </Button>
-                            )}
-                            {!isTestWorkspace(c) && (
-                            <Button size="sm" variant="outline" className="text-xs" aria-label={`Prior-provider history for ${c.name}`} onClick={() => { switchCompany(c.id); navigate(`/companies/${c.id}/prior-provider-history`); }}>Prior-provider history</Button>
-                          )}
-                          {canManageClients && !isTestWorkspace(c) && (
-                              <Button size="sm" variant="outline" className="text-xs" onClick={() => openClientIntegrations(c.id)} aria-label={`Time tracking settings for ${c.name}`}>
-                                Time tracking
-                              </Button>
-                            )}
-                          </div>
+                          <div className="flex justify-end gap-2">{clientActions(c)}</div>
                         </TableCell>
                       )}
                     </TableRow>
@@ -1971,6 +1911,8 @@ export function Clients() {
             </Card>
           </>
         )}
+
+        {canManageClients && !loading && <TestWorkspaceGuide />}
       </div>
 
       <Dialog open={renameClient !== null} onOpenChange={open => { if (!open) handleCloseRename(); }} dismissOnEscape={!renaming}>
@@ -1997,7 +1939,7 @@ export function Clients() {
       <Dialog open={archiveWorkspace !== null} onOpenChange={open => { if (!open && workspaceLifecycleId === null) setArchiveWorkspace(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Archive this test workspace?</DialogTitle>
+            <DialogTitle>Archive this practice client?</DialogTitle>
             <DialogDescription>{archiveWorkspace?.name} will leave the normal client list and become read-only. Its payroll data and audit history are preserved, and an admin can restore it later.</DialogDescription>
           </DialogHeader>
           <DialogFooter>
