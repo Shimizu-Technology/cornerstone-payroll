@@ -356,7 +356,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
       ) : taxReturn.bill_delivery?.billed_directly ? (
         <p className="text-sm text-neutral-700">This return already has its own bill. Keep billing it here so the client gets one bill.</p>
       ) : taxReturn.bill_delivery?.blocked_by_invoice ? (
-        <p className="text-sm text-neutral-700">Keep using the existing invoice in Invoices, or void it before making a new bill.</p>
+        <p className="text-sm text-neutral-700">{taxReturn.bill_delivery.invoice_message ?? 'An invoice from this return is still in Invoices. Open it there before preparing a new bill.'}</p>
       ) : taxReturn.payment_status === 'waived' ? (
         <p className="text-sm text-neutral-700">The fee is waived, so there’s nothing to invoice. To bill the client after all, turn off “Waive the fee” in the fee and save.</p>
       ) : taxReturn.final_fee_cents && taxReturn.final_fee_cents > 0 ? (

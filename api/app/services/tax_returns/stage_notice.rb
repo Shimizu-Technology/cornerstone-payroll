@@ -62,6 +62,7 @@ module TaxReturns
       "demo_address_refused" => "A demo practice only emails approved addresses",
       "not_delivered_here" => "This copy of the app doesn't send email",
       "bill_no_longer_owed" => "There’s nothing left to bill on this return",
+      "bill_in_invoices" => "This return has an invoice in Invoices",
       "bill_changed" => "The bill changed before the email went out",
       "bill_no_longer_shown" => "The client can no longer see this bill online",
       "bill_email_changed" => "The client’s email address changed before the bill went out",

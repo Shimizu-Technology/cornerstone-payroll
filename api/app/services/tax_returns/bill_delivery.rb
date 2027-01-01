@@ -138,14 +138,29 @@ module TaxReturns
         portal_shown: shown, test_capture: test_capture?,
         billed_directly: notice.present? && billed_directly?(tax_return),
         blocked_by_invoice: invoice_message.present?, invoice_message: invoice_message,
-        last: (outcome(notice, bill) if notice)
+        last: (outcome(notice, tax_return, organization: organization, bill: bill) if notice)
       }
     end
 
-    def outcome(notice, bill)
+    # Why a waiting email won't go out as things stand now, by the rules the
+    # delivery applies when its time comes. nil when it will go.
+    def waiting_skip_reason(notice, tax_return, organization:, bill:)
+      return unless notice.status == "pending"
+
+      client = tax_return.tax_client
+      url = portal_url(tax_return, organization) if notice.metadata["method"] == "portal"
+      delivery_skip_reason(notice, tax_return, bill: bill, portal_url: url) ||
+        StageNotice.recipient_skip_reason(tax_return, client, client_must_act: true) ||
+        StageNotice.gate_reason(organization) || StageNotice.demo_reason(organization, client)
+    end
+
+    def outcome(notice, tax_return, organization:, bill:)
       method = notice.metadata.fetch("method")
+      waiting_reason = waiting_skip_reason(notice, tax_return, organization: organization, bill: bill)
       status = if method == "print"
         "printed"
+      elsif waiting_reason
+        "skipped"
       elsif !notice.metadata["captured"]
         notice.status
       else
@@ -153,7 +168,7 @@ module TaxReturns
       end
       {
         id: notice.id, method: method, status: status, at: (notice.sent_at || notice.created_at).iso8601,
-        deliver_after: notice.deliver_after&.iso8601, skip_label: StageNotice::SKIP_REASONS[notice.skip_reason],
+        deliver_after: notice.deliver_after&.iso8601, skip_label: StageNotice::SKIP_REASONS[waiting_reason || notice.skip_reason],
         changed: !matches_bill?(notice, bill), test_capture: notice.metadata["test_capture"] == true
       }
     end
@@ -213,6 +228,7 @@ module TaxReturns
     end
 
     def delivery_skip_reason(notice, tax_return, bill:, portal_url:)
+      return "bill_in_invoices" if tax_return.linked_invoice_id || detached_invoice_message(tax_return)
       return "bill_no_longer_owed" unless bill&.balance_cents&.positive?
       return "bill_changed" unless matches_bill?(notice, bill)
 

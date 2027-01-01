@@ -217,6 +217,36 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(tax_audit_entries.map(&:attributes).to_json).not_to match(/(?:sample|changed|third)@example\.test/)
   end
 
+  it "says at once when a waiting email won't go out, and why, in the fee card and the email list" do
+    own_login!
+    send_bill
+    card = lambda do
+      get "/api/v1/tax_practice/returns/#{tax_return.id}", headers: tax_sign_in(preparer)
+      response.parsed_body.dig("return", "bill_delivery", "last").values_at("status", "skip_label")
+    end
+    listed = lambda do
+      get "/api/v1/tax_practice/returns/#{tax_return.id}/client_emails", headers: tax_sign_in(preparer)
+      response.parsed_body.fetch("client_emails").sole.values_at("status", "skip_label")
+    end
+    expect(card.call).to eq([ "pending", nil ])
+    expect(listed.call).to eq([ "pending", nil ])
+    {
+      "The client can no longer see this bill online" => [ tax_return, { bill_shared: false }, { bill_shared: true } ],
+      "This return is set to no client email" => [ tax_return, { client_emails_off: true }, { client_emails_off: false } ],
+      "The client’s email address changed before the bill went out" =>
+        [ tax_client, { email: "right@example.test" }, { email: "sample@example.test" } ],
+      "The bill changed before the email went out" => [ tax_return, { amount_paid_cents: 1_000 }, { amount_paid_cents: 0 } ],
+      "There’s nothing left to bill on this return" => [ tax_return, { amount_paid_cents: 15_000 }, { amount_paid_cents: 0 } ]
+    }.each do |label, (subject, change, back)|
+      as_tax_staff(organization) { subject.reload.update!(change) }
+      expect(card.call).to eq([ "skipped", label ])
+      expect(listed.call).to eq([ "skipped", label ])
+      as_tax_staff(organization) { subject.update!(back) }
+    end
+    expect(card.call).to eq([ "pending", nil ])
+    expect(deliver(notices.sole)).to eq(:sent)
+  end
+
   it "replaces a waiting email when the address or delivery method changes" do
     send_bill
     as_tax_staff(organization) { tax_client.update!(email: "new@example.test") }
@@ -354,7 +384,8 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(response.parsed_body.dig("bill_delivery", "last")).to include("status" => "pending", "test_capture" => true)
     expect(TaxReturns::StageNotice.payload(notices.sole)[:test_capture]).to be(true)
     expect(deliver(notices.sole)).to eq(:sent)
-    expect(TaxReturns::BillDelivery.outcome(notices.sole, TaxReturns::Bill.for(tax_return))[:status]).to eq("captured")
+    get "/api/v1/tax_practice/returns/#{tax_return.id}", headers: tax_sign_in(preparer)
+    expect(response.parsed_body.dig("return", "bill_delivery", "last", "status")).to eq("captured")
   end
 
   it "recovers a missing job in the sweep and retries a failed PDF email with the attachment and same provider key" do
@@ -501,6 +532,24 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(response).to have_http_status(:ok), response.body
     post link_path, headers: tax_sign_in(admin), as: :json
     expect(response.parsed_body).to include("code" => "return_billed_directly")
+  end
+
+  it "doesn't email a bill once an unlinked invoice is back in Invoices" do
+    admin = create(:user, organization: organization, company: create(:company, organization: organization), role: :org_admin, clerk_id: "user_bill_restore")
+    tax_grant!(admin, organization)
+    OrganizationEntitlement.create!(organization: organization, effective_on: PayrollBusinessClock.today, version: 1,
+      enforcement_mode: "advisory", enabled_module_keys: %w[org.firm_ops org.tax_practice], reason: "Spec billing")
+    link_path = path.sub(/bill\z/, "invoice_link")
+    post link_path, headers: tax_sign_in(admin), as: :json
+    draft = Invoice.find(response.parsed_body.dig("invoice_link", "invoice_id"))
+    delete link_path, headers: tax_sign_in(admin)
+    draft.archive!(actor: admin)
+    send_bill
+    expect(response).to have_http_status(:ok), response.body
+    draft.restore!(actor: admin)
+    expect(deliver(notices.sole)).to eq(:skipped)
+    expect(notices.sole.skip_reason).to eq("bill_in_invoices")
+    expect(PortalNotifications::Transport).not_to have_received(:deliver)
   end
 
   it "refuses all endpoints for another firm's Tax staff, ungranted and revoked staff, clients, and signed-out visitors" do

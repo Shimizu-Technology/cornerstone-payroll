@@ -467,8 +467,9 @@ export function billOf(source: {
 
 export function billAction(taxReturn: TaxReturnDetail): string | undefined {
   const bill = billOf(taxReturn);
+  if (bill.source === 'voided_invoice') return undefined;
   if (taxReturn.linked_invoice_id) return 'Open the invoice';
-  if (bill.balance_cents <= 0 || bill.source === 'voided_invoice' || taxReturn.bill_delivery?.blocked_by_invoice) return undefined;
+  if (bill.balance_cents <= 0 || taxReturn.bill_delivery?.blocked_by_invoice) return undefined;
   const last = taxReturn.bill_delivery?.last;
   if (last?.status === 'pending' && !last.changed) return undefined;
   if (taxReturn.bill_delivery?.test_capture) return last ? 'Prepare another test bill' : 'Prepare the test bill';

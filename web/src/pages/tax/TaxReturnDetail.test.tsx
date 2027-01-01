@@ -515,6 +515,7 @@ describe('Return page', () => {
     renderDetail('/tax/returns/71/fees');
     expect(await screen.findByText('The invoice was voided. Unlink it before sending a new bill.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Send the bill' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open the invoice' })).toBeNull();
     // Saving the fee again doesn't offer it either.
     mocks.api.updateReturn.mockResolvedValue(record({ ...behind, bill: own, bill_shared: false, portal_visible: false }));
     await userEvent.click(screen.getByRole('button', { name: 'Change the fee' }));
@@ -564,6 +565,15 @@ describe('Return page', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     await userEvent.click(screen.getByRole('button', { name: 'Send the bill' }));
     expect(await within(screen.getByRole('dialog')).findByText(/The bill doesn’t say how to pay yet\./)).toBeTruthy();
+  });
+
+  it('tells someone without billing access why the invoice won’t open', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ linked_invoice_id: 401 }));
+    mocks.api.getInvoiceLink.mockRejectedValue(new ApiError('Forbidden', 403));
+    renderDetail('/tax/returns/71/fees');
+    await userEvent.click(await screen.findByRole('button', { name: 'Open the invoice' }));
+    expect(await screen.findByText('You need access to firm billing to open the invoice.')).toBeTruthy();
+    expect(screen.queryByText(/Forbidden/)).toBeNull();
   });
 
   it('offers to mark the return signed when the signed Form 8879 is added, and never does it alone', async () => {
