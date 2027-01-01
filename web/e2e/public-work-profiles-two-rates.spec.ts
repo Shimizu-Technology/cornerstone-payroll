@@ -15,7 +15,7 @@ const worker = {
   mode: 'replace', profile_id: null, earliest_effective_on: '2026-10-01', suggested_effective_on: suggestion.effective_on,
 } as const;
 
-async function stubWorkProfiles(page: Page) {
+async function stubWorkProfiles(page: Page): Promise<void> {
   let rows: WorkProfileReviewRow[] = [
     { ...worker, employee_id: 2, name: 'Avery Sample', status: 'suggested', fixable: true, multiple_hourly_rates: true, current_profile: null, suggestion },
     { ...worker, employee_id: 3, name: 'Blake Sample', status: 'suggested', fixable: true, multiple_hourly_rates: false, current_profile: null, suggestion },

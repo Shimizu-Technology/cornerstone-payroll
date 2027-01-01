@@ -209,7 +209,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
 
   return (
     <>
-      <Card id={EMPLOYEE_WORK_PROFILE_ID} tabIndex={-1} className="mb-6 scroll-mt-4 border-primary-100 bg-primary-50/30">
+      <Card id={EMPLOYEE_WORK_PROFILE_ID} tabIndex={-1} className="mb-6 scroll-mt-28 border-primary-100 bg-primary-50/30">
         <CardHeader>
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex gap-3">
