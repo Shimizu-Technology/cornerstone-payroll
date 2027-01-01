@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -404,6 +404,15 @@ describe('CheckRegister', () => {
       await user.type(search, 'Harbor');
       await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'Harbor', from: ninetyBack, to: today })));
       expect(screen.queryByText('A check number search looks at every date.')).toBeNull();
+    });
+
+    it('counts as outstanding only the checks “Outstanding checks, any date” lists', async () => {
+      const none = { count: 0, amount: '0.0' };
+      apiMocks.get.mockResolvedValue({ check_register: { ...register, summary: { ...register.summary, count: 3, outstanding_count: 3,
+        by_status: { ...register.summary.by_status, unprepared: { ...none, count: 1 }, prepared: { ...none, count: 1 }, issued: { ...none, count: 1 } } } } });
+      render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+      await screen.findByText('Mo Shimizu');
+      expect(within(screen.getByRole('region', { name: 'Check totals' })).getByText('Outstanding').parentElement!.textContent).toBe('1Outstanding');
     });
 
     it('shows every outstanding check, however old, in one press, and goes back in another', async () => {

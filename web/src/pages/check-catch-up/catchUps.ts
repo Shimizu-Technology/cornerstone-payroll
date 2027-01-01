@@ -86,8 +86,8 @@ export function paymentLink(paymentId: number) {
 }
 
 /** Catch up past payments with one saved check ready to pick. */
-export function catchUpPath(paymentId: number) {
-  return '/checks-payments/catch-up?payment=' + paymentId;
+export function catchUpPath(paymentId: number, companyId: number) {
+  return `/checks-payments/catch-up?payment=${paymentId}&company=${companyId}`;
 }
 
 // The first payroll end date whose Guam income tax a past check can be caught

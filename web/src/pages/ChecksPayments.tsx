@@ -668,8 +668,8 @@ export function ChecksPayments() {
       setForm(initialFormState());
       setSavedPick(null);
       setSavedConfirm(null);
-      if (landHere && paidRoute === 'catch-up') {
-        navigate(catchUpPath(created.id));
+      if (landHere && paidRoute === 'catch-up' && activeCompanyId) {
+        navigate(catchUpPath(created.id, activeCompanyId));
         return;
       }
       // Land on the new payment, outlined, as a payment link does: it may be
@@ -1431,6 +1431,14 @@ export function ChecksPayments() {
                       {paidSteps(paidRoute, form.payment_method).map((step) => <li key={step}>{step}</li>)}
                     </ol>
                   : <p className="mt-1">It counts as paid only after you choose Mark Paid on the saved payment.</p>}
+                {caughtUp && form.confirmation_number.trim() && (
+                  <div role="status" className="mt-3 border-t border-primary-200 pt-3">
+                    <p>A paper check is saved without a confirmation number, so “{form.confirmation_number.trim()}” won’t be kept.</p>
+                    <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => editForm(p => ({
+                      ...p, reference_number: [p.reference_number, p.confirmation_number].map(part => part.trim()).filter(Boolean).join(' · '), confirmation_number: '',
+                    }))}>Keep it as the reference number</Button>
+                  </div>
+                )}
               </div>
             )}
             {form.liability_entry_ids.length === 0 && form.pay_period_id === null && activeCompanyId && (

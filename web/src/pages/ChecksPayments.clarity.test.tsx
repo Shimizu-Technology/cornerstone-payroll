@@ -152,7 +152,7 @@ it('takes a Guam DRT check already handed over to Catch up past payments, saved 
   expect(screen.queryByText(/Before printing on live check stock/)).toBeNull();
   await user.type(screen.getByRole('textbox', { name: 'Check number' }), '4410');
   await user.click(screen.getByRole('button', { name: 'Save and continue' }));
-  await waitFor(() => expect(screen.getByLabelText('Address').textContent).toBe('/checks-payments/catch-up?payment=77'));
+  await waitFor(() => expect(screen.getByLabelText('Address').textContent).toBe('/checks-payments/catch-up?payment=77&company=7'));
   expect(sent).toEqual([expect.objectContaining({ check_number: '4410', amount: 500, pay_period_id: 4, liability_entry_ids: [91], payment_method: 'check', confirmation_number: null })]);
 });
 
@@ -164,6 +164,20 @@ it('refuses a paid date before the payroll ended, which could not be caught up',
   await user.click(screen.getByRole('button', { name: 'Save and continue' }));
   expect(await screen.findByText('The payment date can’t be before the payroll ended, Nov 30, 2026.')).toBeTruthy();
   expect(sent).toHaveLength(0);
+});
+
+it('says a typed confirmation number won’t stay on a check, and can keep it as the reference', async () => {
+  companyState.admin = true;
+  const user = userEvent.setup();
+  await openPaid(user, 'Already paid DRT');
+  await user.selectOptions(method(), 'ach');
+  await user.type(screen.getByLabelText('Confirmation number'), 'DRT-500-991');
+  await user.selectOptions(method(), 'check');
+  expect(screen.getByText(/“DRT-500-991” won’t be kept/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Keep it as the reference number' }));
+  expect(screen.queryByText(/won’t be kept/)).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+  await waitFor(() => expect(sent).toEqual([expect.objectContaining({ reference_number: 'DRT-500-991', confirmation_number: null })]));
 });
 
 it.each(['Already paid DRT', 'Already paid'])('refuses a paid date still to come (%s)', async (name) => {

@@ -100,7 +100,7 @@ async function mockApi(page: Page, { viewOnly = false, firmAdmin = false, record
       const none = { count: 0, amount: '0.0' };
       return route.fulfill({ json: { check_register: { from: url.searchParams.get('from'), to: url.searchParams.get('to'), rows,
         summary: { count: rows.length, amount: total, active_amount: total, voided_count: 0, reconciled_count: 0, outstanding_count: rows.length, action_required_count: 0,
-          by_status: { unprepared: none, prepared: none, issued: none, cleared: none, replacement_required: none, voided: none, not_reconcilable: none } },
+          by_status: { unprepared: none, prepared: none, issued: { ...none, count: rows.filter((row) => row.status === 'issued').length }, cleared: none, replacement_required: none, voided: none, not_reconcilable: none } },
         pagination: { page: 1, per_page: 25, total_count: rows.length, total_pages: 1, next_page: null } } } });
     }
     if (recordingFails && path.endsWith('/remittance_recording')) {
@@ -304,7 +304,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await page.evaluate(() => document.querySelector('main')?.scrollTo(0, 0));
       await shot(page, 'already-paid-check');
       await page.getByRole('button', { name: 'Save and continue' }).click();
-      await expect(page).toHaveURL(/\/checks-payments\/catch-up\?payment=90$/);
+      await expect(page).toHaveURL(/\/checks-payments\/catch-up\?payment=90&company=1$/);
       await expect(page.getByText(/^Your check is saved\./)).toBeVisible();
       await shot(page, 'catch-up-start');
       await page.getByRole('button', { name: 'Build preview' }).click();

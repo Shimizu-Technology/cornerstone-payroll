@@ -33,7 +33,9 @@ function Workflow({ companyId }: { companyId: number }) {
   const [cutoff, setCutoff] = useState(today);
   // A check saved on Payments a moment ago, already handed over: it starts picked.
   const [searchParams, setSearchParams] = useSearchParams();
-  const savedCheckId = Number(searchParams.get('payment')) || null;
+  // The link names its client, so it says nothing once another one is chosen.
+  const linkedCompany = searchParams.get('company');
+  const savedCheckId = linkedCompany && linkedCompany !== String(companyId) ? null : Number(searchParams.get('payment')) || null;
   const [draft, setDraft] = useState<Draft>();
   const [edits, setEdits] = useState<Record<number, Edit>>({});
   const [saved, setSaved] = useState<Saved>();
@@ -125,7 +127,7 @@ function Workflow({ companyId }: { companyId: number }) {
               setDraft(undefined);
               setSaved(undefined);
               setEdits({});
-              if (savedCheckId) setSearchParams({}, { replace: true });
+              if (searchParams.size) setSearchParams({}, { replace: true });
             })} />
         ) : draft ? (
           <>

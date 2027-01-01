@@ -221,7 +221,8 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
       <section aria-label="Check totals" className="border-b border-neutral-200 p-4 text-sm sm:p-6">
         <p className="mb-2 text-neutral-700">{register ? `Checks dated ${datesCovered(register)}`.replace('dated on any', 'on any') : 'Loading the totals…'}</p>
         <div className="grid grid-cols-3 gap-2">
-          <Summary label="Outstanding" value={register?.summary.outstanding_count} />
+          {/* The checks "Outstanding checks, any date" lists. The server's own outstanding count also has the ones not handed out yet. */}
+          <Summary label="Outstanding" value={register ? register.summary.by_status.issued?.count ?? 0 : undefined} />
           <Summary label="Cleared" value={register?.summary.reconciled_count} />
           <Summary label="Needs action" value={register?.summary.action_required_count} tone="danger" />
         </div>

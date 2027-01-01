@@ -183,6 +183,16 @@ describe('a check just saved on Payments', () => {
       { id: 9, assumed_date: '2024-12-30', approve_1099: false, separate_instrument: false, separate_reason: '', pay_period_id: 3 }] }]);
   });
 
+  it('says nothing about a check saved for another client', async () => {
+    render(page('/?payment=9&company=999'));
+    await screen.findByRole('button', { name: 'Build preview' });
+    expect(screen.queryByText(/^Your check is saved\./)).toBeNull();
+    request.mockResolvedValueOnce(json({ ...draft, rows: [row] }, 201));
+    click('Build preview');
+    await screen.findByText(/2 of 3/);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('says why when it can’t be marked paid here, and links back to it', async () => {
     await openSaved([row, { ...fit, exclusion: 'competing_proof' }]);
     const alert = screen.getByRole('alert');
