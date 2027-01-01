@@ -50,12 +50,42 @@ const punched = {
 };
 const logged = { ...base, id: '801', entry_source: 'manual_recovery', ...day('2026-12-08', '13:00', '17:00'), worked_seconds: 14_400, review_status: 'pending', recoveries: [recovery({})] };
 const approved = {
-  ...base, id: '790', ...day('2026-12-07', '08:00', '16:00'), worked_seconds: 28_800, review_status: 'approved', breaks: [meal('71', {})],
+  ...base, id: '790', ...day('2026-12-07', '08:00', '16:00'), worked_seconds: 28_799, review_status: 'approved', breaks: [meal('71', {})],
   recoveries: [recovery({
     id: '32', recovery_kind: 'missed_clock_out', entry_kind: 'recovery', reason: 'Left without clocking out', actor_name: 'Rosa Admin',
     changes_summary: { summary: 'Staff clocked the worker out', before: null, after: {} },
   })],
 };
+
+for (const width of [390, 1280]) {
+  test(`P273 a finished near-eight-hour shift reads as eight hours at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openClock(page);
+    const row = page.getByRole('list', { name: 'Recent shifts' }).locator(':scope > li').nth(2);
+    await row.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+    if (process.env.P273_EVIDENCE_DIR) {
+      await page.screenshot({ path: `${process.env.P273_EVIDENCE_DIR}/${width}-worker-clock.png`, animations: 'disabled' });
+    }
+    await expect(row.getByTestId('shift-times')).toHaveText(/ · 8h$/);
+  });
+
+  test(`P273 Home shows the W-4 due date as past at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.clock.setFixedTime(new Date('2027-01-01T00:00:00+10:00'));
+    await mockEmployeeApi(page, { context: {
+      ...context, features: { ...context.features, w4_drafts: true },
+      w4_task: { state: 'open', due_on: '2026-12-04' },
+    } });
+    await signIn(page);
+    await page.goto(`/?${tenantQuery}`);
+    const task = card(page, 'Complete your W-4');
+    await task.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+    if (process.env.P273_EVIDENCE_DIR) {
+      await page.screenshot({ path: `${process.env.P273_EVIDENCE_DIR}/${width}-worker-w4.png`, animations: 'disabled' });
+    }
+    await expect(task).toContainText('This was due Dec 4, 2026.');
+  });
+}
 const older = Array.from({ length: 4 }, (_, i) => ({ ...base, id: `70${i}`, ...day(`2026-12-0${5 - i}`, '08:00', '12:00'), worked_seconds: 14_400, review_status: 'approved' }));
 
 const entry = (shift: { id: string; clocked_in_at: string; clocked_out_at: string }, over: Record<string, unknown> = {}) => ({
@@ -123,7 +153,7 @@ test('starts on the last job worked, and says the punch time once clocked in', a
   await page.goto('about:blank');
   await openClock(page, { status: 'working', active_shift: active });
   await expect(page.getByTestId('clock-status-chip')).toHaveText('Clocked in at 8:05 AM');
-  await expect(page.getByTestId('clock-live-time')).toHaveText(/^Now Thu, Dec 10(,| at) 10:0\d AM ChST$/);
+  await expect(page.getByTestId('clock-live-time')).toHaveText(/^Now Thu, Dec 10(,| at) 10:0\d AM Guam time$/);
   await expect(page.getByRole('button', { name: /^Lunch/ })).toBeVisible();
   await shot(page, '02-clocked-in-punch-time-and-meal-break');
 });
@@ -155,7 +185,7 @@ test('badges, breaks and staff changes read in plain words', async ({ page }) =>
 test('missed punches and completed work ask in neutral, plain words', async ({ page }) => {
   await openClock(page);
   await expect(card(page, 'Log completed work')).toContainText('Finished a shift or job without clocking in?');
-  await expect(card(page, 'Fix a missed punch')).toContainText('Use Guam time (ChST).');
+  await expect(card(page, 'Fix a missed punch')).toContainText('Use Guam time.');
   await shot(page, '07-log-work-and-missed-punch', card(page, 'Log completed work'));
   await page.getByRole('button', { name: 'Add missed time' }).click();
   await expect(page.getByRole('button', { name: 'Save missed time' })).toBeVisible();

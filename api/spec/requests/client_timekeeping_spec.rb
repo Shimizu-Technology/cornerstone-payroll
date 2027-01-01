@@ -16,7 +16,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example,stranger@client-time.example"
+    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example,stranger@client-time.example,worker@client-time.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
   ensure
     ENV[DemoOutbound::ENV_KEY] = saved
@@ -123,6 +123,27 @@ RSpec.describe "Client portal Time workspace", type: :request do
     rev = call_time(:get, "reviews/shifts/#{id}").dig("shift", "source_revision")
     { expected_correction_revision: rev.fetch("correction_revision"), expected_decision_number: rev.fetch("decision_number"),
       expected_revision_token: rev.fetch("revision_token") }
+  end
+
+  it "keeps the hours preview restricted to staff and authorized time managers" do
+    other = create_live_demo_company(organization: organization, name: "Other Kitchen", fixture_key: "other-hours-preview")
+    employee_login = create(:user, role: :portal_employee, organization: organization, company: company,
+      email: "worker@client-time.example")
+    EmployeeAccountLink.create!(user: employee_login, company: company, employee: worker, status: "active")
+    recorded_shift
+
+    call_time(:get, "workforce_exports", range)
+    expect(response.parsed_body.fetch("rows").sole).to include("clock_out_missing" => false)
+    attempts = [
+      [ headers_for(viewer), [ 403 ] ],
+      [ headers_for(employee_login), [ 401, 403 ] ],
+      [ headers_for(manager, target: other), [ 403, 404 ] ]
+    ]
+    attempts.each do |headers, denied_statuses|
+      get "/api/v1/client/timekeeping_workforce_exports", params: range, headers: headers
+      expect(response.status).to be_in(denied_statuses)
+      expect(response.body).not_to include("clock_out_missing", worker.full_name)
+    end
   end
 
   it "offers Time only to the assigned manager and keeps explicit company selection mandatory" do

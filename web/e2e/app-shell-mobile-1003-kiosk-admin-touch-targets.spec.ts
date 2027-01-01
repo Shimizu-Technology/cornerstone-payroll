@@ -59,6 +59,11 @@ async function mockKioskAdmin(page: Page): Promise<void> {
           pairing_expired: false, pairing_expires_at: null, paired_at: '2026-11-27T09:00:00+10:00', expires_at: '2027-02-25T09:00:00+10:00',
           last_seen_at: new Date().toISOString(), revoked_at: null, revocation_reason: null, pin_locked_until: null, re_pair_required: false,
           active_session_present: false, lock: { state: 'open' }, pause_count_24h: 0,
+        }, {
+          id: '11', name: 'Back Tablet', site_id: '5', site_name: 'Main Kitchen', status: 'pending_pairing', expired: false,
+          pairing_expired: true, pairing_expires_at: '2026-12-28T09:00:00+10:00', paired_at: null, expires_at: null,
+          last_seen_at: null, revoked_at: null, revocation_reason: null, pin_locked_until: null, re_pair_required: false,
+          active_session_present: false, lock: { state: 'open' }, pause_count_24h: 0,
         }],
         workers: [{
           employee_id: '21', full_name: 'Employee 01', status: 'active', assigned_sites: [{ id: '5', name: 'Main Kitchen' }],
@@ -84,8 +89,30 @@ for (const device of VIEWPORTS) {
       await page.goto('/companies/1/timekeeping-kiosks');
       const devices = page.locator('#kiosk-panel-devices');
       await expectTall(devices.getByRole('button', { name: 'Create pairing code' }));
-      await expectTall(devices.getByRole('button', { name: 'Revoke kiosk' }));
+      await expectTall(devices.getByRole('button', { name: 'Revoke kiosk' }).first());
       await capture(page, '01-devices', viewport.width);
+    });
+
+    test('P273 Renew and New code fit without scrolling sideways', async ({ page }) => {
+      await mockKioskAdmin(page);
+      await page.goto('/companies/1/timekeeping-kiosks');
+      const renew = page.getByRole('button', { name: 'Renew' });
+      const newCode = page.getByRole('button', { name: 'New code' });
+      await expect(renew).toBeVisible();
+      await expect(newCode).toBeVisible();
+      await page.getByTestId('device-row-10').evaluate((node) => node.scrollIntoView({ block: 'start', inline: 'start' }));
+      if (process.env.P273_EVIDENCE_DIR) {
+        await page.screenshot({ path: `${process.env.P273_EVIDENCE_DIR}/${viewport.width}-tablets.png`, animations: 'disabled' });
+      }
+      for (const action of [renew, newCode]) {
+        const bounds = await action.boundingBox();
+        expect(bounds).not.toBeNull();
+        expect(bounds!.x).toBeGreaterThanOrEqual(0);
+        expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
+        expect(bounds!.height).toBeGreaterThanOrEqual(MIN_TAP);
+        await action.focus();
+        await expect(action).toBeFocused();
+      }
     });
 
     test('Update PIN and Disable are at least 44px tall', async ({ page }) => {

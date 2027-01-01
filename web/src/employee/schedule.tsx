@@ -196,13 +196,13 @@ export function ScheduleScreen(): ReactElement {
                 </p>
                 <p className="emp-muted text-xs">
                   Early clock-in buffer: {current.schedule.earlyClockInMinutes} min
-                  {current.reviewGroup ? ` · Review group: ${current.reviewGroup.name}` : ''}
+                  {current.reviewGroup ? ` · Team: ${current.reviewGroup.name}` : ''}
                 </p>
               </div>
             ) : (
               <p className="emp-muted text-sm">
                 No active schedule is assigned yet.
-                {current.reviewGroup ? ` Review group: ${current.reviewGroup.name}.` : ''}
+                {current.reviewGroup ? ` Team: ${current.reviewGroup.name}.` : ''}
               </p>
             )}
           </Card>
@@ -269,7 +269,7 @@ export function ScheduleScreen(): ReactElement {
                         {item.siteStatus === 'archived' && <Chip tone="neutral">Site archived</Chip>}
                         {item.workCategoryStatus === 'archived' && <Chip tone="neutral">Category archived</Chip>}
                         {item.scheduleName && <span className="emp-muted">Schedule: {item.scheduleName}</span>}
-                        {item.reviewGroupName && <span className="emp-muted">Review group: {item.reviewGroupName}</span>}
+                        {item.reviewGroupName && <span className="emp-muted">Team: {item.reviewGroupName}</span>}
                       </div>
                       {item.note && <p className="emp-muted mt-1 text-xs">{item.note}</p>}
                     </li>

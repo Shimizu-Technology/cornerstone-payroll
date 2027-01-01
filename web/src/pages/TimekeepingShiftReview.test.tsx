@@ -561,7 +561,7 @@ describe('TimekeepingShiftReview', () => {
     expect(await screen.findByText('Pay period is locked.')).toBeTruthy();
   });
 
-  it('keeps single-line data-scroll-row filter chips, filters by status and search, and reaches older shifts through an empty page', async () => {
+  it('keeps the status filters on one scrolling line, filters by status and search, and reaches older shifts through an empty page', async () => {
     const recent = buildShift();
     const older = buildShift({ id: '70', employee: { id: 26, full_name: 'Jo Reyes', status: 'active' } });
     let resolveOldFilter!: (workspace: TimekeepingReviewWorkspace) => void;
@@ -581,9 +581,7 @@ describe('TimekeepingShiftReview', () => {
 
     const chipRow = screen.getByTestId('review-filter-chips');
     expect(chipRow.hasAttribute('data-scroll-row')).toBe(true);
-    expect(chipRow.className).toContain('flex-nowrap');
-    expect(chipRow.className).toContain('overflow-x-auto');
-    expect(chipRow.className).toContain('whitespace-nowrap');
+    expect(within(chipRow).getByRole('button', { name: /^Has alerts/ })).toBeTruthy();
 
     // Client-side search filters cleanly and notes current-page scope
     const search = screen.getByLabelText('Search shifts by employee');
@@ -2039,7 +2037,7 @@ describe('TimekeepingShiftReview', () => {
     expect(within(dialog).getByRole('button', { name: 'Reapply my decision draft' })).toBeTruthy();
   });
 
-  it('renders null decision reasons cleanly with target_source_revision in History & audit log and Week OT on shift rows', async () => {
+  it('renders null decision reasons cleanly with target_source_revision in History & audit log and weekly overtime once per worker', async () => {
     const approved = buildShift({
       current_review_status: 'approved',
       decisions: [
@@ -2068,13 +2066,50 @@ describe('TimekeepingShiftReview', () => {
     vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValueOnce({ shift: approved });
 
     render(<TimekeepingShiftReview />);
-    expect((await screen.findAllByText('Week OT +2.00 h')).length).toBeGreaterThan(0);
+    expect(await screen.findByText('42 hours this week, 2 overtime')).toBeTruthy();
 
     const dialog = await openDrawerFor('Ana Cruz', 'Details');
     openHistoryIn(dialog);
     expect(within(dialog).getByText('rev 0')).toBeTruthy();
     expect(within(dialog).getByText(/By Marco Manager on Dec 5, 2026/)).toBeTruthy();
     expect(within(dialog).queryByText(/Note:\s*(null|·)/i)).toBeNull();
+  });
+
+  it('shows each workweek once even when a shift spans the week boundary', async () => {
+    const base = buildShift();
+    const firstWeek = { worked_seconds: 153_000, overtime_seconds: 9_000, weekly_overtime_seconds: 9_000 };
+    const secondWeek = { worked_seconds: 147_600, overtime_seconds: 3_600, weekly_overtime_seconds: 3_600 };
+    const first = buildShift({
+      compensable_time: { ...base.compensable_time, workweek_breakdown: { '2026-11-29': firstWeek } },
+    });
+    const overnight = buildShift({
+      id: '102',
+      effective: {
+        ...base.effective,
+        clocked_in_at: '2026-12-05T22:00:00+10:00', clocked_out_at: '2026-12-06T06:00:00+10:00',
+        clock_out_work_date: '2026-12-06',
+      },
+      compensable_time: {
+        ...base.compensable_time,
+        workweek_breakdown: { '2026-11-29': firstWeek, '2026-12-06': secondWeek },
+      },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([first, overnight]));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText('42.5 hours this week, 2.5 overtime')).toBeTruthy();
+    expect(screen.getByText('41 hours this week, 1 overtime')).toBeTruthy();
+  });
+
+  it('counts daily overtime in the week total', async () => {
+    const base = buildShift();
+    const week = { worked_seconds: 144_000, overtime_seconds: 28_800, weekly_overtime_seconds: 0 };
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([
+      buildShift({ compensable_time: { ...base.compensable_time, weekly_overtime_seconds: 28_800, workweek_breakdown: { '2026-11-29': week } } }),
+    ]));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText('40 hours this week, 8 overtime')).toBeTruthy();
   });
 
   it('surfaces stale concurrent revision conflict (409), rehydrates form, blocks unreviewed resubmit, and requires explicit draft reapply', async () => {
@@ -3337,7 +3372,7 @@ describe('TimekeepingShiftReview', () => {
       render(<RouterHarness initialEntry="/companies/1/timekeeping-review" exportsApi={exportsApi} />);
 
       const tabList = await screen.findByTestId('review-workspace-tabs');
-      expect(tabList.hasAttribute('data-scroll-row')).toBe(true);
+      expect(tabList.hasAttribute('data-scroll-row')).toBe(false);
       const reviewTab = within(tabList).getByRole('tab', { name: /Review shifts/ });
       const reportTab = within(tabList).getByRole('tab', { name: 'Hours report' });
       expect(reviewTab.getAttribute('aria-selected')).toBe('true');
@@ -3592,13 +3627,14 @@ describe('TimekeepingShiftReview', () => {
 
       render(<TimekeepingShiftReview />);
       const bulkBar = await screen.findByTestId('bulk-review-bar');
-      expect(bulkBar.hasAttribute('data-scroll-row')).toBe(true);
+      expect(bulkBar.hasAttribute('data-scroll-row')).toBe(false);
 
       // Uncorrected auto-closed shift cannot be selected for bulk review or one-click approved
       const benCheckbox = screen.getByLabelText('Select Ben Diaz on 2026-12-05') as HTMLInputElement;
       expect(benCheckbox.disabled).toBe(true);
       expect(screen.queryByRole('button', { name: "Approve Ben Diaz's shift" })).toBeNull();
-      expect(screen.getAllByText('Closed automatically').length).toBeGreaterThan(0);
+      expect(within(screen.getByTestId('shift-row-302')).getByText('Clock-out missing')).toBeTruthy();
+      expect(screen.getByText(/the time shown for those shifts is an estimate/i)).toBeTruthy();
 
       // Select eligible shift and submit bulk approve
       const anaCheckbox = screen.getByLabelText('Select Ana Cruz on 2026-12-05') as HTMLInputElement;
@@ -3726,7 +3762,7 @@ describe('TimekeepingShiftReview', () => {
 
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
       const bulkBar = await screen.findByTestId('bulk-review-bar');
-      expect(within(bulkBar).getByText('Up to 100 at a time · all or nothing')).toBeTruthy();
+      expect(within(bulkBar).getByText('Up to 100 shifts at a time')).toBeTruthy();
       fireEvent.click(within(bulkBar).getByLabelText('Select every eligible shift on this page'));
       fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
       const dialog = await screen.findByRole('dialog');

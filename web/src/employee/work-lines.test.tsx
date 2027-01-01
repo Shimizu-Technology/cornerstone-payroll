@@ -105,6 +105,15 @@ function lineFields(index: number) {
 }
 
 describe('Log my day', () => {
+  it('hides the day form and tabs when the company has no clients to choose from', async () => {
+    const base = makeState();
+    renderScreen(makeApi({ ...base, catalog: { ...base.catalog!, clients: [] } }));
+
+    expect(await screen.findByText("Client choices aren't set up yet")).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Log my day' })).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Log my day' })).toBeNull();
+  });
+
   it('offers recent clients first and the last 90 days of comments', async () => {
     renderScreen(makeApi(makeState()));
     await screen.findByRole('form', { name: 'Log my day' });
@@ -447,7 +456,7 @@ describe('Split a session', () => {
     await user.click(screen.getByRole('button', { name: 'Submit for review' }));
     await waitFor(() => expect(submitDayLog).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole('tab', { name: 'Split a session' }));
+    await user.click(screen.getByRole('tab', { name: 'Split a shift' }));
     await user.click(await screen.findByRole('button', { name: 'Split' }));
     await user.clear(lineFields(0).hours);
     await user.type(lineFields(0).hours, '2');

@@ -1,4 +1,4 @@
-import { formatDateRange } from '@/lib/display-date';
+import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Download } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -18,17 +18,20 @@ import {
   type DateRange,
 } from '@/lib/timekeeping-workforce';
 import { useGuamToday } from '@/lib/useGuamToday';
+import { formatSecondsAsHours } from '@/services/timekeeping-reviews';
 import {
   timekeepingWorkforceExportsApi,
   clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
   type WorkforceExportKind,
   type WorkforceHoursPreview,
+  type WorkforceHoursRow,
   type WorkforceHoursScope,
   type WorkforceHoursTotals,
 } from '@/services/timekeeping-workforce-exports';
 
 const MAX_RANGE_DAYS = 62;
+const WORKER_COLUMNS = ['Shifts', 'Regular', 'Overtime', 'Worked', 'Approved', 'Waiting', 'Needs a fix'];
 
 const DOWNLOADS: { key: WorkforceExportKind; label: string; note: string }[] = [
   { key: 'hours_summary_pdf', label: 'Hours summary', note: 'PDF, totals by worker' },
@@ -176,16 +179,16 @@ function WorkforceExportsPage({
   };
 
   const title = audience === 'supervisor' ? 'Team hours' : 'Hours exports';
+  const hoursDescription = audience === 'supervisor'
+    ? 'Hours for the teams you review, in Guam time.'
+    : 'Hours for the whole company, including shifts with no team assigned, in Guam time.';
   const heading = embedded ? (
     <div className="rounded-2xl border border-neutral-200 bg-gradient-to-br from-success-50/60 via-white to-primary-50/50 p-4 sm:p-5">
       <h2 className="text-base font-semibold tracking-tight text-neutral-900">
         Period hours &amp; payroll readiness
       </h2>
       <p className="mt-1 text-sm text-neutral-600">
-        {audience === 'supervisor'
-          ? 'Hours for your review groups in Pacific/Guam time.'
-          : 'Hours for the whole company, including shifts with no review group, in Pacific/Guam time.'}
-        {' '}Approved hours are ready for payroll; paid hours are finalized when you run and commit the pay period.
+        {hoursDescription} Approved hours are ready for payroll. Paid hours are set when payroll is final.
         All four downloads match these exact totals.
       </p>
     </div>
@@ -193,10 +196,7 @@ function WorkforceExportsPage({
     <div>
       <h1 className="text-2xl font-semibold">{title}</h1>
       <p className="text-sm text-neutral-600">
-        {audience === 'supervisor'
-          ? 'Hours for your review groups in Pacific/Guam time.'
-          : 'Hours for the whole company, including shifts with no review group, in Pacific/Guam time.'}
-        {' '}Approved hours are ready for payroll; paid hours are finalized when you run and commit the pay period.
+        {hoursDescription} Approved hours are ready for payroll. Paid hours are set when payroll is final.
         All four downloads come from the same numbers, so their totals always agree.
       </p>
     </div>
@@ -226,8 +226,16 @@ function WorkforceExportsPage({
 
   const preview = state.status === 'ready' ? state.preview : null;
   const totals = preview?.totals;
+  const missingClockOuts = preview?.rows.filter((row) => row.clock_out_missing) ?? [];
+  const missingByWorker = new Map<number, WorkforceHoursRow[]>();
+  for (const row of missingClockOuts) {
+    const workerRows = missingByWorker.get(row.clock_subject_id);
+    if (workerRows) workerRows.push(row);
+    else missingByWorker.set(row.clock_subject_id, [row]);
+  }
+  const estimatedSeconds = missingClockOuts.reduce((sum, row) => sum + (row.counted ? row.worked_seconds : 0), 0);
   // The exact-seconds totals round once, so a total can differ by a hundredth from the rows added up: say so beside it.
-  const roundingNote = preview?.notes.find((note) => /rounded/i.test(note));
+  const roundingNote = preview?.notes.find((note) => /rounded/i.test(note))?.split(' The seconds columns')[0];
   // The files are built for the scope on screen: hold them while it loads, is invalid or no longer matches the preview.
   const previewIsCurrent = state.status === 'ready' && state.scopeKey === scopeKey;
   const downloadsDisabled = downloading !== null || !previewIsCurrent || !!invalidRange;
@@ -238,7 +246,7 @@ function WorkforceExportsPage({
 
       <Card>
         <CardContent className="space-y-4 pt-4">
-          <div data-scroll-row className="-mx-1 flex items-center gap-2 overflow-x-auto whitespace-nowrap px-1" aria-label="Quick date ranges">
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" aria-label="Quick date ranges">
             {ranges.map((option) => {
               const active = option.key === activeKey;
               return (
@@ -285,7 +293,7 @@ function WorkforceExportsPage({
               onChange={(event) => setRange((current) => ({ ...current, to: event.target.value }))}
             />
             <Select
-              label="Review group"
+              label="Team"
               value={groupId}
               onChange={(event) => {
                 // A worker picked under one group may not be in the next.
@@ -294,7 +302,7 @@ function WorkforceExportsPage({
                 setWorkerOptions([]);
               }}
             >
-              <option value="">{audience === 'supervisor' ? 'All my review groups' : 'All review groups'}</option>
+              <option value="">{audience === 'supervisor' ? 'All teams you review' : 'All teams'}</option>
               {reviewGroupOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </Select>
             <Select label="Worker" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
@@ -314,11 +322,19 @@ function WorkforceExportsPage({
 
       {preview && totals && (
         <>
+          {missingClockOuts.length > 0 && (
+            <Alert tone="warning">
+              {missingClockOuts.length === 1 ? '1 shift is missing a clock-out.' : `${missingClockOuts.length} shifts are missing a clock-out.`}{' '}
+              The clock filled in an estimated end time. Check the actual time before approving.
+            </Alert>
+          )}
           <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <SummaryFigure
               label="Worked hours"
               value={totals.worked_hours}
-              note={`${totals.shift_count} ${totals.shift_count === 1 ? 'shift' : 'shifts'} counted`}
+              note={estimatedSeconds > 0
+                ? `Includes ${formatSecondsAsHours(estimatedSeconds)} of unconfirmed time`
+                : `${totals.shift_count} ${totals.shift_count === 1 ? 'shift' : 'shifts'} counted`}
             />
             <SummaryFigure label="Regular" value={totals.regular_hours} />
             <SummaryFigure label="Overtime" value={totals.overtime_hours} note="Denied shifts don’t count toward overtime here, even if they appear in the weekly total in Review shifts." />
@@ -335,7 +351,7 @@ function WorkforceExportsPage({
               <CardTitle>Downloads</CardTitle>
               <p className="break-words text-sm text-neutral-600">
                 {preview.scope.from_date} to {preview.scope.to_date} · {preview.scope.review_groups.map((group) => group.name).join(', ')}
-                {preview.scope.unassigned_included ? `${preview.scope.review_groups.length > 0 ? ', ' : ''}shifts with no review group` : ''}.
+                {preview.scope.unassigned_included ? `${preview.scope.review_groups.length > 0 ? ', ' : ''}shifts with no team assigned` : ''}.
                 Every file shows reference <span className="font-mono">{preview.reference}</span>.
               </p>
             </CardHeader>
@@ -383,37 +399,51 @@ function WorkforceExportsPage({
               {preview.workers.length === 0 ? (
                 <p className="px-6 text-sm text-neutral-600">No shifts in this scope.</p>
               ) : (
-                <Table stickyHeader containerClassName="max-h-[32rem]">
-                  <TableHeader>
+                <Table stickyHeader containerClassName="md:max-h-[32rem]" role="table" className="block md:table">
+                  <TableHeader role="rowgroup" className="sr-only md:not-sr-only">
                     <TableRow>
                       <TableHead stickyLeft>Worker</TableHead>
-                      {['Shifts', 'Regular', 'Overtime', 'Worked', 'Approved', 'Waiting', 'Needs a fix'].map((label) => (
+                      {WORKER_COLUMNS.map((label) => (
                         <TableHead key={label} className="text-right">{label}</TableHead>
                       ))}
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody role="rowgroup" className="block space-y-3 px-3 md:table-row-group md:space-y-0 md:px-0">
                     {preview.workers.map((worker) => (
-                      <TableRow key={worker.clock_subject_id} className="bg-white">
-                        <TableCell stickyLeft className="font-medium">
+                      <TableRow key={worker.clock_subject_id} role="row" className="grid grid-cols-2 rounded-lg border bg-white md:table-row">
+                        <TableCell stickyLeft role="cell" className="col-span-2 whitespace-normal! font-medium [overflow-wrap:anywhere]">
                           {worker.name}
                           {worker.open_shift_count > 0 && (
                             <span className="block text-xs font-normal text-neutral-600">
                               {worker.open_shift_count === 1 ? '1 open shift' : `${worker.open_shift_count} open shifts`}, not counted
                             </span>
                           )}
+                          {missingByWorker.get(worker.clock_subject_id)?.map((shift) => (
+                            <p key={shift.shift_id} className="text-xs font-medium text-warning-800">
+                              {formatDate(shift.work_date)} · Clock-out missing · {formatSecondsAsHours(shift.worked_seconds)} estimated
+                            </p>
+                          ))}
                         </TableCell>
                         {figureCells(worker.totals).map((value, index) => (
-                          <TableCell key={index} className="text-right tabular-nums">{value}</TableCell>
+                          <TableCell key={index} role="cell" className="flex min-w-0 justify-between gap-1 whitespace-normal! text-right tabular-nums md:table-cell">
+                            <span className="text-xs text-neutral-600 md:hidden">{WORKER_COLUMNS[index]}</span>
+                            {value}
+                          </TableCell>
                         ))}
                       </TableRow>
                     ))}
                   </TableBody>
-                  <TableFooter>
-                    <TableRow className="bg-neutral-50">
-                      <TableCell stickyLeft className="font-semibold">Total</TableCell>
+                  <TableFooter role="rowgroup" className="block border-t-0 px-3 pb-3 md:table-footer-group md:px-0 md:pb-0">
+                    <TableRow role="row" className="grid grid-cols-2 rounded-lg border bg-neutral-50 md:table-row">
+                      <TableCell stickyLeft role="cell" className="col-span-2 whitespace-normal! font-semibold">
+                        Total
+                        {estimatedSeconds > 0 && <p className="text-xs font-medium text-warning-800">Includes unconfirmed time</p>}
+                      </TableCell>
                       {figureCells(totals).map((value, index) => (
-                        <TableCell key={index} className="text-right font-semibold tabular-nums">{value}</TableCell>
+                        <TableCell key={index} role="cell" className="flex min-w-0 justify-between gap-1 whitespace-normal! text-right font-semibold tabular-nums md:table-cell">
+                          <span className="text-xs font-normal text-neutral-600 md:hidden">{WORKER_COLUMNS[index]}</span>
+                          {value}
+                        </TableCell>
                       ))}
                     </TableRow>
                   </TableFooter>
@@ -431,7 +461,7 @@ function WorkforceExportsPage({
           </Card>
 
           <ul className="list-disc space-y-1 pl-5 text-xs text-neutral-600">
-            {preview.notes.filter((note) => note !== roundingNote).map((note) => <li key={note}>{note}</li>)}
+            {preview.notes.filter((note) => !/rounded/i.test(note)).map((note) => <li key={note}>{note}</li>)}
           </ul>
         </>
       )}

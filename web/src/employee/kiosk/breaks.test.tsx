@@ -391,7 +391,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
 
   it('Go home asks the same question, then saves the break end and the clock-out in one request immediately (12 #7)', async () => {
     await boot();
-    api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false }, { action: 'break_end_clock_out' }));
+    api.endBreak.mockResolvedValue(endResult({ duration_seconds: 2_079, fully_relieved: true, qualifying_unpaid_meal: true, paid: false }, { action: 'break_end_clock_out' }));
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
     await tap('Go home, End my lunch and clock out');
     expect(heading('Were you fully off duty for your whole lunch?')).toBeTruthy();

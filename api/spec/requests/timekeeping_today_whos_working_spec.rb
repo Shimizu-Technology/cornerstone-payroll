@@ -395,12 +395,13 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         # 5. Leave requests: Ana (North) and Ben (South) and Sam (self!)
         [ [ ana, worker_ana ], [ ben, worker_ben ], [ sam_emp, supervisor ] ].each_with_index do |(emp, usr), idx|
           subj = ensure_subject(emp)
+          date = [ Date.new(2026, 12, 16), Date.new(2026, 12, 20), Date.new(2026, 12, 21) ].fetch(idx)
           TimekeepingLeaveRequest.create!(
             company: company, clock_subject: subj, employee: emp, requested_by_user: usr,
-            leave_type: "vacation", start_date: Date.new(2026, 12, 19 + idx), end_date: Date.new(2026, 12, 19 + idx),
+            leave_type: "vacation", start_date: date, end_date: date,
             partial_day: false, timezone: PayrollBusinessClock::TIME_ZONE,
-            starts_at: guam.local(2026, 12, 19 + idx, 0, 0, 0),
-            ends_at: guam.local(2026, 12, 20 + idx, 0, 0, 0),
+            starts_at: guam.local(date.year, date.month, date.day),
+            ends_at: guam.local(date.next_day.year, date.next_day.month, date.next_day.day),
             status: "pending", version: 0
           )
         end
@@ -464,6 +465,8 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
       # Leave (p3.05): Ana + Ben + Sam
       expect(by_cat["leave"]["count"]).to eq(3)
+      expect(by_cat["leave"]["details"]).to include("upcoming_soon_count" => 2)
+      expect(by_cat["leave"]["summary"]).to include("This day has passed")
       expect(by_cat["leave"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-leave")
 
       # Locked PINs (p3.04): Ana + Sam

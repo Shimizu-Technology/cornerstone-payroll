@@ -3,6 +3,7 @@
 // entries stay listed, read-only, so nothing they recorded disappears.
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { PencilLine, Undo2 } from 'lucide-react';
+import { workDurationParts } from '@/lib/work-duration';
 import { EmployeeApiError } from './api';
 import { useReadySession } from './contexts';
 import { changeRequestChip, guamIso, guamParts, unpaidBreakWholeMinutes, type EntryChangeRequest, type ShiftEntryChanges, type WithdrawnEntry } from './entry-changes-contracts';
@@ -317,10 +318,8 @@ export function ShiftEntryChangeControls({
 
 function withdrawnDuration(entry: WithdrawnEntry): string | null {
   if (entry.workedSeconds == null) return null;
-  const minutes = Math.round(entry.workedSeconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return hours > 0 ? `${hours}h ${rest}m` : `${rest}m`;
+  const { hours, minutes } = workDurationParts(entry.workedSeconds);
+  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
 /** Entries the worker withdrew: read-only, so their record stays visible. */

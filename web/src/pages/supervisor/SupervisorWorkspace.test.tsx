@@ -106,9 +106,8 @@ describe('SupervisorWorkspace', () => {
     await waitFor(() => expect(api.getActiveCompanyId()).toBe(15));
 
     const nav = screen.getByRole('navigation', { name: 'Supervisor' });
-    expect(nav.hasAttribute('data-scroll-row')).toBe(true);
-    expect(nav.className).toContain('overflow-x-auto');
-    expect(nav.className).not.toContain('flex-wrap');
+    expect(nav.hasAttribute('data-scroll-row')).toBe(false);
+    expect(nav.contains(screen.getByRole('link', { name: 'Location rules' }))).toBe(true);
     expect(nav.contains(screen.getByLabelText('Company'))).toBe(false);
 
     fireEvent.click(screen.getByRole('link', { name: 'Leave requests' }));
