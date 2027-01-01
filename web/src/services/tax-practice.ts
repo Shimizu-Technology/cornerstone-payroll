@@ -332,8 +332,8 @@ export interface TaxReturnNextStep {
   waiting_on: 'us' | 'client' | 'done';
   /** Short, for a row in a list. */
   text: string;
-  /** Longer, for the return's own page. */
-  detail: string;
+  /** Longer, for the return's own page, when there is more to say. */
+  detail: string | null;
 }
 
 export interface TaxReturnSummary {

@@ -116,7 +116,8 @@ class TaxReturnListQuery
     params = params.with_indifferent_access
     return scope.ordered unless params[:due].present? || params[:state].to_s == "open"
 
-    scope.order(Arel.sql("CASE WHEN #{condition(:late)} THEN 0 ELSE 1 END, tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC"))
+    late_first = Arel::Nodes::Case.new.when(Arel.sql(condition(:late))).then(0).else(1)
+    scope.order(late_first, Arel.sql("tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC"))
   end
 
   # What each chip above the list would show. Every count is the total of the
