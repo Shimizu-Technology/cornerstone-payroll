@@ -418,7 +418,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
       as_tax_staff(organization) do
         # A firm's own names: the quiet one has no portal action, the other one does.
         stages.fetch("intake_received").update!(name: "Ready to sign (not yet)")
-        stages.fetch("ready_to_sign").update!(name: "Step five")
+        stages.fetch("ready_to_sign").update!(name: "Step five", requires_review_before_entry: false)
       end
       move(stages.fetch("intake_received"))
       expect(notices.last).to have_attributes(status: "skipped", skip_reason: "client_portal_action_only")

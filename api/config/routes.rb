@@ -194,6 +194,8 @@ Rails.application.routes.draw do
           end
           member do
             post :transition
+            post :approve
+            post :send_back
             get :events
           end
           # Payments on the return, and what was paid before they were listed (p2.57).

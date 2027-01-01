@@ -8,6 +8,7 @@ require "rails_helper"
 # signature-before-filing guard and append-only history enforced in SQL.
 RSpec.describe "Tax return workflow database guards", :rls do
   include EnforcedRlsHelpers
+  include TaxPracticeRequestHelpers
 
   let(:connection) { ActiveRecord::Base.connection }
   let!(:org_a) { create(:organization) }
@@ -78,6 +79,76 @@ RSpec.describe "Tax return workflow database guards", :rls do
       "#{connection.quote(TaxReturnWorkflowGuards::SIGNATURE_FUNCTION_SIGNATURE)})")).to include("FOR SHARE")
     expect(File.read(Rails.root.join("db/rls_runtime_role.sql")))
       .to include("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM payroll_app;")
+  end
+
+  it "refuses unapproved stage entry, filing, enabling a review flag and a forged historical exemption in SQL" do
+    another_preparer = create(:user, organization: org_a, company: nil, role: :tax_only)
+    tax_grant!(staff_a, org_a)
+    tax_grant!(another_preparer, org_a)
+    enforce_as_runtime_role!
+    row = seed!(org_a, "Approval")
+    id = row.fetch(:tax_return).id
+    stages = row.fetch(:stages)
+    TenantScope.with_tax_staff(org_a.id) do
+      TaxPracticeSetting.create!(organization: org_a, self_approval_policy: "nobody")
+      refused(/tax_return_review_required/) do
+        connection.execute("UPDATE tax_returns SET tax_workflow_stage_id = #{stages.fetch('ready_to_sign').id} WHERE id = #{id}")
+      end
+      refused(/tax_returns_review_before_filing/) do
+        connection.execute("UPDATE tax_returns SET signature_status = 'signed', filing_status = 'filed_irs' WHERE id = #{id}")
+      end
+      refused(/tax_stage_has_unapproved_returns/) do
+        connection.execute("UPDATE tax_workflow_stages SET requires_review_before_entry = true WHERE id = #{stages.fetch('in_preparation').id}")
+      end
+      refused(/tax_return_review_exemption/) do
+        connection.execute("UPDATE tax_returns SET review_rule_exempt = true WHERE id = #{id}")
+      end
+      refused(/tax_return_invalid_approval/) do
+        connection.execute("UPDATE tax_returns SET review_approval_event_id = 1 WHERE id = #{id}")
+      end
+      return_record = row.fetch(:tax_return)
+      # A real preparer in the row isolates the reviewer check from the self-approval check.
+      connection.execute("UPDATE tax_returns SET assigned_to_id = #{another_preparer.id} WHERE id = #{id}")
+      forged = TaxReturnWorkflowEvent.record!(return_record, staff_a, "approved", "Fabricated approval",
+        metadata: { return_version: return_record.tax_review_version })
+      refused(/tax_return_invalid_approval/) do
+        connection.execute("UPDATE tax_returns SET review_approval_event_id = #{forged.id} WHERE id = #{id}")
+      end
+    end
+  end
+
+  it "separates each guard drop statement" do
+    expect(TaxReturnReviewGuards.drop_sql("public").lines.grep(/^DROP /).length).to eq(4)
+  end
+
+  it "leaves a failed review backfill's error intact" do
+    require Rails.root.join("db/migrate/20270101120000_require_tax_return_review")
+    migration = RequireTaxReturnReview.new
+    allow(migration).to receive(:execute)
+    allow(migration).to receive(:execute).with(/UPDATE tax_workflow_stages/).and_raise(ActiveRecord::StatementInvalid, "backfill failed")
+    allow(migration).to receive(:execute).with(/set_config\('app.rls_mode', ''/).and_raise(ActiveRecord::StatementInvalid, "transaction already failed")
+    expect { migration.send(:backfill) }.to raise_error(ActiveRecord::StatementInvalid, "backfill failed")
+  end
+
+  it "refuses assigning the approver as preparer in the same SQL update but accepts it after approval" do
+    preparer = create(:user, organization: org_a, company: nil, role: :tax_only)
+    tax_grant!(staff_a, org_a)
+    tax_grant!(preparer, org_a)
+    enforce_as_runtime_role!
+    record = seed!(org_a, "Self approval").fetch(:tax_return)
+    TenantScope.with_tax_staff(org_a.id) do
+      TaxPracticeSetting.create!(organization: org_a, self_approval_policy: "nobody")
+      record.update!(assigned_to: preparer, reviewed_by: staff_a)
+      event = TaxReturnWorkflowEvent.record!(record, staff_a, "approved", "Approved by a reviewer",
+        metadata: { return_version: record.reload.tax_review_version })
+      refused(/tax_return_invalid_approval/) do
+        connection.execute("UPDATE tax_returns SET assigned_to_id = #{staff_a.id}, review_approval_event_id = #{event.id} WHERE id = #{record.id}")
+      end
+
+      connection.execute("UPDATE tax_returns SET review_approval_event_id = #{event.id} WHERE id = #{record.id}")
+      record.reload.update!(assigned_to: staff_a)
+      expect(record.reload).to have_attributes(assigned_to_id: staff_a.id, review_approval_event_id: event.id)
+    end
   end
 
   it "passes every runtime verifier as payroll_app and hides every row from Payroll scopes" do
@@ -186,6 +257,7 @@ RSpec.describe "Tax return workflow database guards", :rls do
     id = a[:tax_return].id
 
     TenantScope.with_tax_staff(org_a.id) do
+      connection.execute("UPDATE tax_returns SET return_type = 'notice' WHERE id = #{id}")
       connection.execute("UPDATE tax_workflow_stages SET slug = 'renamed_step', name = 'Anything', position = 0 " \
         "WHERE id = #{filing.id}")
       refused(/tax_return_signature_required/, error: PG::CheckViolation) do

@@ -164,6 +164,7 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
 
     it "lists only published returns with stage progress, action items and clean-only document counts" do
       available = clean_document!(published, visible: true)
+      staff { TaxReturnWorkflowEvent.record!(published, admin, "sent_back", "Sent back: Internal review note") }
       clean_document!(published, visible: false)
       clean_document!(published, visible: true, status: "pending")
       clean_document!(other_return, visible: true)
@@ -185,11 +186,14 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       expect(summary.fetch("action_items")).to eq([ { "kind" => "documents_needed",
         "message" => "Upload the documents your tax preparer asked for.", "upload_allowed" => true } ])
       expect(returns.second.fetch("action_items")).to eq([])
-      expect(response.body).not_to include("Internal staff note", "notes", "base_fee_cents", "assigned_to")
+      expect(response.body).not_to include("Internal staff note", "Internal review note", "notes", "base_fee_cents",
+        "assigned_to", "review_approval_event_id", "requires_review_before_entry", "self_approval_policy")
 
       get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("return", "id")).to eq(published.id)
+      expect(response.parsed_body.fetch("return")).not_to have_key("review")
+      expect(response.body).not_to include("Internal review note", "requires_review_before_entry")
 
       # A hidden return, another client's return and a missing ID are the same 404.
       bodies = [ hidden.id, other_return.id, 999_999_999, "abc" ].map do |id|

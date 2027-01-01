@@ -7,7 +7,7 @@
 module TaxReturnPayload
   STAGE_FIELDS = %i[
     id name slug description color position notify_client is_active requires_signature_before_entry
-    requests_signature_on_entry is_terminal portal_action_kind platform_default_key
+    requests_signature_on_entry is_terminal portal_action_kind platform_default_key requires_review_before_entry
   ].freeze
 
   module_function

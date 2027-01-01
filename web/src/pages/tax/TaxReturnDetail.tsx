@@ -19,6 +19,7 @@ import { TaxReturnBilling } from '@/components/tax/TaxReturnBilling';
 import { TaxReturnClientEmails } from '@/components/tax/TaxReturnClientEmails';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
+import { TaxReturnReview } from '@/components/tax/TaxReturnReview';
 import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources';
 import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnStagePanel } from '@/components/tax/TaxReturnOverview';
@@ -219,6 +220,7 @@ export function TaxReturnDetail(): ReactElement {
       <TaxPanelErrorBoundary resetKey={`${taxReturn.id}:${tab}`} onRetry={reload}>
       {tab === 'overview' && (
         <div key={taxReturn.id} className="space-y-5">
+          <TaxReturnReview taxReturn={taxReturn} onSaved={saved} onReload={reload} />
           <TaxReturnStagePanel
             taxReturn={taxReturn}
             stages={stages}

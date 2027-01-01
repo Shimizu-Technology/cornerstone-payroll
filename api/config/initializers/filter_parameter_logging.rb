@@ -92,7 +92,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   routing_number account_number bank_account bank_name bank_address iban
   bank_routing_number bank_account_number spouse_name spouse_dob dob business_name
   compliance
-  correction_reason reason_summary reference_or_note proof_reference
+  correction_reason reason_summary reference_or_note proof_reference review_reason send_back_note
   confirmation_number provider_label attestation_note void_reason
   form_8508_waiver exception_proof_reference
   drt_sibling_tracking ssa_external_original_reference drt_external_original_reference
