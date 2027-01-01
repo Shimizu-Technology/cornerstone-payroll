@@ -130,6 +130,9 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
 async function capture(page: Page, name: string, width: number) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
   if (process.env.CAPTURE_EVIDENCE === '1') {
+    if (width < 640 && !await page.getByRole('dialog').count()) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+    }
     if (width === 1280 && ['ready-to-sign', 'signed', 'accounts'].includes(name)) {
       await page.locator('main').evaluate((element) => { element.scrollTop = 0; });
     }
