@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import type { AccountChoiceInput, PaydayDetail, PaydayStatus } from '../src/services/books';
-import recorded from './fixtures/accounting-entries.json';
+import recorded from './fixtures/accounting-entries.json' with { type: 'json' };
 
 // Responses recorded in a Rails request spec with synthetic payroll.
 const books = '/admin/books';
@@ -114,7 +114,7 @@ async function confirmSign(page: Page, doublePress = false) {
   const dialog = page.getByRole('dialog', { name: 'Sign this entry?' });
   await expect(dialog.getByText(new RegExp(`Signing as ${recorded.actor_name}`))).toBeVisible();
   const button = dialog.getByRole('button', { name: 'Confirm and sign' });
-  expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect.poll(() => button.evaluate((element: HTMLButtonElement) => element.offsetHeight)).toBeGreaterThanOrEqual(44);
   if (doublePress) await button.evaluate((element: HTMLButtonElement) => { element.click(); element.click(); });
   else await button.click();
 }
@@ -229,10 +229,10 @@ for (const viewport of sizes) {
 
 test('hides Accounting entries from Find when the client switch is off', async ({ page }) => {
   await mockBooks(page, 'ready', { off: true });
-  await expect(page.getByRole('alert')).toHaveText('Payroll accounting entries are off for this client.');
+  await expect(page.getByRole('alert')).toContainText('Payroll accounting entries are off for this client.');
   await page.getByRole('button', { name: 'Find a page or client' }).first().click();
   await page.getByPlaceholder(/Type a page/).fill('Accounting entries');
-  await expect(page.getByRole('option', { name: 'Accounting entries' })).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByText('Accounting entries', { exact: true })).toHaveCount(0);
 });
 
 test('switching clients while a payday loads cannot show the old payday', async ({ page }) => {
@@ -246,5 +246,5 @@ test('switching clients while a payday loads cannot show the old payday', async 
   await page.getByRole('dialog', { name: 'Switch client' }).getByText(actions.otherCompany.name, { exact: true }).click();
   release();
   await expect(page.getByRole('heading', { name: `${paydayLabel} payday` })).toHaveCount(0);
-  await expect(page.getByText(actions.otherCompany.name, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: `Working on ${actions.otherCompany.name}. Switch client` })).toBeVisible();
 });

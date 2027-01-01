@@ -43,7 +43,7 @@ export function errorMessage(error: unknown, fallback: string) {
 
 export const panel = 'min-w-0 rounded-xl border border-gray-200 bg-white p-4 sm:p-6';
 export const field = 'min-h-11 w-full min-w-0 rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900';
-export const target = 'min-h-11';
+export const target = 'min-h-11 sm:min-h-11';
 
 export function useBooksLoad<T>(load: (signal: AbortSignal) => Promise<T>, fallback: string) {
   const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({
