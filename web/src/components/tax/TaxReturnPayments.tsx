@@ -264,6 +264,8 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
   }
 
   const left = cents === null ? owed : owed - cents;
+  // Once told somebody else took a payment, the old amount isn't said next to the new one.
+  const owedNow = refusal?.code === 'payment_balance_changed' ? balanceCents : owed;
   const closeAnd = (next: () => void) => () => { onClose(unsure); next(); };
   return (
     <TaxDialog
@@ -271,7 +273,7 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
       onOpenChange={(next) => { if (!next) onClose(unsure); }}
       busy={busy}
       title="Record a payment"
-      description={owed > 0 ? `${formatCents(owed)} is still owed on this return.` : 'Nothing is owed on this return right now. A payment will show as a credit.'}
+      description={owedNow > 0 ? `${formatCents(owedNow)} is still owed on this return.` : 'Nothing is owed on this return right now. A payment will show as a credit.'}
       footer={<>
         <Button type="button" variant="ghost" onClick={() => onClose(unsure)} disabled={busy}>Cancel</Button>
         {stage && <Button type="button" variant="outline" onClick={() => submit(false)} disabled={busy} loading={busy && saving === 'only'}>Record the payment only</Button>}

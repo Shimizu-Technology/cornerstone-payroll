@@ -30,6 +30,15 @@ const toPickup = (extra: Partial<ReturnDesk> = {}) => new ReturnDesk({
 });
 /** What each save sent, in order. */
 const saves = (desk: ReturnDesk) => desk.sent.map((item) => item.part);
+/** Until the cards that read their lists once they're on screen have all done so. */
+async function settled(page: Page, desk: ReturnDesk): Promise<void> {
+  let before = -1;
+  while (before !== desk.requests.length) {
+    before = desk.requests.length;
+    await page.clock.runFor(3_000);
+    await page.waitForTimeout(400);
+  }
+}
 const reads = (desk: ReturnDesk) => desk.requests.filter((item) => item.startsWith('GET'));
 
 for (const { name, viewport, mobile } of VIEWPORTS) {
@@ -332,6 +341,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         desk.meanwhile('ray', () => { desk.paid = 20_000; });
         await button(page, 'Take payment and close').click();
         await expect(dialog(page).getByText('What’s owed changed while you had this open: it’s $25.00 now. Nothing was recorded.')).toBeVisible();
+        await expect(dialog(page).getByText('$25.00 is still owed on this return.')).toBeVisible();
         await shot(page, 'payment-two-people');
         await button(page, 'Use what’s owed now').click();
         await expect(dialog(page).getByLabel('Amount received ($)')).toHaveValue('25.00');
@@ -382,7 +392,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         desk.ask('W-2');
         await desk.open(page, undefined, { ticking: true });
         await step(page, 'Ready for pickup. Tomas owes $225');
-        await page.clock.runFor(3_000);
+        await settled(page, desk);
         desk.requests = [];
         for (let minute = 0; minute < 5; minute += 1) {
           await page.clock.runFor(MINUTE);
@@ -403,7 +413,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         desk.ask('W-2');
         await desk.open(page, undefined, { ticking: true });
         await step(page, 'Waiting for W-2');
-        await page.clock.runFor(3_000);
+        await settled(page, desk);
         desk.requests = [];
         const file = desk.addFile('w2-from-client.pdf', 'w2', { upload_source: 'portal', uploaded_by: null });
         Object.assign(desk.asked[0], { status: 'received', file });
