@@ -2010,6 +2010,8 @@ module Api
             else
               pay_period.payroll_items.reportable.to_a
             end
+            # Without an order, Postgres can list the same people differently after any of their rows is saved.
+            items = items.sort_by(&:id)
             ActiveRecord::Associations::Preloader.new(records: all_items + items, associations: { employee: :department }).call
             ActiveRecord::Associations::Preloader.new(records: items, associations: [
               :check_events, :check_reconciliation_events, :payroll_item_field_entries,
