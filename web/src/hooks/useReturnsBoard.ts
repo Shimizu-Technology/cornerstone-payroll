@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { order, scrollerOf, shownIn, type LiveShape } from '@/hooks/useLiveReturns';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { order, pickingReturn, scrollerOf, shownIn, type LiveShape } from '@/hooks/useLiveReturns';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxBoardCard, type TaxBoardLane, type TaxReturnsBoardData, type TaxReturnDetail, type TaxReturnSummary } from '@/services/tax-practice';
 
@@ -12,7 +12,7 @@ export function startingLane(lanes: TaxBoardLane[]): TaxBoardLane | undefined {
   return own ?? lanes.find((lane) => lane.total > 0) ?? lanes[0];
 }
 
-const cardShows = (card?: TaxBoardCard) => `${shownIn(card)}${card?.new_paper}${card?.days_in_stage}`;
+const cardShows = (card?: TaxBoardCard): string => `${shownIn(card)}${card?.new_paper}${card?.days_in_stage}`;
 
 /** The newest answer with every card left where it stands; what has to move waits. */
 function updateBoardInPlace(current: TaxReturnsBoardData, next: TaxReturnsBoardData, pickingId?: number): { page: TaxReturnsBoardData; waiting: boolean } {
@@ -29,10 +29,41 @@ function updateBoardInPlace(current: TaxReturnsBoardData, next: TaxReturnsBoardD
       return card;
     });
     if (!sameCards) waiting = true;
-    // A lane's count goes with its cards, so it only changes when they do.
-    return sameCards ? { ...now, returns } : { ...lane, returns };
+    return { now, lane, returns };
   });
-  return { page: { ...next, lanes }, waiting };
+  // Counts go with the cards on screen. While any card waits to move, none of them change, so they still add up.
+  return waiting
+    ? { page: { ...current, lanes: lanes.map(({ lane, returns }) => ({ ...lane, returns })) }, waiting }
+    : { page: { ...next, lanes: lanes.map(({ now, lane, returns }) => ({ ...(now ?? lane), returns })) }, waiting };
+}
+
+/**
+ * A Board with more of one lane. Cards already there keep their order, with the
+ * rest below. A return is in one lane only: the newest answer says which, unless
+ * its status is being picked, and then it stays put and the change waits.
+ */
+export function withMore(current: TaxReturnsBoardData, key: string, found?: TaxBoardLane, pickingId?: number): { board: TaxReturnsBoardData; waiting: boolean } {
+  const newest = new Map((found?.returns ?? []).map((card) => [card.id, card]));
+  let waiting = false;
+  const lanes = current.lanes.map((lane) => {
+    const has = (id?: number): boolean => id !== undefined && lane.returns.some((card) => card.id === id);
+    if (laneKey(lane) !== key) {
+      const returns = lane.returns.filter((card) => card.id === pickingId || !newest.has(card.id));
+      return returns.length === lane.returns.length ? lane : { ...lane, total: lane.total - (lane.returns.length - returns.length), returns };
+    }
+    const kept = lane.returns.flatMap((card) => (card.id === pickingId ? card : newest.get(card.id) ?? []));
+    const keptIds = new Set(kept.map((card) => card.id));
+    // Being picked in another lane: it can't show here yet. Being picked here, and gone from the answer: it can't leave yet.
+    const heldElsewhere = pickingId !== undefined && newest.has(pickingId) && !has(pickingId)
+      && current.lanes.some((other) => other !== lane && other.returns.some((card) => card.id === pickingId));
+    const heldHere = has(pickingId) && !newest.has(pickingId as number);
+    if (heldElsewhere || heldHere || (has(pickingId) && cardShows(lane.returns.find((card) => card.id === pickingId)) !== cardShows(newest.get(pickingId as number)))) waiting = true;
+    return {
+      ...lane, ...found, total: (found?.total ?? 0) + Number(heldHere) - Number(heldElsewhere),
+      returns: [...kept, ...(found?.returns ?? []).filter((card) => !keptIds.has(card.id) && !(heldElsewhere && card.id === pickingId))],
+    };
+  });
+  return { board: { ...current, lanes, total: lanes.reduce((sum, lane) => sum + lane.total, 0) }, waiting };
 }
 
 const CARD = '[data-board-card]';
@@ -74,7 +105,10 @@ export interface ReturnsBoard {
   /** The lane more is being read for, and the one where that failed. */
   loadingLane?: string;
   failedLane?: string;
-  showMore: (lane: TaxBoardLane) => void;
+  /** checkAfter: something was already waiting to move, so the whole Board is read again after. */
+  showMore: (lane: TaxBoardLane, checkAfter?: boolean) => void;
+  /** Goes up when the Board should be read again because Show more left something waiting. */
+  checks: number;
   /** Reads the same Board again. */
   read: (signal: AbortSignal) => Promise<TaxReturnsBoardData>;
   /** Puts a saved move on screen at once; the next read settles the order. */
@@ -102,6 +136,9 @@ export function useReturnsBoard({ enabled, filterKey, attempt, startWith }: {
   // What belongs to these filters only: how much of each lane to show, and the return just moved.
   const own = useRef<{ key: string; sizes: Record<string, number>; movedId?: number }>({ key: filterKey, sizes: startWith ?? {} });
   const more = useRef<AbortController | null>(null);
+  const [checks, setChecks] = useState(0);
+  const onScreen = useRef(board);
+  useLayoutEffect(() => { onScreen.current = board; });
 
   const options = useCallback(() => {
     if (own.current.key !== filterKey) own.current = { key: filterKey, sizes: {} };
@@ -143,11 +180,13 @@ export function useReturnsBoard({ enabled, filterKey, attempt, startWith }: {
     };
   }, [enabled, filterKey, attempt, options]);
 
-  function showMore(lane: TaxBoardLane): void {
-    if (!board || loadingLane) return;
+  function showMore(lane: TaxBoardLane, checkAfter = false): void {
+    // While the whole Board is being read, its answer would undo this one.
+    if (!board || loadingLane || loading) return;
     const key = laneKey(lane);
     const size = Math.min(Math.max(own.current.sizes[key] ?? 0, lane.returns.length) + board.perLane, board.maxPerLane);
     const controller = new AbortController();
+    let check = checkAfter;
     more.current = controller;
     setLoadingLane(key);
     setFailedLane(undefined);
@@ -156,25 +195,23 @@ export function useReturnsBoard({ enabled, filterKey, attempt, startWith }: {
       .then((next) => {
         if (controller.signal.aborted) return;
         own.current.sizes = { ...own.current.sizes, [key]: size };
-        const found = next.lanes.find((entry) => laneKey(entry) === key);
-        setBoard((current) => current && {
-          ...current,
-          lanes: current.lanes.map((entry) => {
-            if (laneKey(entry) !== key) return entry;
-            if (!found) return { ...entry, total: 0, returns: [] };
-            // The cards already there stay in their order; the rest go below them.
-            const byId = new Map(found.returns.map((card) => [card.id, card]));
-            const kept = entry.returns.flatMap((card) => byId.get(card.id) ?? []);
-            const keptIds = new Set(kept.map((card) => card.id));
-            return { ...found, returns: [...kept, ...found.returns.filter((card) => !keptIds.has(card.id))] };
-          }),
-        });
+        if (!onScreen.current) return;
+        const update = withMore(onScreen.current, key, next.lanes.find((entry) => laneKey(entry) === key), pickingReturn());
+        check ||= update.waiting;
+        setBoard(update.board);
       })
       .catch(() => { if (!controller.signal.aborted) setFailedLane(key); })
-      .finally(() => { if (!controller.signal.aborted) setLoadingLane(undefined); });
+      .finally(() => {
+        if (controller.signal.aborted) return;
+        setLoadingLane(undefined);
+        if (check) setChecks((value) => value + 1);
+      });
   }
 
   function applyMove(item: TaxReturnSummary, saved: TaxReturnDetail): void {
+    // More of a lane asked for before the move would put the card back.
+    more.current?.abort();
+    setLoadingLane(undefined);
     own.current.movedId = item.id;
     const card: TaxBoardCard = { ...item, stage: saved.stage, late: saved.late, next_step: saved.next_step, new_paper: false, days_in_stage: 0 };
     setBoard((current) => current && {
@@ -189,5 +226,5 @@ export function useReturnsBoard({ enabled, filterKey, attempt, startWith }: {
     });
   }
 
-  return { board, setBoard, loadedKey, loading, error, loadingLane, failedLane, showMore, read, applyMove, sizes: () => own.current.sizes };
+  return { board, setBoard, loadedKey, loading, error, loadingLane, failedLane, showMore, checks, read, applyMove, sizes: () => own.current.sizes };
 }

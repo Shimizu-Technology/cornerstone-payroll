@@ -10,9 +10,8 @@ import { PersonSelect } from './TaxPickers';
 export interface RowMoveChoices {
   /** null when nobody was picked; undefined when it wasn't asked. */
   reviewerId?: number | null;
-  skipEmail?: boolean;
-  /** Said after the move, when the client hears about it. */
-  emailInMinutes?: number;
+  /** Whether they saw "Email the client" and left it on; undefined when the move didn't ask about an email. */
+  emailClient?: boolean;
 }
 
 /** Who reviews it, and whether the client is emailed: asked once, before the return moves. */
@@ -25,7 +24,6 @@ export function TaxRowMoveDialog({ item, stage, open, people, userId, busy, onCa
   const asksReviewer = asksForReviewer(item, stage);
   const preview = useClientEmailPreview(item.id, stage.notify_client ? stage.id : undefined);
   const which = `${item.client_display_name ?? 'This return'} (${returnTitle(item)}) is moving to ${stage.name}.`;
-  const emails = willEmailClient(preview);
   return (
     <TaxDialog
       open={open}
@@ -43,8 +41,7 @@ export function TaxRowMoveDialog({ item, stage, open, people, userId, busy, onCa
             disabled={stage.notify_client && !previewReady(preview)}
             onClick={() => onConfirm({
               ...(asksReviewer ? { reviewerId: reviewer ? Number(reviewer) : null } : {}),
-              ...(emails && !emailClient ? { skipEmail: true } : {}),
-              ...(emails && emailClient && preview?.preview ? { emailInMinutes: preview.preview.hold_minutes ?? 5 } : {}),
+              ...(stage.notify_client ? { emailClient: willEmailClient(preview) && emailClient } : {}),
             })}
           >
             {asksReviewer ? 'Send' : 'Move'} to {stage.name}

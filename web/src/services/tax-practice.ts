@@ -1136,11 +1136,15 @@ export const taxPracticeApi = {
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
   transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),
-  /** Moves a return and says what client email the move queued, if any. Facts are saved with the move, or neither is. */
-  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
+  /**
+   * Moves a return and says what client email the move queued, if any. Facts are saved with the move, or neither is.
+   * realSkipReason: with skipClientEmail, record why the email couldn't have gone anyway before "staff chose not to".
+   */
+  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; realSkipReason?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     api.post<{ return: TaxReturnDetail; previous_stage_id: number | null; client_email?: TaxClientEmail | null }>(
       `${returnPath(id)}/transition`,
-      { tax_workflow_stage_id: stageId, ...(options.facts ? { tax_return: options.facts } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}) },
+      { tax_workflow_stage_id: stageId, ...(options.facts ? { tax_return: options.facts } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}),
+        ...(options.realSkipReason ? { real_skip_reason: true } : {}) },
     ),
   approveReturn: (id: number, input: {
     expected_updated_at: string; expected_next_stage_id: number | null; review_reason?: string; skip_client_email: boolean;

@@ -143,6 +143,8 @@ async function mockApi(page: Page, rows: Row[] = firstReturns()) {
   return state;
 }
 
+// A move nobody was asked about tells the server not to email the client.
+const NO_EMAIL = { skip_client_email: true, real_skip_reason: true };
 const sidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 
 for (const viewport of VIEWPORTS) {
@@ -196,7 +198,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Nico Borja assigned to June Perez.')).toBeVisible();
       await expect(who).toHaveValue('6');
       expect(await list(page).getByRole('link').allTextContents()).toEqual(before);
-      expect(state.moves).toEqual([{ tax_workflow_stage_id: 3 }, { tax_return: { assigned_to_id: 6 } }]);
+      expect(state.moves).toEqual([{ tax_workflow_stage_id: 3, ...NO_EMAIL }, { tax_return: { assigned_to_id: 6 } }]);
       await expect(chips(page).getByRole('button', { name: 'In Preparation 4' })).toBeAttached();
     });
 
@@ -227,7 +229,7 @@ for (const viewport of VIEWPORTS) {
       await dialog.getByLabel('Reviewer (optional)').selectOption('4');
       await dialog.getByRole('button', { name: 'Send to In Review' }).click();
       await expect(page.getByText('Sent Kai Lujan to In Review for Tina Flores.')).toBeVisible();
-      expect(state.moves).toEqual([{ tax_workflow_stage_id: 4 }, { tax_return: { reviewed_by_id: 4 } }]);
+      expect(state.moves).toEqual([{ tax_workflow_stage_id: 4, ...NO_EMAIL }, { tax_return: { reviewed_by_id: 4 } }]);
     });
 
     test('every chip opens a list as long as its count, on one line that scrolls sideways', async ({ page }) => {

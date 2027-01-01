@@ -26,6 +26,7 @@ import {
   readReturnsView, readTaxSession, RETURN_TYPE_LABELS, type ReturnsView, rememberReturnOrigin, returnListReturnKey, returnTitle, stageColor, TAX_LETTERS_PATH, TAX_RETURNS_PATH, TAX_STAGES_PATH, taxClientPath,
   taxReturnPath, validationMessage, writeReturnsView, writeTaxSession,
 } from '@/lib/tax-practice';
+import { clientEmailOutcome } from '@/lib/tax-client-email';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
@@ -220,6 +221,7 @@ function TaxReturnsList(): ReactElement {
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
+  const [stagesAttempt, setStagesAttempt] = useState(0);
   const [clientName, setClientName] = useState<NewReturnClient>();
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
   // Set before any await, so a double tap can't start a second save before the re-render.
@@ -280,7 +282,7 @@ function TaxReturnsList(): ReactElement {
       .then((next) => { if (!controller.signal.aborted) setStages(next); })
       .catch(() => undefined);
     return () => controller.abort();
-  }, []);
+  }, [stagesAttempt]);
 
   useEffect(() => {
     if (!clientId) return;
@@ -335,10 +337,10 @@ function TaxReturnsList(): ReactElement {
     setSelectionHint(gone.length === 1 ? 'A return you’d selected left this page, so it isn’t selected now.' : `${gone.length} returns you’d selected left this page, so they aren’t selected now.`);
   }, [result]);
 
+  // The Board shows every open stage, so a status or "finished" still in the address narrows nothing there.
   const filtered = query !== '' || Boolean(
-    year || stageId || returnType || jurisdiction || payment || assigned || clientId
-    || reviewMine || dueFilter || reviewerParam || unpaidOnly || quickStage
-    || (rawState && rawState !== 'open'),
+    year || returnType || jurisdiction || payment || assigned || clientId || reviewMine || dueFilter || reviewerParam || unpaidOnly
+    || (!board && (stageId || quickStage || (rawState && rawState !== 'open'))),
   );
 
   useEffect(() => {
@@ -379,13 +381,19 @@ function TaxReturnsList(): ReactElement {
     onRefused: () => setAttempt((value) => value + 1),
   });
   const boardRef = useRef<HTMLDivElement>(null);
+  const boardAreaRef = useRef<HTMLDivElement>(null);
   const boardScrollRef = useRef<HTMLDivElement>(null);
   const liveBoard = useLiveReturns({
-    shape: BOARD_SHAPE, listRef: boardRef, result: lanes.board, setResult: lanes.setBoard, read: lanes.read, listKey: filterKey, choosing: false,
+    shape: BOARD_SHAPE, listRef: boardRef, areaRef: boardAreaRef, result: lanes.board, setResult: lanes.setBoard, read: lanes.read, listKey: filterKey, choosing: false,
     paused: lanes.loading || moving || lanes.loadingLane !== undefined,
     onRefused: () => setAttempt((value) => value + 1),
   });
   const live = board ? liveBoard : liveList;
+  // Show more left something waiting to move, so read the whole Board again. In an effect after useLiveReturns'
+  // own, which has just stopped being paused.
+  const checkBoard = useRef(liveBoard.checkNow);
+  useLayoutEffect(() => { checkBoard.current = liveBoard.checkNow; });
+  useEffect(() => { if (lanes.checks > 0) checkBoard.current(); }, [lanes.checks]);
 
   const boardItems = useMemo(() => lanes.board?.lanes.flatMap((entry) => entry.returns), [lanes.board]);
   const staffPeople = useTaxStaffPeople(context, { seedReturns: board ? boardItems : result?.items, skipReturnsFetch: true });
@@ -436,11 +444,13 @@ function TaxReturnsList(): ReactElement {
   }, [stageId, quickStage, stages]);
 
   // Says in the address which view this is once someone has chosen one, so a link or Back opens the same one.
+  // What the Board has no use for leaves it too: a status becomes its lane, and finished returns are only on the List.
+  const leftFromList = Boolean(stageId || quickStage || params.has('state'));
   useEffect(() => {
     if ((stageId || quickStage) && stages.length === 0 && (board || !askedView)) return;
-    if (board && (stageId || quickStage)) setParam({ view: 'board', lane: lane ?? laneOfStage(), stage: null, quick: null, page: null });
+    if (board && leftFromList) setParam({ view: 'board', lane: lane ?? laneOfStage(), stage: null, quick: null, page: null, state: null });
     else if (!askedView && chosenView && !asksFinished) setParam({ view: chosenView });
-  }, [askedView, asksFinished, board, chosenView, lane, laneOfStage, quickStage, setParam, stageId, stages.length]);
+  }, [askedView, asksFinished, board, chosenView, lane, laneOfStage, leftFromList, quickStage, setParam, stageId, stages.length]);
 
   function switchView(next: ReturnsView): void {
     if (next === view) return;
@@ -451,12 +461,11 @@ function TaxReturnsList(): ReactElement {
     const ticked = selectedCount;
     clearSelection();
     if (next === 'board') {
-      const finished = selectedStage?.is_terminal;
-      setParam({ view: next, lane: finished ? null : laneOfStage(), stage: null, quick: null, page: null, state: finished ? 'finished' : unpaidOnly ? null : rawState ?? null });
+      setParam({ view: next, lane: selectedStage?.is_terminal ? null : laneOfStage(), stage: null, quick: null, page: null, state: null });
       if (ticked > 0) setSelectionHint(`${ticked === 1 ? 'The return you’d selected isn’t' : `The ${ticked} returns you’d selected aren’t`} selected any more. Choosing several is on the List.`);
     } else {
       // Every stage was on the Board, so the List shows every stage too.
-      setParam({ view: next, lane: null, stage: null, state: unpaidOnly ? 'all' : rawState ?? null });
+      setParam({ view: next, lane: null, stage: null, state: unpaidOnly ? 'all' : null });
     }
   }
 
@@ -474,23 +483,26 @@ function TaxReturnsList(): ReactElement {
   // One lane at a time: the one in the address, or the one that makes sense for this person.
   const boardLanes = lanes.board?.lanes;
   const askedLane = boardLanes?.find((entry) => laneKey(entry) === lane);
-  const shownLane = askedLane ?? (boardLanes && startingLane(boardLanes));
+  // A status in the address counts from the start, before the stages are here to turn it into a lane.
+  const shownLane = askedLane ?? boardLanes?.find((entry) => stageId !== undefined && entry.stage_id === stageId) ?? (boardLanes && startingLane(boardLanes));
   const settledFor = useRef<string>(undefined);
   useEffect(() => {
-    if (sideBySide || !boardLanes || !shownLane || lanes.loadedKey !== filterKey) return;
+    if (sideBySide || leftFromList || !boardLanes || !shownLane || lanes.loadedKey !== filterKey) return;
     // New filters can empty the lane on screen; go where there is something. Nothing else ever changes the lane.
     const emptied = settledFor.current !== undefined && settledFor.current !== filterKey && shownLane.total === 0;
     settledFor.current = filterKey;
     const next = emptied ? startingLane(boardLanes) : shownLane;
     if (next && laneKey(next) !== lane) setParam({ lane: laneKey(next) });
-  }, [boardLanes, filterKey, lane, lanes.loadedKey, setParam, shownLane, sideBySide]);
+  }, [boardLanes, filterKey, lane, lanes.loadedKey, leftFromList, setParam, shownLane, sideBySide]);
   const shownLaneKey = shownLane && laneKey(shownLane);
   useEffect(() => {
-    if (!sideBySide) showPickedChip(boardRef.current?.parentElement?.querySelector<HTMLElement>('[data-scroll-row]'));
+    if (!sideBySide) showPickedChip(boardAreaRef.current?.querySelector<HTMLElement>('[data-scroll-row]'));
   }, [shownLaneKey, sideBySide]);
 
   // Back from a return, the Board opens at the same place; from the List or a link, at the lane picked there.
   const boardShown = boardLanes !== undefined;
+  // Only ever a lane that's really there: the address can say anything.
+  const askedLaneKey = askedLane && laneKey(askedLane);
   const placeToShow = useRef(boardPlace);
   const laneShown = useRef<string>(undefined);
   useEffect(() => { writeTaxSession(boardPlaceKey(context), null); }, [context]);
@@ -506,12 +518,12 @@ function TaxReturnsList(): ReactElement {
       if (across) Object.assign(across, { scrollTop: place.down, scrollLeft: place.across });
       appScroller(boardRef.current).scrollTop = place.page;
       boardRef.current.querySelector<HTMLElement>(`[data-return-row="${place.id}"] [data-board-link]`)?.focus({ preventScroll: true });
-    } else if (across && lane && laneShown.current !== lane) {
-      const column = across.querySelector<HTMLElement>(`[data-lane="${lane}"]`);
+    } else if (across && askedLaneKey && laneShown.current !== lane) {
+      const column = across.querySelector<HTMLElement>(`[data-lane="${askedLaneKey}"]`);
       if (column) across.scrollLeft += column.getBoundingClientRect().left - across.getBoundingClientRect().left - (column.previousElementSibling ? 40 : 0);
     }
     laneShown.current = lane ?? '';
-  }, [boardShown, lane]);
+  }, [boardShown, lane, askedLaneKey]);
 
   function openFromBoard({ id }: { id: number }): void {
     const across = boardScrollRef.current;
@@ -763,7 +775,7 @@ function TaxReturnsList(): ReactElement {
     closeMovePrompt();
   }
 
-  async function moveReturn(item: TaxReturnSummary, nextStageId: number, targetStage?: TaxWorkflowStage, { reviewerId = null, skipEmail, emailInMinutes }: RowMoveChoices = {}): Promise<void> {
+  async function moveReturn(item: TaxReturnSummary, nextStageId: number, targetStage?: TaxWorkflowStage, { reviewerId = null, emailClient }: RowMoveChoices = {}): Promise<void> {
     if (savingRef.current) return;
     const nextCard = board ? cardAfter(item.id) : undefined;
     let moved = false;
@@ -772,9 +784,11 @@ function TaxReturnsList(): ReactElement {
     setInlineError(undefined);
     setInlineNotice(undefined);
     try {
-      const saved = skipEmail
-        ? await taxPracticeApi.transitionReturn(item.id, nextStageId, { skipClientEmail: true })
-        : await taxPracticeApi.transitionReturn(item.id, nextStageId);
+      // The client is emailed only when someone saw that it would be and left it on. The stage may have started
+      // emailing since this page loaded, so every other move says not to.
+      const { return: saved, client_email: clientEmail } = await taxPracticeApi.moveReturn(item.id, nextStageId, emailClient ? {} : { skipClientEmail: true, realSkipReason: true });
+      const emailed = clientEmailOutcome(clientEmail, emailClient !== undefined);
+      if (Boolean(clientEmail) !== Boolean(targetStage?.notify_client)) setStagesAttempt((value) => value + 1);
       lanes.applyMove(item, saved);
       const removed = Boolean(stageId && saved.stage?.id !== stageId);
       setResult((current) => {
@@ -802,8 +816,7 @@ function TaxReturnsList(): ReactElement {
       const clientLabel = item.client_display_name ?? 'Return';
       const stageName = saved.stage?.name ?? targetStage?.name ?? 'new stage';
       const also = [
-        skipEmail && 'The client wasn’t emailed.', emailInMinutes && `The client will be emailed in ${emailInMinutes} minutes.`,
-        board && (saved.stage ?? targetStage)?.is_terminal && 'It’s finished, so it’s on the List now.',
+        emailed, board && (saved.stage ?? targetStage)?.is_terminal && 'It’s finished, so it’s on the List now.',
       ].filter(Boolean).map((sentence) => ` ${sentence}`).join('');
       if (reviewerId === null) {
         setInlineNotice(`${clientLabel} moved to ${stageName}.${also}`);
@@ -823,7 +836,7 @@ function TaxReturnsList(): ReactElement {
       } catch (error) {
         setInlineError({
           returnId: item.id,
-          message: `${clientLabel} moved to ${stageName}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again')}). Open the return to pick the reviewer.`,
+          message: `${clientLabel} moved to ${stageName}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again')}). Open the return to pick the reviewer.${emailed ? ` ${emailed}` : ''}`,
         });
       }
     } catch (error) {
@@ -1082,7 +1095,7 @@ function TaxReturnsList(): ReactElement {
                   : finishedCount === 1 ? '1 return is finished.' : `${finishedCount} returns are finished.`}</p>
                 <Button type="button" variant="outline" className="mt-4" onClick={showFinished}>Show {finishedCount} finished</Button>
               </>
-            ) : exactChip && !narrowed && !stageId ? (
+            ) : exactChip && !narrowed && (board || !stageId) ? (
               <>
                 <h2 className="text-base font-bold text-neutral-950">{exactChip.empty}</h2>
                 <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ ...NO_CHIPS })}>Show all open returns</Button>
@@ -1125,11 +1138,13 @@ function TaxReturnsList(): ReactElement {
             onPickLane={(entry) => setParam({ lane: laneKey(entry) })}
             stages={stages}
             busy={savingRowId !== null || bulkBusy}
+            areaRef={boardAreaRef}
             listRef={boardRef}
             scrollRef={boardScrollRef}
             loadingLane={lanes.loadingLane}
             failedLane={lanes.failedLane}
-            onShowMore={lanes.showMore}
+            reading={lanes.loading}
+            onShowMore={(entry) => lanes.showMore(entry, liveBoard.waiting)}
             onSeeInList={(entry) => setParam({ view: 'list', lane: null, stage: entry.stage_id ? String(entry.stage_id) : null, state: unpaidOnly ? 'all' : null })}
             onStage={(item, value) => { void handleInlineStageChange(item, value); }}
             onOpen={openFromBoard}

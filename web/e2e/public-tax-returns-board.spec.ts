@@ -144,13 +144,20 @@ async function mockApi(page: Page, options: Partial<Mock> = {}): Promise<Mock> {
         if (target.requires_review_before_entry) return json({ error: 'A reviewer needs to approve this first.', code: 'tax_review_required' }, 422);
         Object.assign(item, { stage: target.id, days: 0, paper: false });
       } else if (request.method() === 'PATCH' && input?.tax_return) item.reviewer = input.tax_return.reviewed_by_id ?? null;
-      return json({ return: payload(item) });
+      // What the server says it did about the client's email, when the stage has one.
+      const asked = match[2] ? (input as { skip_client_email?: boolean }) : null;
+      const emails = asked && stageOf(item)?.notify_client;
+      return json({ return: payload(item), client_email: emails ? { id: item.id, status: asked.skip_client_email ? 'skipped' : 'pending', subject: 'We need a few papers from you',
+        skip_reason: asked.skip_client_email ? 'staff_skipped' : null, skip_label: asked.skip_client_email ? 'Staff chose not to email the client' : null,
+        deliver_after: '2027-01-04T01:05:00Z', created_at: '2027-01-04T01:00:00Z' } : null });
     }
     return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
   });
   return state;
 }
 
+// A move nobody was asked about, or said no to, tells the server not to email.
+const NO_EMAIL = { skip_client_email: true, real_skip_reason: true };
 const sidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 const view = (page: Page, name: 'List' | 'Board') => page.getByRole('group', { name: 'Show returns as' }).getByRole('button', { name });
 const chips = (page: Page) => page.getByRole('group', { name: 'Which returns to show' });
@@ -319,7 +326,7 @@ for (const viewport of VIEWPORTS) {
       await goTo(page, 'Ready to Sign');
       // At the top of its lane, so whoever moved it can see where it went.
       await expect(cards(page, heading('Ready to Sign', 2)).first()).toContainText('Kai Lujan');
-      expect(state.moves).toEqual([{ tax_workflow_stage_id: 5 }]);
+      expect(state.moves).toEqual([{ tax_workflow_stage_id: 5, ...NO_EMAIL }]);
       expect(state.boards.at(-1)?.get('first')).toBe('13');
       // Finished returns leave the Board, and it says where they went.
       await status(page, 'Kai Lujan, 2026 1040').selectOption('8');
@@ -362,7 +369,7 @@ for (const viewport of VIEWPORTS) {
         await dialog.getByRole('checkbox', { name: /Email the client/ }).uncheck();
         await dialog.getByRole('button', { name: 'Move to Documents Pending' }).click();
         await expect(page.getByText('Nico Borja moved to Documents Pending. The client wasn’t emailed.')).toBeVisible();
-        expect(state.moves).toEqual([{ tax_workflow_stage_id: 2 }, { tax_workflow_stage_id: 2, skip_client_email: true }]);
+        expect(state.moves).toEqual([{ tax_workflow_stage_id: 2 }, { tax_workflow_stage_id: 2, ...NO_EMAIL }]);
       });
     }
 
@@ -374,8 +381,22 @@ for (const viewport of VIEWPORTS) {
       await dialog.getByLabel('Reviewer (optional)').selectOption('4');
       await dialog.getByRole('button', { name: 'Send to In Review' }).click();
       await expect(page.getByText('Sent Kai Lujan to In Review for Tina Flores.')).toBeVisible();
-      expect(state.moves).toEqual([{ tax_workflow_stage_id: 4 }, { tax_return: { reviewed_by_id: 4 } }]);
+      expect(state.moves).toEqual([{ tax_workflow_stage_id: 4, ...NO_EMAIL }, { tax_return: { reviewed_by_id: 4 } }]);
       await expect(status(page, 'Nico Borja, 2026 1040')).toBeFocused();
+    });
+
+    test('a move the page asked nothing about never emails, even when the stage started emailing since', async ({ page }) => {
+      const stages = firmStages();
+      stages[1].notify_client = false;
+      const state = await mockApi(page, { stages });
+      await open(page, '&lane=3');
+      stages[1].notify_client = true;
+      await status(page, 'Kai Lujan, 2026 1040').selectOption('2');
+      await expect(page.getByText('Kai Lujan moved to Documents Pending. This stage emails clients now, and the client wasn’t emailed.')).toBeVisible();
+      expect(state.moves).toEqual([{ tax_workflow_stage_id: 2, ...NO_EMAIL }]);
+      // The next one is asked about.
+      await status(page, 'Nico Borja, 2026 1040').selectOption('2');
+      await expect(page.getByRole('dialog', { name: 'Move to Documents Pending?' })).toBeVisible();
     });
 
     test('a season’s worth of returns loads 20 a lane in one request, and more of a lane on its own', async ({ page }) => {
@@ -437,6 +458,37 @@ for (const viewport of VIEWPORTS) {
       await expect(cards(page, /^In Preparation/).nth(1)).toContainText('Tomas Reyes');
       // The lane on a phone never changes by itself.
       await expect(lane(page, /^In Preparation/)).toBeVisible();
+    });
+
+    test('the keyboard on the lanes, and turning the screen, both count as using the Board', async ({ page }) => {
+      await page.clock.install({ time: new Date('2027-01-04T01:00:00Z') });
+      const state = await mockApi(page);
+      await open(page, '&lane=3');
+      const target = () => (phone ? stageChip(page, 'In Preparation') : page.getByRole('region', { name: /^Board/ }));
+      await page.keyboard.press('Tab');
+      await target().focus();
+      (state.rows.find((item) => item.name === 'Nico Borja') as Row).paper = true;
+      await page.clock.runFor(76_000);
+      await expect(page.getByText('The Board changed while you were using it.')).toBeVisible();
+      await expect(cards(page, /^In Preparation/).first()).toContainText('Joseph Cruz');
+      // The other layout, then the picker in it.
+      await page.setViewportSize(phone ? { width: 1000, height: 700 } : { width: 700, height: 900 });
+      await expect(page.getByRole('group', { name: 'Stages' })).toHaveCount(phone ? 0 : 1);
+      await status(page, 'Kai Lujan, 2026 1040').focus();
+      (state.rows.find((item) => item.name === 'Tomas Reyes') as Row).paper = true;
+      await page.clock.runFor(61_000);
+      await expect(page.getByText('The Board changed while you were using it.')).toBeVisible();
+      await expect(status(page, 'Kai Lujan, 2026 1040')).toBeFocused();
+    });
+
+    test('a shared address with an odd lane, a status or finished returns still opens the Board', async ({ page }) => {
+      await mockApi(page);
+      for (const [search, url] of [['&lane=%22%5D', /view=board/], ['&state=finished', /view=board(&lane=\w+)?$/], ['&stage=5', /view=board&lane=5$/]] as const) {
+        await open(page, search);
+        await expect(page).toHaveURL(url);
+        await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0);
+      }
+      await expect(cards(page, heading('Ready to Sign', 1))).toBeInViewport();
     });
 
     test('says plainly when nothing matches, when there are no returns, and when it couldn’t load', async ({ page }) => {

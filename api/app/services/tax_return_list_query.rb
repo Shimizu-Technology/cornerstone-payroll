@@ -180,9 +180,11 @@ class TaxReturnListQuery
         nobody: "#{open} AND tax_returns.assigned_to_id IS NULL",
         waiting_for_my_review: "#{open} AND #{to_review}",
         open_unpaid: "#{open} AND #{UNPAID_SQL}",
-        # Theirs to do: one they have, or are asked to review. One of theirs that is with a reviewer isn't.
+        # Theirs to do: one they have, or are asked to review. One of theirs that is with a reviewer isn't,
+        # but a letter stays theirs to answer whoever checks it, as on Tax Home.
         waiting_on_me: "#{open} AND ((tax_returns.assigned_to_id = :user_id " \
-          "AND COALESCE(NOT #{in_stage.call(:review_queue)}, TRUE)) OR (#{to_review}))"
+          "AND (COALESCE(NOT #{in_stage.call(:review_queue)}, TRUE) " \
+          "OR tax_returns.return_type = 'notice')) OR (#{to_review}))"
       }.transform_values do |sql|
         ActiveRecord::Base.sanitize_sql_array([ "(#{sql})", { today: today, soon: today + DUE_SOON_DAYS,
           three_weeks: today + THREE_WEEKS_DAYS, user_id: user_id.to_i } ])

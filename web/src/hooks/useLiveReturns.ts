@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { useInUse } from '@/hooks/useInUse';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
+import { returnTitle, shortReturnTitle } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import type { TaxReturnPage, TaxReturnSummary } from '@/services/tax-practice';
 
@@ -9,7 +10,15 @@ export const RETURNS_REFRESH_MS = 60_000;
 const ROW = '[data-return-row]';
 
 /** What a row shows, to tell a changed one from the same one read again. */
-export const shownIn = (row?: TaxReturnSummary) => JSON.stringify([row?.stage?.id, row?.assigned_to?.id, row?.next_step?.text, row?.due_on, row?.late]);
+export const shownIn = (row?: TaxReturnSummary): string => JSON.stringify([
+  row?.client_display_name, row && returnTitle(row), row && shortReturnTitle(row), row?.stage?.id, row?.stage?.name, row?.assigned_to?.id, row?.assigned_to?.name,
+  row?.next_step?.text, row?.due_on, row?.late,
+]);
+/** The return whose status or person is being picked right now. */
+export function pickingReturn(): number | undefined {
+  const picker = document.activeElement instanceof HTMLSelectElement ? document.activeElement.closest<HTMLElement>(ROW) : null;
+  return picker ? Number(picker.dataset.returnRow) : undefined;
+}
 export const order = (items: TaxReturnSummary[]) => items.map((item) => item.id).join(',');
 
 /**
@@ -81,6 +90,8 @@ export interface UseLiveReturnsOptions<T> {
   shape: LiveShape<T>;
   /** The rows on screen. */
   listRef: RefObject<HTMLElement | null>;
+  /** Everything that counts as using them, when that's more than the rows. */
+  areaRef?: RefObject<HTMLElement | null>;
   result: T | undefined;
   setResult: Dispatch<SetStateAction<T | undefined>>;
   /** Reads the same list and page again. */
@@ -101,7 +112,7 @@ export interface UseLiveReturnsOptions<T> {
  * page. While somebody is, rows change only where they stand, and the new
  * order waits until they're done or ask for it.
  */
-export function useLiveReturns<T>({ shape, listRef, result, setResult, read, listKey, paused, choosing, onRefused }: UseLiveReturnsOptions<T>): {
+export function useLiveReturns<T>({ shape, listRef, areaRef = listRef, result, setResult, read, listKey, paused, choosing, onRefused }: UseLiveReturnsOptions<T>): {
   /** A newer order is waiting. */
   waiting: boolean;
   /** The last check failed. */
@@ -111,7 +122,7 @@ export function useLiveReturns<T>({ shape, listRef, result, setResult, read, lis
   checkNow: () => void;
 } {
   const loaded = result !== undefined;
-  const touched = useInUse(listRef, loaded && shape.hasRows(result));
+  const touched = useInUse(areaRef, loaded && shape.hasRows(result));
   const inUse = touched || choosing;
   const [next, setNext] = useState<T>();
   const [outOfDate, setOutOfDate] = useState(false);
@@ -163,8 +174,7 @@ export function useLiveReturns<T>({ shape, listRef, result, setResult, read, lis
         show(page);
         return;
       }
-      const picker = document.activeElement instanceof HTMLSelectElement ? document.activeElement.closest<HTMLElement>(ROW) : null;
-      const update = shape.updateInPlace(resultRef.current, page, picker ? Number(picker.dataset.returnRow) : undefined);
+      const update = shape.updateInPlace(resultRef.current, page, pickingReturn());
       setResult(update.page);
       setNext(update.waiting ? page : undefined);
     },
@@ -177,8 +187,8 @@ export function useLiveReturns<T>({ shape, listRef, result, setResult, read, lis
   const showLatest = useCallback(() => {
     if (!next) return;
     show(next);
-    listRef.current?.focus({ preventScroll: true });
-  }, [next, show, listRef]);
+    areaRef.current?.focus({ preventScroll: true });
+  }, [next, show, areaRef]);
 
   return { waiting: next !== undefined, outOfDate, checking: live.isRefreshing, showLatest, checkNow: () => { void live.refreshNow(); } };
 }

@@ -408,9 +408,11 @@ export function isInReviewStage(
 }
 
 /** What a move from the List or the Board asks first, if anything: who reviews it, and whether the client is emailed. */
-export const asksForReviewer = (item: { reviewed_by?: { id: number | null } | null }, stage: WorkflowStageLike): boolean =>
-  isInReviewStage(stage) && !item.reviewed_by?.id;
-export const asksBeforeMove = (item: { reviewed_by?: { id: number | null } | null }, stage: WorkflowStageLike & { notify_client: boolean }): boolean =>
+type MovingReturn = { return_type: string; reviewed_by?: { id: number | null } | null };
+/** A letter never needs a review, so it never asks who does it. */
+export const asksForReviewer = (item: MovingReturn, stage: WorkflowStageLike): boolean =>
+  isInReviewStage(stage) && item.return_type !== 'notice' && !item.reviewed_by?.id;
+export const asksBeforeMove = (item: MovingReturn, stage: WorkflowStageLike & { notify_client: boolean }): boolean =>
   asksForReviewer(item, stage) || stage.notify_client;
 
 /** Whether a return is where it gets approved and nobody has yet. A letter never needs a review. */

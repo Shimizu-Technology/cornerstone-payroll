@@ -124,6 +124,14 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns board", type: :request do
       expect(ids(lane("In Preparation", first: later.id)).first(2)).to eq([ later.id, paper.id ])
     end
 
+    it "treat no due date as not late, and nobody assigned as not mine, without putting either last for it" do
+      theirs = return!("in_preparation", due_on: today + 365, assigned_to: reviewer)
+      undated = return!("in_preparation", assigned_to: preparer)
+      nobodys = return!("in_preparation", due_on: today + 1)
+      theirs_undated = return!("in_preparation", assigned_to: reviewer)
+      expect(ids(lane("In Preparation"))).to eq([ undated, nobodys, theirs, theirs_undated ].map(&:id))
+    end
+
     it "say how many wait on the person looking: theirs to do, or theirs to review" do
       return!("in_preparation", assigned_to: preparer)
       return!("in_preparation", assigned_to: reviewer)
@@ -132,6 +140,26 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns board", type: :request do
       mine = ->(user) { lanes(user).to_h { |row| [ row["name"], row["waiting_on_me"] ] }.select { |_name, count| count.positive? } }
       expect(mine.call(preparer)).to eq(nil => 1, "In Preparation" => 1)
       expect(mine.call(reviewer)).to eq("In Preparation" => 1, "In Review" => 1)
+    end
+
+    it "count a letter with a reviewer as its preparer's too, since it's still theirs to answer" do
+      return!("in_review", assigned_to: preparer, reviewed_by: reviewer)
+      return!("in_review", assigned_to: preparer, reviewed_by: reviewer, return_type: "notice", form_type: "CP2000")
+      expect(lane("In Review", preparer)).to include("waiting_on_me" => 1)
+      expect(lane("In Review", reviewer)).to include("waiting_on_me" => 2)
+    end
+
+    it "leave out a return that moved between ranking the lanes and reading the cards, and its place in the count" do
+      stays = return!("in_preparation", assigned_to: preparer)
+      moves = return!("in_preparation", assigned_to: preparer)
+      allow_any_instance_of(TaxReturns::Board).to receive(:cards).and_wrap_original do |original, *args|
+        TaxReturn.where(id: moves.id).update_all(tax_workflow_stage_id: stages.fetch("in_review").id)
+        original.call(*args)
+      end
+      body = board
+      expect(ids(body.fetch("lanes").find { |row| row["name"] == "In Preparation" })).to eq([ stays.id ])
+      expect(body.fetch("lanes").find { |row| row["name"] == "In Preparation" }).to include("total" => 1, "waiting_on_me" => 1)
+      expect(body.dig("meta", "total")).to eq(1)
     end
   end
 
@@ -281,12 +309,15 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns board", type: :request do
       board
       board(refresh: true)
       board(lane: id, show: "#{id}:40")
+      board(state: "finished", tax_year: 1999)
       entries = tax_audit_entries.drop(before_count)
       expect(entries.map(&:action)).to all(eq("api/v1/tax_practice/tax_returns#board"))
       expect(entries.map(&:metadata)).to match([
         include("board" => true, "result_count" => 0, "total" => 0, "searched" => true, "filters" => [ "due" ]),
         include("result_count" => 2, "total" => 2, "one_lane" => false, "searched" => false),
-        include("result_count" => 2, "refresh" => true), include("result_count" => 1, "total" => 1, "one_lane" => true, "lanes" => 1)
+        include("result_count" => 2, "refresh" => true), include("result_count" => 1, "total" => 1, "one_lane" => true, "lanes" => 1),
+        # The Board only ever has open returns, so a state in the address isn't a filter it applied.
+        include("result_count" => 0, "filters" => [ "tax_year" ])
       ])
       expect(entries.first(2).map(&:metadata)).to all(satisfy { |metadata| !metadata.key?("refresh") })
       expect(entries.map(&:metadata).to_json).not_to include("Toves", "[REDACTED]")

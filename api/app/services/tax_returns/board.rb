@@ -43,10 +43,13 @@ module TaxReturns
       by_lane = ranked.group_by { |_id, stage_id| stage_id }
       stages.filter_map do |stage|
         rows = by_lane.fetch(stage&.id, [])
-        next if lanes&.exclude?(stage&.id) || (rows.empty? && !stage&.is_active)
-
         _id, _stage_id, total, own = rows.first
-        Lane.new(stage: stage, total: total.to_i, own: own.to_i, cards: rows.map { |id,| cards.fetch(id) })
+        # Somebody can move a return between the two reads. It isn't in this lane any more.
+        here = rows.filter_map { |id,| cards[id] }.select { |card| card.tax_return.tax_workflow_stage_id == stage&.id }
+        total = total.to_i - (rows.size - here.size)
+        next if lanes&.exclude?(stage&.id) || (total.zero? && !stage&.is_active)
+
+        Lane.new(stage: stage, total: total, own: [ own.to_i, total ].min, cards: here)
       end
     end
 
@@ -75,7 +78,8 @@ module TaxReturns
       [
         ("(tax_returns.id = #{Integer(first)}) DESC" if first),
         ("(tax_returns.id IN (#{@new_papers.map { |id| Integer(id) }.join(', ')})) DESC" if @new_papers.any?),
-        "#{query.condition(:late)} DESC NULLS LAST", "#{query.condition(:mine)} DESC NULLS LAST",
+        # NULL (no due date, nobody assigned) is a no, not a place of its own below one.
+        "COALESCE((#{query.condition(:late)}), FALSE) DESC", "COALESCE((#{query.condition(:mine)}), FALSE) DESC",
         "tax_returns.due_on ASC NULLS LAST", "tax_returns.id ASC"
       ].compact.join(", ")
     end

@@ -81,11 +81,15 @@ export interface TaxReturnsBoardProps {
   onPickLane: (lane: TaxBoardLane) => void;
   stages: TaxWorkflowStage[];
   busy: boolean;
-  /** What useLiveReturns watches. */
+  /** Everything on the Board, its chips and arrows too: what counts as using it. */
+  areaRef: RefObject<HTMLDivElement | null>;
+  /** Just the lanes. */
   listRef: RefObject<HTMLDivElement | null>;
   scrollRef: RefObject<HTMLDivElement | null>;
   loadingLane?: string;
   failedLane?: string;
+  /** The whole Board is being read again, so no lane can load more yet. */
+  reading: boolean;
   onShowMore: (lane: TaxBoardLane) => void;
   onSeeInList: (lane: TaxBoardLane) => void;
   onStage: (item: TaxReturnSummary, stageId: string) => void;
@@ -94,10 +98,11 @@ export interface TaxReturnsBoardProps {
 
 /** The firm's open stages as lanes: side by side with room for them, one at a time on a phone. */
 export function TaxReturnsBoard(props: TaxReturnsBoardProps): ReactElement {
-  const { lanes, phone, shownLane, onPickLane, listRef, scrollRef } = props;
+  const { lanes, phone, shownLane, onPickLane, areaRef, listRef, scrollRef } = props;
+  // One element for both layouts, so turning a tablet never loses track of who is using it.
   if (phone) {
     return (
-      <div className="space-y-2">
+      <div ref={areaRef} tabIndex={-1} className="space-y-2 outline-none">
         <FilterChipRow ariaLabel="Stages" onPage className="-mr-3 sm:mr-0">
           {lanes.map((lane) => (
             <FilterChip
@@ -111,16 +116,18 @@ export function TaxReturnsBoard(props: TaxReturnsBoardProps): ReactElement {
             />
           ))}
         </FilterChipRow>
-        <div ref={listRef} tabIndex={-1} className="outline-none">{shownLane && <Lane key={laneKey(shownLane)} {...props} lane={shownLane} />}</div>
+        <div ref={listRef}>{shownLane && <Lane key={laneKey(shownLane)} {...props} lane={shownLane} />}</div>
       </div>
     );
   }
   return (
-    <SideBySide scrollRef={scrollRef} lanes={lanes.length}>
-      <div ref={listRef} tabIndex={-1} className="flex w-max min-w-full items-start gap-2.5 outline-none">
-        {lanes.map((lane) => <Lane key={laneKey(lane)} {...props} lane={lane} />)}
-      </div>
-    </SideBySide>
+    <div ref={areaRef} tabIndex={-1} className="outline-none">
+      <SideBySide scrollRef={scrollRef} lanes={lanes.length}>
+        <div ref={listRef} className="flex w-max min-w-full items-start gap-2.5">
+          {lanes.map((lane) => <Lane key={laneKey(lane)} {...props} lane={lane} />)}
+        </div>
+      </SideBySide>
+    </div>
   );
 }
 
@@ -178,12 +185,14 @@ function SideBySide({ scrollRef, lanes, children }: { scrollRef: Ref<HTMLDivElem
   );
 }
 
-function Lane({ lane, perLane, maxPerLane, phone, stages, busy, loadingLane, failedLane, onShowMore, onSeeInList, onStage, onOpen }: TaxReturnsBoardProps & { lane: TaxBoardLane }): ReactElement {
+function Lane({ lane, perLane, maxPerLane, phone, stages, busy, loadingLane, failedLane, reading, onShowMore, onSeeInList, onStage, onOpen }: TaxReturnsBoardProps & { lane: TaxBoardLane }): ReactElement {
   const key = laneKey(lane);
   const name = laneName(lane);
   const shown = lane.returns.length;
   const left = lane.total - shown;
   const loading = loadingLane === key;
+  // One lane loads more at a time.
+  const wait = loadingLane !== undefined || reading;
   const listRef = useRef<HTMLUListElement>(null);
   // After Show more, go on from the first card that wasn't there before.
   const goOnFrom = useRef<number | null>(null);
@@ -191,6 +200,9 @@ function Lane({ lane, perLane, maxPerLane, phone, stages, busy, loadingLane, fai
     const from = goOnFrom.current;
     if (from === null || loading) return;
     goOnFrom.current = null;
+    // Unless they've gone on to something else while it loaded.
+    const active = document.activeElement;
+    if (active?.matches('a, button, input, select, textarea') && !active.matches('[data-board-more]')) return;
     if (shown > from) listRef.current?.querySelectorAll<HTMLElement>('[data-board-link]')[from]?.focus({ preventScroll: true });
   }, [loading, shown]);
 
@@ -224,15 +236,19 @@ function Lane({ lane, perLane, maxPerLane, phone, stages, busy, loadingLane, fai
         {left > 0 && (shown < maxPerLane ? (
           <button
             type="button"
-            aria-disabled={loading || undefined}
-            onClick={() => { if (!loadingLane) { goOnFrom.current = shown; onShowMore(lane); } }}
-            className="mt-1.5 flex min-h-11 w-full items-center justify-center rounded-xl text-sm font-semibold text-primary-800 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+            data-board-more
+            aria-disabled={wait || undefined}
+            onClick={() => { if (!wait) { goOnFrom.current = shown; onShowMore(lane); } }}
+            className="mt-1.5 flex min-h-11 w-full items-center justify-center rounded-xl text-sm font-semibold text-primary-800 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 aria-disabled:cursor-default aria-disabled:opacity-60"
           >
             {loading ? 'Loading…' : `Show ${Math.min(perLane, left)} more`}<span className="sr-only"> in {name}</span>{!loading && <span className="ml-1.5 font-medium text-neutral-600">of {left}</span>}
           </button>
+        ) : lane.stage_id === null ? (
+          // The List can't be narrowed to returns without a status.
+          <p className="px-2 py-3 text-center text-sm text-neutral-700">Showing {shown} of {lane.total}</p>
         ) : (
           <button type="button" onClick={() => onSeeInList(lane)} className="mt-1.5 flex min-h-11 w-full items-center justify-center rounded-xl text-sm font-semibold text-primary-800 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500">
-            See all {lane.total} in List
+            See all {lane.total} in List<span className="sr-only">: {name}</span>
           </button>
         ))}
         <span aria-live="polite" className="sr-only">{shown > perLane && !loading ? `${shown} of ${lane.total} shown in ${name}` : ''}</span>

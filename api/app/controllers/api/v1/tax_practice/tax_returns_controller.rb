@@ -75,7 +75,8 @@ module Api
           cards = lanes.flat_map(&:cards)
           steps = next_steps.for(cards.map(&:tax_return))
           tax_audit("read", resource_type: "TaxReturn", metadata: { board: true, result_count: cards.size, total: lanes.sum(&:total),
-            lanes: lanes.size, one_lane: lane.present?, searched: params[:q].present?, filters: applied_filters }.merge(page_refresh_metadata))
+            lanes: lanes.size, one_lane: lane.present?, searched: params[:q].present?, filters: applied_filters - %w[state] }
+            .merge(page_refresh_metadata))
           meta = { per_lane: TaxReturns::Board::PER_LANE, max_per_lane: TaxReturns::Board::MAX_PER_LANE, total: lanes.sum(&:total) }
           meta[:counts] = list_query.chip_counts(filters, open_only: true) unless lane
           render json: { lanes: lanes.map { |entry| lane_payload(entry, steps) }, meta: meta }
