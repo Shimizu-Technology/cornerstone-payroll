@@ -429,7 +429,7 @@ export function EmployeeList() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {isClient && headerLinks.map((link) => (
-              <Button key={link.key} variant="outline" onClick={link.onSelect}>{link.icon}<span className="ml-2">{link.label}</span></Button>
+              <Button key={link.key} variant="outline" onClick={() => link.onSelect?.(null)}>{link.icon}<span className="ml-2">{link.label}</span></Button>
             ))}
             {onboardingPermissions?.add_contractor && !readOnlyWorkspace && (
               <Button variant="outline" onClick={() => setShowAddContractor(true)}>
