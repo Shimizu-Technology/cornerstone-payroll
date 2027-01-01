@@ -232,6 +232,28 @@ export function blankSheetFileName(slot: PayrollIntakeFileSlot, payday: string |
   return `${[name, payday].filter(Boolean).join(' ')}.${format}`;
 }
 
+const HOURS_SOURCE_LABELS: Record<string, string> = {
+  mosa_revel: DEFAULT_MOSA_DESCRIPTOR.label,
+  spike_email: DEFAULT_SPIKE_DESCRIPTOR.label,
+  cornerstone_workbook: DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR.label,
+  timecard_ocr: 'Timecard import',
+  correction_reference: 'Copied from the paycheck being corrected',
+  manual: 'Typed in by hand',
+};
+
+/**
+ * Where a paycheck's hours came from, in plain words. The stored value is an
+ * internal key: "mosa_revel" is a file format many clients send, so it must
+ * never be shown as if it were a name. A key with no plain name keeps its own
+ * words, so nothing is hidden.
+ */
+export function hoursSourceLabel(key?: string | null): string {
+  if (!key) return HOURS_SOURCE_LABELS.manual;
+  if (key.startsWith('time_tracking:')) return 'Connected time tracking';
+  const words = key.replaceAll('_', ' ');
+  return HOURS_SOURCE_LABELS[key] ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+}
+
 // The retained files import review can show beside the review: the Revel
 // hours PDF and the optional payroll change workbook.
 export function importSourceFiles(documents?: ImportSourceDocument[]) {

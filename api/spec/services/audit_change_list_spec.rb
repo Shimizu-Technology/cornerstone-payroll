@@ -22,7 +22,7 @@ RSpec.describe AuditChangeList do
         filing_status: "single", hire_date: "2026-02-10", clocked_in_at: "2026-01-04T23:30:00Z", rate: "12.5", title: "vendor_payment" }
     }
     expect(lines(metadata)).to eq([
-      "Pay rate: 15.00 → 16.00", "Tax outcome amount: 10.00 → 2500.50", "Hours worked: 8h 00m → 7h 30m",
+      "Pay rate: $15.00 → $16.00", "Tax outcome amount: $10.00 → $2,500.50", "Hours worked: 8h 00m → 7h 30m",
       "Start time: 8:00 AM → 1:30 PM", "Active: Yes → No", "Filing status: Married filing jointly → Single",
       "Hire date: Jan 5, 2026 → Feb 10, 2026", "Clock in: Jan 5, 2026 8:00 AM → Jan 5, 2026 9:30 AM", "Rate: 12.3125 → 12.50",
       "Title: blank → vendor_payment"
@@ -42,7 +42,7 @@ RSpec.describe AuditChangeList do
 
     expect(changes.groups.map(&:record)).to eq([ "Employee Robin Sample", "Robin Sample · Pay rate Regular" ])
     expect(changes.groups.first.changes.first.to_h).to include(label: "Department", before: "no. #{foreign.id}", after: "Front desk")
-    expect(changes.cell(:after)).to eq("Employee Robin Sample – Department: Front desk; Robin Sample · Pay rate Regular – Pay rate: 16.00")
+    expect(changes.cell(:after)).to eq("Employee Robin Sample – Department: Front desk; Robin Sample · Pay rate Regular – Pay rate: $16.00")
   end
 
   it "says a private field changed without a value, and what was left out" do
@@ -54,17 +54,43 @@ RSpec.describe AuditChangeList do
     expect(changes.cell(:before)).to eq("Employee Robin Sample – Social Security number: changed, not shown")
   end
 
+  it "gives an import, a source of hours and a feature their own names, never their keys" do
+    expect(lines({ before_values: { payroll_intake_source_types: [] }, after_values: { payroll_intake_source_types: %w[mosa_revel cornerstone_workbook] } }))
+      .to eq([ "Payroll intake source types: none → Revel hours + change workbook, Cornerstone payroll workbook" ])
+    expect(lines({ before_values: { primary_hours_source: "manual", import_source: "time_tracking:custom:4" }, after_values: { primary_hours_source: "mosa_revel", import_source: "timecard_ocr" } }))
+      .to eq([ "Primary hours source: Manual entry → Revel hours + change workbook", "Import source: Connected time tracking → Timecard import" ])
+
+    changes = list({ record_changes: [
+      { record_type: "PayrollIntakeSession", record_id: 5, event: "created", after_values: { source_type: "mosa_revel" } },
+      { record_type: "CompanyModuleSwitch", record_id: 12, event: "created", after_values: { key: ModuleSwitch::PHONE_CLOCK_KEY } }
+    ] })
+    expect(changes.groups.map(&:record)).to eq([ "Payroll import no. 5", "Feature switch #{ModuleSwitch::LABELS.fetch(ModuleSwitch::PHONE_CLOCK_KEY)}" ])
+    expect(changes.groups.first.changes.map(&:to_h)).to eq([ { label: "Kind of import", before: nil, after: "Revel hours + change workbook", hidden: false } ])
+  end
+
+  it "keeps the recorded words of a key it doesn't know" do
+    expect(lines({ before_values: { source_type: nil }, after_values: { source_type: "retired_format" } })).to eq([ "Source type: blank → Retired format" ])
+  end
+
+  it "says dollars only for a field that is always dollars" do
+    metadata = { record_changes: [
+      { record_type: "EmployeeDeduction", record_id: 1, event: "updated", before_values: { amount: "5.0" }, after_values: { amount: "6.0" } },
+      { record_type: "EmployeePayrollField", record_id: 2, event: "updated", before_values: { amount: "1000.0", percentage: "5.0" }, after_values: { amount: "1250.5", percentage: "6.0" } }
+    ] }
+    expect(lines(metadata)).to eq([ "Amount: 5.00 → 6.00", "Amount: $1,000.00 → $1,250.50", "Percentage: 5.00 → 6.00" ])
+  end
+
   it "doesn't repeat what the entry and its record both say" do
     metadata = { before_values: { pay_rate: "15.0" }, after_values: { pay_rate: "16.0" }, record_changes: [
       { record_type: "Employee", record_id: 1, name: "Robin Sample", event: "updated", before_values: { pay_rate: "15.0" }, after_values: { pay_rate: "16.0" } }
     ] }
-    expect(lines(metadata)).to eq([ "Pay rate: 15.00 → 16.00" ])
+    expect(lines(metadata)).to eq([ "Pay rate: $15.00 → $16.00" ])
   end
 
   it "reads older entries that call theirs before and after, showing only what differs" do
     metadata = { before: { settings: { a_setting: "on", other: "same" }, wage_rates: [ { label: "Regular", rate: "15.0" } ] },
       after: { settings: { a_setting: "off", other: "same" }, wage_rates: [ { label: "Regular", rate: "16.0" } ] } }
-    expect(lines(metadata)).to eq([ "Settings: A setting: On → A setting: Off", "Pay rates: Regular 15.00 → Regular 16.00" ])
+    expect(lines(metadata)).to eq([ "Settings: A setting: On → A setting: Off", "Pay rates: Regular $15.00 → Regular $16.00" ])
   end
 
   it "keeps a change between two people with one name, and between values that read the same" do
@@ -81,7 +107,7 @@ RSpec.describe AuditChangeList do
   end
 
   it "says large and negative cents exactly" do
-    expect(lines({ before_values: { fee_cents: -5 }, after_values: { fee_cents: 9_007_199_254_740_993 } })).to eq([ "Fee: -0.05 → 90071992547409.93" ])
+    expect(lines({ before_values: { fee_cents: -5 }, after_values: { fee_cents: 9_007_199_254_740_993 } })).to eq([ "Fee: -$0.05 → $90,071,992,547,409.93" ])
   end
 
   it "says who started background work and when an operator ran it" do

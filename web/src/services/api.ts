@@ -6060,6 +6060,8 @@ export interface AdminClientDocumentListMeta extends BoundedListMeta {
   employee_linked_count?: number;
   unique_uploaders_count?: number;
   sensitive_documents_visible?: boolean;
+  from_client_count?: number;
+  from_firm_count?: number;
 }
 
 export type BoundedListParams = { page?: number; per_page?: number };
@@ -6558,7 +6560,7 @@ export const clientTeamAccessApi = {
 };
 
 export const adminClientDocumentsApi = {
-  list: (params?: { category?: string; employee_id?: number; uploaded_by_id?: number; search?: string; attachable?: boolean } & BoundedListParams) =>
+  list: (params?: { category?: string; employee_id?: number; uploaded_by_id?: number; search?: string; attachable?: boolean; sent_by?: 'client' | 'firm' } & BoundedListParams) =>
     api.get<{ data: ClientDocument[]; meta: AdminClientDocumentListMeta }>('/admin/client_documents', params),
   get: (id: number) => api.get<{ data: ClientDocument }>(`/admin/client_documents/${id}`),
   review: (id: number) => api.post<{ data: ClientDocument }>(`/admin/client_documents/${id}/review`),
@@ -6624,6 +6626,9 @@ export type NewPortalFileRequest = {
 };
 
 export const adminPortalFileRequestsApi = {
+  /** Requests still open for the selected client, newest first. */
+  list: (params?: BoundedListParams): Promise<{ data: PortalFileRequest[]; meta: BoundedListMeta }> =>
+    api.get<{ data: PortalFileRequest[]; meta: BoundedListMeta }>('/admin/portal_file_requests', params),
   create: (data: NewPortalFileRequest): Promise<{ data: PortalFileRequest; thread: ClientPortalThread }> =>
     api.post<{ data: PortalFileRequest; thread: ClientPortalThread }>('/admin/portal_file_requests', data),
   accept: (id: number, data: { response_message_id: number; body?: string; idempotency_key: string }): Promise<PortalFileRequestStep> =>

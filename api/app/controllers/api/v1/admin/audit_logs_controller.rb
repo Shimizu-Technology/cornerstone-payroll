@@ -187,7 +187,7 @@ module Api
             logs = logs.where(user_id: params[:user_id])
           end
           logs = logs.where(action: params[:event_action]) if params[:event_action].present?
-          logs = logs.where("action ILIKE ?", "%#{AuditLog.sanitize_sql_like(params[:action_filter])}%") if params[:action_filter].present?
+          logs = search_scope(logs, params[:action_filter]) if params[:action_filter].present?
           if params[:record_type].present?
             definition = RecordActivityQuery::RECORD_TYPES[params[:record_type]]
             logs = definition ? logs.where(record_type: definition.fetch(:audit_aliases)) : logs.where("record_type ILIKE ?", "%#{AuditLog.sanitize_sql_like(params[:record_type])}%")
@@ -213,6 +213,13 @@ module Api
             end
           end
           logs
+        end
+
+        # Words typed with spaces find actions kept as "pay_periods#approve",
+        # and names find the entries about them.
+        def search_scope(scope, text)
+          typed = AuditLog.sanitize_sql_like(text.to_s.squish)
+          scope.where("action ILIKE :action OR subject_name ILIKE :name", action: "%#{typed.tr(' ', '_')}%", name: "%#{typed}%")
         end
 
         def document_access_scope(scope)

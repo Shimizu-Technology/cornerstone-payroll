@@ -1,10 +1,11 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { clientReportCatalog } from './clientReportCatalog';
-import { Eye } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
+import { useLocation } from 'react-router';
+import { clientReportCatalog, type ClientReport } from './clientReportCatalog';
+import { ChevronDown } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { NumericInput } from '@/components/ui/numeric-input';
@@ -18,6 +19,7 @@ import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { useFirmName } from '@/hooks/useFirmName';
 import { clientUnconfirmedEmployerNote } from '@/lib/annual-payroll-notes';
 import { ANNUAL_TOTALS_ANCHOR, ClientYearPayrollCost } from './ClientYearPayrollCost';
+import { payItemSourceLabel, payItemTaxLabel } from '@/lib/payItemWords';
 import { ClientStaffW2s } from './ClientStaffW2s';
 
 function clientSourceStatement(firm: string, statement?: string | null): string {
@@ -31,6 +33,19 @@ function finiteAmount(value: number | string | null | undefined): number {
   const parsed = Number(value);
   return value == null || !Number.isFinite(parsed) ? 0 : parsed;
 }
+
+type ReportChoice = 'year' | 'payday' | 'employee';
+
+// Each choice has its own address, so a link can open it.
+const CHOICES: { id: ReportChoice; hash: string; title: string; about: string }[] = [
+  { id: 'year', hash: 'one-year', title: 'A year', about: 'What payroll cost, year by year' },
+  { id: 'payday', hash: 'one-payday', title: 'One payday', about: 'Everyone on that payroll' },
+  { id: 'employee', hash: 'one-employee', title: 'One employee', about: 'All their paychecks' },
+];
+const TAX_HASH = 'tax-and-accounting';
+
+// The year's cards already had addresses, and other pages link to them.
+const choiceFromHash = (hash: string): ReportChoice => CHOICES.find((choice) => `#${choice.hash}` === hash)?.id ?? 'year';
 
 export function ClientReports() {
   const firm = useFirmName();
@@ -58,6 +73,10 @@ export function ClientReports() {
   const [includeZeroPay, setIncludeZeroPay] = useState(true);
   const ytdRequestSequence = useRef(0);
   const [exporting, setExporting] = useState<string | null>(null);
+  // One person's history covers the year so far; the payday dates are their own.
+  const [employeeStart, setEmployeeStart] = useState(`${currentYear}-01-01`);
+  const [employeeEnd, setEmployeeEnd] = useState(today);
+  const { choice, choose, taxOpen, setTaxOpen } = useReportChoice();
 
   const payPeriodOptions = useMemo(
     () => payPeriods.map((payPeriod) => ({ value: String(payPeriod.id), label: formatDateRange(payPeriod.start_date, payPeriod.end_date) })),
@@ -82,6 +101,11 @@ export function ClientReports() {
       setPayPeriods(sorted);
       if (sorted[0]) {
         setSelectedPayPeriodId(String(sorted[0].id));
+        // Start on dates that have a payday in them, not a new year's first day.
+        if (sorted[0].pay_date) {
+          setStartDate(sorted[0].pay_date);
+          setEndDate(sorted[0].pay_date);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load reports');
@@ -112,6 +136,7 @@ export function ClientReports() {
   }, []);
 
   const loadPayrollRegister = useCallback(async () => {
+    setPayrollRegister(null);
     try {
       const response = await clientReportsApi.payrollRegister(Number(selectedPayPeriodId));
       setPayrollRegister(response.report);
@@ -154,9 +179,10 @@ export function ClientReports() {
   }, [loadPayrollRegister, selectedPayPeriodId]);
 
   useEffect(() => {
+    if (loading) return undefined;
     void loadYtdSummary();
     return () => { ytdRequestSequence.current += 1; };
-  }, [loadYtdSummary]);
+  }, [loadYtdSummary, loading]);
 
   useEffect(() => {
     void loadAnnualSummary();
@@ -326,12 +352,9 @@ export function ClientReports() {
   // Outside the loading gate, so "See every year" always has somewhere to go.
   const annualTotalsCard = (
     <Card id={ANNUAL_TOTALS_ANCHOR} className="scroll-mt-24">
-      <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <CardTitle>Annual payroll totals</CardTitle>
-          <p className="mt-2 text-sm leading-6 text-gray-500">Year-by-year totals across QuickBooks records and finished payrolls {firm} ran.</p>
-        </div>
-        <ReportDownloadMenu formats={annualSummaryFormats} disabled={!annualSummary || exporting !== null} ariaLabel="Export annual payroll totals" />
+      <CardHeader>
+        <CardTitle>Annual payroll totals</CardTitle>
+        <CardDescription>Every year, from payrolls {firm} ran and any records from before.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 p-4">
         {annualSummary && (
@@ -340,39 +363,39 @@ export function ClientReports() {
               <p className="font-semibold">Payroll from before {firm}</p>
               <p className="mt-2">{clientSourceStatement(firm, annualSummary.source_statement)}</p>
             </div>
-            <div className="grid gap-4 md:grid-cols-4">
-              <Metric label="All-Year Gross Pay" value={formatCurrency(annualSummary.totals.gross_pay)} />
-              <Metric label="All-Year Net Pay" value={formatCurrency(annualSummary.totals.net_pay)} />
-              <Metric label="Employer Costs" value={formatCurrency(finiteAmount(annualSummary.totals.employer_taxes) + finiteAmount(annualSummary.totals.employer_contributions))} />
-              <Metric label="Total Payroll Cost" value={formatCurrency(annualSummary.totals.total_payroll_cost)} />
-            </div>
+            <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <Metric label="Pay before taxes, all years" value={formatCurrency(annualSummary.totals.gross_pay)} />
+              <Metric label="Take-home pay, all years" value={formatCurrency(annualSummary.totals.net_pay)} />
+              <Metric label="Taxes and benefits you paid" value={formatCurrency(finiteAmount(annualSummary.totals.employer_taxes) + finiteAmount(annualSummary.totals.employer_contributions))} />
+              <Metric label="Total payroll cost, all years" value={formatCurrency(annualSummary.totals.total_payroll_cost)} />
+            </dl>
             <div className="space-y-3 lg:hidden">
               {annualSummary.years.map((row) => (
                 <MobileRecordCard key={row.year}>
                   <p className="text-lg font-semibold text-neutral-950">{row.year}</p>
                   <p className="mt-1 text-xs leading-5 text-neutral-600">{annualSourceLabel(row)}</p>
-                  {row.excluded_unlinked_paycheck_count > 0 && <p className="mt-2 text-xs text-amber-800">{row.excluded_unlinked_paycheck_count} unlinked imported paychecks excluded ({formatCurrency(row.excluded_unlinked_gross_pay)} gross / {formatCurrency(row.excluded_unlinked_net_pay)} net)</p>}
+                  {row.excluded_unlinked_paycheck_count > 0 && <p className="mt-2 text-xs text-amber-800">{row.excluded_unlinked_paycheck_count} earlier {row.excluded_unlinked_paycheck_count === 1 ? 'paycheck' : 'paychecks'} not matched to a person and not counted ({formatCurrency(row.excluded_unlinked_gross_pay)} before taxes, {formatCurrency(row.excluded_unlinked_net_pay)} take-home)</p>}
                   {(row.unconfirmed_employer_paycheck_count ?? 0) > 0 && <p className="mt-2 text-xs font-medium text-amber-800">{clientUnconfirmedEmployerNote(row.unconfirmed_employer_paycheck_count ?? 0, firm)}</p>}
                   <div className="mt-4 grid grid-cols-2 gap-3">
-                    <MobileField label="Gross pay" value={formatCurrency(row.gross_pay)} />
+                    <MobileField label="Pay before taxes" value={formatCurrency(row.gross_pay)} />
                     <MobileField label="Employee taxes" value={formatCurrency(row.employee_taxes)} />
                     <MobileField label="Deductions" value={formatCurrency(finiteAmount(row.pretax_deductions) + finiteAmount(row.after_tax_deductions))} />
-                    <MobileField label="Net pay" value={formatCurrency(row.net_pay)} />
+                    <MobileField label="Take-home pay" value={formatCurrency(row.net_pay)} />
                     <MobileField label="Total cost" value={formatCurrency(row.total_payroll_cost)} />
                   </div>
                 </MobileRecordCard>
               ))}
-              {annualSummary.years.length === 0 && <p className="py-8 text-center text-sm text-neutral-500">No committed or locked payroll history is available yet.</p>}
+              {annualSummary.years.length === 0 && <p className="py-8 text-center text-sm text-neutral-500">No finished paydays yet.</p>}
             </div>
             <div className="hidden lg:block">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Year &amp; source</TableHead>
-                  <TableHead className="text-right">Gross pay</TableHead>
+                  <TableHead>Year</TableHead>
+                  <TableHead className="text-right">Pay before taxes</TableHead>
                   <TableHead className="text-right">Employee taxes</TableHead>
                   <TableHead className="text-right">Deductions</TableHead>
-                  <TableHead className="text-right">Net pay</TableHead>
+                  <TableHead className="text-right">Take-home pay</TableHead>
                   <TableHead className="text-right">Total cost</TableHead>
                 </TableRow>
               </TableHeader>
@@ -384,7 +407,7 @@ export function ClientReports() {
                       <p className="mt-2 text-xs text-gray-500">{annualSourceLabel(row)}</p>
                       {row.excluded_unlinked_paycheck_count > 0 && (
                         <p className="mt-2 text-xs font-semibold text-amber-700">
-                          {row.excluded_unlinked_paycheck_count} unlinked imported paycheck{row.excluded_unlinked_paycheck_count === 1 ? '' : 's'} excluded ({formatCurrency(row.excluded_unlinked_gross_pay)} gross / {formatCurrency(row.excluded_unlinked_net_pay)} net)
+                          {row.excluded_unlinked_paycheck_count} earlier {row.excluded_unlinked_paycheck_count === 1 ? 'paycheck' : 'paychecks'} not matched to a person and not counted ({formatCurrency(row.excluded_unlinked_gross_pay)} before taxes, {formatCurrency(row.excluded_unlinked_net_pay)} take-home)
                         </p>
                       )}
                       {(row.unconfirmed_employer_paycheck_count ?? 0) > 0 && (
@@ -401,7 +424,7 @@ export function ClientReports() {
                 {annualSummary.years.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={6} className="py-10 text-center text-gray-500">
-                      No committed or locked payroll history is available yet.
+                      No finished paydays yet.
                     </TableCell>
                   </TableRow>
                 )}
@@ -414,307 +437,453 @@ export function ClientReports() {
     </Card>
   );
 
+  const fileFor = (report: ClientReport): Record<string, string | number> => {
+    if (report.scope === 'period') return { pay_period_id: selectedPayPeriodId };
+    if (report.scope === 'employee') return { employee_id: employeeId, start_date: employeeStart, end_date: employeeEnd };
+    if (report.scope === 'date') return { as_of_date: endDate };
+    return { year: reportYear, quarter };
+  };
+
+  // What to choose before a report can be downloaded, so a grey button always says why.
+  const missingChoice = (report: ClientReport): string | null => {
+    if (report.scope === 'period' && !selectedPayPeriodId) return 'Choose a payday first.';
+    if (report.scope === 'employee' && !employeeId) return 'Choose an employee first.';
+    return null;
+  };
+
+  const reportRows = (place: ClientReport['place']) => clientReportCatalog.filter((report) => report.place === place).map((report) => {
+    const missing = missingChoice(report);
+    return (
+      <ReportRow
+        key={report.key}
+        title={report.title}
+        about={report.about}
+        note={missing ?? (taxScopeNote && (report.key === 'tax_summary' || report.key === 'employer_liability') ? taxScopeNote : null)}
+      >
+        <ReportDownloadMenu
+          buttonLabel="Download"
+          ariaLabel={`Download ${report.title}`}
+          disabled={exporting !== null || missing !== null}
+          formats={('pdfOnly' in report ? ['pdf'] : ['pdf', 'xlsx']).map((format) => ({
+            key: `${report.key}-${format}`,
+            label: format === 'pdf' ? 'PDF' : 'Excel workbook',
+            description: report.title,
+            kind: format === 'pdf' ? 'pdf' as const : 'spreadsheet' as const,
+            loading: exporting === `${report.key}-${format}`,
+            onSelect: () => exportReport(`${report.key}-${format}`, `${report.key}.${format}`, () => clientReportsApi.download(report.key, format, fileFor(report))),
+          }))}
+        />
+      </ReportRow>
+    );
+  });
+
+  const registerTotals: [string, number | null | undefined, boolean?][] = payrollRegister ? [
+    ['Pay before taxes', payrollRegister.summary.total_gross, true],
+    ['Take-home pay', payrollRegister.summary.total_net, true],
+    ['Total taken out', payrollRegister.summary.total_deductions, true],
+    ['Other pay', payrollRegister.summary.total_custom_earnings],
+    ['Pay items added', (payrollRegister.summary.total_payroll_field_taxable_additions ?? 0) + (payrollRegister.summary.total_payroll_field_non_taxable_additions ?? 0)],
+    ['Other deductions', payrollRegister.summary.total_custom_deductions],
+    ['Pay items taken out', (payrollRegister.summary.total_payroll_field_pre_tax_deductions ?? 0) + (payrollRegister.summary.total_payroll_field_post_tax_deductions ?? 0)],
+    ['Paid by the business', payrollRegister.summary.total_payroll_field_employer_contributions],
+  ] : [];
+
+  const people = ytdSummary?.employees ?? [];
+  const noPaydays = ytdSummary !== null && people.every((employee) => !finiteAmount(employee.gross_pay) && !finiteAmount(employee.net_pay)
+    && !finiteAmount(employee.combined_hours) && !finiteAmount(employee.total_deductions)) && !ytdSummary.payroll_fields?.totals.length;
+  // Everything a person can have. One with nothing in it for anybody is left off the page; the download has them all.
+  const personColumns = PERSON_COLUMNS.filter((column) => column.always || people.some((employee) => column.value(employee) !== 0));
+  const hiddenColumns = PERSON_COLUMNS.length - personColumns.length;
+  const totals = ytdSummary?.company_totals;
+  const rangeTotals: [string, number, 'hours' | 'money'][] = totals ? [
+    ['Hours', finiteAmount(totals.combined_hours), 'hours'],
+    ['Overtime hours', finiteAmount(totals.total_overtime_hours), 'hours'],
+    ['Health insurance', finiteAmount(totals.health_insurance_deductions), 'money'],
+    ['Loan repayments from earlier records', finiteAmount(totals.historical_loan_deductions_unclassified), 'money'],
+    ['After-tax 401(k) that earlier records list as before tax', finiteAmount(totals.source_labeled_after_tax_401k_in_pretax_bucket), 'money'],
+  ] : [];
+
   return (
     <div>
-      <Header title="Reports" description="Read-only payroll reports for finalized payroll periods." />
+      <Header title="Reports" description="Totals and downloads from your finished paydays." />
 
-      <div className="space-y-8 p-4 sm:p-6 lg:p-8">
+      <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
-        <ClientYearPayrollCost years={annualSummary?.years ?? null} currentYear={annualYear ?? currentYear} failed={annualFailed} />
+        <ReportChoices choice={choice} onChoose={choose} />
 
-        <ClientStaffW2s />
+        <ChoicePanel id="year" choice={choice}>
+          <ClientYearPayrollCost
+            years={annualSummary?.years ?? null}
+            currentYear={annualYear ?? currentYear}
+            failed={annualFailed}
+            download={<ReportDownloadMenu formats={annualSummaryFormats} buttonLabel="Download yearly totals" disabled={!annualSummary || exporting !== null} ariaLabel="Download yearly payroll totals" />}
+          />
+          {annualTotalsCard}
+          <ClientStaffW2s />
+        </ChoicePanel>
 
-        {loading ? (
-          <>
-            <div className="py-12 text-center text-sm text-gray-500">Loading reports...</div>
-            {annualTotalsCard}
-          </>
-        ) : (
-          <>
-            <section aria-label="Report catalog" className="space-y-4">
-              <h2 className="text-xl font-semibold">Report catalog</h2>
-              <p className="text-sm text-gray-600">Reports include finished payroll only. Select a pay period for payroll reports, or a year and quarter for tax reports.</p>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <label className="space-y-1 text-sm font-medium text-neutral-700">
+        <ChoicePanel id="payday" choice={choice}>
+          {loading ? <p role="status" className="py-12 text-center text-sm text-neutral-600">Loading paydays...</p> : <>
+            <Card>
+              <CardHeader>
+                <CardTitle>One payday</CardTitle>
+                <CardDescription>Finished payrolls that {firm} ran. For a payday from before, open it from Pay periods.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-5 p-4 sm:p-6">
+                <label className="block max-w-md space-y-1 text-sm font-medium text-neutral-700">
                   <span>Pay period</span>
                   <Select aria-label="Pay period" className="w-full" value={selectedPayPeriodId} onChange={(e) => setSelectedPayPeriodId(e.target.value)}>
-                    <option value="">Select a pay period</option>
-                    {payPeriodOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
+                    <option value="">{payPeriodOptions.length ? 'Choose a payday' : 'No finished paydays yet'}</option>
+                    {payPeriodOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </Select>
+                </label>
+                {payrollRegister && (
+                  <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                    <Metric label="Employees" value={String(payrollRegister.summary.employee_count)} />
+                    {registerTotals.filter(([, amount, always]) => always || finiteAmount(amount) !== 0).map(([label, amount]) => (
+                      <Metric key={label} label={label} value={formatCurrency(finiteAmount(amount))} />
                     ))}
-                  </Select>
-                </label>
-                <label className="space-y-1 text-sm font-medium text-neutral-700">
-                  <span>Tax year</span>
-                  <NumericInput aria-label="Tax year" inputMode="numeric" min={1} value={reportYear} restoreOnEmpty onValueChange={year => setReportYear(year ?? reportYear)} />
-                </label>
-                <label className="space-y-1 text-sm font-medium text-neutral-700">
-                  <span>Quarter</span>
-                  <Select aria-label="Quarter" value={quarter} onChange={e => setQuarter(e.target.value)}>
-                    {[1, 2, 3, 4].map(q => <option key={q} value={q}>Q{q}</option>)}
-                  </Select>
-                </label>
-                <label className="space-y-1 text-sm font-medium text-neutral-700">
-                  <span>Employee</span>
-                  <Select disabled={employeesLoading || !!employeeError} aria-label="Report employee" value={employeeId} onChange={e => setEmployeeId(e.target.value)}>
-                    <option value="">{employeesLoading ? 'Loading employees...' : 'Choose employee'}</option>
-                    {employees.map(e => <option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-                  </Select>
-                </label>
-              </div>
-              {employeeError && <div role="alert" className="text-sm text-red-700">
-                <p>Employee reports are unavailable: {employeeError}</p>
-                <Button variant="outline" onClick={() => void loadEmployees()}>Retry loading employees</Button>
-              </div>}
-              {['Payroll', 'Taxes', 'Employees & history'].map(group => <div key={group}>
-                <h3 className="mb-3 font-semibold">{group}</h3>
-                <div className="grid gap-3 md:grid-cols-2">
-                  {clientReportCatalog.filter(report => report.group === group).map(report => <Card key={report.key}>
-                    <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
-                      <div className="min-w-0">
-                        <p className="font-medium">{report.title}</p>
-                        {taxScopeNote && (report.key === 'tax_summary' || report.key === 'employer_liability') && (
-                          <p className="mt-1 text-sm text-gray-600">{taxScopeNote}</p>
-                        )}
-                      </div>
-                      <ReportDownloadMenu ariaLabel={`Export ${report.title}`} disabled={exporting !== null || (report.scope === 'period' && !selectedPayPeriodId) || (report.scope === 'employee' && !employeeId)} formats={('pdfOnly' in report ? ['pdf'] : ['pdf', 'xlsx']).map(format => ({
-                        key: `${report.key}-${format}`, label: format === 'pdf' ? 'PDF' : 'Excel workbook',
-                        description: report.title, kind: format === 'pdf' ? 'pdf' as const : 'spreadsheet' as const,
-                        loading: exporting === `${report.key}-${format}`,
-                        onSelect: () => exportReport(`${report.key}-${format}`, `${report.key}.${format}`, () => clientReportsApi.download(report.key, format,
-                          report.scope === 'period' ? { pay_period_id: selectedPayPeriodId } :
-                          report.scope === 'employee' ? { employee_id: employeeId, start_date: startDate, end_date: endDate } :
-                          report.scope === 'date' ? { as_of_date: endDate } : { year: reportYear, quarter })),
-                      }))} />
-                    </CardContent>
-                  </Card>)}
-                </div>
-              </div>)}
-            </section>
-            <Card>
-            <CardHeader>
-              <CardTitle>Payroll register</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p className="text-sm font-medium text-neutral-800">
-                {selectedPayPeriodId
-                  ? `Selected pay period: ${payPeriodOptions.find((option) => option.value === selectedPayPeriodId)?.label ?? ''}`
-                  : 'Select a pay period at the top of the page to view or export the payroll register.'}
-              </p>
-              <p className="text-sm leading-6 text-gray-500">The payroll register is available for payrolls {firm} ran. Open an imported payroll from Pay periods to review its locked QuickBooks records.</p>
-              <div className="flex flex-wrap gap-3">
-                <Button variant="outline" disabled={!selectedPayPeriodId} onClick={() => void loadPayrollRegister()}>
-                  <Eye className="mr-2 h-4 w-4" />
-                  View Report
-                </Button>
-                <ReportDownloadMenu
-                  formats={payrollRegisterFormats}
-                  disabled={!selectedPayPeriodId || exporting !== null}
-                  ariaLabel="Export payroll register"
-                />
-              </div>
-              {payrollRegister && (
-                <div className="grid gap-4 md:grid-cols-2">
-                  <Metric label="Employees" value={String(payrollRegister.summary.employee_count)} />
-                  <Metric label="Net Pay" value={formatCurrency(payrollRegister.summary.total_net)} />
-                  <Metric label="Gross Pay" value={formatCurrency(payrollRegister.summary.total_gross)} />
-                  <Metric label="Other Earnings" value={formatCurrency(payrollRegister.summary.total_custom_earnings ?? 0)} />
-                  <Metric label="Payroll Field Additions" value={formatCurrency((payrollRegister.summary.total_payroll_field_taxable_additions ?? 0) + (payrollRegister.summary.total_payroll_field_non_taxable_additions ?? 0))} />
-                  <Metric label="Other Deductions" value={formatCurrency(payrollRegister.summary.total_custom_deductions ?? 0)} />
-                  <Metric label="Payroll Field Deductions" value={formatCurrency((payrollRegister.summary.total_payroll_field_pre_tax_deductions ?? 0) + (payrollRegister.summary.total_payroll_field_post_tax_deductions ?? 0))} />
-                  <Metric label="Employer Contributions" value={formatCurrency(payrollRegister.summary.total_payroll_field_employer_contributions ?? 0)} />
-                  <Metric label="Total Deductions" value={formatCurrency(payrollRegister.summary.total_deductions)} />
-                </div>
-              )}
-            </CardContent>
+                  </dl>
+                )}
+                <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+                  <ReportRow title="Payroll register" about="The full record of this payday: everyone’s pay, taxes and deductions." note={selectedPayPeriodId ? null : 'Choose a payday first.'}>
+                    <ReportDownloadMenu
+                      formats={selectedPayPeriodId ? payrollRegisterFormats : [{ key: 'register-none', label: 'PDF', kind: 'pdf', onSelect: () => undefined }]}
+                      buttonLabel="Download"
+                      disabled={!selectedPayPeriodId || exporting !== null}
+                      ariaLabel="Download payroll register"
+                    />
+                  </ReportRow>
+                  {reportRows('payday')}
+                </ul>
+              </CardContent>
             </Card>
 
-            {annualTotalsCard}
-
             <Card>
-            <CardHeader>
-              <CardTitle>Employee payroll summary by period</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4 p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-gray-700">Pay dates</span>
-                <input aria-label="Client report start date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-11 min-w-0 w-full rounded-md border border-gray-300 px-3 text-sm sm:w-auto sm:min-w-38" />
-                <span className="text-sm text-gray-500">to</span>
-                <input aria-label="Client report end date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-11 min-w-0 w-full rounded-md border border-gray-300 px-3 text-sm sm:w-auto sm:min-w-38" />
-                <label className="flex min-h-12 items-center gap-2 text-sm text-gray-700">
-                  <input type="checkbox" checked={includeZeroPay} onChange={(e) => setIncludeZeroPay(e.target.checked)} className="h-4 w-4 accent-primary" />
-                  Include active employees with $0 pay
-                </label>
-                <Button variant="outline" onClick={() => void loadYtdSummary()}>View report</Button>
-                <ReportDownloadMenu
-                  formats={summaryFormats}
-                  disabled={exporting !== null}
-                  ariaLabel="Export payroll summary"
-                />
-              </div>
-              <PayrollSourceNotice
-                summary={ytdSummary?.source_summary ? { ...ytdSummary.source_summary, source_statement: clientSourceStatement(firm, ytdSummary.source_summary.source_statement) } : null}
-                mentionFieldScope
-                firm={firm}
-              />
-              {ytdSummary?.historical_deductions?.source_bucket_totals.length ? (
-                <p role="note" className="text-sm text-amber-900">{ytdSummary.historical_deductions.classification_note}</p>
-              ) : null}
-              {ytdSummary?.company_totals && (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <Metric label="OT hours" value={(ytdSummary.company_totals.total_overtime_hours ?? 0).toFixed(2)} />
-                  <Metric label="Health Insurance (payroll fields + historical)" value={formatCurrency(ytdSummary.company_totals.health_insurance_deductions ?? 0)} />
-                  <Metric label="Loan repayments (imported)" value={formatCurrency(ytdSummary.company_totals.historical_loan_deductions_unclassified ?? 0)} />
-                  <Metric label="401(k) after-tax (imported as pre-tax)" value={formatCurrency(ytdSummary.company_totals.source_labeled_after_tax_401k_in_pretax_bucket ?? 0)} />
-                  <Metric label="Combined hours" value={finiteAmount(ytdSummary.company_totals.combined_hours).toFixed(2)} />
+              <CardHeader>
+                <CardTitle>Everyone’s totals between two dates</CardTitle>
+                <CardDescription>Starts on your last finished payday. Choose earlier dates to add more paydays together.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 p-4 sm:p-6">
+                <div className="grid gap-3 sm:flex sm:flex-wrap sm:items-end">
+                  <DateField label="First pay date" ariaLabel="Client report start date" value={startDate} onChange={setStartDate} />
+                  <DateField label="Last pay date" ariaLabel="Client report end date" value={endDate} onChange={setEndDate} />
+                  <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-700">
+                    <input type="checkbox" checked={includeZeroPay} onChange={(e) => setIncludeZeroPay(e.target.checked)} className="h-5 w-5 accent-primary" />
+                    Show people who weren’t paid
+                  </label>
                 </div>
-              )}
-              {ytdSummary?.employee_visibility && !ytdSummary.employee_visibility.include_zero_pay && (
-                <p className="text-xs text-gray-600">
-                  {ytdSummary.employee_visibility.active_zero_pay_count} active $0-pay employee{ytdSummary.employee_visibility.active_zero_pay_count !== 1 ? 's' : ''} hidden from detail. Company totals still include all payroll activity.
-                </p>
-              )}
-              <div className="space-y-3 lg:hidden" aria-label="Employee payroll summary">
-                {(ytdSummary?.employees || []).map((employee) => (
-                  <MobileRecordCard key={employee.employee_id}>
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <p className="min-w-0 font-semibold text-neutral-950">{employee.name}</p>
-                      <div><p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Net pay</p><p className="font-semibold tabular-nums text-neutral-950">{formatCurrency(employee.net_pay)}</p></div>
-                    </div>
-                    <div className="mt-4 grid grid-cols-2 gap-3">
-                      <MobileField label="OT hours" value={finiteAmount(employee.total_overtime_hours).toFixed(2)} />
-                      <MobileField label="Gross pay" value={formatCurrency(employee.gross_pay)} />
-                      <MobileField label="Other earnings" value={formatCurrency(employee.custom_earnings_total ?? 0)} />
-                      <MobileField label="Field additions" value={formatCurrency(finiteAmount(employee.payroll_field_taxable_additions_total) + finiteAmount(employee.payroll_field_non_taxable_additions_total))} />
-                      <MobileField label="Other deductions" value={formatCurrency(employee.custom_deductions_total ?? 0)} />
-                      <MobileField label="Field deductions" value={formatCurrency(finiteAmount(employee.payroll_field_pre_tax_deductions_total) + finiteAmount(employee.payroll_field_post_tax_deductions_total))} />
-                      <MobileField label="Health insurance" value={formatCurrency(employee.health_insurance_deductions ?? 0)} />
-                      <MobileField label="Loan repayments (imported)" value={formatCurrency(employee.historical_loan_deductions_unclassified ?? 0)} />
-                      <MobileField label="Employer contributions" value={formatCurrency(employee.payroll_field_employer_contributions_total ?? 0)} />
-                      <MobileField label="Total deductions" value={formatCurrency(employee.total_deductions ?? 0)} />
-                      <MobileField label="Guam income tax withheld" value={formatCurrency(employee.withholding_tax)} />
-                      <MobileField label="Combined hours" value={finiteAmount(employee.combined_hours).toFixed(2)} />
-                    </div>
-                  </MobileRecordCard>
-                ))}
-                {(!ytdSummary?.employees || ytdSummary.employees.length === 0) && <p className="py-8 text-center text-sm text-neutral-500">No employee payroll details for these dates.</p>}
-              </div>
-              <div className="hidden lg:block">
-              <Table stickyHeader containerClassName="max-h-[26rem]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Employee</TableHead>
-                    <TableHead>OT hours</TableHead>
-                    <TableHead>Gross pay</TableHead>
-                    <TableHead>Other earn.</TableHead>
-                    <TableHead>Field add.</TableHead>
-                    <TableHead>Other ded.</TableHead>
-                    <TableHead>Field ded.</TableHead>
-                    <TableHead>Health insurance</TableHead>
-                    <TableHead>Loan repayments (imported)</TableHead>
-                    <TableHead>Employer contrib.</TableHead>
-                    <TableHead>Total ded.</TableHead>
-                    <TableHead>Guam income tax withheld</TableHead>
-                    <TableHead>Net pay</TableHead>
-                    <TableHead>Combined hours</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody striped>
-                  {(ytdSummary?.employees || []).map((employee) => (
-                    <TableRow key={employee.employee_id}>
-                      <TableCell className="font-medium text-gray-900">{employee.name}</TableCell>
-                      <TableCell>{(employee.total_overtime_hours ?? 0).toFixed(2)}</TableCell>
-                      <TableCell>{formatCurrency(employee.gross_pay)}</TableCell>
-                      <TableCell>{formatCurrency(employee.custom_earnings_total ?? 0)}</TableCell>
-                      <TableCell>{formatCurrency(finiteAmount(employee.payroll_field_taxable_additions_total) + finiteAmount(employee.payroll_field_non_taxable_additions_total))}</TableCell>
-                      <TableCell>{formatCurrency(employee.custom_deductions_total ?? 0)}</TableCell>
-                      <TableCell>{formatCurrency(finiteAmount(employee.payroll_field_pre_tax_deductions_total) + finiteAmount(employee.payroll_field_post_tax_deductions_total))}</TableCell>
-                      <TableCell>{formatCurrency(employee.health_insurance_deductions ?? 0)}</TableCell>
-                      <TableCell>{formatCurrency(employee.historical_loan_deductions_unclassified ?? 0)}</TableCell>
-                      <TableCell>{formatCurrency(employee.payroll_field_employer_contributions_total ?? 0)}</TableCell>
-                      <TableCell>{formatCurrency(employee.total_deductions ?? 0)}</TableCell>
-                      <TableCell>{formatCurrency(employee.withholding_tax)}</TableCell>
-                      <TableCell>{formatCurrency(employee.net_pay)}</TableCell>
-                      <TableCell>{finiteAmount(employee.combined_hours).toFixed(2)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-              </div>
-              {(ytdSummary?.payroll_fields?.totals.length ?? 0) > 0 && (
-                <div className="space-y-4 rounded-xl border border-gray-200 p-4">
-                  <div>
-                    <p className="font-semibold text-gray-900">Payroll field reconciliation</p>
-                    <p className="text-sm text-gray-500">Field values from finished payrolls {firm} ran in this period. Imported QuickBooks totals are included above but don&apos;t have this field detail.</p>
+                <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+                  <ReportRow title="Everyone’s totals" about="One line for each person, for the dates above.">
+                    <ReportDownloadMenu formats={summaryFormats} buttonLabel="Download" disabled={exporting !== null} ariaLabel="Download everyone’s totals" />
+                  </ReportRow>
+                  {reportRows('range')}
+                </ul>
+                <PayrollSourceNotice
+                  summary={ytdSummary?.source_summary ? { ...ytdSummary.source_summary, source_statement: clientSourceStatement(firm, ytdSummary.source_summary.source_statement) } : null}
+                  mentionFieldScope
+                  firm={firm}
+                />
+                {ytdSummary?.historical_deductions?.source_bucket_totals.length ? (
+                  <p role="note" className="text-sm text-amber-900">{ytdSummary.historical_deductions.classification_note}</p>
+                ) : null}
+                {rangeTotals.some(([, amount]) => amount !== 0) && (
+                  <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    {rangeTotals.filter(([, amount]) => amount !== 0).map(([label, amount, kind]) => (
+                      <Metric key={label} label={label} value={kind === 'hours' ? amount.toFixed(2) : formatCurrency(amount)} />
+                    ))}
+                  </dl>
+                )}
+                {ytdSummary?.employee_visibility && !ytdSummary.employee_visibility.include_zero_pay && (
+                  <p className="text-sm text-neutral-600">
+                    {ytdSummary.employee_visibility.active_zero_pay_count} active {ytdSummary.employee_visibility.active_zero_pay_count === 1 ? 'employee who wasn’t paid is' : 'employees who weren’t paid are'} not listed. The totals still count everyone.
+                  </p>
+                )}
+                {!ytdSummary ? null : noPaydays ? (
+                  <p className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-6 text-center text-sm text-neutral-700">
+                    No paydays between these dates.{payPeriods[0]?.pay_date ? ` Your last finished payday was ${formatDate(payPeriods[0].pay_date)}.` : ''}
+                  </p>
+                ) : <>
+                  <div className="space-y-3 lg:hidden" aria-label="Employee payroll summary">
+                    {people.map((employee) => (
+                      <MobileRecordCard key={employee.employee_id}>
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <p className="min-w-0 font-semibold text-neutral-950">{employee.name}</p>
+                          <div><p className="text-xs font-semibold text-neutral-600">Take-home pay</p><p className="font-semibold tabular-nums text-neutral-950">{formatCurrency(employee.net_pay)}</p></div>
+                        </div>
+                        <div className="mt-4 grid grid-cols-2 gap-3">
+                          {PERSON_COLUMNS.filter((column) => column.label !== 'Take-home pay' && (column.always || column.value(employee) !== 0)).map((column) => (
+                            <MobileField key={column.label} label={column.label} value={columnText(column, employee)} />
+                          ))}
+                        </div>
+                      </MobileRecordCard>
+                    ))}
                   </div>
-                    <div className="overflow-hidden rounded-lg border border-gray-200">
-                      <div className="divide-y">{ytdSummary!.payroll_fields.totals.map((field, index) => <div key={`${field.label}-${index}`} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm"><span className="min-w-0"><span className="block font-medium text-gray-900">{field.label}</span><span className="mt-1 block text-gray-500">{field.tax_treatment.replaceAll('_', ' ')} · {field.employer_paid ? 'employer' : 'employee'} · {field.employee_count ?? 0} employee{field.employee_count === 1 ? '' : 's'}</span></span><span className="font-semibold tabular-nums">{formatCurrency(field.amount)}</span></div>)}</div>
-                  </div>
-                  {(ytdSummary?.payroll_fields?.entries?.length ?? 0) > 0 && (
-                    <>
-                    <div className="space-y-3 lg:hidden" aria-label="Payroll field entries">
-                      {ytdSummary!.payroll_fields.entries!.map((entry, index) => (
-                        <MobileRecordCard key={`${entry.payroll_item_id}-${entry.label}-${index}`}>
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <p className="min-w-0 font-semibold text-neutral-950">{entry.employee_name || '—'}</p>
-                            <p className="font-semibold tabular-nums text-neutral-950">{formatCurrency(entry.amount)}</p>
-                          </div>
-                          <div className="mt-3 grid grid-cols-2 gap-3">
-                            <MobileField label="Pay date" value={formatDate(entry.pay_date) || '—'} />
-                            <MobileField label="Payroll field" value={entry.label} />
-                            <MobileField label="Treatment" value={entry.tax_treatment.replaceAll('_', ' ')} />
-                            <MobileField label="Source" value={entry.source?.replaceAll('_', ' ') || '—'} />
-                          </div>
-                        </MobileRecordCard>
-                      ))}
-                    </div>
-                    <div className="hidden lg:block">
-                    <Table stickyHeader containerClassName="max-h-[22rem] rounded-lg border border-gray-200">
+                  <div className="hidden lg:block">
+                    <Table stickyHeader containerClassName="max-h-[26rem]">
                       <TableHeader>
                         <TableRow>
-                          <TableHead>Pay date</TableHead>
                           <TableHead>Employee</TableHead>
-                          <TableHead>Payroll field</TableHead>
-                          <TableHead>Treatment</TableHead>
-                          <TableHead>Source</TableHead>
-                          <TableHead className="text-right">Amount</TableHead>
+                          {personColumns.map((column) => <TableHead key={column.label} className="text-right">{column.label}</TableHead>)}
                         </TableRow>
                       </TableHeader>
                       <TableBody striped>
-                        {ytdSummary!.payroll_fields.entries!.map((entry, index) => (
-                          <TableRow key={`${entry.payroll_item_id}-${entry.label}-${index}`}>
-                            <TableCell>{formatDate(entry.pay_date) || '—'}</TableCell>
-                            <TableCell className="font-medium text-gray-900">{entry.employee_name || '—'}</TableCell>
-                            <TableCell>{entry.label}</TableCell>
-                            <TableCell className="capitalize">{entry.tax_treatment.replaceAll('_', ' ')}</TableCell>
-                            <TableCell className="capitalize">{entry.source?.replaceAll('_', ' ') || '—'}</TableCell>
-                            <TableCell className="text-right font-medium tabular-nums">{formatCurrency(entry.amount)}</TableCell>
+                        {people.map((employee) => (
+                          <TableRow key={employee.employee_id}>
+                            <TableCell className="font-medium text-neutral-900">{employee.name}</TableCell>
+                            {personColumns.map((column) => <TableCell key={column.label} className="text-right tabular-nums">{columnText(column, employee)}</TableCell>)}
                           </TableRow>
                         ))}
                       </TableBody>
                     </Table>
-                    </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </CardContent>
+                  </div>
+                  {hiddenColumns > 0 && <p className="text-sm text-neutral-600">Amounts that are zero for these dates aren’t shown. The download lists every one.</p>}
+                </>}
+                {(ytdSummary?.payroll_fields?.totals.length ?? 0) > 0 && (
+                  <Fold title="Extra pay and deductions, one by one" about="Each added pay item or deduction, and how it was taxed.">
+                    <p className="text-sm text-neutral-600">These come from finished paydays {firm} ran. Payroll from before is in the totals above, but without this detail.</p>
+                    <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200">
+                      {ytdSummary!.payroll_fields.totals.map((field, index) => (
+                        <li key={`${field.label}-${index}`} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-sm">
+                          <span className="min-w-0">
+                            <span className="block font-medium text-neutral-900">{field.label}</span>
+                            <span className="mt-1 block text-neutral-600">{payItemTaxLabel(field.tax_treatment)} · {field.employer_paid ? 'the business paid it' : 'on the employee’s paycheck'} · {field.employee_count ?? 0} {field.employee_count === 1 ? 'person' : 'people'}</span>
+                          </span>
+                          <span className="font-semibold tabular-nums">{formatCurrency(field.amount)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {(ytdSummary?.payroll_fields?.entries?.length ?? 0) > 0 && <>
+                      <div className="space-y-3 lg:hidden" aria-label="Extra pay and deductions by person">
+                        {ytdSummary!.payroll_fields.entries!.map((entry, index) => (
+                          <MobileRecordCard key={`${entry.payroll_item_id}-${entry.label}-${index}`}>
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <p className="min-w-0 font-semibold text-neutral-950">{entry.employee_name || '—'}</p>
+                              <p className="font-semibold tabular-nums text-neutral-950">{formatCurrency(entry.amount)}</p>
+                            </div>
+                            <div className="mt-3 grid grid-cols-2 gap-3">
+                              <MobileField label="Pay date" value={formatDate(entry.pay_date) || '—'} />
+                              <MobileField label="Pay item" value={entry.label} />
+                              <MobileField label="Taxes" value={payItemTaxLabel(entry.tax_treatment)} />
+                              <MobileField label="Where it came from" value={payItemSourceLabel(entry.source)} />
+                            </div>
+                          </MobileRecordCard>
+                        ))}
+                      </div>
+                      <div className="hidden lg:block">
+                        <Table stickyHeader containerClassName="max-h-[22rem] rounded-lg border border-neutral-200">
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Pay date</TableHead>
+                              <TableHead>Employee</TableHead>
+                              <TableHead>Pay item</TableHead>
+                              <TableHead>Taxes</TableHead>
+                              <TableHead>Where it came from</TableHead>
+                              <TableHead className="text-right">Amount</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody striped>
+                            {ytdSummary!.payroll_fields.entries!.map((entry, index) => (
+                              <TableRow key={`${entry.payroll_item_id}-${entry.label}-${index}`}>
+                                <TableCell>{formatDate(entry.pay_date) || '—'}</TableCell>
+                                <TableCell className="font-medium text-neutral-900">{entry.employee_name || '—'}</TableCell>
+                                <TableCell>{entry.label}</TableCell>
+                                <TableCell>{payItemTaxLabel(entry.tax_treatment)}</TableCell>
+                                <TableCell>{payItemSourceLabel(entry.source)}</TableCell>
+                                <TableCell className="text-right font-medium tabular-nums">{formatCurrency(entry.amount)}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </>}
+                  </Fold>
+                )}
+              </CardContent>
             </Card>
-          </>
-        )}
+          </>}
+        </ChoicePanel>
+
+        <ChoicePanel id="employee" choice={choice}>
+          <Card>
+            <CardHeader>
+              <CardTitle>One employee</CardTitle>
+              <CardDescription>Everything one person was paid between two dates.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5 p-4 sm:p-6">
+              <div className="grid gap-3 sm:flex sm:flex-wrap sm:items-end">
+                <label className="block space-y-1 text-sm font-medium text-neutral-700 sm:min-w-72">
+                  <span>Employee</span>
+                  <Select disabled={employeesLoading || !!employeeError} aria-label="Report employee" value={employeeId} onChange={e => setEmployeeId(e.target.value)}>
+                    <option value="">{employeesLoading ? 'Loading employees...' : 'Choose an employee'}</option>
+                    {employees.map(e => <option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
+                  </Select>
+                </label>
+                <DateField label="First pay date" ariaLabel="Employee report start date" value={employeeStart} onChange={setEmployeeStart} />
+                <DateField label="Last pay date" ariaLabel="Employee report end date" value={employeeEnd} onChange={setEmployeeEnd} />
+              </div>
+              {employeeError && <div role="alert" className="space-y-2 text-sm text-danger-700">
+                <p>Employee reports are unavailable: {employeeError}</p>
+                <Button variant="outline" onClick={() => void loadEmployees()}>Retry loading employees</Button>
+              </div>}
+              <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">{reportRows('employee')}</ul>
+            </CardContent>
+          </Card>
+        </ChoicePanel>
+
+        <Fold id={TAX_HASH} title="Tax and accounting reports" about="Form 941, Guam W-1, SWICA and other quarterly files your accountant may ask for." open={taxOpen} onToggle={setTaxOpen}>
+          <div className="grid gap-3 sm:max-w-md sm:grid-cols-2">
+            <label className="space-y-1 text-sm font-medium text-neutral-700">
+              <span>Tax year</span>
+              <NumericInput aria-label="Tax year" inputMode="numeric" min={1} value={reportYear} restoreOnEmpty onValueChange={year => setReportYear(year ?? reportYear)} />
+            </label>
+            <label className="space-y-1 text-sm font-medium text-neutral-700">
+              <span>Quarter</span>
+              <Select aria-label="Quarter" value={quarter} onChange={e => setQuarter(e.target.value)}>
+                {QUARTERS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </Select>
+            </label>
+          </div>
+          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{reportRows('tax')}</ul>
+        </Fold>
       </div>
     </div>
   );
 }
 
+const QUARTERS = [['1', 'January to March'], ['2', 'April to June'], ['3', 'July to September'], ['4', 'October to December']] as const;
+
+type SummaryEmployee = NonNullable<Awaited<ReturnType<typeof clientReportsApi.ytdSummary>>['report']>['employees'][number];
+interface PersonColumn { label: string; value: (employee: SummaryEmployee) => number; hours?: boolean; always?: boolean }
+
+const PERSON_COLUMNS: PersonColumn[] = [
+  { label: 'Take-home pay', value: (employee) => finiteAmount(employee.net_pay), always: true },
+  { label: 'Pay before taxes', value: (employee) => finiteAmount(employee.gross_pay), always: true },
+  { label: 'Total taken out', value: (employee) => finiteAmount(employee.total_deductions), always: true },
+  { label: 'Guam income tax', value: (employee) => finiteAmount(employee.withholding_tax), always: true },
+  { label: 'Hours', value: (employee) => finiteAmount(employee.combined_hours), hours: true },
+  { label: 'Overtime hours', value: (employee) => finiteAmount(employee.total_overtime_hours), hours: true },
+  { label: 'Other pay', value: (employee) => finiteAmount(employee.custom_earnings_total) },
+  { label: 'Pay items added', value: (employee) => finiteAmount(employee.payroll_field_taxable_additions_total) + finiteAmount(employee.payroll_field_non_taxable_additions_total) },
+  { label: 'Other deductions', value: (employee) => finiteAmount(employee.custom_deductions_total) },
+  { label: 'Pay items taken out', value: (employee) => finiteAmount(employee.payroll_field_pre_tax_deductions_total) + finiteAmount(employee.payroll_field_post_tax_deductions_total) },
+  { label: 'Health insurance', value: (employee) => finiteAmount(employee.health_insurance_deductions) },
+  { label: 'Loan repayments from earlier records', value: (employee) => finiteAmount(employee.historical_loan_deductions_unclassified) },
+  { label: 'Paid by the business', value: (employee) => finiteAmount(employee.payroll_field_employer_contributions_total) },
+];
+
+const columnText = (column: PersonColumn, employee: SummaryEmployee): string => column.hours ? column.value(employee).toFixed(2) : formatCurrency(column.value(employee));
+
+/** The open choice, kept in the address. Replacing it there, not navigating, leaves the page where it is. */
+function useReportChoice() {
+  const location = useLocation();
+  const visit = location.key + location.hash;
+  const [choice, setChoice] = useState(() => choiceFromHash(location.hash));
+  const [taxOpen, setTaxOpen] = useState(() => location.hash === `#${TAX_HASH}`);
+  const [seenVisit, setSeenVisit] = useState(visit);
+  // A link followed from this page or another opens what it points at.
+  if (visit !== seenVisit) {
+    setSeenVisit(visit);
+    if (location.hash === `#${TAX_HASH}`) setTaxOpen(true);
+    else if (location.hash) setChoice(choiceFromHash(location.hash));
+  }
+  const choose = (next: ReportChoice): void => {
+    setChoice(next);
+    const hash = CHOICES.find((option) => option.id === next)!.hash;
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#${hash}`);
+  };
+  return { choice, choose, taxOpen, setTaxOpen };
+}
+
+function ReportChoices({ choice, onChoose }: { choice: ReportChoice; onChoose: (choice: ReportChoice) => void }): ReactElement {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const move = (event: KeyboardEvent, index: number): void => {
+    const next = { ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1, ArrowUp: index - 1, Home: 0, End: CHOICES.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const target = (next + CHOICES.length) % CHOICES.length;
+    onChoose(CHOICES[target].id);
+    buttons.current[target]?.focus({ preventScroll: true });
+  };
+  return (
+    <div className="space-y-3">
+      <h2 id="report-choices" className="text-lg font-semibold text-neutral-950">What do you want to see?</h2>
+      <div role="tablist" aria-labelledby="report-choices" className="grid gap-2 sm:grid-cols-3">
+        {CHOICES.map((option, index) => (
+          <button
+            key={option.id}
+            ref={(button) => { buttons.current[index] = button; }}
+            type="button"
+            role="tab"
+            id={`report-tab-${option.id}`}
+            aria-selected={choice === option.id}
+            aria-controls={option.hash}
+            tabIndex={choice === option.id ? 0 : -1}
+            onClick={() => onChoose(option.id)}
+            onKeyDown={(event) => move(event, index)}
+            className={`min-h-11 rounded-xl border-2 px-4 py-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${choice === option.id ? 'border-primary-700 bg-primary-50' : 'border-neutral-200 bg-white hover:border-neutral-400'}`}
+          >
+            <span className="block font-semibold text-neutral-950">{option.title}</span>
+            <span className="block text-sm text-neutral-600">{option.about}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ChoicePanel({ id, choice, children }: { id: ReportChoice; choice: ReportChoice; children: ReactNode }): ReactElement {
+  const option = CHOICES.find((candidate) => candidate.id === id)!;
+  return (
+    <div role="tabpanel" id={option.hash} aria-labelledby={`report-tab-${id}`} hidden={choice !== id} className="scroll-mt-24 space-y-6">
+      {children}
+    </div>
+  );
+}
+
+function ReportRow({ title, about, note, children }: { title: string; about: string; note?: string | null; children: ReactNode }): ReactElement {
+  return (
+    <li className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
+        <p className="font-medium text-neutral-950">{title}</p>
+        <p className="text-sm text-neutral-600">{about}</p>
+        {note && <p className="mt-1 text-sm font-medium text-neutral-800">{note}</p>}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </li>
+  );
+}
+
+function Fold({ id, title, about, open, onToggle, children }: { id?: string; title: string; about: string; open?: boolean; onToggle?: (open: boolean) => void; children: ReactNode }): ReactElement {
+  return (
+    <details id={id} open={open} onToggle={(event) => onToggle?.(event.currentTarget.open)} className="group scroll-mt-24 rounded-2xl border border-neutral-200 bg-white">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:px-6">
+        <span className="min-w-0">
+          <span className="block font-semibold text-neutral-950">{title}</span>
+          <span className="block text-sm text-neutral-600">{about}</span>
+        </span>
+        <ChevronDown className="h-5 w-5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div className="space-y-4 border-t border-neutral-200 p-4 sm:p-6">{children}</div>
+    </details>
+  );
+}
+
+function DateField({ label, ariaLabel, value, onChange }: { label: string; ariaLabel: string; value: string; onChange: (value: string) => void }): ReactElement {
+  return (
+    <label className="block space-y-1 text-sm font-medium text-neutral-700">
+      <span>{label}</span>
+      <input aria-label={ariaLabel} type="date" value={value} onChange={(event) => onChange(event.target.value)} className="block h-11 w-full min-w-0 rounded-md border border-neutral-300 px-3 text-sm sm:w-44" />
+    </label>
+  );
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
-      <p className="text-sm font-medium text-gray-500">{label}</p>
-      <p className="mt-2 text-xl font-semibold text-gray-900">{value}</p>
+    <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3 sm:p-4">
+      <dt className="text-sm font-medium text-neutral-600">{label}</dt>
+      <dd className="mt-1 break-words text-lg font-semibold tabular-nums text-neutral-900 sm:text-xl">{value}</dd>
     </div>
   );
 }

@@ -1,18 +1,17 @@
 import { formatGuamDateTime } from '@/lib/utils';
-import { SubmissionDocumentGroups } from '@/components/documents/SubmissionDocumentGroups';
+import { FilesStillNeeded } from '@/components/documents/FilesStillNeeded';
 import { uploadDocumentBatches } from '@/lib/document-upload-batches';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { LoadMoreFooter } from '@/components/ui/load-more';
 import type { AdminClientDocumentListMeta } from '@/services/api';
-import { ClientVisibilityField } from '@/components/documents/ClientVisibilityField';
 import { clientSharing, clientVisibilityLabel, uploadSuccessMessage } from '@/lib/client-document-sharing';
 import { appendUniqueById } from '@/lib/paged-list';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Download, Eye, FileText, FolderOpen, Send, ShieldCheck, Trash2, Users, X } from 'lucide-react';
+import { Download, Eye, FileText, FolderOpen, MessageSquare, Plus, Trash2, X } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -32,17 +31,27 @@ import type { ClientDocument } from '@/services/api';
 import type { Employee } from '@/types';
 
 const documentCategories = [
-  { value: '', label: 'All categories' },
-  { value: 'payroll_source', label: 'Payroll Source' },
-  { value: 'payroll_review', label: 'Payroll Review Draft' },
-  { value: 'employee_onboarding', label: 'W-4 / W-9 / Onboarding' },
-  { value: 'tax_notice', label: 'Tax Notice' },
-  { value: 'direct_deposit', label: 'Direct Deposit' },
-  { value: 'identity', label: 'Identity' },
+  { value: '', label: 'All kinds of files' },
+  { value: 'payroll_source', label: 'Payroll file or timesheet' },
+  { value: 'payroll_review', label: 'Payroll sent for review' },
+  { value: 'employee_onboarding', label: 'W-4, W-9 or new-hire form' },
+  { value: 'tax_notice', label: 'Tax or agency notice' },
+  { value: 'direct_deposit', label: 'Direct deposit form' },
+  { value: 'identity', label: 'ID or work authorization' },
   { value: 'insurance', label: 'Insurance' },
-  { value: 'misc', label: 'Miscellaneous' },
+  { value: 'misc', label: 'Other' },
 ];
 const ACCEPTED_UPLOAD_TYPES = '.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx';
+
+type Sender = 'client' | 'firm';
+type Audience = 'client' | 'staff';
+
+// The server names each batch "Pay period files · Jan 1 – Jan 14 · revision 2".
+// A file kept through a resend is in several batches, so the payday shows once.
+function paydayLine(document: ClientDocument): string | null {
+  const labels = new Set((document.submission_groups ?? []).map(group => group.label.replace(/ · revision \d+$/, '').replace(/^Pay period files · /, '')));
+  return labels.size ? `Sent for pay period ${[...labels].join(', ')}` : null;
+}
 
 function categoryLabel(value: string) {
   return documentCategories.find((option) => option.value === value)?.label || value;
@@ -76,10 +85,14 @@ async function loadAllEmployees() {
   });
 }
 
+// Nobody is chosen for staff: a wrong guess would show the client a file meant for us.
+const EMPTY_UPLOAD = { title: '', category: 'misc', employee_id: '', notes: '', audience: null as Audience | null, files: [] as File[] };
+
 export function AdminClientDocumentsPage() {
   const fieldId = useId();
   const [searchParams] = useSearchParams();
   const deepDocumentId = Number(searchParams.get('document_id')) || null;
+  const linkedThreadId = Number(searchParams.get('thread_id')) || null;
   const pageRef = useRef<HTMLDivElement>(null);
   const deepDocumentIdRef = useRef(deepDocumentId);
   useLayoutEffect(() => { deepDocumentIdRef.current = deepDocumentId; }, [deepDocumentId]);
@@ -114,14 +127,11 @@ export function AdminClientDocumentsPage() {
   const [previewPayload, setPreviewPayload] = useState<Awaited<ReturnType<typeof prepareDocumentPreview>> | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileKeysRef = useRef(new WeakMap<File, string>());
-  const [uploadForm, setUploadForm] = useState({
-    title: '',
-    category: 'misc',
-    employee_id: '',
-    notes: '',
-    visible_to_client: true,
-    files: [] as File[],
-  });
+  const [uploadForm, setUploadForm] = useState(EMPTY_UPLOAD);
+  // What the client sent is the first thing this page is opened for.
+  const [sentBy, setSentBy] = useState<Sender>('client');
+  const [adding, setAdding] = useState(false);
+  const [listFailed, setListFailed] = useState(false);
 
   const load = useCallback(async (page = 1) => {
     if (page > 1 && !firstPageReady.current) return;
@@ -130,7 +140,8 @@ export function AdminClientDocumentsPage() {
     try {
       if (page === 1) setLoading(true); else setLoadingMore(true);
       setError(null);
-      const response = await adminClientDocumentsApi.list({ category, search, page, per_page: 50 });
+      setListFailed(false);
+      const response = await adminClientDocumentsApi.list({ category, search, sent_by: sentBy, page, per_page: 50 });
       if (version !== loadVersion.current) return;
       setDocuments(current => page === 1 ? response.data : appendUniqueById(current, response.data));
       setMessageDocuments(current => page === 1 ? response.data.filter(canAttach) : appendUniqueById(current, response.data.filter(canAttach)));
@@ -139,13 +150,13 @@ export function AdminClientDocumentsPage() {
       setSensitiveVisible({ companyId: activeCompanyId, value: response.meta?.sensitive_documents_visible });
     } catch (err) {
       if (version === loadVersion.current) {
-        if (page === 1) { setDocuments([]); setMessageDocuments([]); }
+        if (page === 1) { setDocuments([]); setMessageDocuments([]); setListFailed(true); }
         setError(err instanceof Error ? err.message : 'Failed to load client documents');
       }
     } finally {
       if (version === loadVersion.current) { setLoading(false); setLoadingMore(false); }
     }
-  }, [activeCompanyId, category, search, setError]);
+  }, [activeCompanyId, category, search, sentBy, setError]);
 
   useEffect(() => {
     setDocumentMeta(null);
@@ -169,17 +180,12 @@ export function AdminClientDocumentsPage() {
     };
   }, [setError]);
 
-  const totalFiles = documentMeta?.total_count ?? documents.length;
-  const employeeLinkedFiles = useMemo(
-    () => documentMeta?.employee_linked_count ?? documents.filter((document) => document.employee_id).length,
-    [documents, documentMeta]
-  );
-  const uniqueUploaders = useMemo(
-    () => documentMeta?.unique_uploaders_count ?? new Set(documents.map((document) => document.uploaded_by_id)).size,
-    [documents, documentMeta]
-  );
   const sensitiveSharing = sensitiveVisible.companyId === activeCompanyId ? sensitiveVisible.value : undefined;
-  const shareWithClient = clientSharing(uploadForm.category, sensitiveSharing).canShare && uploadForm.visible_to_client;
+  const sharing = clientSharing(uploadForm.category, sensitiveSharing);
+  // A kind of file the client can't see has only one answer, so it is chosen.
+  const audience: Audience | null = sharing.canShare ? uploadForm.audience : 'staff';
+  const shareWithClient = audience === 'client';
+  const clientName = activeCompany?.name || 'the client';
   const selectedFiles = uploadForm.files;
   const supportsSingleTitle = selectedFiles.length <= 1;
   const fileKey = (file: File) => {
@@ -195,10 +201,21 @@ export function AdminClientDocumentsPage() {
     [employees]
   );
 
+  const showSender = (next: Sender): void => {
+    if (next === sentBy) return;
+    invalidateList();
+    setDocuments([]);
+    setSentBy(next);
+  };
+
   const handleUpload = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (selectedFiles.length === 0) {
-      setError('Choose at least one file to share');
+      setError('Choose at least one file to add.');
+      return;
+    }
+    if (!audience) {
+      setError('Choose who can see this file.');
       return;
     }
 
@@ -216,15 +233,17 @@ export function AdminClientDocumentsPage() {
         (completed, total) => setUploadProgress(`Uploading ${completed} of ${total} files…`));
       setUploadForm((current) => result.failures.length
         ? { ...current, files: result.failures.map((failure) => failure.file) }
-        : { title: '', category: 'misc', employee_id: '', notes: '', visible_to_client: true, files: [] });
+        : EMPTY_UPLOAD);
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (result.uploaded.length) {
         setSuccess(uploadSuccessMessage(result.uploaded.length, shareWithClient));
-        await load();
+        if (!result.failures.length) setAdding(false);
+        // Show the new file: switching sides loads that list by itself.
+        if (sentBy === 'firm') await load(); else showSender('firm');
       }
       if (result.failures.length) setError(result.failures.map((failure) => `${failure.file.name}: ${failure.message}`).join('\n'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to share document');
+      setError(err instanceof Error ? err.message : 'Could not add the file');
     } finally {
       setUploading(false);
       setUploadProgress('');
@@ -292,13 +311,6 @@ export function AdminClientDocumentsPage() {
     }
   };
 
-  const [openGroups, setOpenGroups] = useState<ReadonlySet<number>>(() => new Set());
-  const toggleGroup = useCallback((id: number, open: boolean) => setOpenGroups(current => {
-    if (current.has(id) === open) return current;
-    const next = new Set(current);
-    if (open) next.add(id); else next.delete(id);
-    return next;
-  }), []);
   const unarchiveDocument = async (document: ClientDocument): Promise<void> => {
     setError(null);
     try {
@@ -325,7 +337,7 @@ export function AdminClientDocumentsPage() {
 
   return (
     <div ref={pageRef}>
-      <Header title="Documents" description="Review files uploaded through the client portal." />
+      <Header title="Documents" description="What this client sent, what you still need, and what your team added." />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <InboxReturnLink />
@@ -339,173 +351,187 @@ export function AdminClientDocumentsPage() {
           </div>
         )}
 
-        <div className="grid gap-4 md:grid-cols-4">
-          <MiniStat title="Visible uploads" value={String(totalFiles)} detail="Current files in this company view" icon={<FolderOpen className="h-5 w-5" />} />
-          <MiniStat title="Employee-linked" value={String(employeeLinkedFiles)} detail="Attached to employee records" icon={<Users className="h-5 w-5" />} />
-          <MiniStat title="Portal contributors" value={String(uniqueUploaders)} detail="Distinct client and staff uploaders" icon={<ShieldCheck className="h-5 w-5" />} />
-          <MiniStat title="Categories" value={String(documentCategories.length - 1)} detail="Available filing buckets" icon={<FileText className="h-5 w-5" />} />
-        </div>
+        {/* Only a link to one conversation (an email, the inbox) opens messages here; they have their own page. */}
+        {linkedThreadId ? (
+          <PortalMessagesPanel
+            initialThreadId={linkedThreadId}
+            api={adminPortalThreadsApi}
+            documentsApi={adminClientDocumentsApi}
+            audience="staff"
+            documents={messageDocuments}
+            audienceLabel="to the client"
+            description="Coordinate corrections, follow-up notes, and updated payroll source files with the client."
+            canResolve
+          />
+        ) : activeCompanyId && (
+          <Link to={`/companies/${activeCompanyId}/client-messages`} className="inline-flex min-h-11 items-center gap-2 rounded text-sm font-semibold text-primary-700 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+            <MessageSquare className="h-4 w-4" aria-hidden />Messages with {clientName}
+          </Link>
+        )}
 
-        <div className="w-full sm:max-w-xs">
-          <Select value={category} onChange={(e) => { invalidateList(); setDocumentMeta(null); setCategory(e.target.value); }}>
-            {documentCategories.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        </div>
+        {activeCompanyId && <FilesStillNeeded key={activeCompanyId} companyId={activeCompanyId} />}
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Share Document With Client</CardTitle>
-            <CardDescription>Upload files from the payroll team into the client portal, with optional staff-only visibility.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleUpload} className="grid gap-4 md:grid-cols-2">
-              <fieldset disabled={uploading} className="col-span-full grid min-w-0 gap-5 md:grid-cols-2">
-              <div>
-                <label htmlFor={`${fieldId}-title`} className="mb-1 block text-sm font-medium text-neutral-700">Title</label>
-                <Input
-                  id={`${fieldId}-title`}
-                  value={uploadForm.title}
-                  onChange={(event) => setUploadForm((current) => ({ ...current, title: event.target.value }))}
-                  placeholder={supportsSingleTitle ? 'Optional document title' : 'Used for single-file uploads only'}
-                  disabled={!supportsSingleTitle}
-                />
-              </div>
-              <div>
-                <label htmlFor={`${fieldId}-category`} className="mb-1 block text-sm font-medium text-neutral-700">Category</label>
-                <Select id={`${fieldId}-category`} value={uploadForm.category} onChange={(event) => {
-                  const next = event.target.value;
-                  setUploadForm((current) => ({ ...current, category: next, visible_to_client: clientSharing(next, sensitiveSharing).startsShared }));
-                }}>
-                  {documentCategories.filter((option) => option.value).map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label htmlFor={`${fieldId}-employee`} className="mb-1 block text-sm font-medium text-neutral-700">Employee</label>
-                <Select id={`${fieldId}-employee`} value={uploadForm.employee_id} onChange={(event) => setUploadForm((current) => ({ ...current, employee_id: event.target.value }))}>
-                  <option value="">General company document</option>
-                  {employeeOptions.map((employee) => (
-                    <option key={employee.value} value={employee.value}>{employee.label}</option>
-                  ))}
-                </Select>
-              </div>
-              <ClientVisibilityField label="Visible to client" className="md:pt-6"
-                category={uploadForm.category} sensitiveVisible={sensitiveSharing} checked={uploadForm.visible_to_client}
-                onChange={(checked) => setUploadForm((current) => ({ ...current, visible_to_client: checked }))} />
-              <div className="md:col-span-2">
-                <label htmlFor={`${fieldId}-notes`} className="mb-1 block text-sm font-medium text-neutral-700">Notes</label>
-                <Textarea
-                  id={`${fieldId}-notes`}
-                  value={uploadForm.notes}
-                  onChange={(event) => setUploadForm((current) => ({ ...current, notes: event.target.value }))}
-                  rows={3}
-                  placeholder="Optional note shown with the document"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label htmlFor={`${fieldId}-files`} className="mb-1 block text-sm font-medium text-neutral-700">Files</label>
-                <input
-                  id={`${fieldId}-files`}
-                  aria-describedby={`${fieldId}-files-help`}
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept={ACCEPTED_UPLOAD_TYPES}
-                  onChange={(event) => setUploadForm((current) => ({ ...current, files: Array.from(event.target.files || []) }))}
-                  className="block w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm"
-                />
-                <p id={`${fieldId}-files-help`} className="mt-2 text-sm text-neutral-500">Up to 25 MB each. Larger selections upload in smaller groups. Macros are not supported.</p>
-                {selectedFiles.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {selectedFiles.map((file) => (
-                      <span key={fileKey(file)} className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl bg-neutral-100 py-1 pl-3 pr-1 text-xs text-neutral-700">
-                        <span className="min-w-0 break-all">{file.name}</span>
-                        <button
-                          type="button"
-                          onClick={() => setUploadForm((current) => ({ ...current, files: current.files.filter((candidate) => candidate !== file) }))}
-                          aria-label={`Remove ${file.name}`}
-                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </span>
+        <Card role="region" aria-labelledby={`${fieldId}-files-heading`}>
+          <CardContent className="space-y-4 pt-5 sm:pt-6">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <h2 id={`${fieldId}-files-heading`} className="text-lg font-semibold text-neutral-950">Files</h2>
+              <Button type="button" variant={adding ? 'outline' : 'primary'} className="min-h-11" aria-expanded={adding} aria-controls={`${fieldId}-add`}
+                disabled={uploading} onClick={() => setAdding(open => !open)}>
+                {!adding && <Plus className="mr-2 h-4 w-4" aria-hidden />}{adding ? 'Close' : 'Add a file'}
+              </Button>
+            </div>
+
+            {/* Kept in the page while closed, so closing it loses nothing already typed. */}
+            <form id={`${fieldId}-add`} hidden={!adding} aria-label="Add a file" onSubmit={handleUpload} className="rounded-2xl border border-neutral-200 bg-neutral-50/60 p-4">
+              <fieldset disabled={uploading} className="grid min-w-0 gap-5 md:grid-cols-2">
+                <div className="md:col-span-2">
+                  <label htmlFor={`${fieldId}-files`} className="mb-1 block text-sm font-medium text-neutral-700">Files</label>
+                  <input
+                    id={`${fieldId}-files`}
+                    aria-describedby={`${fieldId}-files-help`}
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept={ACCEPTED_UPLOAD_TYPES}
+                    onChange={(event) => setUploadForm((current) => ({ ...current, files: Array.from(event.target.files || []) }))}
+                    className="block min-h-11 w-full rounded-xl border border-dashed border-neutral-300 bg-white p-2 text-sm text-neutral-600 file:mr-3 file:min-h-9 file:rounded-full file:border-0 file:bg-primary-50 file:px-4 file:text-sm file:font-semibold file:text-primary-800"
+                  />
+                  <p id={`${fieldId}-files-help`} className="mt-2 text-sm text-neutral-500">Up to 25 MB each. Spreadsheets with macros can’t be added.</p>
+                  {selectedFiles.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {selectedFiles.map((file) => (
+                        <span key={fileKey(file)} className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl bg-neutral-100 py-1 pl-3 pr-1 text-xs text-neutral-700">
+                          <span className="min-w-0 break-all">{file.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => setUploadForm((current) => ({ ...current, files: current.files.filter((candidate) => candidate !== file) }))}
+                            aria-label={`Remove ${file.name}`}
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label htmlFor={`${fieldId}-category`} className="mb-1 block text-sm font-medium text-neutral-700">Kind of file</label>
+                  <Select id={`${fieldId}-category`} value={uploadForm.category} onChange={(event) => {
+                    const next = event.target.value;
+                    // A more private kind of file asks again who can see it.
+                    setUploadForm((current) => ({ ...current, category: next, audience: clientSharing(next, sensitiveSharing).startsShared ? current.audience : null }));
+                  }}>
+                    {documentCategories.filter((option) => option.value).map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor={`${fieldId}-employee`} className="mb-1 block text-sm font-medium text-neutral-700">Employee</label>
+                  <Select id={`${fieldId}-employee`} value={uploadForm.employee_id} onChange={(event) => setUploadForm((current) => ({ ...current, employee_id: event.target.value }))}>
+                    <option value="">Not about one employee</option>
+                    {employeeOptions.map((employee) => (
+                      <option key={employee.value} value={employee.value}>{employee.label}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div role="radiogroup" aria-labelledby={`${fieldId}-audience`} aria-describedby={sharing.reason ? `${fieldId}-audience-reason` : undefined} className="md:col-span-2">
+                  <p id={`${fieldId}-audience`} className="mb-1 text-sm font-medium text-neutral-700">Who can see it?</p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {([['client', `${clientName} and our team`], ['staff', 'Only our team']] as const).map(([value, label]) => (
+                      <label key={value} className={`flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2 text-sm [overflow-wrap:anywhere] ${audience === value ? 'border-primary-500 bg-primary-50 text-neutral-950' : 'border-neutral-200 bg-white text-neutral-700'} ${value === 'client' && !sharing.canShare ? 'opacity-60' : ''}`}>
+                        <input type="radio" name={`${fieldId}-audience`} value={value} checked={audience === value} disabled={value === 'client' && !sharing.canShare}
+                          onChange={() => setUploadForm((current) => ({ ...current, audience: value }))}
+                          className="h-4 w-4 shrink-0 border-neutral-300 text-primary-600 focus:ring-primary-500" />
+                        {label}
+                      </label>
                     ))}
                   </div>
-                )}
-              </div>
-              <div className="md:col-span-2">
-                <Button type="submit" disabled={uploading}>
-                  <Send className="mr-2 h-4 w-4" />
-                  {uploading ? 'Sharing...' : 'Share Document'}
-                </Button>
-              </div>
-              {uploading && <p role="status" aria-live="polite" className="text-sm text-neutral-600">{uploadProgress}</p>}
+                  {sharing.reason && <p id={`${fieldId}-audience-reason`} className="mt-1.5 text-sm text-neutral-600">{sharing.reason}</p>}
+                </div>
+                <div>
+                  <label htmlFor={`${fieldId}-title`} className="mb-1 block text-sm font-medium text-neutral-700">Title (optional)</label>
+                  <Input
+                    id={`${fieldId}-title`}
+                    value={uploadForm.title}
+                    onChange={(event) => setUploadForm((current) => ({ ...current, title: event.target.value }))}
+                    placeholder={supportsSingleTitle ? 'The file name is used if blank' : 'Each file keeps its own name'}
+                    disabled={!supportsSingleTitle}
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`${fieldId}-notes`} className="mb-1 block text-sm font-medium text-neutral-700">Note (optional)</label>
+                  <Textarea
+                    id={`${fieldId}-notes`}
+                    value={uploadForm.notes}
+                    onChange={(event) => setUploadForm((current) => ({ ...current, notes: event.target.value }))}
+                    rows={2}
+                    placeholder="Shown with the file, to everyone who can see it"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-3 md:col-span-2">
+                  <Button type="submit" className="min-h-11 max-w-full whitespace-normal! [overflow-wrap:anywhere]" disabled={uploading}>
+                    {uploading ? 'Adding…' : audience === 'client' ? `Share with ${clientName}` : audience === 'staff' ? 'Save for our team only' : 'Add file'}
+                  </Button>
+                  {uploading && <p role="status" aria-live="polite" className="text-sm text-neutral-600">{uploadProgress}</p>}
+                </div>
               </fieldset>
             </form>
-          </CardContent>
-        </Card>
 
-        <PortalMessagesPanel
-          initialThreadId={Number(searchParams.get('thread_id')) || null}
-          api={adminPortalThreadsApi}
-          documentsApi={adminClientDocumentsApi}
-          audience="staff"
-          documents={messageDocuments}
-          audienceLabel="to the client"
-          description="Coordinate corrections, follow-up notes, and updated payroll source files with the client."
-          canResolve
-        />
+            <div role="group" aria-label="Who the files came from" className="grid grid-cols-2 gap-1 rounded-2xl bg-neutral-100 p-1 sm:inline-grid">
+              {([['client', 'From the client', documentMeta?.from_client_count], ['firm', 'From our team', documentMeta?.from_firm_count]] as const).map(([value, label, count]) => (
+                <button key={value} type="button" aria-pressed={sentBy === value} onClick={() => showSender(value)}
+                  className={`min-h-11 rounded-xl px-4 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${sentBy === value ? 'bg-white text-neutral-950 shadow-sm' : 'text-neutral-600 hover:text-neutral-950'}`}>
+                  {label}{count === undefined ? '' : ` (${count})`}
+                </button>
+              ))}
+            </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Uploaded Files</CardTitle>
-            <CardDescription>
-              Intake view for files shared through the client portal, including supporting notes and employee associations.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Input label="Search files" value={search} onChange={e => { invalidateList(); setDocumentMeta(null); setSearch(e.target.value); }} placeholder="Find older files by title or filename" />
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+              <Input label="Search files" value={search} onChange={e => { invalidateList(); setDocumentMeta(null); setSearch(e.target.value); }} placeholder="Title or file name" />
+              <label className="block text-xs font-medium text-neutral-600">Kind of file
+                <Select value={category} onChange={(e) => { invalidateList(); setDocumentMeta(null); setCategory(e.target.value); }}>
+                  {documentCategories.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </Select>
+              </label>
+            </div>
+
             {loading ? (
-              <div className="py-12 text-center text-sm text-gray-500">Loading client documents...</div>
+              <div className="py-12 text-center text-sm text-gray-500">Loading files…</div>
+            ) : listFailed ? (
+              <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-neutral-700">
+                <p>The files didn’t load, so this list may be missing some.</p>
+                <Button type="button" variant="outline" className="min-h-11" onClick={() => void load()}>Try again</Button>
+              </div>
             ) : documents.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-neutral-300 bg-neutral-50/70 px-6 py-14 text-center">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-primary-700 shadow-sm">
-                  <FolderOpen className="h-6 w-6" />
-                </div>
-                <p className="mt-4 text-sm font-medium text-neutral-900">No client uploads found</p>
-                <p className="mt-1 text-sm text-neutral-500">Files shared through the portal will appear here as they come in.</p>
+              <div className="rounded-2xl border border-dashed border-neutral-300 bg-neutral-50/70 px-6 py-10 text-center">
+                <FolderOpen className="mx-auto h-6 w-6 text-primary-700" aria-hidden />
+                <p className="mt-3 text-sm font-medium text-neutral-900">{search.trim() || category ? 'No files match.' : sentBy === 'client' ? 'The client hasn’t sent any files yet.' : 'Our team hasn’t added any files for this client yet.'}</p>
+                {(search.trim() || category) && <p className="mt-1 text-sm text-neutral-600">Clear the search or choose All kinds of files to see the rest.</p>}
               </div>
             ) : (
               <>
-                <SubmissionDocumentGroups allowArchived openGroups={openGroups} onToggleGroup={toggleGroup} documents={documents} onPreview={previewDocumentFile} onDownload={downloadDocument} extraActions={document => <>
-                  {document.archived_at && <Button variant="outline" size="sm" onClick={() => void unarchiveDocument(document)}>Unarchive</Button>}
-                  <Button variant="ghost" size="sm" className="text-red-600 hover:text-red-700" disabled={!!document.archived_at} onClick={() => void deleteDocument(document)} aria-label={`Delete ${document.file_name}`}>Delete</Button>
-                </>} />
+                <p className="text-sm text-neutral-600">Newest first.</p>
                 <div className="space-y-3 sm:hidden">
-                  {documents.filter(document => !document.submission_groups?.length).map((document) => (
+                  {documents.map((document) => (
                     <MobileRecordCard key={document.id}>
                       <div className="flex items-start gap-3">
                         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary-50 text-primary-700">
                           <FileText className="h-5 w-5" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="break-words font-semibold text-neutral-950">{document.title}</p>
-                          {document.archived_at && <p className="text-sm font-medium text-neutral-600">File archived · kept as evidence</p>}
-                          <p className="mt-1 break-all text-sm text-neutral-500">{document.file_name} · {formatFileSize(document.file_size)}</p>
+                          <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{document.title}</p>
+                          <FileFacts document={document} />
                           <div className="mt-4 grid grid-cols-2 gap-3">
-                            <MobileField label="Category" value={categoryLabel(document.category)} />
-                            <MobileField label="Client access" value={clientVisibilityLabel(document)} />
-                            <MobileField label="Employee" value={document.employee_name || 'General'} />
-                            <MobileField label="Uploaded by" value={document.uploaded_by_name || '—'} />
-                            <MobileField label="Uploaded" value={formatGuamDateTime(document.created_at)} />
+                            <MobileField label="Kind of file" value={categoryLabel(document.category)} />
+                            <MobileField label="Who can see it" value={clientVisibilityLabel(document)} />
+                            <MobileField label="Employee" value={document.employee_name || '—'} />
+                            <MobileField label="Added by" value={document.uploaded_by_name || '—'} />
+                            <MobileField label="Added" value={formatGuamDateTime(document.created_at)} />
                           </div>
                           {document.notes && (
-                            <p className="mt-3 whitespace-pre-wrap rounded-xl bg-neutral-50 p-3 text-sm text-neutral-600">{document.notes}</p>
+                            <p className="mt-3 whitespace-pre-wrap rounded-xl bg-neutral-50 p-3 text-sm text-neutral-600 [overflow-wrap:anywhere]">{document.notes}</p>
                           )}
                           <MobileCardActions>
                             <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
@@ -530,56 +556,56 @@ export function AdminClientDocumentsPage() {
                 <div className="hidden sm:block">
                   <Table stickyHeader>
                     <TableHeader>
-                  <TableRow>
-                    <TableHead>Title</TableHead>
-                    <TableHead>Category</TableHead>
-                    <TableHead>Employee</TableHead>
-                    <TableHead>Uploaded By</TableHead>
-                    <TableHead>Notes</TableHead>
-                    <TableHead>Uploaded</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody striped>
-                  {documents.filter(document => !document.submission_groups?.length).map((document) => (
-                    <TableRow key={document.id}>
-                      {/* Preview and Download sit under the file name, so a wide row never hides them off to the right. */}
-                      <TableCell className="min-w-[14rem] whitespace-normal!">
-                        <div>
-                          <p className="font-medium text-gray-900 [overflow-wrap:anywhere]">{document.title}</p>
-                          {document.archived_at && <p className="text-sm font-medium text-neutral-600">File archived · kept as evidence</p>}
-                          <p className="text-xs text-gray-500 [overflow-wrap:anywhere]">{document.file_name} · {formatFileSize(document.file_size)}</p>
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
-                              <Eye className="mr-2 h-4 w-4" />
-                              Preview
-                            </Button>
-                            <Button variant="outline" size="sm" onClick={() => void downloadDocument(document)}>
-                              <Download className="mr-2 h-4 w-4" />
-                              Download
-                            </Button>
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        {categoryLabel(document.category)}
-                        <p className="text-xs text-neutral-500">{clientVisibilityLabel(document)}</p>
-                      </TableCell>
-                      <TableCell>{document.employee_name || 'General company document'}</TableCell>
-                      <TableCell>{document.uploaded_by_name || '—'}</TableCell>
-                      <TableCell className="max-w-xs whitespace-pre-wrap text-sm text-neutral-600">{document.notes || '—'}</TableCell>
-                      <TableCell>{formatGuamDateTime(document.created_at)}</TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-2">
-                          {document.archived_at && <Button variant="outline" size="sm" onClick={() => void unarchiveDocument(document)}>Unarchive</Button>}
-                            <Button variant="ghost" size="sm" className="text-red-600 hover:text-red-700" disabled={!!document.archived_at} onClick={() => void deleteDocument(document)}>
-                            <Trash2 className="mr-2 h-4 w-4" />
-                            Delete
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                      <TableRow>
+                        <TableHead>File</TableHead>
+                        <TableHead>Added</TableHead>
+                        <TableHead>Kind of file</TableHead>
+                        <TableHead>Employee</TableHead>
+                        <TableHead>Note</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody striped>
+                      {documents.map((document) => (
+                        <TableRow key={document.id}>
+                          {/* Preview and Download sit under the file name, so a wide row never hides them off to the right. */}
+                          <TableCell className="min-w-[14rem] whitespace-normal!">
+                            <div>
+                              <p className="font-medium text-gray-900 [overflow-wrap:anywhere]">{document.title}</p>
+                              <FileFacts document={document} />
+                              <div className="mt-2 flex flex-wrap gap-2">
+                                <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
+                                  <Eye className="mr-2 h-4 w-4" />
+                                  Preview
+                                </Button>
+                                <Button variant="outline" size="sm" onClick={() => void downloadDocument(document)}>
+                                  <Download className="mr-2 h-4 w-4" />
+                                  Download
+                                </Button>
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell className="whitespace-normal!">
+                            {formatGuamDateTime(document.created_at)}
+                            <p className="text-sm text-neutral-600">{document.uploaded_by_name || '—'}</p>
+                          </TableCell>
+                          <TableCell className="whitespace-normal!">
+                            {categoryLabel(document.category)}
+                            <p className="text-sm text-neutral-600">{clientVisibilityLabel(document)}</p>
+                          </TableCell>
+                          <TableCell className="whitespace-normal!">{document.employee_name || '—'}</TableCell>
+                          <TableCell className="max-w-xs whitespace-pre-wrap! text-sm text-neutral-600 [overflow-wrap:anywhere]">{document.notes || '—'}</TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex justify-end gap-2">
+                              {document.archived_at && <Button variant="outline" size="sm" onClick={() => void unarchiveDocument(document)}>Unarchive</Button>}
+                              <Button variant="ghost" size="sm" className="text-red-600 hover:text-red-700" disabled={!!document.archived_at} onClick={() => void deleteDocument(document)}>
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                Delete
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
                     </TableBody>
                   </Table>
                 </div>
@@ -624,27 +650,14 @@ export function AdminClientDocumentsPage() {
   );
 }
 
-function MiniStat({
-  title,
-  value,
-  detail,
-  icon,
-}: {
-  title: string;
-  value: string;
-  detail: string;
-  icon: React.ReactNode;
-}) {
+/** File name and size, the payday it was sent for, and whether it is archived. */
+function FileFacts({ document }: { document: ClientDocument }): React.ReactElement {
+  const payday = paydayLine(document);
   return (
-    <Card>
-      <CardContent className="pt-6">
-        <div className="flex items-start justify-between">
-          <p className="text-sm font-medium text-neutral-500">{title}</p>
-          <div className="rounded-xl bg-primary-50 p-2 text-primary-700">{icon}</div>
-        </div>
-        <p className="mt-3 text-3xl font-semibold tracking-tight text-neutral-900">{value}</p>
-        <p className="mt-1.5 text-sm text-neutral-500">{detail}</p>
-      </CardContent>
-    </Card>
+    <>
+      <p className="mt-0.5 text-sm text-neutral-600 [overflow-wrap:anywhere]">{document.file_name} · {formatFileSize(document.file_size)}</p>
+      {payday && <p className="text-sm text-neutral-600">{payday}</p>}
+      {document.archived_at && <p className="text-sm font-medium text-neutral-600">File archived · kept as evidence</p>}
+    </>
   );
 }

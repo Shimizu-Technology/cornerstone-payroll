@@ -55,6 +55,51 @@ RSpec.describe "Portal file requests", type: :request do
     response.parsed_body.fetch("data")
   end
 
+  describe "the list of files still needed" do
+    def titles
+      get "/api/v1/admin/portal_file_requests"
+      expect(response).to have_http_status(:ok), response.body
+      data.pluck("title")
+    end
+
+    it "shows this client's open requests, newest first, and drops finished ones" do
+      request_file(title: "First file", idempotency_key: "list-1")
+      travel 1.minute
+      request_file(title: "Second file", idempotency_key: "list-2", employee_id: nil)
+      travel 1.minute
+      request_file(title: "Finished file", idempotency_key: "list-3")
+      post "/api/v1/admin/portal_file_requests/#{PortalFileRequest.find_by!(title: "Finished file").id}/withdraw", params: { idempotency_key: "list-4" }
+      expect(response).to have_http_status(:created), response.body
+      as_client
+      respond_with(PortalFileRequest.find_by!(title: "First file").id, [ client_file ])
+      expect(response).to have_http_status(:created), response.body
+      as_staff
+
+      expect(titles).to eq([ "Second file", "First file" ])
+      expect(data.first).to include("status" => "requested", "due_on" => "2026-11-18", "requested_by_name" => "Dafne Staff")
+      expect(data.last).to include("status" => "responded", "employee_name" => "Riley Cook")
+      expect(response.parsed_body.fetch("meta")).to include("total_count" => 2)
+    end
+
+    it "never shows another client's requests" do
+      request_file(title: "Ours")
+      stub_portal_user(Api::V1::Admin::PortalFileRequestsController, staff, other_company)
+      create(:company_assignment, user: staff, company: other_company)
+      expect(titles).to eq([])
+    end
+
+    it "refuses client managers, client viewers and employees" do
+      request_file
+      people = [ client, create(:user, company: company, organization: org, role: "client", client_access_level: "viewer"),
+        create(:user, company: company, organization: org, role: "employee") ]
+      people.each do |person|
+        stub_portal_user(Api::V1::Admin::PortalFileRequestsController, person, company)
+        get "/api/v1/admin/portal_file_requests"
+        expect(response).to have_http_status(:forbidden), "#{person.role}: #{response.status}"
+      end
+    end
+  end
+
   it "runs request, response, ask again and accept, with both sides seeing each state" do
     request_file
     expect(response).to have_http_status(:created)

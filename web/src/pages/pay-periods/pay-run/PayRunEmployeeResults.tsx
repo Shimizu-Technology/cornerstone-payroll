@@ -13,6 +13,7 @@ import { Select } from '@/components/ui/select';
 import { controlClassName } from '@/components/ui/field-styles';
 
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { hoursSourceLabel } from '@/lib/importSources';
 import { formatCurrency } from '@/lib/utils';
 import { payrollTaxSummary } from '@/lib/payroll-tax-summary';
 import { capturedSourceContext } from '@/lib/captured-source-worksheet';
@@ -139,7 +140,7 @@ export function PayRunEmployeeResults({
                 const canCorrect = isCommitted && canCorrectPaycheck(payPeriod, item);
                 const canReplace = isCommitted && item.employment_type !== 'contractor' && payPeriod?.cycle !== 'supplemental' && !item.voided && Boolean(item.check_number);
                 return <section key={item.id} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4" aria-label={`Payroll result for ${item.employee_name}`}>
-                  <div className="flex items-start justify-between gap-3"><div className="min-w-0"><Link className="font-semibold text-primary-800" to={employeePath(companyId, item.employee_id, 'overview', { returnTo: currentPath })}>{item.employee_name}</Link><p className="mt-1 text-xs capitalize text-neutral-600">{item.employment_type}{item.department_name ? ` · ${item.department_name}` : ''}{item.import_source ? ` · ${item.import_source.replaceAll('_', ' ')}` : ''}</p></div><div className="max-w-[50%] shrink-0 break-words text-right"><p className="text-xs text-neutral-600">Net pay</p><p className="text-lg font-semibold tabular-nums text-neutral-950">{formatCurrency(toNumber(item.net_pay))}</p>{item.voided && <Badge variant="danger">Voided</Badge>}</div></div>
+                  <div className="flex items-start justify-between gap-3"><div className="min-w-0"><Link className="font-semibold text-primary-800" to={employeePath(companyId, item.employee_id, 'overview', { returnTo: currentPath })}>{item.employee_name}</Link><p className="mt-1 text-xs capitalize text-neutral-600">{item.employment_type}{item.department_name ? ` · ${item.department_name}` : ''}{item.import_source ? <span className="normal-case"> · {hoursSourceLabel(item.import_source)}</span> : null}</p></div><div className="max-w-[50%] shrink-0 break-words text-right"><p className="text-xs text-neutral-600">Net pay</p><p className="text-lg font-semibold tabular-nums text-neutral-950">{formatCurrency(toNumber(item.net_pay))}</p>{item.voided && <Badge variant="danger">Voided</Badge>}</div></div>
                   <PayrollRateDetails rate={item.pay_rate_explanation} />
                   <dl className="grid grid-cols-2 gap-3 text-sm">
                     <div><dt className="text-xs text-neutral-600">Hours</dt><dd className="font-medium tabular-nums"><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} employeePayType={employeePayType} /></dd></div>
