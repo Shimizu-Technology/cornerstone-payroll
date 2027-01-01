@@ -22,10 +22,10 @@ module TaxReturnWrites
 
   # The client status email for the move (TaxReturns::StageNotice), or
   # nil. skip_client_email: true records it as skipped by staff.
-  # With real_skip_reason: true as well (the Returns list and board, which
-  # skip every email nobody agreed to), a reason the email couldn't have gone
-  # anyway is recorded before staff's choice. It runs in one savepoint, so a
-  # failure is reported and never undoes the move.
+  # With real_skip_reason: true as well (every page that moves one return
+  # skips the email unless somebody saw it and left it on), a reason the email
+  # couldn't have gone anyway is recorded before staff's choice. It runs in
+  # one savepoint, so a failure is reported and never undoes the move.
   def client_email_after_move(previous_stage_id)
     notice = TaxReturn.transaction(requires_new: true) do
       TaxReturns::StageNotice.enqueue_for(@tax_return, from: previous_stage_id, to: @tax_return.stage,
@@ -35,6 +35,14 @@ module TaxReturnWrites
   rescue StandardError => error
     Rails.error.report(error, handled: true, context: { tax_return_id: @tax_return.id, area: "tax_stage_notice" })
     nil
+  end
+
+  # What was recorded when the return entered the stage it is in, for a
+  # request that moved nothing because it's there already: the answer to the
+  # first try was lost, or somebody else moved it. nil when there is none.
+  def client_email_already_recorded
+    notice = TaxReturns::StageNotice.recorded_for(@tax_return)
+    notice && TaxReturns::StageNotice.payload(notice)
   end
 
   def true_param?(key)

@@ -41,11 +41,12 @@ function MoveDialog({ taxReturn, move, people, asking }: {
         <Button type="button" variant="ghost" disabled={move.busy} onClick={move.cancel}>Cancel</Button>
         <Button
           type="button"
+          wrap
           loading={move.busy}
           disabled={stage.notify_client && !previewReady(preview)}
           onClick={() => move.confirm({
             ...(asksReviewer ? { reviewerId: reviewer ? Number(reviewer) : null } : {}),
-            skipEmail: willEmailClient(preview) && !emailClient, preview,
+            ...(stage.notify_client ? { emailClient: willEmailClient(preview) && emailClient } : {}),
           })}
         >
           {asksReviewer ? 'Send for review' : `Move to ${stage.name}`}

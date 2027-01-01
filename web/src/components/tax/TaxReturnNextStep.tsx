@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { ArrowRight, Banknote, Check, CornerUpLeft, FileInput, FileQuestion, PenLine, Send, UserRound } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils';
 import { taxPracticeApi, type TaxPersonReference, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
 import { PersonSelect } from './TaxPickers';
 import { useTaxPractice } from './TaxPracticeContext';
+import { canClose, finishedStage, inOrder } from './returnStages';
+import { useReturnDraft } from './useReturnDraft';
 import type { ReturnMove } from './useReturnMove';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -38,8 +40,6 @@ interface Props {
 interface Action { label: string; icon?: typeof Check; run: () => void; tone?: 'success' }
 interface StepActions { main?: Action; others: Action[]; reviewer?: 'send' | 'change' }
 
-const inOrder = (a: TaxWorkflowStage, b: TaxWorkflowStage) => a.position - b.position || a.id - b.id;
-
 /** The firm's stages this page moves a return to, found by what each one is for, never by its name. */
 function stagesFor(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[]) {
   const active = stages.filter((stage) => stage.is_active).sort(inOrder);
@@ -49,13 +49,12 @@ function stagesFor(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[]) {
   // With the usual stage turned off: the firm's next one that asks nothing of the client and comes before any check.
   const prepare = byKey('in_preparation') ?? active.find((stage) => (!current || inOrder(stage, current) > 0)
     && stage.portal_action_kind === 'none' && !stage.is_terminal && !stage.requires_review_before_entry && stage.id !== review?.id);
-  const terminal = active.filter((stage) => stage.is_terminal);
   /** A later stage the work has already reached, so the firm's line and the client's email can catch up. */
   const ahead = (key: string) => {
     const stage = byKey(key);
     return stage && !taxReturn.stage?.is_terminal && (!current || inOrder(stage, current) > 0) ? stage : undefined;
   };
-  return { prepare, review, done: terminal.find((stage) => stage.platform_default_key === 'complete') ?? terminal[0], ahead };
+  return { prepare, review, done: finishedStage(stages), ahead };
 }
 
 /** Steps that already are about the review, so they name who has it, or can't until someone prepared it. */
@@ -91,7 +90,7 @@ function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], mov
   const filing: Action = { label: isLetter ? 'Record the answer' : 'Record the filing', icon: Check, run: forms.recordFiling };
   const pay: Action = taxReturn.linked_invoice_id
     ? { label: 'Go to the invoice', icon: Banknote, run: forms.openInvoice }
-    : { label: 'Record a payment', icon: Banknote, run: forms.recordPayment };
+    : { label: canClose(taxReturn, to.done) ? 'Take payment and close' : 'Record a payment', icon: Banknote, run: forms.recordPayment };
   const send = billAction(taxReturn);
   const bill = send === 'Send the bill' || send === 'Prepare the test bill' ? [{ label: send, icon: Send, run: forms.sendBill }] : [];
   const collect = [...bill, pay];
@@ -175,7 +174,7 @@ export function TaxReturnNextStep({ taxReturn, stages, people, move, forms, onSa
           {step?.detail && <p className="mt-0.5 text-[0.9375rem] leading-6 text-neutral-700 wrap-anywhere">{step.detail}</p>}
         </div>
         <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
-          {actions.reviewer && <ReviewerStep key={taxReturn.reviewed_by?.id ?? 'none'} use={actions.reviewer} {...{ taxReturn, stages, people, move, onSaved }} />}
+          {actions.reviewer && <ReviewerStep use={actions.reviewer} {...{ taxReturn, stages, people, move, onSaved }} />}
           {actions.main && <StepButton key={actions.main.label} action={actions.main} main disabled={move.busy} loading={move.busy && !move.asking} />}
           {actions.others.map((action) => <StepButton key={action.label} action={action} disabled={move.busy} />)}
         </div>
@@ -193,14 +192,24 @@ function StepButton({ action, main = false, disabled, loading }: { action: Actio
   );
 }
 
+const reviewerDraft = (taxReturn: TaxReturnDetail) => ({ reviewer: taxReturn.reviewed_by?.id ? String(taxReturn.reviewed_by.id) : '' });
+
 /** Sending for review names the reviewer in the same place; while it waits, the same picker changes who has it. */
 function ReviewerStep({ use, taxReturn, stages, people, move, onSaved }: Omit<Props, 'forms'> & { use: 'send' | 'change' }): ReactElement {
   const context = useTaxPractice();
-  const [reviewer, setReviewer] = useState(taxReturn.reviewed_by?.id ? String(taxReturn.reviewed_by.id) : '');
+  // A reviewer picked and not sent yet stays picked when the page gets something newer.
+  const { draft: { reviewer }, edit, settle } = useReturnDraft(taxReturn, reviewerDraft);
   const [busy, run] = useSingleFlight();
+  // Once it has been sent there is nothing left to pick for later: with no save running, it shows who the return says.
+  const following = use === 'change' && !busy && !move.busy;
+  useEffect(() => {
+    if (!following) return;
+    edit(reviewerDraft(taxReturn));
+    settle();
+  }, [following, taxReturn, edit, settle]);
 
   function choose(value: string): void {
-    setReviewer(value);
+    edit({ reviewer: value });
     if (use === 'send') return;
     void run(async () => {
       try {
@@ -208,7 +217,6 @@ function ReviewerStep({ use, taxReturn, stages, people, move, onSaved }: Omit<Pr
         onSaved(saved);
         move.say({ tone: 'success', text: saved.reviewed_by ? `${saved.reviewed_by.name} will review it.` : 'Nobody is set to review it now.' });
       } catch (error) {
-        setReviewer(taxReturn.reviewed_by?.id ? String(taxReturn.reviewed_by.id) : '');
         move.say({ tone: 'error', text: `${validationMessage(error, 'The reviewer couldn’t be saved.')} Nothing was changed.` });
       }
     });
@@ -235,19 +243,13 @@ export function ReturnMessages({ taxReturn, stages, move, forms, children }: Omi
   return (
     <div aria-live="polite" className="space-y-3 empty:hidden">
       {message && <Alert tone={message.tone} className="py-2.5">{message.text}</Alert>}
-      {blocked && blocked.reason === 'signature' && signed && (
-        <Alert tone="success" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>{taxReturn.signature_status === 'signed' ? 'The return is marked signed.' : 'The signature is marked as not needed.'} You can move it on now.</span>
-          <Button type="button" variant="outline" disabled={move.busy} onClick={() => move.start(blocked.stage)}>Move to {blocked.stage.name}</Button>
-        </Alert>
-      )}
       {blocked && !(blocked.reason === 'signature' && signed) && (
         <Alert tone="warning" className="space-y-3">
           <p>{blocked.text}</p>
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             {blocked.reason === 'signature' ? <>
               <Button type="button" variant="outline" disabled={move.busy} onClick={forms.addSignedForm}>Add the signed form</Button>
-              <Button type="button" variant="outline" loading={move.busy} onClick={() => move.markSignature('signed')}>Mark as signed</Button>
+              <Button type="button" variant="outline" loading={move.busy} onClick={move.markSigned}>Mark as signed</Button>
               <Button type="button" variant="ghost" disabled={move.busy} onClick={forms.waiveSignature}>Signature not needed</Button>
             </> : review && review.id !== taxReturn.stage?.id && (
               <Button type="button" variant="outline" disabled={move.busy} onClick={() => move.start(review)}>Send for review</Button>

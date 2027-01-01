@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { useRefreshMark } from '@/hooks/useRefreshMark';
 import { guamDateTime } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxWorkflowEvent } from '@/services/tax-practice';
 import { ReturnCard } from './ReturnCard';
@@ -25,6 +26,10 @@ export function TaxReturnHistory({ taxReturn, showAll, onShowAll }: {
   const [all, setAll] = useState<TaxWorkflowEvent[]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Opening it again is somebody asking, however the page last read itself.
+  const [opened, setOpened] = useState({ showAll, times: 0 });
+  if (opened.showAll !== showAll) setOpened({ showAll, times: opened.times + (showAll ? 1 : 0) });
+  const byItself = useRefreshMark(all !== undefined, `${attempt}:${opened.times}`);
   const returnId = taxReturn.id;
   const known = taxReturn.events ?? [];
   const newestId = known[known.length - 1]?.id;
@@ -33,11 +38,11 @@ export function TaxReturnHistory({ taxReturn, showAll, onShowAll }: {
     if (!showAll) return undefined;
     const controller = new AbortController();
     setFailed(false);
-    taxPracticeApi.listReturnEvents(returnId, controller.signal)
+    taxPracticeApi.listReturnEvents(returnId, controller.signal, byItself())
       .then((next) => { if (!controller.signal.aborted) setAll(next); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [returnId, showAll, attempt, newestId]);
+  }, [returnId, showAll, attempt, newestId, byItself]);
 
   const events = [...(showAll ? all ?? known : known)].reverse();
   const shown = showAll ? events : events.slice(0, LATEST);

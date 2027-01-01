@@ -6,12 +6,12 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
 import { ApiError } from '@/services/api';
-import type { TaxClientEmailState, TaxReturnDetail as TaxReturnRecord, TaxReturnPayment, TaxReturnPayments, TaxWorkflowStage } from '@/services/tax-practice';
+import type { TaxBillDelivery, TaxClientEmail, TaxClientEmailState, TaxReturnDetail as TaxReturnRecord, TaxReturnPayment, TaxReturnPayments, TaxWorkflowStage } from '@/services/tax-practice';
 import { TaxReturnDetail } from './TaxReturnDetail';
 
 const mocks = vi.hoisted(() => ({
   api: {
-    getReturn: vi.fn(), previewBill: vi.fn(), sendBill: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
+    getReturn: vi.fn(), refreshReturn: vi.fn(), previewBill: vi.fn(), sendBill: vi.fn(), updateReturn: vi.fn(), moveReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
     listReturns: vi.fn(),
     createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(), uploadDocument: vi.fn(), deleteDocument: vi.fn(), downloadPreparerPacket: vi.fn(),
     listConsentsWithForms: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(), listPayments: vi.fn(), recordPayment: vi.fn(), removePayment: vi.fn(), correctPaidBefore: vi.fn(),
@@ -74,6 +74,17 @@ function GoTo({ path }: { path: string }) {
   return <button type="button" onClick={() => navigate(path)}>Go {path}</button>;
 }
 
+/** What a move sends unless staff saw "Email the client" and left it on. */
+const NO_EMAIL = { skipClientEmail: true, realSkipReason: true };
+function queued(overrides: Partial<TaxClientEmail> = {}): TaxClientEmail {
+  return {
+    id: 12, status: 'pending', subject: 'Your tax return is ready for your review and signature', skip_reason: null, skip_label: null,
+    failure_reason: null, attempts: 0, stage_id: 4, sent_to_portal: null, created_by_id: 3, deliver_after: '2026-12-22T01:05:00Z',
+    sent_at: null, skipped_at: null, created_at: '2026-12-22T01:00:00Z', ...overrides,
+  };
+}
+const STAFF_SKIPPED = queued({ status: 'skipped', skip_reason: 'staff_skipped', skip_label: 'Staff chose not to email the client' });
+
 const status = () => screen.findByRole('combobox', { name: /^Status for/ });
 const person = () => screen.findByRole('combobox', { name: /^Person assigned to/ });
 const nextStep = () => screen.findByRole('region', { name: 'Next step' });
@@ -93,6 +104,7 @@ function renderDetail(path = '/tax/returns/71') {
       <TaxPracticeContextProvider value={context}>
         <GoTo path="/tax/returns/72" />
         <GoTo path="/tax/returns/71/consents" />
+        <GoTo path="/tax/returns/71/history" />
         <Routes><Route path="/tax/returns/:returnId/:tab?" element={<TaxReturnDetail />} /></Routes>
       </TaxPracticeContextProvider>
     </MemoryRouter>,
@@ -131,21 +143,48 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Signature before filing', () => {
   it('says a refused stage move in the server’s words, with what puts it right, then moves', async () => {
-    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('The return needs a signed or waived signature before it can be filed or enter this stage', 422, undefined, { code: 'signature_required_before_filing' }));
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('The return needs a signed or waived signature before it can be filed or enter this stage', 422, undefined, { code: 'signature_required_before_filing' }));
     renderDetail();
     await pickStage('Ready to File');
     expect(await screen.findByText('The return needs a signed or waived signature before it can be filed or enter this stage. It stayed where it was.')).toBeTruthy();
-    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2);
+    expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 2, NO_EMAIL);
     expect(screen.getByRole('button', { name: 'Add the signed form' })).toBeTruthy();
 
-    mocks.api.updateReturn.mockResolvedValue(record({ signature_status: 'signed', signed_at: '2026-12-08T00:00:00Z' }));
+    // One press: the signature and the move that waited for it are one save.
+    mocks.api.moveReturn.mockResolvedValue({ return: record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: null });
     await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
-    expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed' });
-    expect(await screen.findByText(/The return is marked signed\. You can move it on now\./)).toBeTruthy();
+    expect(await screen.findByText('Moved to Ready to File. It’s marked signed.')).toBeTruthy();
+    expect(mocks.api.moveReturn).toHaveBeenLastCalledWith(71, 2, {
+      ...NO_EMAIL, facts: { signature_status: 'signed' }, expected: expect.objectContaining({ stage_id: 1, signature_status: 'requested', filing_status: 'not_filed' }),
+    });
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
+  });
 
-    mocks.api.transitionReturn.mockResolvedValue(record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }));
-    await userEvent.click(screen.getByRole('button', { name: 'Move to Ready to File' }));
-    expect(await screen.findByText('Moved to Ready to File.')).toBeTruthy();
+  it('keeps the way to try again when nobody answered, and takes in what somebody else changed', async () => {
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('The signature comes first', 422, undefined, { code: 'signature_required_before_filing' }));
+    renderDetail();
+    await pickStage('Ready to File');
+    const mark = await screen.findByRole('button', { name: 'Mark as signed' });
+    mocks.api.moveReturn.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await userEvent.click(mark);
+    expect(await screen.findByText('We couldn’t tell whether it was saved. Try again: it’s saved only once.')).toBeTruthy();
+    const latest = record({ signature_status: 'waived', stage: { id: 3, name: 'In Review', color: null, is_terminal: false }, updated_at: '2026-12-09T00:00:00Z' });
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('Someone else changed this return while you had this open.', 409, undefined, { code: 'return_changed', return: latest }));
+    await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
+    expect(await screen.findByText(/^Someone else changed this return while you had this open, so your change to the return wasn’t saved\. It’s in In Review, its signature is “Waived” and its filing is “Not filed” now\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
+  });
+
+  it('takes the signature warning away when somebody else changed the return, still unsigned', async () => {
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('The signature comes first', 422, undefined, { code: 'signature_required_before_filing' }));
+    renderDetail();
+    await pickStage('Ready to File');
+    const latest = record({ stage: { id: 3, name: 'In Review', color: null, is_terminal: false }, updated_at: '2026-12-09T00:00:00Z' });
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('Someone else changed this return while you had this open.', 409, undefined, { code: 'return_changed', return: latest }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark as signed' }));
+    expect(await screen.findByText(/^Someone else changed this return while you had this open/)).toBeTruthy();
+    expect(screen.queryByText(/The signature comes first/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
   });
 
   it('links to payroll agency letters for someone who can open them', async () => {
@@ -194,7 +233,7 @@ describe('Signature before filing', () => {
 
   it('sends a filing the review rule stops to the reviewer', async () => {
     mocks.api.updateReturn.mockRejectedValueOnce(new ApiError('Someone else must review this return first', 422, undefined, { code: 'tax_review_required' }));
-    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 3, name: 'In Review', color: null, is_terminal: false } }));
+    mocks.api.moveReturn.mockResolvedValue({ return: record({ stage: { id: 3, name: 'In Review', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: null });
     mocks.api.getReturn.mockResolvedValue(record({ signature_status: 'signed', reviewed_by: { id: 9, name: 'Sample Checker' } }));
     renderDetail();
     await userEvent.click(await screen.findByRole('button', { name: 'Change signature or filing' }));
@@ -203,7 +242,7 @@ describe('Signature before filing', () => {
     const dialog = screen.getByRole('dialog');
     expect(await within(dialog).findByText('Someone else must review this return first. Nothing was saved.')).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send for review' }));
-    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 3));
+    await waitFor(() => expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 3, NO_EMAIL));
   });
 });
 
@@ -361,7 +400,7 @@ describe('Return page', () => {
     const callOrder: string[] = [];
     const inReview = { stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false } };
     mocks.api.getReturn.mockResolvedValue(record({ next_step: { key: 'prepare', waiting_on: 'us', text: 'Prepare the return', detail: null } }));
-    mocks.api.transitionReturn.mockImplementationOnce(async () => { callOrder.push('transition'); return record(inReview); });
+    mocks.api.moveReturn.mockImplementationOnce(async () => { callOrder.push('transition'); return { return: record(inReview), previous_stage_id: 1, client_email: null }; });
     mocks.api.updateReturn.mockImplementationOnce(async () => { callOrder.push('assign'); return record({ ...inReview, reviewed_by: { id: 9, name: 'Sample Checker' } }); });
     renderDetail();
     const box = await nextStep();
@@ -371,12 +410,12 @@ describe('Return page', () => {
     await userEvent.click(await within(box).findByRole('button', { name: 'Send for review' }));
     expect(await screen.findByText('Sent to In Review for Sample Checker.')).toBeTruthy();
     expect(callOrder).toEqual(['transition', 'assign']);
-    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 3);
+    expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 3, NO_EMAIL);
     expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { reviewed_by_id: 9 });
   });
 
   it('asks who reviews it when the stage picker sends it to review, and names nobody when the move is refused', async () => {
-    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Signature required', 422, undefined, { code: 'signature_required_before_filing' }));
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('Signature required', 422, undefined, { code: 'signature_required_before_filing' }));
     renderDetail();
     await pickStage('In Review');
     const dialog = await screen.findByRole('dialog', { name: 'Send for review' });
@@ -446,7 +485,7 @@ describe('Return page', () => {
     await waitFor(() => expect(mocks.api.recordPayment).toHaveBeenCalledWith(71, {
       amount_cents: 15000, received_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), payment_method: 'cash', reference: '1042', note: null,
       request_key: expect.stringMatching(/^[0-9a-f]{32}$/),
-    }));
+    }, { expectedBalanceCents: 25000 }));
     expect(await screen.findByText('$150.00 recorded. $50.00 still owed.')).toBeTruthy();
     const list = screen.getByRole('list', { name: 'Payments' });
     expect(within(list).getByText(/receipt 1042/)).toBeTruthy();
@@ -576,8 +615,9 @@ describe('Return page', () => {
     expect(screen.queryByText(/Forbidden/)).toBeNull();
   });
 
-  it('offers to mark the return signed when the signed Form 8879 is added, and never does it alone', async () => {
-    mocks.api.getReturn.mockResolvedValue(record({ next_step: { key: 'sign', waiting_on: 'client', text: 'Waiting for a signature', detail: null } }));
+  it('saves the signed form, the day and what follows with one button, and never uploads it twice', async () => {
+    const sign = { key: 'sign', waiting_on: 'client' as const, text: 'Waiting for a signature', detail: null };
+    mocks.api.getReturn.mockResolvedValue(record({ next_step: sign }));
     mocks.api.uploadDocument.mockResolvedValue({
       id: 92, tax_return_id: 71, tax_client_id: 5, category: 'other', filename: 'scan-1.pdf', content_type: 'application/pdf', byte_size: 9,
       checksum_sha256: null, description: 'Signed signature form (Form 8879)', client_visible: false, scan_status: 'pending', scanned_at: null, downloadable: false,
@@ -587,28 +627,52 @@ describe('Return page', () => {
     await userEvent.click(within(await nextStep()).getByRole('button', { name: 'Add the signed form' }));
     const dialog = screen.getByRole('dialog', { name: 'Add the signed form' });
     const file = new File(['%PDF'], 'scan-1.pdf', { type: 'application/pdf' });
-    await userEvent.upload(within(dialog).getByLabelText('Choose files'), file);
-    // Opened for the signed form, so the file starts as one.
-    await userEvent.click(within(dialog).getByRole('button', { name: /^Upload$/ }));
-    await waitFor(() => expect(mocks.api.uploadDocument).toHaveBeenCalledWith(71, file, expect.objectContaining({ category: 'other', description: 'Signed signature form (Form 8879)' })));
-    const offer = await screen.findByRole('group', { name: 'Signed form added' });
-    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
-    const day = within(offer).getByLabelText('Day they signed');
-    await userEvent.clear(day);
-    await userEvent.type(day, '2026-12-01');
-    mocks.api.updateReturn.mockResolvedValue(record({
-      signature_status: 'signed',
-      signed_at: '2026-12-01T00:00:00+10:00',
-      review: {
-        expected_updated_at: '2026-12-05T00:00:00.000000Z', approved_at: null, approved_by: null,
-        before_rule: false, in_review: false, can_send_back: false, next_stage: null,
-      },
-    }));
-    await userEvent.click(within(offer).getByRole('button', { name: /Mark the return signed on Dec 1, 2026/ }));
-    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed', signed_at: expect.stringMatching(/^2026-12-01T00:00:00/) }));
-    expect(await screen.findByText(/marked signed on Dec 1, 2026/)).toBeTruthy();
-    expect(screen.getByText(/A reviewer needs to approve it before filing/)).toBeTruthy();
+    await userEvent.upload(within(dialog).getByLabelText('Choose the file'), file);
+    fireEvent.change(within(dialog).getByLabelText('Day they signed'), { target: { value: '2026-12-01' } });
+    const save = { name: 'Save and move to Ready to File' };
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('Something went wrong', 500));
+    await userEvent.click(within(dialog).getByRole('button', save));
+    expect(await within(dialog).findByText(/^The form is saved in Papers\. We couldn’t tell whether it was saved/)).toBeTruthy();
+
+    mocks.api.moveReturn.mockResolvedValue({ return: record({
+      signature_status: 'signed', signed_at: '2026-12-01T00:00:00+10:00', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false },
+    }), previous_stage_id: 1, client_email: null });
+    await userEvent.click(within(dialog).getByRole('button', save));
+    expect(await screen.findByText('Signed form saved, signed Dec 1, 2026. Moved to Ready to File.')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.api.uploadDocument).toHaveBeenCalledTimes(1);
+    expect(mocks.api.uploadDocument).toHaveBeenCalledWith(71, file, { category: 'other', description: 'Signed signature form (Form 8879)', client_visible: false });
+    expect(mocks.api.moveReturn).toHaveBeenLastCalledWith(71, 2, {
+      ...NO_EMAIL, facts: { signature_status: 'signed', signed_at: '2026-12-01T00:00:00+10:00' }, expected: expect.objectContaining({ stage_id: 1, signature_status: 'requested' }),
+    });
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
+  });
+
+  it('looks for its own upload when the same file is chosen again after one that was never answered', async () => {
+    const sign = { key: 'sign' as const, waiting_on: 'client' as const, text: 'Waiting for a signature', detail: null };
+    const file = new File(['%PDF'], 'scan-1.pdf', { type: 'application/pdf' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode('%PDF').buffer });
+    const checksum = '19b2cf7e1abe1a9c02bba5c4abec4d5d24e4b0d5fb3dbbf2e1e0b37ab3ecf9b2';
+    vi.stubGlobal('crypto', { getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto), subtle: { digest: async () => Uint8Array.from(checksum.match(/../g) ?? [], (pair) => parseInt(pair, 16)).buffer } });
+    mocks.api.getReturn.mockResolvedValue(record({ next_step: sign }));
+    mocks.api.uploadDocument.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    renderDetail();
+    await userEvent.click(within(await nextStep()).getByRole('button', { name: 'Add the signed form' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add the signed form' });
+    await userEvent.upload(within(dialog).getByLabelText('Choose the file'), file);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save and move to Ready to File' }));
+    expect(await within(dialog).findByText(/^We couldn’t tell whether the form was uploaded\./)).toBeTruthy();
+
+    mocks.api.listDocuments.mockResolvedValue({ documents: [{
+      id: 92, tax_return_id: 71, tax_client_id: 5, category: 'other', filename: 'scan-1.pdf', content_type: 'application/pdf', byte_size: 4,
+      checksum_sha256: checksum, description: 'Signed signature form (Form 8879)', client_visible: false, scan_status: 'pending', scanned_at: null, downloadable: false,
+      upload_source: 'staff', uploaded_by: null, created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+    }], nextAfterId: null });
+    mocks.api.moveReturn.mockResolvedValue({ return: record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: null });
+    await userEvent.upload(within(dialog).getByLabelText('Choose another file'), file);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save and move to Ready to File' }));
+    expect(await screen.findByText(/Moved to Ready to File\.$/)).toBeTruthy();
+    expect(mocks.api.uploadDocument).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a half-typed note when a payment is saved', async () => {
@@ -747,7 +811,7 @@ describe('Client status emails', () => {
     mocks.api.previewClientEmail.mockResolvedValue({
       will_email: true, subject: 'Your tax return is ready for your review and signature', skip_reason: null, skip_label: null, hold_minutes: 5,
     });
-    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }));
+    mocks.api.moveReturn.mockResolvedValue({ return: record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: null });
     renderDetail();
     await pickStage('Ready to Sign');
     expect(await screen.findByText(/‘Your tax return is ready for your review and signature’/)).toBeTruthy();
@@ -762,7 +826,7 @@ describe('Client status emails', () => {
     await userEvent.click(box);
     expect(within(notice).getByRole('status').textContent).toMatch(/The client won’t be emailed about this move\./);
     await userEvent.click(moveButton);
-    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4, { skipClientEmail: true });
+    expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 4, NO_EMAIL);
     expect(await screen.findByText('Moved to Ready to Sign. The client wasn’t emailed.')).toBeTruthy();
   });
 
@@ -772,13 +836,14 @@ describe('Client status emails', () => {
       will_email: false, subject: 'Your tax return is ready for your review and signature', skip_reason: 'client_emails_off',
       skip_label: 'The client is set to no email', hold_minutes: 5,
     });
-    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }));
+    mocks.api.moveReturn.mockResolvedValue({ return: record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: queued({ status: 'skipped', skip_reason: 'client_emails_off', skip_label: 'The client is set to no email' }) });
     renderDetail();
     await pickStage('Ready to Sign');
     expect(await screen.findByText(/The client won’t be emailed: The client is set to no email/)).toBeTruthy();
     expect(screen.queryByRole('checkbox', { name: /Email the client/ })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Move to Ready to Sign' }));
-    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4);
+    expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 4, NO_EMAIL);
+    expect(await screen.findByText('Moved to Ready to Sign. The client wasn’t emailed: the client is set to no email.')).toBeTruthy();
   });
 
   it('still lets staff move the return when the email data is missing or malformed', async () => {
@@ -786,14 +851,76 @@ describe('Client status emails', () => {
     // An older API or an outage: a bare list envelope, and no preview.
     mocks.api.listClientEmails.mockResolvedValue({ data: [], meta: {} } as never);
     mocks.api.previewClientEmail.mockResolvedValue(null as never);
-    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }));
+    mocks.api.moveReturn.mockResolvedValue({ return: record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: queued() });
     renderDetail();
     expect(await screen.findByText('No client emails yet.')).toBeTruthy();
     await pickStage('Ready to Sign');
     // No usable preview: assume the stage emails, so the skip box is still there.
     expect(await screen.findByRole('checkbox', { name: /Email the client/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Move to Ready to Sign' }));
-    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4);
+    expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 4, {});
+    expect(await screen.findByText('Moved to Ready to Sign. The client will be emailed in 5 minutes.')).toBeTruthy();
+  });
+
+  describe('when the stage began emailing after the page loaded', () => {
+    const said = 'This stage emails clients now, and the client wasn’t emailed.';
+
+    it('sends nothing for a move from the picker, says so, and asks the next time', async () => {
+      const quiet = stage({ id: 4, name: 'Papers wanted', slug: 'papers_wanted', position: 8, platform_default_key: null });
+      mocks.api.listWorkflowStages.mockResolvedValueOnce([...STAGES, quiet]).mockResolvedValue([...STAGES, { ...quiet, notify_client: true }]);
+      mocks.api.moveReturn.mockResolvedValueOnce({ return: record({ stage: { id: 4, name: 'Papers wanted', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: STAFF_SKIPPED });
+      renderDetail();
+      await pickStage('Papers wanted');
+      expect(await screen.findByText(`Moved to Papers wanted. ${said}`)).toBeTruthy();
+      expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 4, NO_EMAIL);
+      expect(mocks.api.previewClientEmail).not.toHaveBeenCalled();
+
+      mocks.api.moveReturn.mockResolvedValueOnce({ return: record({ updated_at: '2026-12-03T00:00:00Z' }), previous_stage_id: 4, client_email: null });
+      await pickStage('In Preparation');
+      expect(await screen.findByText('Moved to In Preparation.')).toBeTruthy();
+      mocks.api.previewClientEmail.mockResolvedValue({ will_email: true, subject: 'We need a few papers', skip_reason: null, skip_label: null, hold_minutes: 5 });
+      await pickStage('Papers wanted');
+      expect(await screen.findByRole('checkbox', { name: /Email the client/ })).toBeTruthy();
+    });
+
+    it('sends nothing when the signature that was missing is marked and the move goes through', async () => {
+      mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('The signature comes first', 422, undefined, { code: 'signature_required_before_filing' }));
+      renderDetail();
+      await pickStage('Ready to File');
+      mocks.api.moveReturn.mockResolvedValue({ return: record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: STAFF_SKIPPED });
+      await userEvent.click(await screen.findByRole('button', { name: 'Mark as signed' }));
+      expect(await screen.findByText(`Moved to Ready to File. It’s marked signed. ${said}`)).toBeTruthy();
+      expect(mocks.api.moveReturn).toHaveBeenLastCalledWith(71, 2, expect.objectContaining(NO_EMAIL));
+    });
+
+    it('sends nothing for a joined save, and says so', async () => {
+      mocks.api.getReturn.mockResolvedValue(record({ next_step: { key: 'sign', waiting_on: 'client', text: 'Waiting for a signature', detail: null } }));
+      mocks.api.moveReturn.mockResolvedValue({ return: record({ signature_status: 'waived', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }), previous_stage_id: 1, client_email: STAFF_SKIPPED });
+      renderDetail();
+      await userEvent.click(within(await nextStep()).getByRole('button', { name: 'Signature not needed' }));
+      const read = mocks.api.listWorkflowStages.mock.calls.length;
+      await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Ready to File/ }));
+      expect(await screen.findByText(`Marked as not needing a signature. Moved to Ready to File. ${said}`)).toBeTruthy();
+      expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 2, expect.objectContaining({ ...NO_EMAIL, facts: { signature_status: 'waived' } }));
+      await waitFor(() => expect(mocks.api.listWorkflowStages.mock.calls.length).toBe(read + 1));
+    });
+
+    it('sends nothing when a payment closes the return, and says so', async () => {
+      const done = stage({ id: 9, name: 'Complete', slug: 'complete', position: 90, is_terminal: true, platform_default_key: 'complete' });
+      mocks.api.listWorkflowStages.mockResolvedValue([...STAGES, done]);
+      mocks.api.getReturn.mockResolvedValue(record({
+        signature_status: 'signed', filing_status: 'filed_drt', filed_at: '2026-12-02T00:00:00Z', next_step: { key: 'pickup_owing', waiting_on: 'client', text: 'Ready for pickup', detail: null },
+      }));
+      mocks.api.recordPayment.mockResolvedValue({
+        payment: { ...CASH, amount_cents: 25000 }, ...payments({ amount_paid_cents: 25000, balance_due_cents: 0, payment_status: 'paid' }),
+        closed: true, stage: { id: 9, name: 'Complete', color: null, is_terminal: true }, previous_stage_id: 1, client_email: STAFF_SKIPPED,
+      });
+      renderDetail();
+      await userEvent.click(await within(await nextStep()).findByRole('button', { name: 'Take payment and close' }));
+      await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Take payment and close' }));
+      expect(await screen.findByText(`$250.00 recorded. Nothing more is owed. The return is closed, in Complete. ${said}`)).toBeTruthy();
+      expect(mocks.api.recordPayment).toHaveBeenCalledWith(71, expect.anything(), { expectedBalanceCents: 25000, close: true, ...NO_EMAIL });
+    });
   });
 
   it('shows an email with a status this page doesn’t know yet', async () => {
@@ -927,16 +1054,17 @@ describe('When the client sends a file while staff are on the page', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
-  /** The list's next look, a minute on, finds the client's file. */
+  const open = { version: 'v1', papers_version: 'p1', document_count: 0 };
+  /** The page's next look, a minute on, finds the client's file once nobody is in the middle of something. */
   async function clientSends(): Promise<void> {
     mocks.api.listDocumentRequests.mockResolvedValue({ document_requests: [sent], email, portal });
-    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
-    expect(screen.getByText('Everything you asked for is in.')).toBeTruthy();
+    mocks.api.refreshReturn.mockResolvedValue(record({ version: 'v2', papers_version: 'p2', document_count: 1 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(64_000); });
   }
 
   it('keeps what staff have typed in Edit details, and still lets the packet be downloaded', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.getReturn.mockResolvedValue(record(open));
     renderDetail('/tax/returns/71/documents');
     await screen.findByText('Waiting for 1 of 1 paper.');
     await user.click(screen.getByRole('button', { name: 'Details' }));
@@ -944,31 +1072,269 @@ describe('When the client sends a file while staff are on the page', () => {
     const form = await screen.findByLabelText<HTMLInputElement>('Form (optional)');
     await user.clear(form);
     await user.type(form, '1040-X');
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 1 }));
     await clientSends();
+    // An open form is left alone: nothing is even asked.
+    expect(mocks.api.refreshReturn).not.toHaveBeenCalled();
     expect(screen.getByLabelText<HTMLInputElement>('Form (optional)').value).toBe('1040-X');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
     await waitFor(() => expect(packetButton()).toBeTruthy());
+    expect(await screen.findByText('Everything you asked for is in.')).toBeTruthy();
+    expect(mocks.api.refreshReturn).toHaveBeenCalledWith(71, 'v1', expect.any(AbortSignal));
+    // The lists it read again are marked as the page's own doing.
+    expect(mocks.api.listDocumentRequests).toHaveBeenLastCalledWith(71, expect.any(AbortSignal), true);
+    expect(mocks.api.listDocuments).toHaveBeenLastCalledWith(71, { refresh: true, per_page: 50 }, expect.any(AbortSignal));
   });
 
-  it('never puts back an older document count over an upload made here meanwhile', async () => {
+  it('drops an answer asked for before an upload made here, and never puts the older count back', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.getReturn.mockResolvedValue(record(open));
     mocks.api.uploadDocument.mockResolvedValue(staffFile);
     renderDetail('/tax/returns/71/documents');
     await screen.findByText('Waiting for 1 of 1 paper.');
     let answer: (value: unknown) => void = () => undefined;
-    mocks.api.getReturn.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-    await clientSends();
+    mocks.api.refreshReturn.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(64_000); });
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: 'Add a paper' }));
     await user.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'sample-w2.pdf', { type: 'application/pdf' }));
     await user.selectOptions(screen.getByLabelText('What is sample-w2.pdf?'), 'w2');
     await user.click(screen.getByRole('button', { name: /^Upload$/ }));
     await waitFor(() => expect(packetButton()).toBeTruthy());
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 2 }));
-    await act(async () => { answer(record({ document_count: 0 })); await vi.advanceTimersByTimeAsync(10); });
+    await act(async () => { answer(record({ version: 'v2', document_count: 0, notes: 'From before' })); await vi.advanceTimersByTimeAsync(4_000); });
     expect(packetButton()).toBeTruthy();
-    expect(mocks.api.getReturn).toHaveBeenCalledTimes(3);
+    expect((await notes()).value).toBe('');
+  });
+
+  it('asks for the return again, without what was on it, when it may no longer be theirs to see', async () => {
+    mocks.api.getReturn.mockResolvedValueOnce(record(open));
+    mocks.api.getReturn.mockRejectedValue(new ApiError('Return not found', 404));
+    mocks.api.refreshReturn.mockRejectedValue(new ApiError('Return not found', 404));
+    renderDetail();
+    await nextStep();
+    await act(async () => { await vi.advanceTimersByTimeAsync(64_000); });
+    expect(screen.getByText('This return isn’t in your practice, or the link is out of date.')).toBeTruthy();
+    expect(screen.queryByText(/Sample Taxpayer/)).toBeNull();
+  });
+});
+
+describe('An open page keeping itself current', () => {
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
+  afterEach(() => { vi.useRealTimers(); });
+  const passes = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const bill = (last: Partial<NonNullable<TaxBillDelivery['last']>>): TaxBillDelivery => ({
+    portal_shown: false, test_capture: false, billed_directly: true, blocked_by_invoice: false, invoice_message: null,
+    last: { id: 51, method: 'pdf', status: 'pending', at: '2026-12-22T01:00:00Z', deliver_after: '2026-12-22T01:05:00Z', skip_label: null, changed: false, test_capture: false, ...last },
+  });
+
+  it('shows a bill somebody else sent, then that it went out, and reads the client’s emails again each time', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', client_emails_version: 'none', bill_delivery: { ...bill({}), last: null } }));
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v2', client_emails_version: 'queued', client_email_waiting: true, bill_delivery: bill({}) }));
+    renderDetail('/tax/returns/71/fees');
+    expect(await screen.findByRole('button', { name: 'Send the bill' })).toBeTruthy();
+    await waitFor(() => expect(mocks.api.listClientEmails).toHaveBeenCalledTimes(1));
+    await passes(61_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledWith(71, 'v1', expect.any(AbortSignal));
+    expect(await screen.findByText(/^Bill email to .* queued\.$/)).toBeTruthy();
+    expect(mocks.api.listClientEmails).toHaveBeenCalledTimes(2);
+
+    // While it waits to go, the page looks twice as often, and still with the one small question.
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v3', client_emails_version: 'sent', client_email_waiting: false, bill_delivery: bill({ status: 'sent', at: '2026-12-22T01:05:00Z' }) }));
+    await passes(31_000);
+    expect(mocks.api.refreshReturn).toHaveBeenLastCalledWith(71, 'v2', expect.any(AbortSignal));
+    expect(await screen.findByText(/^Bill sent to .* on Dec 22, 2026\.$/)).toBeTruthy();
+    expect(mocks.api.listClientEmails).toHaveBeenCalledTimes(3);
+    expect(mocks.api.getReturn).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows what became of any other email to the client, and looks twice as often while one waits', async () => {
+    const waiting = { version: 'v1', client_emails_version: '1-a', client_email_waiting: true };
+    mocks.api.getReturn.mockResolvedValue(record(waiting));
+    mocks.api.listClientEmails.mockResolvedValueOnce(emailState({ client_emails: [queued()] }))
+      .mockResolvedValue(emailState({ client_emails: [queued({ status: 'sent', sent_at: '2026-12-22T01:05:00Z' })] }));
+    renderDetail();
+    const list = await screen.findByRole('list', { name: 'Client emails' });
+    expect(within(list).getByText('Waiting to send')).toBeTruthy();
+    expect(within(list).getByRole('button', { name: 'Don’t send' })).toBeTruthy();
+    // Nothing else on the return changed.
+    mocks.api.refreshReturn.mockResolvedValue(record({ ...waiting, version: 'v2', client_emails_version: '1-b', client_email_waiting: false }));
+    await passes(31_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
+    expect(await within(list).findByText('Sent')).toBeTruthy();
+    expect(within(list).queryByRole('button', { name: 'Don’t send' })).toBeNull();
+    // With none waiting, once a minute again.
+    await passes(31_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
+  });
+
+  it('doesn’t wait for good on a list somebody went to and left alone', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1' }));
+    mocks.api.refreshReturn.mockResolvedValue(record({ version: 'v2', due_on: '2027-10-15' }));
+    renderDetail();
+    const picker = await status();
+    picker.focus();
+    fireEvent.keyDown(picker, { key: 'Escape' });
+    await passes(50_000);
+    fireEvent.keyDown(picker, { key: 'Escape' });
+    await passes(50_000);
+    expect(mocks.api.refreshReturn).not.toHaveBeenCalled();
+    await passes(20_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(picker);
+  });
+
+  it('reads the payments again when one took the place of another of the same amount', async () => {
+    const event = (id: number, event_type: string) => ({ id, event_type, description: 'Changed', old_value: null, new_value: null, metadata: {}, actor_type: 'staff' as const, actor_user_id: 3, actor_name: 'Example Preparer', occurred_at: '2026-12-02T00:00:00Z' });
+    const paid = { amount_paid_cents: 15000, balance_due_cents: 10000, payment_status: 'partially_paid' as const };
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', ...paid, events: [event(1, 'payment_updated')] }));
+    mocks.api.listPayments.mockResolvedValue(payments({ ...paid, payments: [CASH] }));
+    renderDetail('/tax/returns/71/fees');
+    await screen.findByText(/1042/);
+    const reads = mocks.api.listPayments.mock.calls.length;
+    // A note is no reason to read them.
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v2', ...paid, events: [event(1, 'payment_updated'), event(2, 'note_updated')] }));
+    await passes(64_000);
+    expect(mocks.api.listPayments).toHaveBeenCalledTimes(reads);
+    mocks.api.listPayments.mockResolvedValue(payments({ ...paid, payments: [{ ...CASH, id: 302, reference: '2077' }] }));
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v3', ...paid, events: [event(1, 'payment_updated'), event(2, 'note_updated'), event(3, 'payment_updated'), event(4, 'payment_updated')] }));
+    await passes(64_000);
+    expect(await screen.findByText(/2077/)).toBeTruthy();
+    expect(mocks.api.listPayments).toHaveBeenCalledTimes(reads + 1);
+  });
+
+  it('takes the warning away once the server answers again, even with nothing new', async () => {
+    mocks.api.getReturn.mockResolvedValueOnce(record({ version: 'v1' })).mockRejectedValue(new ApiError('Offline', 0));
+    mocks.api.refreshReturn.mockRejectedValueOnce(new ApiError('Offline', 0)).mockResolvedValue(undefined);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderDetail();
+    await nextStep();
+    await passes(61_000);
+    const warning = 'The latest changes couldn’t be loaded. What you see may be out of date.';
+    await user.click(within(screen.getByText(warning).parentElement as HTMLElement).getByRole('button', { name: 'Try again' }));
+    await passes(1_000);
+    expect(screen.getByText(warning)).toBeTruthy();
+    await passes(130_000);
+    expect(screen.queryByText(warning)).toBeNull();
+  });
+
+  it('lets the reviewer follow the return once “Send for review” has saved who was picked', async () => {
+    const inReview = { stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false }, next_step: { key: 'with_reviewer' as const, waiting_on: 'us' as const, text: 'With Sample for review', detail: null } };
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', next_step: { key: 'prepare', waiting_on: 'us', text: 'Prepare the return', detail: null } }));
+    mocks.api.moveReturn.mockResolvedValue({ return: record({ ...inReview, version: 'v2' }), previous_stage_id: 1, client_email: null });
+    mocks.api.updateReturn.mockResolvedValue(record({ ...inReview, version: 'v3', reviewed_by: { id: 9, name: 'Sample Checker' } }));
+    mocks.api.refreshReturn.mockResolvedValue(record({ ...inReview, version: 'v4', reviewed_by: { id: 3, name: 'Example Preparer' } }));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderDetail();
+    const reviewer = () => within(screen.getByRole('region', { name: 'Next step' })).getByLabelText<HTMLSelectElement>('Who reviews it');
+    await nextStep();
+    await waitFor(() => expect(within(reviewer()).getByRole('option', { name: 'Sample Checker' })).toBeTruthy());
+    await user.selectOptions(reviewer(), '9');
+    await user.click(await within(await nextStep()).findByRole('button', { name: 'Send for review' }));
+    await screen.findByText('Sent to In Review for Sample Checker.');
+    expect(reviewer().value).toBe('9');
+    await user.click(document.body);
+    await passes(64_000);
+    expect(reviewer().value).toBe('3');
+  });
+
+  it('marks reading the history again as its own, and opening it by hand as somebody’s', async () => {
+    const event = (id: number) => ({ id, event_type: 'note', description: `Change ${id}`, old_value: null, new_value: null, metadata: {}, actor_type: 'staff' as const, actor_user_id: 3, actor_name: 'Example Preparer', occurred_at: '2026-12-02T00:00:00Z' });
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', events: [event(1)] }));
+    mocks.api.listReturnEvents.mockResolvedValue([event(1)]);
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v2', events: [event(1), event(2)] })).mockResolvedValue(undefined);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderDetail('/tax/returns/71/history');
+    await waitFor(() => expect(mocks.api.listReturnEvents).toHaveBeenLastCalledWith(71, expect.any(AbortSignal), false));
+    await passes(64_000);
+    expect(mocks.api.listReturnEvents).toHaveBeenLastCalledWith(71, expect.any(AbortSignal), true);
+    await user.click(screen.getByRole('button', { name: 'Go /tax/returns/71/consents' }));
+    const before = mocks.api.listReturnEvents.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Go /tax/returns/71/history' }));
+    await waitFor(() => expect(mocks.api.listReturnEvents.mock.calls.length).toBe(before + 1));
+    expect(mocks.api.listReturnEvents).toHaveBeenLastCalledWith(71, expect.any(AbortSignal), false);
+  });
+});
+
+describe('A payment that isn’t taken', () => {
+  const pay = async () => {
+    renderDetail('/tax/returns/71/fees');
+    await userEvent.click(await screen.findByRole('button', { name: 'Record a payment' }));
+    return screen.getByRole('dialog', { name: 'Record a payment' });
+  };
+
+  it('never says nothing was recorded after a try that was never answered', async () => {
+    const dialog = await pay();
+    const again = () => userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+    mocks.api.recordPayment.mockRejectedValueOnce(new ApiError('No filing is recorded', 422, undefined, { code: 'return_not_filed' }));
+    await again();
+    expect(await within(dialog).findByText('No filing is recorded. Nothing was recorded.')).toBeTruthy();
+    mocks.api.recordPayment.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await again();
+    expect(await within(dialog).findByText(/^We couldn’t tell whether the payment was recorded\./)).toBeTruthy();
+    mocks.api.recordPayment.mockRejectedValueOnce(new ApiError('The last filing was rejected', 422, undefined, { code: 'return_not_filed' }));
+    await again();
+    expect(await within(dialog).findByText('The last filing was rejected. An earlier try may have been recorded: close this to see the payments.')).toBeTruthy();
+  });
+
+  it('works out what will still be owed from what is owed now', async () => {
+    const done = stage({ id: 9, name: 'Complete', slug: 'complete', position: 90, is_terminal: true, platform_default_key: 'complete' });
+    mocks.api.listWorkflowStages.mockResolvedValue([...STAGES, done]);
+    mocks.api.getReturn.mockResolvedValue(record({ signature_status: 'signed', filing_status: 'filed_drt', filed_at: '2026-12-02T00:00:00Z' }));
+    const dialog = await pay();
+    await userEvent.clear(within(dialog).getByLabelText('Amount received ($)'));
+    await userEvent.type(within(dialog).getByLabelText('Amount received ($)'), '100');
+    expect(await within(dialog).findByText(/^\$150\.00 will still be owed\./)).toBeTruthy();
+    mocks.api.recordPayment.mockRejectedValueOnce(new ApiError('What’s owed changed', 422, undefined, { code: 'payment_balance_changed' }));
+    mocks.api.listPayments.mockResolvedValue(payments({ amount_paid_cents: 13000, balance_due_cents: 12000, payment_status: 'partially_paid' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Take payment and close' }));
+    expect(await within(dialog).findByText('$120.00 is still owed on this return.')).toBeTruthy();
+    expect(within(dialog).getByText(/^\$20\.00 will still be owed\./)).toBeTruthy();
+  });
+
+  it('takes a payment in part after somebody else took one, once the page says what is owed now', async () => {
+    const dialog = await pay();
+    const amount = within(dialog).getByLabelText<HTMLInputElement>('Amount received ($)');
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '100');
+    const again = () => userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+    const changed = new ApiError('What’s owed changed', 422, undefined, { code: 'payment_balance_changed' });
+    mocks.api.recordPayment.mockRejectedValueOnce(changed).mockRejectedValueOnce(changed);
+    let loaded: (value: TaxReturnPayments) => void = () => undefined;
+    mocks.api.listPayments.mockImplementation(() => new Promise((resolve) => { loaded = resolve; }));
+    await again();
+    await within(dialog).findByText('What’s owed changed. Nothing was recorded.');
+    // Still loading: what was seen first goes again, and is refused again.
+    await again();
+    await waitFor(() => expect(mocks.api.recordPayment).toHaveBeenCalledTimes(2));
+    await within(dialog).findByText('What’s owed changed. Nothing was recorded.');
+    await act(async () => { loaded(payments({ amount_paid_cents: 13000, balance_due_cents: 12000, payment_status: 'partially_paid' })); });
+    expect(await within(dialog).findByText('$120.00 is still owed on this return.')).toBeTruthy();
+    expect(amount.value).toBe('100');
+    mocks.api.recordPayment.mockResolvedValueOnce({ payment: { ...CASH, amount_cents: 10000 }, ...payments({ amount_paid_cents: 23000, balance_due_cents: 2000, payment_status: 'partially_paid' }) });
+    await again();
+    expect(await screen.findByText('$100.00 recorded. $20.00 still owed.')).toBeTruthy();
+    expect(mocks.api.recordPayment.mock.calls.map(([, sent, choice]) => [(sent as { amount_cents: number }).amount_cents, (choice as { expectedBalanceCents: number }).expectedBalanceCents]))
+      .toEqual([[10000, 25000], [10000, 25000], [10000, 12000]]);
+  });
+
+  it('goes to the invoice somebody else just made', async () => {
+    mocks.user.organization_modules = ['org.firm_ops'];
+    mocks.api.getInvoiceLink.mockRejectedValue(new ApiError('Forbidden', 403));
+    // Paid up, so there is nothing about invoices on the page yet.
+    const paid = { amount_paid_cents: 25000, balance_due_cents: 0, payment_status: 'paid' as const };
+    mocks.api.getReturn.mockResolvedValue(record(paid));
+    mocks.api.listPayments.mockResolvedValue(payments(paid));
+    const dialog = await pay();
+    await userEvent.type(within(dialog).getByLabelText('Amount received ($)'), '10');
+    mocks.api.recordPayment.mockRejectedValueOnce(new ApiError('This return has an invoice. Record payments on the invoice, not here.', 422, undefined, { code: 'payment_on_invoice' }));
+    let loaded: (value: TaxReturnRecord) => void = () => undefined;
+    mocks.api.getReturn.mockImplementation(() => new Promise((resolve) => { loaded = resolve; }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Go to the invoice' }));
+    expect(screen.queryByRole('heading', { name: 'Invoice' })).toBeNull();
+    await act(async () => { loaded(record({ ...paid, linked_invoice_id: 401, updated_at: '2026-12-09T00:00:00Z' })); });
+    const heading = await screen.findByRole('heading', { name: 'Invoice' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 });
 
@@ -1100,10 +1466,10 @@ describe('A firm that changed its review stage', () => {
       stage({ id: 8, name: 'Partner check', slug: 'partner_check', position: 7, platform_default_key: null, is_review_stage: true }),
     ]);
     mocks.api.getReturn.mockResolvedValue(record({ next_step: PREPARE }));
-    mocks.api.transitionReturn.mockRejectedValue(new ApiError('Not now', 422));
+    mocks.api.moveReturn.mockRejectedValue(new ApiError('Not now', 422));
     renderDetail();
     await userEvent.click(await within(await nextStep()).findByRole('button', { name: 'Send for review' }));
-    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 8));
+    await waitFor(() => expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 8, NO_EMAIL));
     await screen.findByText('Not now. It stayed where it was.');
     await pickStage('Partner check');
     expect(within(await screen.findByRole('dialog', { name: 'Send for review' })).getByLabelText('Who should review it?')).toBeTruthy();

@@ -75,22 +75,19 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
       await press(page, 'Add the signed form');
       const add = page.getByRole('dialog', { name: 'Add the signed form' });
-      await add.locator('input[type=file]').setInputFiles({ name: 'form-8879-signed.pdf', ...PDF });
-      await add.getByRole('button', { name: 'Upload', exact: true }).click();
-      await add.getByRole('button', { name: /^Mark the return signed/ }).click();
+      await add.getByLabel('Choose the file').setInputFiles({ name: 'form-8879-signed.pdf', ...PDF });
+      await add.getByRole('button', { name: 'Save and move to Filing' }).click();
       await step(page, 'File it, then record it here');
 
       await press(page, 'Record the filing');
       await page.getByRole('dialog').getByLabel('Guam DRT confirmation number').fill('DRT-SAMPLE-1');
-      await dialogButton(page, 'Save filing details');
+      await dialogButton(page, 'Save and mark ready for pickup');
       await step(page, 'Ready for pickup. Tomas owes $225');
       await shot(page, 'ready-for-pickup');
 
-      await press(page, 'Record a payment');
+      await press(page, 'Take payment and close');
       await expect(page.getByRole('dialog').getByLabel('Amount received ($)')).toHaveValue('225.00');
-      await dialogButton(page, 'Record payment');
-      await step(page, 'Give Tomas the papers');
-      await press(page, 'They picked up, close it');
+      await dialogButton(page, 'Take payment and close');
       await step(page, 'Finished');
       await expect(page.getByText('Step 8 of 8: Complete')).toBeAttached();
       await noSideScroll(page);
@@ -160,8 +157,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.getByRole('combobox', { name: /^Status for/ }).selectOption({ label: 'Filing' });
       await expect(page.getByText(/needs a signed or waived signature.*It stayed where it was\./)).toBeVisible();
       await page.getByRole('button', { name: 'Mark as signed' }).click();
-      await page.getByRole('button', { name: 'Move to Filing' }).first().click();
-      await expect(page.getByText('Moved to Filing.')).toBeVisible();
+      await expect(page.getByText('Moved to Filing. It’s marked signed.')).toBeVisible();
+      expect([desk.stage.name, desk.signature]).toEqual(['Filing', 'signed']);
     });
 
     test('a letter goes from logged to closed, with no review and no signature', async ({ page }) => {
@@ -193,13 +190,12 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(target).toBeFocused();
         await page.waitForTimeout(400);
         await expect(target).toBeInViewport();
-        // Not under the bar that stays at the top of a phone.
-        const covered = await target.evaluate((element) => {
+        // Not under the bar that stays at the top of a phone. The cards above may still be settling.
+        await expect.poll(() => target.evaluate((element) => {
           const at = element.getBoundingClientRect();
           const front = document.elementFromPoint(at.left + 4, at.top + at.height / 2);
           return !(front && (element.contains(front) || front.contains(element)));
-        });
-        expect(covered, `${part} is covered`).toBe(false);
+        }), { message: `${part} is covered` }).toBe(false);
       }
       await desk.open(page, '/tax/returns/71/documents?ask=1');
       await expect(page.getByRole('dialog', { name: 'Ask for papers' })).toBeVisible();
@@ -295,9 +291,9 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await desk.open(page);
       const note = page.getByRole('textbox', { name: 'Notes for the team' });
       await note.fill('Call Tomas about the');
-      await press(page, 'Record a payment');
+      await press(page, 'Take payment and close');
       await page.getByRole('dialog').getByLabel('Amount received ($)').fill('100');
-      await dialogButton(page, 'Record payment');
+      await dialogButton(page, 'Record the payment only');
       await step(page, 'Ready for pickup. Tomas owes $125');
       await expect(note).toHaveValue('Call Tomas about the');
       await page.getByRole('button', { name: 'Save notes' }).click();

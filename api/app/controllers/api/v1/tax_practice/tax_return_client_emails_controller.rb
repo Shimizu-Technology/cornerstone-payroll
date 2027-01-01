@@ -16,7 +16,7 @@ module Api
         # GET /api/v1/tax_practice/returns/:return_id/client_emails
         def index
           emails = TaxReturns::StageNotice.history(@tax_return)
-          tax_audit("read", resource: @tax_return, metadata: { result_count: emails.size, client_emails: true })
+          tax_audit("read", resource: @tax_return, metadata: { result_count: emails.size, client_emails: true }.merge(page_refresh_metadata))
           render json: state_payload(emails)
         end
 

@@ -1,4 +1,17 @@
-import type { TaxClientEmail } from '@/services/tax-practice';
+import type { TaxClientEmail, TaxMoveEmailChoice } from '@/services/tax-practice';
+
+/**
+ * What a move of one return sends about the client's email, everywhere: the
+ * client is emailed only when somebody saw "Email the client" and left it on.
+ * A stage may have started emailing since the page loaded, so every other
+ * move says not to, and why it couldn't have gone anyway is recorded first.
+ */
+export const emailChoice = (emailClient?: boolean): TaxMoveEmailChoice => (emailClient ? {} : { skipClientEmail: true, realSkipReason: true });
+
+/** Whether the stage emails clients now and didn't when the page read it, or the other way round. */
+export const stageEmailChanged = (stage: { notify_client: boolean } | undefined, email: TaxClientEmail | null | undefined): boolean => (
+  Boolean(email) !== Boolean(stage?.notify_client)
+);
 
 /** How long an email waits before it goes, from the server's own times. */
 function minutesUntilSent(email: TaxClientEmail): number {

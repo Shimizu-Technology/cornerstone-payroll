@@ -219,6 +219,12 @@ module Api
           render_tax_denied(:forbidden, reason: "Tax admin role required", code: "tax_admin_required")
         end
 
+        # Every read is in the Tax audit log, also when a page left open read it
+        # again by itself. The entry says so, so nobody takes it for a person.
+        def page_refresh_metadata
+          ActiveModel::Type::Boolean.new.cast(params[:refresh]) ? { refresh: true } : {}
+        end
+
         # A positive bigint ID from a path or body parameter, or nil.
         def tax_record_id(value)
           id = value.to_s

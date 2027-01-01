@@ -219,9 +219,11 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
       }
       if (rest === '/transition') {
         const target = state.stages.find((item) => item.id === body().tax_workflow_stage_id) as Json;
-        if (target.requires_signature_before_entry && !['signed', 'waived'].includes(String(record.signature_status))) {
+        const facts = (body().tax_return ?? {}) as Json;
+        if (target.requires_signature_before_entry && !['signed', 'waived'].includes(String(facts.signature_status ?? record.signature_status))) {
           return json({ error: 'The return needs a signed or waived signature before it can be filed or enter this stage', code: 'signature_required_before_filing' }, 422);
         }
+        Object.assign(record, facts);
         record.stage = { id: target.id, name: target.name, slug: target.slug, color: target.color, is_terminal: target.is_terminal, portal_action_kind: 'none' };
         return json({ return: record, previous_stage_id: 1 });
       }
@@ -620,9 +622,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('combobox', { name: /^Status for/ }).selectOption({ label: 'Filing with Agency' });
       await expect(page.getByText(/signed or waived signature before it can be filed.*It stayed where it was\./)).toBeVisible();
       await page.getByRole('button', { name: 'Mark as signed' }).click();
-      await expect(page.getByText(/The return is marked signed/)).toBeVisible();
-      await page.getByRole('button', { name: 'Move to Filing with Agency' }).click();
-      await expect(page.getByText('Moved to Filing with Agency.')).toBeVisible();
+      await expect(page.getByText('Moved to Filing with Agency. It’s marked signed.')).toBeVisible();
 
       await page.getByRole('button', { name: 'Change signature or filing' }).click();
       await page.getByLabel('Filing', { exact: true }).selectOption('filed_drt');
@@ -634,7 +634,9 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Record a payment' }).click();
       const payment = page.getByRole('dialog', { name: 'Record a payment' });
       await payment.getByLabel('Amount received ($)').fill('250');
-      await payment.getByRole('button', { name: 'Record payment' }).click();
+      // It's filed, so the same form could close the return too.
+      await expect(payment.getByRole('button', { name: /^Take payment and close/ })).toBeVisible();
+      await payment.getByRole('button', { name: 'Record the payment only' }).click();
       await expect(page.getByText('$250.00 recorded. Nothing more is owed.')).toBeVisible();
       expect(state.returns[0]).toMatchObject({ amount_paid_cents: 25000, payment_status: 'paid' });
       expect(await horizontalOverflow(page)).toBe(0);

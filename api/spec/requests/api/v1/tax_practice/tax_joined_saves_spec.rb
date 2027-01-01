@@ -211,6 +211,56 @@ RSpec.describe "Tax joined saves", type: :request do
     end
   end
 
+  describe "the client's email, when the stage began emailing after the page loaded" do
+    def emailing!(stage)
+      as_tax_staff(organization) { stages.fetch(stage).update!(notify_client: true) }
+    end
+
+    def notices(tax_return)
+      as_tax_staff(organization) { TaxPracticeNotification.where(tax_return_id: tax_return.id).order(:id).pluck(:status, :skip_reason) }
+    end
+
+    nobody_agreed = { skip_client_email: true, real_skip_reason: true }
+
+    it "sends nothing for a joined save or a payment that closes, and answers with what it recorded" do
+      tax_return = approved_return!(base_fee_cents: 20_000)
+      emailing!("ready_for_pickup")
+      emailing!("complete")
+      body = nil
+      expect do
+        body = move(tax_return, "ready_for_pickup", tax_return: { signature_status: "signed", filing_status: "filed_drt" }, **nobody_agreed)
+      end.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      expect(response).to have_http_status(:ok), response.body
+      expect(body.fetch("client_email")).to include("status" => "skipped", "skip_reason" => "staff_skipped")
+
+      expect { body = pay(tax_return, close: true, **nobody_agreed) }.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      expect(body).to include("closed" => true, "client_email" => include("status" => "skipped", "skip_reason" => "staff_skipped"))
+      expect(notices(tax_return).last(2)).to eq([ %w[skipped staff_skipped] ] * 2)
+    end
+
+    it "says why the client couldn't have been emailed anyway when a payment closes the return" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      emailing!("complete")
+      as_tax_staff(organization) { TaxClient.find(client.id).update!(email: nil) }
+      expect(pay(tax_return, close: true, **nobody_agreed).fetch("client_email")).to include("status" => "skipped",
+        "skip_reason" => "no_email_on_file", "skip_label" => "The client has no email address on file")
+    end
+
+    it "answers a repeated request with the email the first try recorded, and sends one" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      emailing!("complete")
+      key = SecureRandom.hex(16)
+      first = pay(tax_return, key: key, close: true).fetch("client_email")
+      expect(first).to include("status" => "pending")
+      expect(pay(tax_return, key: key, close: true)).to include("closed" => true, "previous_stage_id" => nil, "client_email" => first)
+
+      emailing!("ready_to_sign")
+      moved = move(tax_return, "ready_to_sign").fetch("client_email")
+      expect(move(tax_return, "ready_to_sign", **nobody_agreed).fetch("client_email")).to eq(moved)
+      expect(notices(tax_return).last(2)).to eq([ %w[skipped replaced_by_later_move], [ "pending", nil ] ])
+    end
+  end
+
   describe "a payment that closes the return" do
     it "records the payment and closes the return in one save" do
       tax_return = filed_return!(base_fee_cents: 20_000)
@@ -475,6 +525,221 @@ RSpec.describe "Tax joined saves", type: :request do
         expect_nothing_kept(code: "tax_return_invalid") { start(tax_return: { tax_year: 2026 }.merge(ids)) }
       end
       expect_nothing_kept(code: "service_types_not_accepted") { start(service_type_ids: [ foreign_type.id ]) }
+    end
+  end
+
+  describe "two people on one return" do
+    def shown(tax_return, user: preparer)
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(user)
+      body = response.parsed_body.fetch("return")
+      body.slice("signature_status", "signed_at", "filing_status", "filed_at", "drt_confirmation", "irs_confirmation")
+          .merge("stage_id" => body.dig("stage", "id"))
+    end
+
+    it "refuses a move that would undo what somebody else saved, says what changed, and sends the return as it is" do
+      tax_return = approved_return!
+      seen = shown(tax_return)
+      move(tax_return, "ready_for_pickup", skip_client_email: true, tax_return: { signature_status: "signed",
+        signed_at: today.iso8601, filing_status: "filed_drt", filed_at: today.iso8601 })
+
+      expect_nothing_kept(code: "return_changed", status: :conflict) do
+        move(tax_return, "filing", expected: seen, tax_return: { signature_status: "waived" })
+      end
+      expect(response.parsed_body).to include("error" => "Someone else changed this return while you had this open.",
+        "changed_fields" => %w[tax_workflow_stage_id signature_status],
+        "return" => include("signature_status" => "signed", "stage" => include("id" => stages.fetch("ready_for_pickup").id)))
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 409)
+      expect(tax_audit_entries.last.metadata).to include("code" => "return_changed",
+        "changed_fields" => %w[tax_workflow_stage_id signature_status])
+    end
+
+    it "saves when nothing changed, and answers the same request again after a lost reply" do
+      tax_return = approved_return!
+      seen = shown(tax_return)
+      request = { expected: seen, tax_return: { signature_status: "signed", signed_at: today.iso8601 } }
+      move(tax_return, "filing", **request)
+      expect(response).to have_http_status(:ok), response.body
+      before = kept
+      move(tax_return, "filing", **request)
+      expect(response).to have_http_status(:ok), response.body
+      expect(kept).to eq(before)
+      expect(tax_audit_entries.last.metadata).to include("already_in_stage" => true)
+
+      # A date that is already there is the same date.
+      move(tax_return, "ready_for_pickup", expected: shown(tax_return), tax_return: { signed_at: today.iso8601,
+        filing_status: "filed_drt", filed_at: today.iso8601 })
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "takes the same request again when what was typed is tidied as it's saved" do
+      tax_return = approved_return!
+      seen = shown(tax_return)
+      2.times do
+        move(tax_return, "ready_for_pickup", skip_client_email: true, expected: seen,
+          tax_return: { signature_status: "signed", filing_status: "filed_drt", drt_confirmation: "DRT  0042 " })
+        expect(response).to have_http_status(:ok), response.body
+      end
+      expect(saved(tax_return).drt_confirmation).to eq("DRT 0042")
+      expect(history(tax_return).count("filing_updated")).to eq(1)
+    end
+
+    it "takes a cleared number again, sent as nothing or as spaces" do
+      tax_return = approved_return!
+      move(tax_return, "ready_for_pickup", skip_client_email: true,
+        tax_return: { signature_status: "signed", filing_status: "filed_drt", drt_confirmation: "DRT-1", irs_confirmation: "IRS-1" })
+      seen = shown(tax_return)
+      2.times do
+        patch "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer), as: :json,
+          params: { expected: seen, tax_return: { drt_confirmation: "", irs_confirmation: "  " } }
+        expect(response).to have_http_status(:ok), response.body
+      end
+      expect(saved(tax_return)).to have_attributes(drt_confirmation: nil, irs_confirmation: nil)
+    end
+
+    it "compares times as instants, however they're written" do
+      tax_return = approved_return!
+      filed_at = Time.utc(2026, 12, 1, 3, 30, 15, 250_000)
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(signature_status: "signed", filing_status: "filed_drt", filed_at: filed_at) }
+      path = "#{returns_path}/#{tax_return.id}"
+      seen = shown(tax_return)
+      [ [ "2026-12-01T13:30:15+10:00", "2026-12-02T00:00:00Z" ], [ "2026-12-02T00:00:00.000Z", "2026-12-03T00:00:00Z" ] ].each do |known, next_day|
+        patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen.merge("filed_at" => known), tax_return: { filed_at: next_day } }
+        expect(response).to have_http_status(:ok), response.body
+      end
+      [ "2026-12-01T13:30:15+10:00", "not a time", nil ].each do |known|
+        expect_nothing_kept(code: "return_changed", status: :conflict) do
+          patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen.merge("filed_at" => known), tax_return: { filed_at: "2026-12-04T00:00:00Z" } }
+        end
+      end
+    end
+
+    it "guards a save without a move the same way, and only for what it would change" do
+      tax_return = return!
+      seen = shown(tax_return)
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(signature_status: "signed", priority: "high") }
+      path = "#{returns_path}/#{tax_return.id}"
+      expect_nothing_kept(code: "return_changed", status: :conflict) do
+        patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen, tax_return: { signature_status: "waived" } }
+      end
+      patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen, tax_return: { drt_confirmation: "DRT-2" } }
+      expect(response).to have_http_status(:ok), response.body
+      patch path, headers: tax_sign_in(preparer), as: :json, params: { tax_return: { signature_status: "waived" } }
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "never takes a payment twice when somebody else just took it" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      pay(tax_return, amount_cents: 15_000, expected_balance_cents: 20_000)
+      expect(response).to have_http_status(:created), response.body
+      expect_nothing_kept(code: "payment_balance_changed") { pay(tax_return, amount_cents: 20_000, expected_balance_cents: 20_000, close: true) }
+      expect(response.parsed_body["error"]).to eq("What’s owed changed while you had this open: it’s $50.00 now.")
+
+      key = SecureRandom.hex(16)
+      pay(tax_return, amount_cents: 5_000, key: key, expected_balance_cents: 5_000, close: true)
+      expect(response.parsed_body).to include("closed" => true)
+      before = kept
+      pay(tax_return, amount_cents: 5_000, key: key, expected_balance_cents: 5_000, close: true)
+      expect(response).to have_http_status(:ok), response.body
+      expect(kept).to eq(before)
+    end
+  end
+
+  describe "a page that reads itself again" do
+    def read_again(tax_return, user: preparer, **params)
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(user), params: { refresh: true }.merge(params)
+      response.parsed_body
+    end
+
+    it "sends no facts and logs nothing while nothing changed, and the whole return once something did" do
+      tax_return = return!
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer)
+      opened = response.parsed_body.fetch("return")
+      entries = tax_audit_entries.count
+      expect(read_again(tax_return, known_version: opened.fetch("version"))).to eq("unchanged" => true)
+      expect(tax_audit_entries.count).to eq(entries)
+
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(priority: "urgent") }
+      body = read_again(tax_return, known_version: opened.fetch("version"))
+      expect(body.fetch("return")).to include("priority" => "urgent", "papers_version" => opened.fetch("papers_version"))
+      expect(body.dig("return", "version")).not_to eq(opened.fetch("version"))
+      expect(tax_audit_entries.count).to eq(entries + 1)
+      expect(tax_audit_entries.last).to have_attributes(event_category: "read", outcome: "success")
+      expect(tax_audit_entries.last.metadata).to include("refresh" => true)
+    end
+
+    it "notices a paper somebody asked for" do
+      tax_return = return!
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer)
+      opened = response.parsed_body.fetch("return")
+      send_json("#{returns_path}/#{tax_return.id}/document_requests", requests: [ { label: "Form 1098", category: "other" } ])
+      expect(response).to have_http_status(:created), response.body
+      expect(read_again(tax_return, known_version: opened.fetch("version")).fetch("return").fetch("papers_version"))
+        .not_to eq(opened.fetch("papers_version"))
+    end
+
+    it "notices a virus check that finished later than its own time says" do
+      tax_return = return!
+      first, second = as_tax_staff(organization) do
+        %w[w2.pdf interest.pdf].map do |filename|
+          TaxReturnDocument.create!(organization: organization, tax_return: tax_return, tax_client: client, category: "w2",
+            filename: filename, content_type: "application/pdf", byte_size: 10, checksum_sha256: "a" * 64, scan_status: "pending",
+            quarantine_key: TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: organization.id,
+              tax_return_id: tax_return.id, filename: filename))
+        end
+      end
+      checked = lambda do |document, at|
+        TenantScope.as_tax_system(reason: "Settle a spec Tax document", actor: "spec") do
+          TaxReturnDocument.where(id: document.id).update_all(updated_at: at)
+        end
+      end
+      checked.call(second, 1.minute.from_now)
+      opened = read_again(tax_return).fetch("return")
+      checked.call(first, 30.seconds.from_now)
+      expect(read_again(tax_return, known_version: opened.fetch("version")).fetch("return").fetch("papers_version"))
+        .not_to eq(opened.fetch("papers_version"))
+    end
+
+    it "still logs a read that isn't a refresh, or that has no version to compare" do
+      tax_return = return!
+      version = read_again(tax_return).dig("return", "version")
+      expect(tax_audit_entries.last.metadata).to include("refresh" => true)
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer), params: { known_version: version }
+      expect(response.parsed_body).to have_key("return")
+      expect(tax_audit_entries.last.metadata).not_to have_key("refresh")
+    end
+
+    it "marks the cards it reads again too" do
+      tax_return = return!
+      %w[events documents document_requests payments client_emails].each do |card|
+        entries = tax_audit_entries.count
+        get "#{returns_path}/#{tax_return.id}/#{card}", headers: tax_sign_in(preparer), params: { refresh: true }
+        expect(response).to have_http_status(:ok), "#{card}: #{response.body}"
+        expect(tax_audit_entries.count).to eq(entries + 1), card
+        expect(tax_audit_entries.last.metadata).to include("refresh" => true), card
+        get "#{returns_path}/#{tax_return.id}/#{card}", headers: tax_sign_in(preparer)
+        expect(tax_audit_entries.last.metadata).not_to have_key("refresh"), card
+      end
+    end
+
+    it "answers only this firm's Tax staff with a grant, and logs each refusal" do
+      tax_return = return!
+      tax_workspace_on!(other_org)
+      version = read_again(tax_return).dig("return", "version")
+      revoked = staff("refresh_revoked")
+      TenantScope.as_system(reason: "Spec revoke") do
+        TaxStaffAccessGrant.find_by!(user: revoked).update!(status: "revoked", revoked_at: Time.current, revoked_by: preparer)
+      end
+      payroll_only = create(:user, organization: organization, company: company, role: :admin, clerk_id: "user_refresh_payroll")
+      portal_client = create(:user, organization: organization, company: company, role: :client, clerk_id: "user_refresh_client")
+
+      expect(read_again(tax_return, user: staff("refresh_outsider", org: other_org), known_version: version)).not_to have_key("unchanged")
+      expect(response).to have_http_status(:not_found)
+      [ payroll_only, portal_client, revoked ].each do |user|
+        expect(read_again(tax_return, user: user, known_version: version)).not_to have_key("unchanged")
+        expect(response).to have_http_status(:forbidden), user.clerk_id
+      end
+      get "#{returns_path}/#{tax_return.id}", params: { refresh: true, known_version: version }
+      expect(response).to have_http_status(:unauthorized)
     end
   end
 

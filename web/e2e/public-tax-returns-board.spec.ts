@@ -165,6 +165,8 @@ const lane = (page: Page, name: string | RegExp) => page.getByRole('region', { n
 const cards = (page: Page, name: string | RegExp) => lane(page, name).getByRole('listitem');
 const heading = (name: string, count: number) => new RegExp(`^${name}\\s*${count} returns?$`);
 const status = (page: Page, title: string) => page.getByLabel(`Status for ${title}`);
+/** What the address asks for, in whatever order it says it. */
+const asked = (page: Page) => Object.fromEntries(new URL(page.url()).searchParams);
 
 for (const viewport of VIEWPORTS) {
   const phone = viewport.width < 640;
@@ -187,18 +189,39 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('searchbox', { name: 'Search returns' }).fill('o');
       await expect(page).toHaveURL(/assigned=me&q=o$/);
       await view(page, 'Board').click();
-      await expect(page).toHaveURL(/assigned=me&q=o&view=board/);
+      await expect.poll(() => asked(page)).toMatchObject({ assigned: 'me', q: 'o', view: 'board' });
       await expect(chips(page).getByRole('button', { name: /^Mine/ })).toHaveAttribute('aria-pressed', 'true');
       await expect(chips(page).getByRole('button', { name: /In Preparation/ })).toHaveCount(0);
-      expect(Object.fromEntries(state.boards[0])).toEqual({ q: 'o', assigned_to_id: String(ME) });
       await expect(cards(page, heading('In Preparation', 2))).toHaveCount(2);
+      expect(Object.fromEntries(state.boards[0])).toEqual({ q: 'o', assigned_to_id: String(ME) });
       await page.reload();
       await expect(view(page, 'Board')).toHaveAttribute('aria-pressed', 'true');
       await view(page, 'List').click();
       await expect(page.getByRole('searchbox', { name: 'Search returns' })).toHaveValue('o');
-      await expect(page).toHaveURL(/assigned=me&q=o&view=list$/);
+      await expect.poll(() => asked(page)).toEqual({ assigned: 'me', q: 'o', view: 'list' });
       await expect(page.getByText('1–3 of 3')).toBeVisible();
       expect(await sidewaysScroll(page)).toBe(0);
+    });
+
+    test('pressing Board before a search is on screen keeps the search, and never loads the returns without it', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/returns?assigned=me');
+      await expect(view(page, 'List')).toHaveAttribute('aria-pressed', 'true');
+      // The moment the search is in the address, before the page is drawn again.
+      await page.evaluate(() => {
+        const real = window.history.replaceState.bind(window.history);
+        window.history.replaceState = (...entry) => {
+          real(...entry);
+          if (!String(entry[2]).includes('q=o')) return;
+          window.history.replaceState = real;
+          queueMicrotask(() => [...document.querySelectorAll('button')].find((item) => item.textContent?.trim() === 'Board')?.click());
+        };
+      });
+      await page.getByRole('searchbox', { name: 'Search returns' }).fill('o');
+      await expect(view(page, 'Board')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('[data-board-card]').first()).toBeVisible();
+      await expect.poll(() => asked(page)).toMatchObject({ assigned: 'me', q: 'o', view: 'board' });
+      expect(state.boards.map((item) => item.get('q'))).toEqual(state.boards.map(() => 'o'));
     });
 
     test('a picked status becomes the lane it opens at, and the List shows every status again', async ({ page }) => {
@@ -206,7 +229,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/returns?stage=6');
       await expect(page.getByText('1–1 of 1')).toBeVisible();
       await view(page, 'Board').click();
-      await expect(page).toHaveURL(/view=board&lane=6$/);
+      await expect.poll(() => asked(page)).toEqual({ view: 'board', lane: '6' });
       await expect(lane(page, heading('Filing', 1)).getByRole('link')).toBeInViewport();
       if (!phone) await expect(lane(page, heading('In Review', 1))).toBeAttached();
       await view(page, 'List').click();

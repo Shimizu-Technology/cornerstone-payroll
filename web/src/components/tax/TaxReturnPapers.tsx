@@ -2,29 +2,29 @@ import { useCallback, useState, type ReactElement } from 'react';
 import { FileQuestion, Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { signatureComplete } from '@/lib/tax-practice';
-import type { TaxDocumentRequest, TaxReturnDetail } from '@/services/tax-practice';
+import type { TaxDocument, TaxDocumentRequest, TaxReturnDetail } from '@/services/tax-practice';
 import { ReturnCard } from './ReturnCard';
-import { SignedReturnOffer } from './SignedReturnOffer';
 import { TaxDocumentRequests } from './TaxDocumentRequests';
 import { TaxDocumentVault } from './TaxDocumentVault';
 import { TaxPanelErrorBoundary } from './TaxPanelErrorBoundary';
 import { TaxPreparerPacketButton } from './TaxPreparerPacketButton';
 
-export type AddingPaper = 'paper' | 'signed';
-
 interface Props {
   taxReturn: TaxReturnDetail;
   asking: boolean;
   onAskingChange: (asking: boolean) => void;
-  adding?: AddingPaper;
-  onAddingChange: (adding?: AddingPaper) => void;
+  adding: boolean;
+  onAddingChange: (adding: boolean) => void;
   /** The next step asked what came in. */
   receiving: boolean;
   onReceivingDone: () => void;
   /** How many papers the client still owes, once known. */
   onWaiting: (waiting: number) => void;
   onSaved: (saved: TaxReturnDetail) => void;
-  onSigned: (saved: TaxReturnDetail, message: string) => void;
+  /** The client's signed form went up with the other papers: what's left is the day they signed. */
+  onSignedForm: (document: TaxDocument) => void;
+  /** A file another form on the page put on the return. */
+  added?: TaxDocument;
   onDocumentsChanged: (delta: number) => void;
   /** What was asked for, or what came in, changed on the server. */
   onChanged: () => void;
@@ -32,7 +32,7 @@ interface Props {
 
 /** What we asked for and the files that came in, together. The two lists keep each other current. */
 export function TaxReturnPapers({
-  taxReturn, asking, onAskingChange, adding, onAddingChange, receiving, onReceivingDone, onWaiting, onSaved, onSigned, onDocumentsChanged, onChanged,
+  taxReturn, asking, onAskingChange, adding, onAddingChange, receiving, onReceivingDone, onWaiting, onSaved, onSignedForm, added, onDocumentsChanged, onChanged,
 }: Props): ReactElement {
   // A file the client sent shows among the files, and a file deleted there shows on the request it answered.
   const [clientFiles, setClientFiles] = useState(0);
@@ -40,7 +40,6 @@ export function TaxReturnPapers({
   // Deleting a file says what it asks the client for again; if staff have that in another file, they choose it above.
   const [asked, setAsked] = useState<{ requests: TaxDocumentRequest[]; clientSees: boolean }>();
   const [receiveId, setReceiveId] = useState<number>();
-  const [signedForm, setSignedForm] = useState<string>();
   const firstWaiting = asked?.requests.find((request) => request.status === 'needed')?.id;
 
   const requestsLoaded = useCallback((requests: TaxDocumentRequest[], clientSees: boolean) => {
@@ -49,12 +48,11 @@ export function TaxReturnPapers({
   }, [onWaiting]);
   const receiveOpened = useCallback(() => { setReceiveId(undefined); onReceivingDone(); }, [onReceivingDone]);
   const clientSentFile = useCallback(() => { setClientFiles((value) => value + 1); onChanged(); }, [onChanged]);
-  const closeAdd = () => { setSignedForm(undefined); onAddingChange(undefined); };
 
   return (
     <ReturnCard part="documents" title="Papers" actions={<>
       <Button type="button" variant="ghost" size="sm" onClick={() => onAskingChange(true)}><FileQuestion aria-hidden="true" className="mr-1.5 h-4 w-4" />Ask for a paper</Button>
-      <Button type="button" variant="outline" size="sm" onClick={() => onAddingChange('paper')}><Paperclip aria-hidden="true" className="mr-1.5 h-4 w-4" />Add a paper</Button>
+      <Button type="button" variant="outline" size="sm" onClick={() => onAddingChange(true)}><Paperclip aria-hidden="true" className="mr-1.5 h-4 w-4" />Add a paper</Button>
     </>}
     >
       <div className="mt-1 space-y-2">
@@ -70,15 +68,18 @@ export function TaxReturnPapers({
             onReceiveOpened={receiveOpened}
             onReturnSaved={onSaved}
             onChanged={onChanged}
-            onAddFile={() => onAddingChange('paper')}
+            onAddFile={() => onAddingChange(true)}
             refreshKey={deletes}
+            papersVersion={taxReturn.papers_version}
           />
         </TaxPanelErrorBoundary>
         <TaxPanelErrorBoundary title="The files couldn’t be shown. Nothing was lost.">
           <TaxDocumentVault
             returnId={taxReturn.id}
             adding={adding}
-            onAddingChange={(next) => (next ? onAddingChange(next) : closeAdd())}
+            onAddingChange={onAddingChange}
+            added={added}
+            papersVersion={taxReturn.papers_version}
             refreshKey={clientFiles}
             requests={asked?.requests}
             clientSeesRequests={asked?.clientSees}
@@ -90,17 +91,7 @@ export function TaxReturnPapers({
                 onChanged();
               }
             }}
-            onSignedForm={(document) => {
-              if (signatureComplete(taxReturn.signature_status)) return false;
-              setSignedForm(document.filename);
-              return true;
-            }}
-            offer={signedForm && (
-              <SignedReturnOffer
-                filename={signedForm} returnId={taxReturn.id} onClose={closeAdd}
-                onSigned={(saved, message) => { closeAdd(); onSigned(saved, message); }}
-              />
-            )}
+            onSignedForm={(document) => { if (!signatureComplete(taxReturn.signature_status)) onSignedForm(document); }}
           />
         </TaxPanelErrorBoundary>
         {(taxReturn.document_count ?? 0) > 0 && (

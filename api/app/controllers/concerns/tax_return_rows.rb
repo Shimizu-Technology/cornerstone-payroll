@@ -35,10 +35,4 @@ module TaxReturnRows
   def list_query
     @list_query ||= TaxReturnListQuery.new(organization: tax_organization, user_id: current_user.id)
   end
-
-  # Every read is in the Tax audit log, also when a page left open read it
-  # again by itself. The entry says so, so nobody takes it for a person.
-  def page_refresh_metadata
-    ActiveModel::Type::Boolean.new.cast(params[:refresh]) ? { refresh: true } : {}
-  end
 end

@@ -11,7 +11,7 @@ import { FactRow, Fold, ReturnCard, WhenSeen } from './ReturnCard';
 import { TaxBillSharing } from './TaxBillSharing';
 import { TaxInvoiceLinkPanel } from './TaxInvoiceLinkPanel';
 import { FeeDialog } from './TaxReturnFees';
-import { TaxReturnPayments } from './TaxReturnPayments';
+import { TaxReturnPayments, type ClosingWithPayment } from './TaxReturnPayments';
 
 interface Props {
   taxReturn: TaxReturnDetail;
@@ -21,6 +21,7 @@ interface Props {
   /** The page's next step and this card's button open the same form. */
   recording: boolean;
   onRecordingChange: (recording: boolean) => void;
+  closing: ClosingWithPayment;
   /** The address asked for this part (from Bills or Invoices). */
   billNow: boolean;
   /** A new value opens the invoice and goes to it. */
@@ -31,7 +32,7 @@ interface Props {
 }
 
 /** Everything about money on one return: the fee, what's paid and owed, what the client sees, and an invoice if there is one. */
-export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, recording, onRecordingChange, billNow, invoiceAsked, onGoToInvoice, onRecorded }: Props): ReactElement {
+export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, recording, onRecordingChange, closing, billNow, invoiceAsked, onGoToInvoice, onRecorded }: Props): ReactElement {
   const { user } = useAuth();
   const [wanted, setWanted] = useState(false);
   const payments = useReturnPayments(taxReturn, wanted);
@@ -62,11 +63,13 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
       setInvoiceOpen(true);
       return;
     }
-    goneTo.current = invoiceAsked;
+    // An invoice somebody else just made shows once the return has been read again.
     const heading = document.getElementById('tax-invoice-title');
-    heading?.scrollIntoView?.({ block: 'center' });
-    heading?.focus({ preventScroll: true });
-  }, [invoiceAsked, invoiceOpen]);
+    if (!heading) return;
+    goneTo.current = invoiceAsked;
+    heading.scrollIntoView?.({ block: 'center' });
+    heading.focus({ preventScroll: true });
+  }, [invoiceAsked, invoiceOpen, taxReturn.linked_invoice_id]);
 
   const badge = waived ? <Badge variant="success">Fee waived</Badge>
     : !hasFee ? <span className="text-sm text-neutral-600">No fee yet</span>
@@ -114,7 +117,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
       <div className="mt-2">
         <WhenSeen now={recording} label="Show payments" onSeen={() => setWanted(true)}>
           <TaxReturnPayments
-            returnId={taxReturn.id} state={payments} onReturnChanged={onReload} recording={recording} onRecordingChange={onRecordingChange}
+            returnId={taxReturn.id} state={payments} onReturnChanged={onReload} recording={recording} onRecordingChange={onRecordingChange} closing={closing}
             balanceCents={bill.balance_cents}
             onRecorded={onRecorded} onGoToInvoice={onGoToInvoice}
           />

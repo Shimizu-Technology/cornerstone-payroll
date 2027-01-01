@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import type { Page, Route } from '@playwright/test';
 
 // One made-up firm with one return (or one letter) on its page. The mock keeps
 // its state like the server does: it works out the next step from what is
-// recorded, and refuses a filing without a review or a signature. Every name,
-// number, file and amount is made up.
+// recorded, and refuses a filing without a review or a signature. A move saves
+// its facts with it or nothing, a payment sent twice is recorded once, and what
+// somebody else changed since is never undone. Every name, number, file and
+// amount is made up.
 
 type Json = Record<string, unknown>;
 
@@ -58,11 +61,24 @@ export class ReturnDesk {
   broken = new Set<string>();
   /** Every request the page made, without the app's own. */
   requests: string[] = [];
+  /** What was sent with each save, by the last part of its path. */
+  sent: { part: string; body: Json }[] = [];
+  /** Paths whose next answer never arrives, though the server did what was asked. */
+  lost = new Set<string>();
+  irs: string | null = null;
+  /** Billed with an invoice in the meantime. */
+  invoice = false;
+  /** How the virus check of a new file stands. */
+  scan = 'clean';
   /** The firm's own stages. Where a return is approved is `approveAt`. */
   stages = STAGES;
   approveAt = 4;
+  /** What became of the last bill, by any of its staff. */
+  lastBill: Json | null = null;
   /** Milliseconds a path takes to answer, for a part that comes in late. */
   slow: Record<string, number> = {};
+  /** What was recorded for the client when the return entered its stage. */
+  private stageEmail: Json | null = null;
   private clock = 0;
 
   constructor(start: Partial<ReturnDesk> = {}) {
@@ -72,7 +88,7 @@ export class ReturnDesk {
 
   get stage(): (typeof STAGES)[number] { return this.stages.find((item) => item.id === this.stageId) ?? this.stages[0]; }
   private get updatedAt(): string { return new Date(Date.parse(MADE) + this.clock * 1000).toISOString(); }
-  private get filed(): boolean { return ['filed_drt', 'filed_irs', 'accepted'].includes(this.filing); }
+  private get filed(): boolean { return ['filed_drt', 'filed_irs', 'paper_filed', 'accepted'].includes(this.filing); }
   private get signed(): boolean { return ['signed', 'waived'].includes(this.signature); }
   private get owes(): number { return Math.max(0, this.fee - this.paid); }
 
@@ -141,7 +157,38 @@ export class ReturnDesk {
 
   private paymentStatus(): string { return this.owes === 0 && this.fee > 0 ? 'paid' : this.paid > 0 ? 'partially_paid' : 'unpaid'; }
 
+  /** What the page gets: the return, and a name for everything in it. */
   record(): Json {
+    const named = (value: unknown, length: number) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, length);
+    const record = {
+      ...this.facts(), papers_version: named([this.asked, this.files], 12), client_emails_version: named(this.emails, 12),
+      client_email_waiting: this.emails.some((email) => email.status === 'pending'),
+    };
+    return { ...record, version: named(record, 32) };
+  }
+
+  /** Somebody else changes the return while the page is open. */
+  meanwhile(who: Person, change: () => void): void {
+    const { me } = this;
+    this.me = who;
+    change();
+    this.tell(`${PEOPLE[who].name} changed it`);
+    this.me = me;
+  }
+
+  /** What this save would undo that the person never saw, as the server checks it. */
+  private overtaken(expected: Json | undefined, changes: Json, stageId = this.stageId): Json | undefined {
+    if (!expected) return undefined;
+    const now: Json = {
+      signature_status: this.signature, signed_at: this.signedAt, filing_status: this.filing, filed_at: this.filedAt, drt_confirmation: this.drt, irs_confirmation: this.irs,
+    };
+    const fields = Object.keys(changes).filter((field) => field in now && changes[field] !== now[field] && expected[field] !== now[field]);
+    if (stageId !== this.stageId && expected.stage_id !== this.stageId) fields.unshift('tax_workflow_stage_id');
+    if (fields.length === 0) return undefined;
+    return { code: 'return_changed', error: 'Someone else changed this return while you had this open.', changed_fields: fields, return: this.record() };
+  }
+
+  private facts(): Json {
     const person = (who: Person | null) => who && { id: PEOPLE[who].id, name: PEOPLE[who].name };
     const next = this.signed ? 6 : 5;
     return {
@@ -149,9 +196,10 @@ export class ReturnDesk {
       jurisdiction: 'guam', source: 'admin_created', priority: 'normal', due_on: this.due, late: false, next_step: this.nextStep(),
       stage: { id: this.stage.id, name: this.stage.name, slug: this.stage.slug, color: this.stage.color, is_terminal: this.stage.is_terminal, portal_action_kind: this.stage.portal_action_kind, platform_default_key: this.stage.platform_default_key },
       assigned_to: person(this.preparer), reviewed_by: person(this.reviewer), filing_status: this.filing, filed_at: this.filedAt, signature_status: this.signature,
-      signature_requested_at: null, signed_at: this.signedAt, drt_confirmation: this.drt, irs_confirmation: null, tax_outcome_status: 'unknown', tax_outcome_amount_cents: 0, tax_outcome_notes: null,
+      signature_requested_at: null, signed_at: this.signedAt, drt_confirmation: this.drt, irs_confirmation: this.irs, tax_outcome_status: 'unknown', tax_outcome_amount_cents: 0, tax_outcome_notes: null,
       payment_status: this.paymentStatus(), final_fee_cents: this.fee, balance_due_cents: this.owes, base_fee_cents: this.fee, gross_fee_cents: this.fee, fee_line_items: [], fee_line_items_total_cents: 0,
-      discount_amount_cents: 0, discount_reason: null, amount_paid_cents: this.paid, credit_cents: 0, paid_at: null, payment_notes: null, linked_invoice_id: null, bill_shared: false,
+      discount_amount_cents: 0, discount_reason: null, amount_paid_cents: this.paid, credit_cents: 0, paid_at: null, payment_notes: null, linked_invoice_id: this.invoice ? 401 : null, bill_shared: false,
+      bill_delivery: { portal_shown: false, test_capture: false, billed_directly: this.lastBill !== null, blocked_by_invoice: false, invoice_message: null, last: this.lastBill },
       bill: { source: 'return', ...this.money() }, portal_visible: this.shown, documents_enabled: true, notice_category: this.letter ? 'income_tax' : null, received_at: MADE, completed_at: null,
       created_at: MADE, updated_at: this.updatedAt, notes: this.notes, notice_number: this.letter ? 'SAMPLE-1' : null, notice_received_on: null, payroll_notice_reference: null, related_tax_return_id: null,
       income_sources: this.letter ? [] : [{ id: 1, source_type: 'w2', payer_name: 'Example Hotel', notes: null }], events: this.events, document_count: this.files.length,
@@ -171,24 +219,43 @@ export class ReturnDesk {
     return undefined;
   }
 
-  private enter(stageId: number, email: boolean): void {
+  private enter(stageId: number, skip: unknown): void {
     this.stageId = stageId;
     if (this.stage.requests_signature_on_entry && !this.signed) this.signature = 'requested';
-    if (this.stage.notify_client && email) this.queueEmail(`About your 2026 tax return: ${this.stage.name}`);
+    this.stageEmail = this.stage.notify_client ? this.recordEmail(`About your 2026 tax return: ${this.stage.name}`, skip === true) : null;
     this.tell(`Moved to ${this.stage.name}`);
   }
 
-  private queueEmail(subject: string): void {
-    this.emails.unshift({
-      id: this.emails.length + 1, status: 'pending', subject, skip_reason: null, skip_label: null, failure_reason: null, attempts: 0, stage_id: this.stageId, sent_to_portal: null,
+  private recordEmail(subject: string, skipped = false): Json {
+    const email = {
+      id: this.emails.length + 1, status: skipped ? 'skipped' : 'pending', subject, skip_reason: skipped ? 'staff_skipped' : null,
+      skip_label: skipped ? 'Staff chose not to email the client' : null, failure_reason: null, attempts: 0, stage_id: this.stageId, sent_to_portal: null,
       created_by_id: 3, deliver_after: '2027-02-15T02:05:00Z', sent_at: null, skipped_at: null, created_at: NOW.toISOString(),
-    });
+    };
+    this.emails.unshift(email);
+    return email;
+  }
+
+  /** A stage that didn't email the client when the page loaded does now. */
+  startsEmailing(stageId: number): void { this.stages = this.stages.map((item) => (item.id === stageId ? { ...item, notify_client: true } : item)); }
+
+  /** An email to the client goes out. Nothing else on the return changes. */
+  emailGoesOut(): void { this.emails[0] = { ...this.emails[0], status: 'sent', sent_at: NOW.toISOString() }; }
+
+  /** A bill email goes into line, out, or is stopped. */
+  billBecomes(status: 'pending' | 'sent' | 'skipped'): void {
+    if (status === 'pending') this.recordEmail('Your bill for your 2026 tax return');
+    this.emails[0] = { ...this.emails[0], status, ...(status === 'sent' ? { sent_at: NOW.toISOString() } : {}), ...(status === 'skipped' ? { skip_reason: 'staff_skipped', skip_label: 'Staff chose not to email the client' } : {}) };
+    this.lastBill = {
+      id: 51, method: 'pdf', status, at: NOW.toISOString(), deliver_after: '2027-02-15T02:05:00Z', changed: false, test_capture: false,
+      skip_label: status === 'skipped' ? 'Staff chose not to email the client' : null,
+    };
   }
 
   private update(changes: Json): { code: string; error: string } | undefined {
     const filing = (changes.filing_status as string) ?? this.filing;
     const signature = (changes.signature_status as string) ?? this.signature;
-    if (['filed_drt', 'filed_irs', 'accepted'].includes(filing) && filing !== this.filing) {
+    if (['filed_drt', 'filed_irs', 'paper_filed', 'accepted'].includes(filing) && filing !== this.filing) {
       const refused = this.refusal(true, true, signature);
       if (refused) return refused;
     }
@@ -197,6 +264,7 @@ export class ReturnDesk {
     Object.assign(this, { filing, signature });
     if (this.filed) this.filedAt = String(changes.filed_at ?? this.filedAt ?? NOW.toISOString());
     if ('drt_confirmation' in changes) this.drt = changes.drt_confirmation as string | null;
+    if ('irs_confirmation' in changes) this.irs = changes.irs_confirmation as string | null;
     if ('assigned_to_id' in changes) this.preparer = byId(changes.assigned_to_id);
     if ('reviewed_by_id' in changes) this.reviewer = byId(changes.reviewed_by_id);
     if ('notes' in changes) this.notes = changes.notes as string | null;
@@ -222,12 +290,14 @@ export class ReturnDesk {
   private paymentState(): Json {
     return {
       payments: this.payments, recorded_cents: this.paid, paid_before_cents: 0, amount_paid_cents: this.paid, final_fee_cents: this.fee, balance_due_cents: this.owes, credit_cents: 0,
-      payment_status: this.paymentStatus(), payment_notes: null, bill: { source: 'return', ...this.money() }, recorded_on: 'return', payment_instructions_set: true,
+      payment_status: this.paymentStatus(), payment_notes: null, bill: { source: 'return', ...this.money() }, recorded_on: this.invoice ? 'invoice' : 'return', payment_instructions_set: true,
     };
   }
 
-  async open(page: Page, path = '/tax/returns/71'): Promise<void> {
-    await page.clock.setFixedTime(NOW);
+  /** With `ticking`, the test moves the clock itself, for what the page does by itself. */
+  async open(page: Page, path = '/tax/returns/71', { ticking = false } = {}): Promise<void> {
+    if (ticking) await page.clock.install({ time: NOW });
+    else await page.clock.setFixedTime(NOW);
     await page.route('**/api/v1/**', (route) => this.answer(route));
     await page.goto(path);
   }
@@ -237,8 +307,13 @@ export class ReturnDesk {
     const url = new URL(request.url());
     const path = url.pathname.replace(/^\/api\/v1/, '');
     const method = request.method();
-    const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+    const json = (body: unknown, status = 200) => {
+      const loses = method !== 'GET' && this.lost.has(path);
+      if (loses) this.lost = new Set([...this.lost].filter((item) => item !== path));
+      return loses ? route.abort('connectionreset') : route.fulfill({ status, json: body });
+    };
     const input = (): Json => (request.postData() ? request.postDataJSON() as Json : {});
+    const noted = (name: string): Json => { const body = input(); this.sent.push({ part: name, body }); return body; };
     const me = PEOPLE[this.me];
     if (path === '/auth/me') {
       return json({
@@ -262,25 +337,39 @@ export class ReturnDesk {
     if (path === '/tax_practice/clients/11/consents') return json({ consents: [], firm_forms: [] });
     const part = /^\/tax_practice\/returns\/71(?:\/(.*))?$/.exec(path)?.[1];
     if (path === '/tax_practice/returns/71') {
-      const refused = method === 'PATCH' ? this.update(input().tax_return as Json) : undefined;
-      return refused ? json(refused, 422) : json({ return: this.record() });
+      if (method === 'PATCH') {
+        const body = noted('update');
+        const changes = body.tax_return as Json;
+        const overtaken = this.overtaken(body.expected as Json | undefined, changes);
+        if (overtaken) return json(overtaken, 409);
+        const refused = this.update(changes);
+        if (refused) return json(refused, 422);
+      } else if (url.searchParams.get('refresh') === 'true' && url.searchParams.get('known_version') === this.record().version) {
+        return json({ unchanged: true });
+      }
+      return json({ return: this.record() });
     }
     if (part === 'events') return json({ events: this.events });
     if (part === 'transition') {
-      const body = input();
+      const body = noted('transition');
+      const facts = (body.tax_return ?? {}) as Json;
       const target = this.stages.find((item) => item.id === body.tax_workflow_stage_id) ?? STAGES[0];
-      const refused = this.refusal(target.requires_review_before_entry, target.requires_signature_before_entry, this.signature);
+      const overtaken = this.overtaken(body.expected as Json | undefined, facts, target.id);
+      if (overtaken) return json(overtaken, 409);
+      const signature = (facts.signature_status as string | undefined) ?? this.signature;
+      const refused = this.refusal(target.requires_review_before_entry, target.requires_signature_before_entry, signature)
+        ?? (body.tax_return ? this.update(facts) : undefined);
       if (refused) return json(refused, 422);
       this.sentBack = null;
-      this.enter(target.id, !body.skip_client_email);
-      return json({ return: this.record(), previous_stage_id: null, client_email: null });
+      if (target.id !== this.stageId) this.enter(target.id, body.skip_client_email);
+      return json({ return: this.record(), previous_stage_id: null, client_email: this.stageEmail });
     }
     if (part === 'approve') {
       const body = input();
       this.approvedBy = me.name;
       this.reviewer = this.me;
-      this.enter(this.signed ? 6 : 5, !body.skip_client_email);
-      return json({ return: this.record(), message: `Approved. Moved to ${this.stage.name}.` });
+      this.enter(this.signed ? 6 : 5, body.skip_client_email);
+      return json({ return: this.record(), message: `Approved. Moved to ${this.stage.name}.`, client_email: this.stageEmail });
     }
     if (part === 'send_back') {
       this.sentBack = { by: me.name, note: String(input().send_back_note) };
@@ -289,23 +378,41 @@ export class ReturnDesk {
       return json({ return: this.record() });
     }
     if (part === 'client_emails/preview') {
-      const target = STAGES.find((item) => item.id === Number(url.searchParams.get('tax_workflow_stage_id')));
+      const target = this.stages.find((item) => item.id === Number(url.searchParams.get('tax_workflow_stage_id')));
       return json({ preview: { will_email: true, subject: `About your 2026 tax return: ${target?.name}`, skip_reason: null, skip_label: null, hold_minutes: 5 } });
     }
     if (part === 'client_emails') return json({ client_emails: this.emails, client_emails_off: false, client_wants_email: true, client_has_email: true });
     if (part === 'payments' && method === 'POST') {
-      const payment = input().payment as { amount_cents: number };
+      const body = noted('payments');
+      const payment = body.payment as { amount_cents: number; request_key: string };
+      const closed = () => (body.close ? { closed: this.stage.is_terminal, stage: this.record().stage, previous_stage_id: null, client_email: this.stage.is_terminal ? this.stageEmail : null } : {});
+      const earlier = this.payments.find((item) => item.request_key === payment.request_key);
+      if (earlier) return json({ payment: earlier, ...this.paymentState(), ...closed() });
+      const no = (code: string, error: string) => json({ code, error }, 422);
+      if (this.invoice) return no('payment_on_invoice', 'This return has an invoice. Record payments on the invoice, not here.');
+      if (body.expected_balance_cents !== undefined && body.expected_balance_cents !== this.owes) {
+        return no('payment_balance_changed', `What’s owed changed while you had this open: it’s $${(this.owes / 100).toFixed(2)} now.`);
+      }
+      if (body.close && !this.letter && !this.filed) {
+        return no('return_not_filed', 'No filing is recorded on this return, so it can’t be closed yet. Record the filing first, or record the payment without closing it.');
+      }
+      const done = this.stages.find((item) => item.is_terminal && item.is_active);
       this.paid += payment.amount_cents;
       const saved = { id: 900 + this.payments.length, ...payment, recorded_at: NOW.toISOString(), recorded_by: me.name, removed_at: null, removed_by: null, removal_reason: null };
       this.payments.push(saved);
       this.tell('Payment recorded');
-      return json({ payment: saved, ...this.paymentState() });
+      if (body.close && done && !this.stage.is_terminal) this.enter(done.id, body.skip_client_email);
+      return json({ payment: saved, ...this.paymentState(), ...closed() });
     }
     if (part === 'payments') return json(this.paymentState());
     if (part === 'documents' && method === 'POST') {
       const form = request.postDataBuffer()?.toString('latin1') ?? '';
       const field = (name: string) => new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`).exec(form)?.[1];
-      this.addFile(/filename="([^"]+)"/.exec(form)?.[1] ?? 'file.pdf', field('category') ?? 'other', { description: field('description') ?? null, client_visible: field('client_visible') === 'true' });
+      const bytes = /filename="[^"]+"[^]*?\r\n\r\n([^]*?)\r\n--/.exec(form)?.[1] ?? '';
+      this.addFile(/filename="([^"]+)"/.exec(form)?.[1] ?? 'file.pdf', field('category') ?? 'other', {
+        description: field('description') ?? null, client_visible: field('client_visible') === 'true', scan_status: this.scan, downloadable: this.scan === 'clean',
+        checksum_sha256: createHash('sha256').update(Buffer.from(bytes, 'latin1')).digest('hex'),
+      });
       this.tell('Paper added');
       return json({ document: this.files[0] }, 201);
     }
@@ -313,7 +420,7 @@ export class ReturnDesk {
     if (part === 'document_requests') {
       if (method === 'POST') {
         (input().requests as { label: string }[]).forEach(({ label }) => this.ask(label));
-        this.queueEmail('Please send us something for your 2026 tax return');
+        this.recordEmail('Please send us something for your 2026 tax return');
         this.tell('Asked the client for papers');
       }
       return json(this.requestState());

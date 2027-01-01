@@ -47,8 +47,10 @@ module TaxReturns
     # A Recorded payment, or a Refusal. The same request_key sent again (a
     # retry after a lost response) returns the payment it already made. If the
     # details changed in between, or that payment was since removed, the
-    # Refusal says what was saved instead.
-    def record(attributes, actor:)
+    # Refusal says what was saved instead. expected_balance, when given, is
+    # what the person saw as still owed: a payment somebody else recorded
+    # meanwhile is never taken a second time without a look.
+    def record(attributes, actor:, expected_balance: nil)
       lock!
       payment = TaxReturnPayment.new(attributes.merge(organization_id: tax_return.organization_id, tax_return: tax_return,
         tax_client_id: tax_return.tax_client_id, recorded_by: actor))
@@ -61,6 +63,9 @@ module TaxReturns
       end
 
       return invalid(payment) unless valid
+      unless expected_balance.nil? || expected_balance == tax_return.balance_due_cents
+        return refuse("payment_balance_changed", "What’s owed changed while you had this open: it’s #{dollars(tax_return.balance_due_cents)} now.")
+      end
 
       before = paid_before_cents
       if before + recorded_cents + payment.amount_cents > TaxReturn::MAX_CENTS
@@ -124,13 +129,17 @@ module TaxReturns
     end
 
     def resent(saved, sent)
-      amount = ActiveSupport::NumberHelper.number_to_currency(BigDecimal(saved.amount_cents) / 100)
+      amount = dollars(saved.amount_cents)
       if saved.removed?
         return refuse("payment_already_removed", "#{amount} was recorded and then removed. Close this and record it again.", payment: saved)
       end
       return Recorded.new(payment: saved, repeated: true) if DETAILS.all? { |field| saved[field] == sent[field] }
 
       refuse("payment_already_recorded", "#{amount} was already recorded. Remove it to change it.", payment: saved)
+    end
+
+    def dollars(cents)
+      ActiveSupport::NumberHelper.number_to_currency(BigDecimal(cents) / 100)
     end
 
     def on_invoice

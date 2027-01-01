@@ -30,7 +30,7 @@ export function TaxDialog({ open, onOpenChange, title, description, children, fo
           {description && <DialogDescription className="leading-6">{description}</DialogDescription>}
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-6">{children}</div>
-        <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:flex-row sm:justify-end sm:px-6 [&>button]:w-full sm:[&>button]:w-auto">
+        <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:flex-row sm:flex-wrap sm:justify-end sm:px-6 [&>button]:w-full sm:[&>button]:w-auto">
           {footer}
         </div>
       </DialogContent>
@@ -141,6 +141,8 @@ interface ConfirmDialogProps {
   description: ReactNode;
   confirmLabel: string;
   busy: boolean;
+  /** Something to know before confirming is still loading. */
+  waiting?: boolean;
   error?: string;
   danger?: boolean;
   onCancel: () => void;
@@ -149,7 +151,7 @@ interface ConfirmDialogProps {
 }
 
 /** Confirms a change that's hard to undo, and keeps the outcome in place if it fails. */
-export function ConfirmDialog({ open, title, description, confirmLabel, busy, error, danger = false, onCancel, onConfirm, children }: ConfirmDialogProps): ReactElement {
+export function ConfirmDialog({ open, title, description, confirmLabel, busy, waiting = false, error, danger = false, onCancel, onConfirm, children }: ConfirmDialogProps): ReactElement {
   return (
     <TaxDialog
       open={open}
@@ -158,7 +160,7 @@ export function ConfirmDialog({ open, title, description, confirmLabel, busy, er
       title={title}
       footer={<>
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button type="button" variant={danger ? 'danger' : 'primary'} loading={busy} onClick={onConfirm}>{confirmLabel}</Button>
+        <Button type="button" wrap variant={danger ? 'danger' : 'primary'} loading={busy} disabled={waiting} onClick={onConfirm}>{confirmLabel}</Button>
       </>}
     >
       <div className="space-y-3 text-sm leading-6 text-neutral-700">

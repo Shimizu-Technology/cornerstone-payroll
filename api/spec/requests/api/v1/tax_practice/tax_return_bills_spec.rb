@@ -85,6 +85,21 @@ RSpec.describe "Tax return bill delivery", type: :request do
     pages.first.text
   end
 
+  it "gives an open return a new version when somebody else's bill is queued, goes out or is stopped" do
+    own_login!
+    versions = [ -> { }, -> { send_bill(staff: staff_for(organization)) }, -> { deliver(notices.last) },
+      -> { send_bill(date: "2027-01-30") },
+      -> { as_tax_staff(organization) { TaxReturns::StageNotice.skip!(notices.last) } } ].map do |change|
+      change.call
+      get "/api/v1/tax_practice/returns/#{tax_return.id}", headers: tax_sign_in(preparer), params: { refresh: true }
+      response.parsed_body.fetch("return").then { |body| [ body.fetch("version"), body.dig("bill_delivery", "last", "status") ] }
+    end
+    expect(versions.map(&:last)).to eq([ nil, "pending", "sent", "pending", "skipped" ])
+    expect(versions.map(&:first).uniq.size).to eq(5)
+    get "/api/v1/tax_practice/returns/#{tax_return.id}", headers: tax_sign_in(preparer), params: { refresh: true, known_version: versions.last.first }
+    expect(response.parsed_body).to eq("unchanged" => true)
+  end
+
   it "saves and publishes once as a preparer, queues one email, and replays the answer after a lost response" do
     own_login!(preference: "action_needed")
     plan = preview

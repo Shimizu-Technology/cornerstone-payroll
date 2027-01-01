@@ -546,6 +546,14 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   events: TaxWorkflowEvent[];
   /** Live (not deleted) documents on the return, in any scan state. */
   document_count?: number | null;
+  /** Names everything above as it was sent, so an open page can ask whether any of it changed. */
+  version?: string;
+  /** Changes with every paper: one added, checked, asked for or taken away. */
+  papers_version?: string;
+  /** Changes with every email to the client about this return: one put in line, sent, stopped or failed. */
+  client_emails_version?: string;
+  /** An email to the client is waiting to go. */
+  client_email_waiting?: boolean;
 }
 
 export interface TaxBillPreview {
@@ -601,7 +609,7 @@ export interface TaxReturnBill {
   due_on: string | null;
 }
 
-/** Editable return fields. The stage changes only through transitionReturn. */
+/** Editable return fields. The stage changes only through moveReturn. */
 export interface TaxReturnInput {
   tax_year?: number;
   return_type?: TaxReturnType;
@@ -685,6 +693,24 @@ export interface TaxClientMatch {
 export type TaxReturnMoveFacts = Pick<
   TaxReturnInput, 'signature_status' | 'signed_at' | 'filing_status' | 'drt_confirmation' | 'irs_confirmation'
 > & { filed_at?: string };
+
+/** What the person was looking at. A save that would undo somebody else's change since is refused (409 return_changed). */
+export type TaxReturnSeen = { stage_id: number | null } & Pick<
+  TaxReturnDetail, 'signature_status' | 'signed_at' | 'filing_status' | 'filed_at' | 'drt_confirmation' | 'irs_confirmation'
+>;
+
+/**
+ * Whether a move emails the client; `emailChoice` in lib/tax-client-email gives it. realSkipReason: with skipClientEmail,
+ * record why the email couldn't have gone anyway before "staff chose not to".
+ */
+export interface TaxMoveEmailChoice { skipClientEmail?: boolean; realSkipReason?: boolean }
+type TaxReturnMoveOptions = TaxMoveEmailChoice & { facts?: TaxReturnMoveFacts; expected?: TaxReturnSeen };
+const skipEmail = ({ skipClientEmail, realSkipReason }: TaxMoveEmailChoice) => ({
+  ...(skipClientEmail ? { skip_client_email: true } : {}), ...(realSkipReason ? { real_skip_reason: true } : {}),
+});
+
+/** A card the open page reads again by itself; the audit log says so. */
+const again = (refresh?: boolean) => (refresh ? { refresh: true } : undefined);
 
 export type TaxReturnState = 'open' | 'finished' | 'all';
 
@@ -1165,6 +1191,10 @@ export const taxPracticeApi = {
       .then((response) => response.run),
   getReturn: (id: number, signal?: AbortSignal) =>
     api.get<{ return: TaxReturnDetail }>(returnPath(id), undefined, { signal }).then((response) => response.return),
+  /** An open page asking by itself: the return if anything on it changed since `version`, otherwise nothing. */
+  refreshReturn: (id: number, version: string, signal?: AbortSignal) =>
+    api.get<{ return?: TaxReturnDetail; unchanged?: boolean }>(returnPath(id), { refresh: true, known_version: version }, { signal })
+      .then((response) => response.return),
   previewBill: (id: number, signal?: AbortSignal) =>
     api.get<{ preview: TaxBillPreview }>(`${returnPath(id)}/bill`, undefined, { signal }).then((response) => response.preview),
   sendBill: (id: number, dueOn: string | null, key: string, preview: TaxBillConfirmation) =>
@@ -1182,28 +1212,26 @@ export const taxPracticeApi = {
   updateReturn: (id: number, input: TaxReturnInput, letterEdit?: {
     expected_fields: Record<string, string | number | null>;
     letter?: Partial<Pick<TaxLetterStartInput, 'subject' | 'printed_on'>> & { agency?: string };
-  }) =>
+  } | { expected: TaxReturnSeen }) =>
     api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input, ...letterEdit }).then((response) => response.return),
-  /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
-  transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
-    taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),
   /**
-   * Moves a return and says what client email the move queued, if any. Facts are saved with the move, or neither is.
-   * realSkipReason: with skipClientEmail, record why the email couldn't have gone anyway before "staff chose not to".
+   * Moves a return and says what was recorded about the client's email, if the stage sends one. Facts are saved with
+   * the move, or neither is. Refused (422 signature_required_before_filing) until a required signature is signed or waived.
    */
-  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; realSkipReason?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
+  moveReturn: (id: number, stageId: number, options: TaxReturnMoveOptions = {}) =>
     api.post<{ return: TaxReturnDetail; previous_stage_id: number | null; client_email?: TaxClientEmail | null }>(
       `${returnPath(id)}/transition`,
-      { tax_workflow_stage_id: stageId, ...(options.facts ? { tax_return: options.facts } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}),
-        ...(options.realSkipReason ? { real_skip_reason: true } : {}) },
+      { tax_workflow_stage_id: stageId, ...(options.facts ? { tax_return: options.facts } : {}), ...skipEmail(options),
+        ...(options.expected ? { expected: options.expected } : {}) },
     ),
   approveReturn: (id: number, input: {
-    expected_updated_at: string; expected_next_stage_id: number | null; review_reason?: string; skip_client_email: boolean;
-  }) => api.post<{ return: TaxReturnDetail; message?: string | null }>(`${returnPath(id)}/approve`, input),
+    expected_updated_at: string; expected_next_stage_id: number | null; review_reason?: string;
+  }, email: TaxMoveEmailChoice) =>
+    api.post<{ return: TaxReturnDetail; message?: string | null; client_email?: TaxClientEmail | null }>(`${returnPath(id)}/approve`, { ...input, ...skipEmail(email) }),
   sendReturnBack: (id: number, input: { expected_updated_at: string; send_back_note: string }) =>
     api.post<{ return: TaxReturnDetail }>(`${returnPath(id)}/send_back`, input).then((response) => response.return),
-  listClientEmails: (returnId: number, signal?: AbortSignal) =>
-    api.get<TaxClientEmailState>(`${returnPath(returnId)}/client_emails`, undefined, { signal }),
+  listClientEmails: (returnId: number, signal?: AbortSignal, refresh?: boolean) =>
+    api.get<TaxClientEmailState>(`${returnPath(returnId)}/client_emails`, again(refresh), { signal }),
   previewClientEmail: (returnId: number, stageId: number, signal?: AbortSignal) =>
     api.get<{ preview: TaxClientEmailPreview }>(`${returnPath(returnId)}/client_emails/preview`, { tax_workflow_stage_id: stageId }, { signal })
       .then((response) => response?.preview ?? null),
@@ -1211,8 +1239,8 @@ export const taxPracticeApi = {
     api.post<{ email: TaxClientEmail }>(`${returnPath(returnId)}/client_emails/${emailId}/skip`, {}).then((response) => response.email),
   setClientEmailsOff: (returnId: number, off: boolean) =>
     api.patch<TaxClientEmailState>(`${returnPath(returnId)}/client_emails/settings`, { client_emails_off: off }),
-  listReturnEvents: (id: number, signal?: AbortSignal) =>
-    api.get<{ events: TaxWorkflowEvent[] }>(`${returnPath(id)}/events`, undefined, { signal }).then((response) => response.events),
+  listReturnEvents: (id: number, signal?: AbortSignal, refresh?: boolean) =>
+    api.get<{ events: TaxWorkflowEvent[] }>(`${returnPath(id)}/events`, again(refresh), { signal }).then((response) => response.events),
 
   listIncomeSources: (returnId: number, signal?: AbortSignal) =>
     api.get<{ income_sources: TaxIncomeSource[] }>(`${returnPath(returnId)}/income_sources`, undefined, { signal })
@@ -1246,8 +1274,8 @@ export const taxPracticeApi = {
     api.post<{ workflow_stages: TaxWorkflowStage[] }>(`${base}/workflow_stages/reorder`, { stage_ids: stageIds })
       .then((response) => response.workflow_stages),
 
-  listDocumentRequests: (returnId: number, signal?: AbortSignal) =>
-    api.get<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests`, undefined, { signal }),
+  listDocumentRequests: (returnId: number, signal?: AbortSignal, refresh?: boolean) =>
+    api.get<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests`, again(refresh), { signal }),
   askForDocuments: (returnId: number, requests: TaxDocumentAsk[]) =>
     api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests`, { requests }),
   receiveDocumentRequest: (returnId: number, seen: SeenRequest, how: { document_id: number } | { on_paper: true }) =>
@@ -1256,7 +1284,7 @@ export const taxPracticeApi = {
     api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/cancel`, { status: seen.status, ask_round: seen.ask_round }),
   askAgainForDocument: (returnId: number, seen: SeenRequest, input: { reason?: string; needed_by: string | null }) =>
     api.post<TaxDocumentRequestState>(`${returnPath(returnId)}/document_requests/${seen.id}/ask_again`, { status: seen.status, ask_round: seen.ask_round, ...input }),
-  listDocuments: async (returnId: number, params: { after_id?: number; category?: TaxDocumentCategory; per_page?: number } = {}, signal?: AbortSignal): Promise<TaxDocumentPage> => {
+  listDocuments: async (returnId: number, params: { after_id?: number; category?: TaxDocumentCategory; per_page?: number; refresh?: boolean } = {}, signal?: AbortSignal): Promise<TaxDocumentPage> => {
     const response = await api.get<{ documents: TaxDocument[]; meta: { per_page: number; next_after_id: number | null } }>(
       `${returnPath(returnId)}/documents`, params, { signal });
     return { documents: response.documents, nextAfterId: response.meta.next_after_id };
@@ -1288,12 +1316,16 @@ export const taxPracticeApi = {
     api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean; asked_for_again?: { id: number; label: string }[] }>(`${returnPath(returnId)}/documents/${id}`),
 
   /** Payments received for a return, newest first, with what was paid before they were listed. */
-  listPayments: (returnId: number, signal?: AbortSignal) =>
-    api.get<TaxReturnPayments>(`${returnPath(returnId)}/payments`, undefined, { signal }),
-  /** Records a payment. With `close`, the return also moves to the finished stage, or neither is saved. */
-  recordPayment: (returnId: number, payment: TaxReturnPaymentInput, options: { close?: boolean; skipClientEmail?: boolean } = {}) =>
+  listPayments: (returnId: number, signal?: AbortSignal, refresh?: boolean) =>
+    api.get<TaxReturnPayments>(`${returnPath(returnId)}/payments`, again(refresh), { signal }),
+  /**
+   * Records a payment. With `close`, the return also moves to the finished stage, or neither is saved. Refused when
+   * what's owed is no longer `expectedBalanceCents`: somebody else may have just taken the money.
+   */
+  recordPayment: (returnId: number, payment: TaxReturnPaymentInput, options: TaxMoveEmailChoice & { close?: boolean; expectedBalanceCents?: number } = {}) =>
     api.post<TaxReturnPaymentRecorded>(`${returnPath(returnId)}/payments`, {
-      payment, ...(options.close ? { close: true } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}),
+      payment, ...(options.close ? { close: true } : {}), ...skipEmail(options),
+      ...(options.expectedBalanceCents === undefined ? {} : { expected_balance_cents: options.expectedBalanceCents }),
     }),
   /** Takes a payment entered by mistake out of the total. It stays in the list with the reason. */
   removePayment: (returnId: number, id: number, reason: string) =>

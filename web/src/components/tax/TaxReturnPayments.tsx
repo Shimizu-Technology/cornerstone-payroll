@@ -10,8 +10,11 @@ import {
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
-import { taxPracticeApi, type TaxPaymentMethod, type TaxReturnPayment, type TaxReturnPayments as Payments } from '@/services/tax-practice';
+import {
+  taxPracticeApi, type TaxPaymentMethod, type TaxReturnPayment, type TaxReturnPaymentRecorded, type TaxReturnPayments as Payments, type TaxWorkflowStage,
+} from '@/services/tax-practice';
 import { Segmented, TaxDialog } from './TaxFormParts';
+import { noAnswer, REVIEW_REFUSAL, SIGNATURE_REFUSAL, useMoveEmail } from './useJoinedMove';
 import { useSingleFlight } from './useSingleFlight';
 
 const METHODS = Object.keys(PAYMENT_METHOD_LABELS) as TaxPaymentMethod[];
@@ -23,8 +26,20 @@ interface PaymentDraft { amount: string; receivedOn: string; method: TaxPaymentM
 /** Starts on what's still owed: most people pay it all at once, and it is easy to change. */
 const emptyPayment = (owedCents = 0): PaymentDraft => ({ amount: owedCents > 0 ? centsToDollarsInput(owedCents) : '', receivedOn: guamToday(), method: 'cash', reference: '', note: '', key: requestKey() });
 
+/** What taking the payment can also do, and the ways out when the server says it can't. */
+export interface ClosingWithPayment {
+  /** The firm's finished stage, when the return can be closed now. */
+  stage?: TaxWorkflowStage;
+  recordFiling: () => void;
+  addSignedForm: () => void;
+  sendForReview?: () => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
+}
+
 interface Props {
   returnId: number;
+  closing: ClosingWithPayment;
   state: ReturnPaymentsState;
   /** After a payment is recorded, removed or corrected, so the fee summary and history reload. */
   onReturnChanged: () => void;
@@ -46,7 +61,7 @@ type Open = { kind: 'remove'; payment: TaxReturnPayment } | { kind: 'before' } |
  * payments were listed. With a linked invoice, payments go on the invoice
  * instead, so the same money is never counted twice.
  */
-export function TaxReturnPayments({ returnId, state, onReturnChanged, recording, onRecordingChange, balanceCents, onGoToInvoice, onRecorded }: Props): ReactElement {
+export function TaxReturnPayments({ returnId, closing, state, onReturnChanged, recording, onRecordingChange, balanceCents, onGoToInvoice, onRecorded }: Props): ReactElement {
   const { data, failed: loadFailed } = state;
   const [open, setOpen] = useState<Open>(null);
   const [notice, setNotice] = useState<string>();
@@ -65,6 +80,10 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged, recording,
     setOpen(null);
     onRecordingChange(false);
     setAlready(message);
+    readAgain();
+  }
+
+  function readAgain(): void {
     state.retry();
     onReturnChanged();
   }
@@ -116,10 +135,18 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged, recording,
       )}
 
       <RecordPaymentDialog
-        open={recording} returnId={returnId} balanceCents={data?.balance_due_cents ?? balanceCents}
-        onClose={() => onRecordingChange(false)}
+        open={recording} returnId={returnId} balanceCents={data?.balance_due_cents ?? balanceCents} closing={closing} onGoToInvoice={onGoToInvoice}
+        onClose={(unsure) => {
+          onRecordingChange(false);
+          // It may have been saved after all: show what's there.
+          if (unsure) readAgain();
+        }}
+        onOutOfDate={readAgain}
         onAlreadySaved={alreadySaved}
-        onDone={(next, saved) => done(next, `${saved ? formatCents(saved.amount_cents) : 'The payment is'} recorded. ${next.balance_due_cents > 0 ? `${formatCents(next.balance_due_cents)} still owed.` : 'Nothing more is owed.'}`, true)}
+        onDone={(next, said) => done(next, [
+          `${next.payment ? formatCents(next.payment.amount_cents) : 'The payment is'} recorded.`,
+          next.balance_due_cents > 0 ? `${formatCents(next.balance_due_cents)} still owed.` : 'Nothing more is owed.', ...said,
+        ].join(' '), true)}
       />
       <RemovePaymentDialog
         payment={open?.kind === 'remove' ? open.payment : null} returnId={returnId} onClose={() => setOpen(null)}
@@ -165,68 +192,117 @@ function PaymentRow({ payment, onRemove }: { payment: TaxReturnPayment; onRemove
   );
 }
 
-function RecordPaymentDialog({ open, returnId, balanceCents, onClose, onDone, onAlreadySaved }: {
-  open: boolean; returnId: number; balanceCents: number; onClose: () => void;
-  /** With the payment as it was saved, never as it was typed. */
-  onDone: (next: Payments, saved?: TaxReturnPayment) => void;
+interface PaymentRefusal { code?: string; text: string }
+
+/** Taking the payment, and closing the return in the same save when that is what's left. */
+function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, onDone, onAlreadySaved, onOutOfDate, onGoToInvoice }: {
+  open: boolean; returnId: number; balanceCents: number; closing: ClosingWithPayment;
+  /** True when a payment was sent and nobody knows whether it was saved. */
+  onClose: (unsure: boolean) => void;
+  /** With the payment as it was saved, never as it was typed, and what to say about the close. */
+  onDone: (next: TaxReturnPaymentRecorded, said: string[]) => void;
   onAlreadySaved: (message: string) => void;
+  /** Somebody else took a payment or billed it with an invoice meanwhile: read the return again. */
+  onOutOfDate: () => void;
+  onGoToInvoice: () => void;
 }): ReactElement {
   const [draft, setDraft] = useState<PaymentDraft>(emptyPayment);
   const [errors, setErrors] = useState<{ amount?: string; date?: string }>({});
-  const [failure, setFailure] = useState<string>();
+  const [refusal, setRefusal] = useState<PaymentRefusal>();
+  const [saving, setSaving] = useState<'close' | 'only'>();
+  const [owed, setOwed] = useState(balanceCents);
+  const [unsure, setUnsure] = useState(false);
   const [busy, run] = useSingleFlight();
   const formId = useId();
+  const { stage } = closing;
+  const email = useMoveEmail(returnId, open ? stage : undefined, busy);
   useEffect(() => {
     if (!open) return;
     setDraft(emptyPayment(balanceCents));
+    setOwed(balanceCents);
     setErrors({});
-    setFailure(undefined);
+    setRefusal(undefined);
+    setUnsure(false);
     // Only as it opens: a balance that changes behind it never overwrites what's being typed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const change = (changes: Partial<PaymentDraft>) => setDraft((current) => ({ ...current, ...changes }));
+  const cents = parseDollarsToCents(draft.amount);
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    const cents = parseDollarsToCents(draft.amount);
+  function submit(close: boolean): void {
     const found = {
       amount: cents === null || cents <= 0 ? 'Enter the amount received, like 150.00.' : undefined,
       date: !draft.receivedOn ? 'Choose the day it was received.' : draft.receivedOn > guamToday() ? 'Choose today or an earlier day.' : undefined,
     };
     setErrors(found);
     if (found.amount || found.date || cents === null) return;
+    setSaving(close ? 'close' : 'only');
+    // What's owed as the form says it now, so a payment in part still goes through after somebody else took one.
+    setOwed(owedNow);
     void run(async () => {
-      setFailure(undefined);
+      setRefusal(undefined);
       try {
+        // One key for every try, so the same money is only ever recorded once.
         const next = await taxPracticeApi.recordPayment(returnId, {
           amount_cents: cents, received_on: draft.receivedOn, payment_method: draft.method,
           reference: draft.reference.trim() || null, note: draft.note.trim() || null, request_key: draft.key,
-        });
-        onDone(next, next.payment);
+        }, { expectedBalanceCents: owedNow, ...(close ? { close, ...email.choice } : {}) });
+        if (next.closed && email.changed(next.client_email)) closing.onStagesOld?.();
+        onDone(next, !close ? [] : next.closed
+          ? [`The return is closed${next.stage ? `, in ${next.stage.name}` : ''}.`, ...email.said(next.client_email)]
+          : ['The return wasn’t closed, because someone moved it since.']);
       } catch (error) {
-        if (['payment_already_recorded', 'payment_already_removed'].includes(errorCode(error) ?? '')) {
+        const code = errorCode(error);
+        if (['payment_already_recorded', 'payment_already_removed'].includes(code ?? '')) {
           onAlreadySaved(validationMessage(error, 'This payment was already recorded.'));
           return;
         }
-        setFailure(validationMessage(error, 'We couldn’t tell whether the payment was recorded. Try again: it will be recorded only once.'));
+        if (noAnswer(error)) {
+          setUnsure(true);
+          setRefusal({ text: 'We couldn’t tell whether the payment was recorded. Try again: it will be recorded only once.' });
+          return;
+        }
+        // Only an answer about what's owed says an earlier try never arrived: a saved payment is found before that is checked.
+        const kept = unsure && code !== 'payment_balance_changed' ? 'An earlier try may have been recorded: close this to see the payments.' : 'Nothing was recorded.';
+        setRefusal({ code, text: `${validationMessage(error, 'The payment couldn’t be recorded.').replace(/([^.!?])$/, '$1.')} ${kept}` });
+        if (code === 'payment_balance_changed' || code === 'payment_on_invoice') onOutOfDate();
       }
     });
   }
 
+  // Once told somebody else took a payment, the old amount isn't said next to the new one, nor used to work out the rest.
+  const owedNow = refusal?.code === 'payment_balance_changed' ? balanceCents : owed;
+  const left = cents === null ? owedNow : owedNow - cents;
+  const closeAnd = (next: () => void) => () => { onClose(unsure); next(); };
   return (
     <TaxDialog
       open={open}
-      onOpenChange={(next) => { if (!next) onClose(); }}
+      onOpenChange={(next) => { if (!next) onClose(unsure); }}
       busy={busy}
+      wide={stage !== undefined}
       title="Record a payment"
-      description={balanceCents > 0 ? `${formatCents(balanceCents)} is still owed on this return.` : 'Nothing is owed on this return right now. A payment will show as a credit.'}
+      description={owedNow > 0 ? `${formatCents(owedNow)} is still owed on this return.` : 'Nothing is owed on this return right now. A payment will show as a credit.'}
       footer={<>
-        <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button type="submit" form={formId} loading={busy}>Record payment</Button>
+        <Button type="button" variant="ghost" onClick={() => onClose(unsure)} disabled={busy}>Cancel</Button>
+        {stage && <Button type="button" variant="outline" onClick={() => submit(false)} disabled={busy} loading={busy && saving === 'only'}>Record the payment only</Button>}
+        <Button type="submit" form={formId} disabled={busy || !email.ready} loading={busy && saving !== 'only'}>{stage ? 'Take payment and close' : 'Record payment'}</Button>
       </>}
     >
-      <form id={formId} noValidate className="space-y-4" onSubmit={submit}>
-        {failure && <Alert tone="error">{failure}</Alert>}
+      <form id={formId} noValidate className="space-y-4" onSubmit={(event: FormEvent) => { event.preventDefault(); submit(stage !== undefined); }}>
+        {refusal && (
+          <Alert tone="error" className="space-y-3">
+            <p>{refusal.text}</p>
+            {refusal.code === 'return_not_filed' && <Button type="button" variant="outline" onClick={closeAnd(closing.recordFiling)}>Record the filing</Button>}
+            {refusal.code === SIGNATURE_REFUSAL && <Button type="button" variant="outline" onClick={closeAnd(closing.addSignedForm)}>Add the signed form</Button>}
+            {refusal.code === REVIEW_REFUSAL && closing.sendForReview && <Button type="button" variant="outline" onClick={closeAnd(closing.sendForReview)}>Send for review</Button>}
+            {refusal.code === 'payment_on_invoice' && <Button type="button" variant="outline" onClick={closeAnd(onGoToInvoice)}>Go to the invoice</Button>}
+            {refusal.code === 'payment_balance_changed' && (
+              <Button type="button" variant="outline" disabled={balanceCents === owed} onClick={() => { setOwed(balanceCents); setRefusal(undefined); change({ amount: balanceCents > 0 ? centsToDollarsInput(balanceCents) : '' }); }}>
+                Use what’s owed now
+              </Button>
+            )}
+          </Alert>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <Input label="Amount received ($)" inputMode="decimal" autoComplete="off" value={draft.amount} error={errors.amount} onChange={(event) => change({ amount: event.target.value })} />
           <Input label="Date received" type="date" max={guamToday()} value={draft.receivedOn} error={errors.date} onChange={(event) => change({ receivedOn: event.target.value })} />
@@ -235,6 +311,8 @@ function RecordPaymentDialog({ open, returnId, balanceCents, onClose, onDone, on
         <Input label={REFERENCE_LABELS[draft.method]} autoComplete="off" maxLength={100} value={draft.reference}
           helperText={draft.method === 'card' ? 'Never enter a card number here.' : undefined} onChange={(event) => change({ reference: event.target.value })} />
         <Input label="Note for your team (optional)" autoComplete="off" maxLength={500} helperText="The client doesn’t see this." value={draft.note} onChange={(event) => change({ note: event.target.value })} />
+        {stage && left > 0 && <p className="text-sm text-neutral-800">{formatCents(left)} will still be owed. Closing the return keeps that on it.</p>}
+        {email.notice}
       </form>
     </TaxDialog>
   );

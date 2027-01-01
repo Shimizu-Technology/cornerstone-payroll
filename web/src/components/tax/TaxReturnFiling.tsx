@@ -7,16 +7,17 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import {
-  centsToDollarsInput, errorCode, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, isWaitingForApproval, OUTCOME_LABELS,
+  centsToDollarsInput, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, isWaitingForApproval, OUTCOME_LABELS,
   parseDollarsToCents, RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import {
-  taxPracticeApi, type TaxOutcomeStatus, type TaxReturnDetail, type TaxReturnFilingStatus, type TaxReturnInput, type TaxSignatureStatus,
+  taxPracticeApi, type TaxOutcomeStatus, type TaxReturnDetail, type TaxReturnFilingStatus, type TaxReturnInput, type TaxReturnMoveFacts,
+  type TaxSignatureStatus, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 import { FactRow, ReturnCard } from './ReturnCard';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
-import { REVIEW_REFUSAL, SIGNATURE_REFUSAL } from './useReturnMove';
+import { refusalFrom, useJoinedMove, wasRefused, type JoinedRefusal } from './useJoinedMove';
 import { useReturnDraft } from './useReturnDraft';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -39,21 +40,146 @@ const filingDraft = (taxReturn: TaxReturnDetail): FilingDraft => ({
 
 interface DialogProps { taxReturn: TaxReturnDetail; onSaved: (saved: TaxReturnDetail, message: string) => void; onClose: () => void }
 
-/**
- * Signature, filing status, the day and the agencies' numbers. The server
- * decides whether it can be filed; a refusal stays here in its own words,
- * with what puts it right.
- */
-export function FilingDialog({ taxReturn, recording = false, onSaved, onClose, onSendForReview }: DialogProps & {
-  /** Opened by "Record the filing", not to look over or correct what's there. */
-  recording?: boolean;
+interface FilingDialogProps extends DialogProps {
+  onLatest: (latest: TaxReturnDetail) => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
   onSendForReview?: () => void;
+}
+
+/** A refusal in the server's words, with what puts it right. */
+function FilingRefusal({ refusal, onSignature, onSendForReview }: {
+  refusal: JoinedRefusal; onSignature: (signature: TaxSignatureStatus) => void; onSendForReview?: () => void;
+}): ReactElement {
+  return (
+    <Alert tone="error" className="space-y-3">
+      <p>{refusal.text}{refusal.refused && ' Nothing was saved.'}</p>
+      {refusal.reason === 'signature' && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Button type="button" variant="outline" onClick={() => onSignature('signed')}>Mark as signed</Button>
+          <Button type="button" variant="ghost" onClick={() => onSignature('waived')}>Signature not needed</Button>
+        </div>
+      )}
+      {refusal.reason === 'review' && onSendForReview && <Button type="button" variant="outline" onClick={onSendForReview}>Send for review</Button>}
+    </Alert>
+  );
+}
+
+function SignatureSelect({ value, onChange }: { value: TaxSignatureStatus; onChange: (value: TaxSignatureStatus) => void }): ReactElement {
+  return (
+    <Select label="Taxpayer’s signature" value={value} onChange={(event) => onChange(event.target.value as TaxSignatureStatus)}>
+      {(Object.keys(SIGNATURE_STATUS_LABELS) as TaxSignatureStatus[]).map((status) => <option key={status} value={status}>{SIGNATURE_STATUS_LABELS[status]}</option>)}
+    </Select>
+  );
+}
+
+const PICKUP_NAME = 'Ready for Pickup';
+/** How a filing is recorded; a rejection is set under Change. */
+const WHERE_FILED: TaxReturnFilingStatus[] = FILED_STATUSES.filter((status) => status !== 'rejected');
+
+interface RecordDraft { signature: TaxSignatureStatus; filing: TaxReturnFilingStatus | ''; filedOn: string; drt: string; irs: string }
+
+/** A filing not recorded yet, or the one after a rejection, which happened on its own day. */
+const recordDraft = (taxReturn: TaxReturnDetail): RecordDraft => {
+  const filed = WHERE_FILED.includes(taxReturn.filing_status ?? 'not_filed');
+  return {
+    signature: taxReturn.signature_status ?? 'not_needed',
+    filing: filed ? taxReturn.filing_status! : suggestedFiling(taxReturn) ?? '',
+    filedOn: filed && taxReturn.filed_at ? guamDayOf(taxReturn.filed_at) : guamToday(),
+    drt: taxReturn.drt_confirmation ?? '', irs: taxReturn.irs_confirmation ?? '',
+  };
+};
+
+/**
+ * "We filed it": where, when and the agencies' numbers, saved together with
+ * the move to the firm's next stage. Recording it without moving stays
+ * possible, and nothing is saved halfway.
+ */
+export function RecordFilingDialog({ taxReturn, stage: wanted, onSaved, onLatest, onStagesOld, onSendForReview, onClose }: FilingDialogProps & {
+  /** The firm's own next stage, when there is one ahead. */
+  stage?: TaxWorkflowStage;
+}): ReactElement {
+  const { draft, edit, settle } = useReturnDraft(taxReturn, recordDraft);
+  const [saving, setSaving] = useState<'move' | 'stay'>();
+  const [busy, run] = useSingleFlight();
+  const [problems, setProblems] = useState<{ filing?: string; filedOn?: string }>({});
+  const [refusal, setRefusal] = useState<JoinedRefusal>();
+  const { stage, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest, onStagesOld });
+  const change = (changes: Partial<RecordDraft>) => { setProblems({}); edit(changes); };
+  const signed = signatureComplete(taxReturn.signature_status);
+
+  function submit(move: boolean): void {
+    const found = {
+      filing: draft.filing ? undefined : 'Choose how it was filed.',
+      filedOn: !draft.filedOn || draft.filedOn > guamToday() ? 'Choose the day it was filed, today or earlier.' : undefined,
+    };
+    setProblems(found);
+    if (!draft.filing || found.filedOn) return;
+    const facts: TaxReturnMoveFacts = {
+      filing_status: draft.filing, drt_confirmation: draft.drt.trim() || null, irs_confirmation: draft.irs.trim() || null,
+      ...(draft.filedOn === (taxReturn.filed_at ? guamDayOf(taxReturn.filed_at) : '') ? {} : { filed_at: guamDayStart(draft.filedOn) }),
+      ...(!signed && signatureComplete(draft.signature) ? { signature_status: draft.signature } : {}),
+    };
+    setSaving(move ? 'move' : 'stay');
+    void run(async () => {
+      setRefusal(undefined);
+      const result = await save(facts, move);
+      if (wasRefused(result)) return setRefusal(result);
+      settle();
+      onSaved(result.saved, ['Filing recorded.', ...result.notes].join(' '));
+      return undefined;
+    });
+  }
+
+  return (
+    <TaxDialog
+      wide={stage !== undefined}
+      open
+      busy={busy}
+      onOpenChange={(open) => { if (!open) onClose(); }}
+      title="Record the filing"
+      description="File from your tax software first. This records it here and sends nothing to the IRS or Guam DRT."
+      footer={<>
+        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+        {stage && <Button type="button" variant="outline" disabled={busy} loading={busy && saving === 'stay'} onClick={() => submit(false)}>Save without moving</Button>}
+        <Button type="submit" wrap form="tax-filing-form" disabled={busy || !email.ready} loading={busy && saving !== 'stay'}>
+          {!stage ? 'Save the filing' : stage.platform_default_key === 'ready_for_pickup' && stage.name === PICKUP_NAME ? 'Save and mark ready for pickup' : `Save and move to ${stage.name}`}
+        </Button>
+      </>}
+    >
+      <form id="tax-filing-form" noValidate onSubmit={(event) => { event.preventDefault(); submit(true); }} className="space-y-4">
+        {refusal && <FilingRefusal refusal={refusal} onSendForReview={onSendForReview} onSignature={(signature) => { change({ signature }); setRefusal(undefined); }} />}
+        <div className="grid gap-3 sm:grid-cols-2">
+          {!signed && <SignatureSelect value={draft.signature} onChange={(signature) => change({ signature })} />}
+          <Select label="Where it was filed" value={draft.filing} error={problems.filing} onChange={(event) => change({ filing: event.target.value as TaxReturnFilingStatus })}>
+            <option value="" disabled>Choose</option>
+            {WHERE_FILED.map((value) => <option key={value} value={value}>{RETURN_FILING_STATUS_LABELS[value]}</option>)}
+          </Select>
+          <Input label="Filed on" type="date" max={guamToday()} value={draft.filedOn} error={problems.filedOn} onChange={(event) => change({ filedOn: event.target.value })} />
+          <Input label="Guam DRT confirmation number (optional)" autoComplete="off" value={draft.drt} onChange={(event) => change({ drt: event.target.value })} />
+          <Input label="IRS confirmation number (optional)" autoComplete="off" value={draft.irs} onChange={(event) => change({ irs: event.target.value })} />
+        </div>
+        {!signed && !signatureComplete(draft.signature) && <p className="text-sm text-warning-900">To record it as filed, set the signature to Signed or Waived too.</p>}
+        {email.notice}
+      </form>
+    </TaxDialog>
+  );
+}
+
+/**
+ * Looking over or correcting the signature, filing status, day and numbers of
+ * a return, or a letter's answer. It changes only what it says. The server
+ * decides whether it can be filed; a refusal stays here in its own words.
+ */
+export function FilingDialog({ taxReturn, recording = false, onSaved, onLatest, onClose, onSendForReview }: FilingDialogProps & {
+  /** Opened to record a letter's answer, not to look over or correct what's there. */
+  recording?: boolean;
 }): ReactElement {
   const letter = isLetter(taxReturn);
   const { draft, edit, settle } = useReturnDraft(taxReturn, filingDraft);
   const [busy, run] = useSingleFlight();
   const [problem, setProblem] = useState<string>();
-  const [refusal, setRefusal] = useState<{ reason?: 'signature' | 'review'; text: string }>();
+  const [refusal, setRefusal] = useState<JoinedRefusal>();
   // Only as the form opens: after that the choice is the reader's.
   useEffect(() => {
     const suggested = suggestedFiling(taxReturn);
@@ -67,7 +193,7 @@ export function FilingDialog({ taxReturn, recording = false, onSaved, onClose, o
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    if (recording && !filed) return setProblem(letter ? 'Choose how the answer was sent.' : 'Choose how it was filed.');
+    if (recording && !filed) return setProblem('Choose how the answer was sent.');
     if (filed && (!draft.filedOn || draft.filedOn > guamToday())) return setProblem(`Choose the day it was ${letter ? 'sent' : 'filed'}, today or earlier.`);
     const input: TaxReturnInput = {
       signature_status: signature, filing_status: draft.filing, drt_confirmation: draft.drt.trim() || null, irs_confirmation: draft.irs.trim() || null,
@@ -80,13 +206,9 @@ export function FilingDialog({ taxReturn, recording = false, onSaved, onClose, o
       try {
         const saved = await taxPracticeApi.updateReturn(taxReturn.id, input);
         settle();
-        onSaved(saved, letter ? 'Answer saved.' : recording ? 'Filing recorded.' : 'Signature and filing saved.');
+        onSaved(saved, letter ? 'Answer saved.' : 'Signature and filing saved.');
       } catch (error) {
-        const code = errorCode(error);
-        setRefusal({
-          reason: code === SIGNATURE_REFUSAL ? 'signature' : code === REVIEW_REFUSAL ? 'review' : undefined,
-          text: `${validationMessage(error, 'The filing details couldn’t be saved.').replace(/([^.!?])$/, '$1.')} Nothing was saved.`,
-        });
+        setRefusal(refusalFrom(error, onLatest));
       }
     });
     return undefined;
@@ -97,7 +219,7 @@ export function FilingDialog({ taxReturn, recording = false, onSaved, onClose, o
       open
       busy={busy}
       onOpenChange={(open) => { if (!open) onClose(); }}
-      title={letter ? 'Record the answer' : recording ? 'Record the filing' : 'Signature and filing'}
+      title={letter ? 'Record the answer' : 'Signature and filing'}
       description={letter ? 'How the letter was answered, and when. This sends nothing to anyone.'
         : 'File from your tax software first. This only records it here. A return can be recorded as filed once the taxpayer’s signature is marked Signed or Waived.'}
       footer={<>
@@ -106,24 +228,9 @@ export function FilingDialog({ taxReturn, recording = false, onSaved, onClose, o
       </>}
     >
       <form id="tax-filing-form" noValidate onSubmit={submit} className="space-y-4">
-        {refusal && (
-          <Alert tone="error" className="space-y-3">
-            <p>{refusal.text}</p>
-            {refusal.reason === 'signature' && (
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Button type="button" variant="outline" onClick={() => { change({ signature: 'signed' }); setRefusal(undefined); }}>Mark as signed</Button>
-                <Button type="button" variant="ghost" onClick={() => { change({ signature: 'waived' }); setRefusal(undefined); }}>Signature not needed</Button>
-              </div>
-            )}
-            {refusal.reason === 'review' && onSendForReview && <Button type="button" variant="outline" onClick={onSendForReview}>Send for review</Button>}
-          </Alert>
-        )}
+        {refusal && <FilingRefusal refusal={refusal} onSendForReview={onSendForReview} onSignature={(next) => { change({ signature: next }); setRefusal(undefined); }} />}
         <div className="grid gap-3 sm:grid-cols-2">
-          {!letter && (
-            <Select label="Taxpayer’s signature" value={draft.signature} onChange={(event) => change({ signature: event.target.value as TaxSignatureStatus })}>
-              {(Object.keys(SIGNATURE_STATUS_LABELS) as TaxSignatureStatus[]).map((value) => <option key={value} value={value}>{SIGNATURE_STATUS_LABELS[value]}</option>)}
-            </Select>
-          )}
+          {!letter && <SignatureSelect value={draft.signature} onChange={(next) => change({ signature: next })} />}
           <Select label={letter ? 'How it was sent' : 'Filing'} value={draft.filing} onChange={(event) => change({ filing: event.target.value as TaxReturnFilingStatus })}>
             {(Object.keys(RETURN_FILING_STATUS_LABELS) as TaxReturnFilingStatus[]).map((value) => <option key={value} value={value}>{RETURN_FILING_STATUS_LABELS[value]}</option>)}
           </Select>
@@ -202,30 +309,42 @@ function OutcomeDialog({ taxReturn, onSaved, onClose }: DialogProps): ReactEleme
   );
 }
 
-/** Recording that no signature is needed is a decision, so it is confirmed once. */
-export function WaiveSignatureDialog({ taxReturn, onSaved, onClose }: DialogProps): ReactElement {
+/** Recording that no signature is needed is a decision, so it is confirmed once. It goes on to be filed in the same save. */
+export function WaiveSignatureDialog({ taxReturn, stage: wanted, onSaved, onLatest, onStagesOld, onSendForReview, onClose }: FilingDialogProps & {
+  /** Where the return goes from here, when there is a stage ahead for it. */
+  stage?: TaxWorkflowStage;
+}): ReactElement {
   const [busy, run] = useSingleFlight();
-  const [failure, setFailure] = useState<string>();
+  const [refusal, setRefusal] = useState<JoinedRefusal>();
+  const { stage, unreviewed, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest, onStagesOld });
   return (
     <ConfirmDialog
       open
       title="Signature not needed?"
-      description="The return can be filed without the client’s signature. The change shows in its history."
-      confirmLabel="Signature not needed"
+      description={unreviewed
+        ? `The return can be filed without the client’s signature. Nobody has reviewed it yet, so it can’t move to ${wanted?.name} until it’s approved.`
+        : 'The return can be filed without the client’s signature. The change shows in its history.'}
+      confirmLabel={stage ? `Save and move to ${stage.name}` : 'Signature not needed'}
       busy={busy}
-      error={failure}
+      waiting={!email.ready}
       onCancel={onClose}
       onConfirm={() => {
         void run(async () => {
-          setFailure(undefined);
-          try {
-            onSaved(await taxPracticeApi.updateReturn(taxReturn.id, { signature_status: 'waived' }), 'Marked as not needing a signature.');
-          } catch (error) {
-            setFailure(`${validationMessage(error, 'The signature couldn’t be updated.').replace(/([^.!?])$/, '$1.')} Nothing was changed.`);
-          }
+          setRefusal(undefined);
+          const result = await save({ signature_status: 'waived' });
+          if (wasRefused(result)) setRefusal(result);
+          else onSaved(result.saved, ['Marked as not needing a signature.', ...result.notes].join(' '));
         });
       }}
-    />
+    >
+      {email.notice}
+      {refusal && (
+        <Alert tone="error" className="space-y-3">
+          <p>{refusal.text}{refusal.refused && ' Nothing was saved.'}</p>
+          {refusal.reason === 'review' && onSendForReview && <Button type="button" variant="outline" onClick={onSendForReview}>Send for review</Button>}
+        </Alert>
+      )}
+    </ConfirmDialog>
   );
 }
 

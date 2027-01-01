@@ -28,9 +28,9 @@ afterEach(cleanup);
 
 /** The vault with the button its card has. */
 function Vault(props: Partial<ComponentProps<typeof TaxDocumentVault>>): ReactElement {
-  const [adding, setAdding] = useState<'paper' | 'signed'>();
+  const [adding, setAdding] = useState(false);
   return <>
-    <button type="button" onClick={() => setAdding('paper')}>Add a paper</button>
+    <button type="button" onClick={() => setAdding(true)}>Add a paper</button>
     <TaxDocumentVault returnId={71} {...props} adding={adding} onAddingChange={setAdding} />
   </>;
 }
@@ -47,6 +47,26 @@ describe('Tax Documents Vault', () => {
     expect(screen.getByText(/big-scan.pdf is 51.0 MB. Files can be up to 50 MB/)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
     expect(mocks.api.uploadDocument).not.toHaveBeenCalled();
+  });
+
+  it('keeps every paper somebody had already loaded when the list is read again', async () => {
+    const all = Array.from({ length: 160 }, (_, index) => document({ id: index + 1, filename: `paper-${index + 1}.pdf` }));
+    mocks.api.listDocuments.mockImplementation(async (_: number, { after_id = 0, per_page = 50 }: { after_id?: number; per_page?: number } = {}) => {
+      const rest = all.filter((item) => item.id > after_id);
+      return { documents: rest.slice(0, per_page), nextAfterId: rest.length > per_page ? rest[per_page - 1].id : null };
+    });
+    const rows = () => screen.getAllByText(/^paper-\d+\.pdf$/).length;
+    const { rerender } = render(<Vault papersVersion="1" />);
+    await screen.findByText('paper-50.pdf');
+    await userEvent.click(screen.getByRole('button', { name: /Show more/ }));
+    await screen.findByText('paper-100.pdf');
+    await userEvent.click(screen.getByRole('button', { name: /Show more/ }));
+    await screen.findByText('paper-150.pdf');
+    rerender(<Vault papersVersion="2" />);
+    await waitFor(() => expect(mocks.api.listDocuments.mock.calls.length).toBeGreaterThan(3));
+    await waitFor(() => expect(rows()).toBeGreaterThanOrEqual(150));
+    await waitFor(() => expect(mocks.api.listDocuments).toHaveBeenLastCalledWith(71, { per_page: 100, after_id: 100 }, expect.any(AbortSignal)));
+    expect(screen.getByText('paper-150.pdf')).toBeTruthy();
   });
 
   it('uploads staff files hidden from the client unless someone shows them', async () => {

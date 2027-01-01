@@ -130,6 +130,12 @@ module TaxReturns
       results
     end
 
+    # The notice recorded when the return entered the stage it is in, or nil.
+    def recorded_for(tax_return)
+      event = entry_event(tax_return, tax_return.stage) if tax_return.stage
+      event && TaxPracticeNotification.for_organization(tax_return.organization_id).find_by(dedupe_key: dedupe_key(event))
+    end
+
     # What one chunk of a bulk move reads up front, under the returns' locks.
     Chunk = Data.define(:stage_ids, :events, :existing, :waiting, :clients, :portal_choices) do
       def self.load(organization_id, return_ids, to_stage)
@@ -251,10 +257,14 @@ module TaxReturns
     end
 
     def history(tax_return, limit: HISTORY_LIMIT)
+      client_emails(tax_return).order(created_at: :desc, id: :desc).limit(limit).to_a
+    end
+
+    # Every email to the client about this return: the rows history lists.
+    def client_emails(tax_return)
       TaxPracticeNotification.for_organization(tax_return.organization_id)
         .where(tax_return_id: tax_return.id, kind: [ KIND, DocumentRequestNotice::KIND, BillDelivery::KIND ], channel: "email")
         .where.not(dedupe_key: nil)
-        .order(created_at: :desc, id: :desc).limit(limit).to_a
     end
 
     def payload(notice)
