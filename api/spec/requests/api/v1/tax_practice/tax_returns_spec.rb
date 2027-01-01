@@ -86,7 +86,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
     post returns_path, headers: tax_sign_in(preparer), as: :json,
       params: { tax_return: { tax_client_id: client.id, tax_year: 2026, return_type: "business", form_type: " 1120 " } }
     expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body.fetch("code")).to eq("tax_return_invalid")
+    expect(response.parsed_body.fetch("code")).to eq("tax_return_duplicate")
     expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 422)
 
     # A concurrent create that passes validation still gets a clean 422, never a 500.
@@ -138,6 +138,10 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
       params: { tax_return: { signed_at: 3.days.from_now.iso8601 } }
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body.fetch("errors")).to eq([ "Signed at can't be in the future" ])
+    patch "#{returns_path}/#{tax_return.fetch('id')}", headers: tax_sign_in(preparer), as: :json,
+      params: { tax_return: { filing_status: "filed_drt", filed_at: 3.days.from_now.iso8601 } }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("errors")).to eq([ "Filed at can't be in the future" ])
     signed_on = 2.days.ago.in_time_zone("Pacific/Guam").beginning_of_day
     patch "#{returns_path}/#{tax_return.fetch('id')}", headers: tax_sign_in(preparer), as: :json,
       params: { tax_return: { signature_status: "signed", signed_at: signed_on.iso8601 } }

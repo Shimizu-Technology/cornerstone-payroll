@@ -36,13 +36,20 @@ export function PersonSelect({ label, value, current, userId, onChange, people =
   );
 }
 
+function ClientDetails({ client }: { client: TaxClientSummary }): ReactElement | null {
+  const details = [client.business_name !== client.display_name && client.business_name, client.phone].filter(Boolean).join(' · ');
+  return details ? <span className="block truncate text-xs font-normal text-neutral-600">{details}</span> : null;
+}
+
 /** Searches active Tax clients; once one is chosen it shows with a way to change it. */
-export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible }: {
+export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible, showDetails = false }: {
   value: number | null; name: string; onPick: (client: TaxClientSummary | null) => void; error?: string; label?: string; emptyHint?: string;
   /** Only this kind of client. */
   clientType?: TaxClientType;
   /** Leaves out clients that can't be chosen here (the server still checks). */
   eligible?: (client: TaxClientSummary) => boolean;
+  /** Adds each client's business and phone, to tell two people with one name apart. */
+  showDetails?: boolean;
 }): ReactElement {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TaxClientSummary[]>();
@@ -83,7 +90,10 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
           {results.map((client) => (
             <li key={client.id}>
               <button type="button" className="flex min-h-11 w-full items-center px-3.5 text-left text-sm font-semibold text-neutral-900 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300" onClick={() => onPick(client)}>
-                <span className="truncate">{client.display_name}</span>
+                <span className="min-w-0 py-1.5">
+                  <span className="block truncate">{client.display_name}</span>
+                  {showDetails && <ClientDetails client={client} />}
+                </span>
               </button>
             </li>
           ))}

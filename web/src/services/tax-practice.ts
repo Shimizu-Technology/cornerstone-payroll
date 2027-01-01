@@ -561,6 +561,43 @@ export interface TaxReturnCreateInput extends TaxReturnInput {
   tax_workflow_stage_id?: number | null;
 }
 
+/** A return, whoever it's for and the papers to ask for, saved together or not at all. */
+export interface TaxReturnStartInput {
+  /** The same key on a retry answers with what the first try saved. */
+  request_key: string;
+  /** A client the firm has, or `client` for someone new. */
+  tax_client_id?: number;
+  client?: TaxClientInput;
+  /** Clients with the same name, phone or business that staff have seen and said are someone else. */
+  confirmed_client_ids?: number[];
+  tax_return: Omit<TaxReturnCreateInput, 'tax_client_id'>;
+  requests?: TaxDocumentAsk[];
+}
+
+export interface TaxReturnStarted {
+  return: TaxReturnSummary;
+  client: TaxClientSummary;
+  document_requests: TaxDocumentRequest[];
+  client_email: TaxClientEmail | null;
+  /** This request was already saved by an earlier try. */
+  repeated: boolean;
+}
+
+/** A client the firm already has with the name, phone or business of a new one (409 tax_client_exists). */
+export interface TaxClientMatch {
+  id: number;
+  name: string;
+  client_type: TaxClientType;
+  business_name: string | null;
+  phone: string | null;
+  archived: boolean;
+}
+
+/** Facts a move can save with it, all or nothing: the signature, and that it was filed. */
+export type TaxReturnMoveFacts = Pick<
+  TaxReturnInput, 'signature_status' | 'signed_at' | 'filing_status' | 'drt_confirmation' | 'irs_confirmation'
+> & { filed_at?: string };
+
 export type TaxReturnState = 'open' | 'finished' | 'all';
 
 /** Every filter runs on the server, so totals stay right at any size. */
@@ -812,7 +849,13 @@ export interface TaxReturnPayments {
 }
 
 /** The payment as it was saved, which on a resend may not be what the form says. */
-export type TaxReturnPaymentRecorded = TaxReturnPayments & { payment: TaxReturnPayment };
+export type TaxReturnPaymentRecorded = TaxReturnPayments & { payment: TaxReturnPayment } & Partial<{
+  /** Only when the payment was sent with `close`: whether the return moved to the finished stage. */
+  closed: boolean;
+  stage: TaxReturnSummary['stage'];
+  previous_stage_id: number | null;
+  client_email: TaxClientEmail | null;
+}>;
 
 export interface TaxReturnPaymentInput {
   amount_cents: number;
@@ -971,16 +1014,18 @@ export const taxPracticeApi = {
     api.get<{ return: TaxReturnDetail }>(returnPath(id), undefined, { signal }).then((response) => response.return),
   createReturn: (input: TaxReturnCreateInput) =>
     api.post<{ return: TaxReturnDetail }>(`${base}/returns`, { tax_return: input }).then((response) => response.return),
+  /** Someone new or a client we have, their return, its fee and the papers to ask for, in one save. */
+  startReturn: (input: TaxReturnStartInput): Promise<TaxReturnStarted> => api.post<TaxReturnStarted>(`${base}/returns/start`, input),
   updateReturn: (id: number, input: TaxReturnInput) =>
     api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input }).then((response) => response.return),
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
-  transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean } = {}) =>
+  transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),
-  /** Moves a return and says what client email the move queued, if any. */
-  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean } = {}) =>
+  /** Moves a return and says what client email the move queued, if any. Facts are saved with the move, or neither is. */
+  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     api.post<{ return: TaxReturnDetail; previous_stage_id: number | null; client_email?: TaxClientEmail | null }>(
       `${returnPath(id)}/transition`,
-      { tax_workflow_stage_id: stageId, ...(options.skipClientEmail ? { skip_client_email: true } : {}) },
+      { tax_workflow_stage_id: stageId, ...(options.facts ? { tax_return: options.facts } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}) },
     ),
   approveReturn: (id: number, input: {
     expected_updated_at: string; expected_next_stage_id: number | null; review_reason?: string; skip_client_email: boolean;
@@ -1075,8 +1120,11 @@ export const taxPracticeApi = {
   /** Payments received for a return, newest first, with what was paid before they were listed. */
   listPayments: (returnId: number, signal?: AbortSignal) =>
     api.get<TaxReturnPayments>(`${returnPath(returnId)}/payments`, undefined, { signal }),
-  recordPayment: (returnId: number, payment: TaxReturnPaymentInput) =>
-    api.post<TaxReturnPaymentRecorded>(`${returnPath(returnId)}/payments`, { payment }),
+  /** Records a payment. With `close`, the return also moves to the finished stage, or neither is saved. */
+  recordPayment: (returnId: number, payment: TaxReturnPaymentInput, options: { close?: boolean; skipClientEmail?: boolean } = {}) =>
+    api.post<TaxReturnPaymentRecorded>(`${returnPath(returnId)}/payments`, {
+      payment, ...(options.close ? { close: true } : {}), ...(options.skipClientEmail ? { skip_client_email: true } : {}),
+    }),
   /** Takes a payment entered by mistake out of the total. It stays in the list with the reason. */
   removePayment: (returnId: number, id: number, reason: string) =>
     api.post<TaxReturnPayments>(`${returnPath(returnId)}/payments/${id}/remove`, { reason }),

@@ -11,12 +11,16 @@ module Api
       #   linked invoice.
       # - create records one and returns it as saved. The same request_key again
       #   returns the first, or 409 with it when the details no longer match.
+      #   close: true also moves the return to the firm's finished stage, under
+      #   the rules of any move: both are saved, or neither is.
       # - remove takes one back with a reason; the line stays in the list.
       # - paid_before corrects the amount paid before payments were listed.
       #
       # The audit log gets IDs and field names, never an amount, a receipt
       # number or a note.
       class TaxReturnPaymentsController < BaseController
+        include TaxReturnWrites
+
         PERMITTED = %i[amount_cents received_on payment_method reference note request_key].freeze
 
         before_action :set_tax_return
@@ -28,7 +32,8 @@ module Api
         end
 
         # POST /api/v1/tax_practice/returns/:return_id/payments
-        # { payment: { amount_cents, received_on, payment_method, reference, note, request_key } }
+        # { payment: { amount_cents, received_on, payment_method, reference, note, request_key },
+        #   close: true, skip_client_email: true }
         def create
           body = params[:payment]
           unless body.respond_to?(:key?)
@@ -40,17 +45,23 @@ module Api
             next result if result.is_a?(TaxReturns::PaymentLedger::Refusal)
 
             unless result.repeated
-              record_change!(result.payment, recorded: true, changed_fields: %w[amount_paid_cents])
+              record_change!(result.payment, { recorded: true, changed_fields: %w[amount_paid_cents] },
+                { payment_id: result.payment.id })
             end
-            result
+            refusal = (close_with!(result.payment) if closing?)
+            refusal || result
           end
           return if performed?
 
-          tax_audit("read", resource: recorded.payment, metadata: { repeated: true }) if recorded.repeated
-          render json: payload.merge(payment: payment_row(recorded.payment)), status: recorded.repeated ? :ok : :created
+          tax_audit("read", resource: recorded.payment, metadata: { repeated: true }) if recorded.repeated && !@closed_from
+          render json: payload.merge(payment: payment_row(recorded.payment)).merge(close_payload), status: recorded.repeated ? :ok : :created
         rescue ActiveRecord::RecordNotUnique
           render_tax_refused(code: "payment_invalid", error: "This payment was already sent for another return. Reload the page.",
             resource_type: "TaxReturnPayment")
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid => error
+          raise unless closing?
+
+          render_return_refused(@tax_return, error)
         end
 
         # POST /api/v1/tax_practice/returns/:return_id/payments/:id/remove { reason }
@@ -99,6 +110,59 @@ module Api
           @ledger ||= TaxReturns::PaymentLedger.new(@tax_return)
         end
 
+        def closing?
+          ActiveModel::Type::Boolean.new.cast(params[:close]) == true
+        end
+
+        # Moves the return to the firm's finished stage in the payment's own
+        # transaction, under its lock. nil once it is there, or a Refusal. A
+        # repeated request never closes a return that has moved since its
+        # payment was saved, so one somebody opened again stays open. The
+        # signature and review rules refuse it as they refuse any move.
+        def close_with!(payment)
+          return if @tax_return.stage&.is_terminal || moved_since?(payment)
+
+          stage = TaxWorkflowStage.lock_finished(tax_organization)
+          return refuse_close("no_finished_stage", "No finished stage is turned on, so this can't be closed. Record the payment " \
+            "without closing it, or ask a Tax admin to turn one on.") unless stage
+
+          previous_stage_id = @tax_return.tax_workflow_stage_id
+          @tax_return.stage = stage
+          @tax_return.save!
+          unless @tax_return.notice? || (@tax_return.filed? && @tax_return.filing_status != "rejected")
+            missing = @tax_return.filing_status == "rejected" ? "The last filing was rejected" : "No filing is recorded on this return"
+            return refuse_close("return_not_filed", "#{missing}, so it can't be closed yet. Record the filing first, or record " \
+              "the payment without closing it.")
+          end
+
+          record_return_write!(@tax_return, stage_change: true, event_metadata: { payment_id: payment.id },
+            audit_metadata: { tax_return_payment_id: payment.id })
+          @closed_from = { previous_stage_id: previous_stage_id, client_email: client_email_after_move(previous_stage_id) }
+          nil
+        end
+
+        # A payment saved before its history entry kept its ID never asked to
+        # close anything, so it can't close the return now either.
+        def moved_since?(payment)
+          events = @tax_return.workflow_events
+          recorded = events.where(event_type: "payment_updated")
+            .where("tax_return_workflow_events.metadata @> ?", { payment_id: payment.id }.to_json).minimum(:id)
+          recorded.nil? || events.where(event_type: "status_changed").exists?([ "tax_return_workflow_events.id > ?", recorded ])
+        end
+
+        def refuse_close(code, error)
+          TaxReturns::PaymentLedger::Refusal.new(code: code, error: error, fields: nil, payment: nil)
+        end
+
+        # Only when closing was asked for: where the return is now, and what
+        # an undo or the client's email line needs.
+        def close_payload
+          return {} unless closing?
+
+          { closed: @tax_return.stage&.is_terminal == true, stage: TaxReturnPayload.stage_reference(@tax_return.stage),
+            previous_stage_id: nil, client_email: nil }.merge(@closed_from || {})
+        end
+
         # The block's result, with a refusal logged and rendered as 422 (409 for
         # a payment already saved) after its transaction has rolled back.
         def change!
@@ -117,14 +181,15 @@ module Api
               reason: "A payment with this key is already saved", metadata: { code: refusal.code, tax_return_id: @tax_return.id })
             render json: { error: refusal.error, code: refusal.code, payment: payment_row(refusal.payment) }, status: :conflict
           elsif refusal
-            render_tax_refused(code: refusal.code, error: refusal.error, resource_type: "TaxReturnPayment",
+            error = refusal.code == "payment_on_invoice" && closing? ? TaxReturns::PaymentLedger::CLOSE_ON_INVOICE : refusal.error
+            render_tax_refused(code: refusal.code, error: error, resource_type: "TaxReturnPayment",
               metadata: { tax_return_id: @tax_return.id, invalid_fields: refusal.fields }.compact)
           end
           result
         end
 
-        def record_change!(resource, metadata)
-          TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user)
+        def record_change!(resource, metadata, event_metadata = {})
+          TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user, metadata: event_metadata)
           record_tax_audit!("mutation", resource: resource, metadata: metadata.merge(tax_return_id: @tax_return.id))
         end
 

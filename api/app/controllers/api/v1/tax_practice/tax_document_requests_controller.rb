@@ -20,8 +20,9 @@ module Api
       #
       # Audit entries carry IDs and field names only, never what was asked for.
       class TaxDocumentRequestsController < BaseController
+        include TaxDocumentRequestWrites
+
         MAX_LISTED = 200
-        ITEM_FIELDS = %i[label category note needed_by].freeze
 
         before_action :set_tax_return
 
@@ -41,7 +42,7 @@ module Api
 
           change(status: :created) do
             service.ask!(items) do |requests, notice|
-              requests.each { |request| audit_change!(request, %w[category label needed_by note status], notice: notice) }
+              requests.each { |request| audit_document_request!(request, %w[category label needed_by note status], notice: notice) }
             end
           end
         end
@@ -58,7 +59,7 @@ module Api
 
           change do
             service.receive!(tax_record_id(params[:id]), document_id: document_id, expected: expected) do |request|
-              audit_change!(request, %w[received_at received_via status tax_return_document_id])
+              audit_document_request!(request, %w[received_at received_via status tax_return_document_id])
             end
           end
         end
@@ -66,7 +67,7 @@ module Api
         # POST /api/v1/tax_practice/returns/:return_id/document_requests/:id/cancel
         def cancel
           change do
-            service.cancel!(tax_record_id(params[:id]), expected: expected) { |request| audit_change!(request, %w[cancelled_at status]) }
+            service.cancel!(tax_record_id(params[:id]), expected: expected) { |request| audit_document_request!(request, %w[cancelled_at status]) }
           end
         end
 
@@ -74,12 +75,12 @@ module Api
         # { reason, needed_by }, with status and ask_round
         def ask_again
           needed_by = params.key?(:needed_by) ? parsed_date(params[:needed_by]) : :unchanged
-          return refuse_date if needed_by == :invalid
+          return refuse_needed_by if needed_by == :invalid
 
           change do
             service.ask_again!(tax_record_id(params[:id]), reason: params[:reason], needed_by: needed_by,
               expected: expected) do |request, notice|
-              audit_change!(request, %w[ask_again_reason ask_round asked_at needed_by status], notice: notice)
+              audit_document_request!(request, %w[ask_again_reason ask_round asked_at needed_by status], notice: notice)
             end
           end
         end
@@ -97,49 +98,6 @@ module Api
 
         def expected
           { status: params[:status].to_s, ask_round: tax_record_id(params[:ask_round]) }
-        end
-
-        # A list of items with parsed dates, or nil once a refusal is rendered.
-        def requested_items
-          list = params[:requests]
-          unless list.is_a?(Array) && list.all? { |item| item.respond_to?(:permit) }
-            render_tax_refused(code: "document_requests_required", resource_type: "TaxDocumentRequest", error: "Say what you need",
-              metadata: { tax_return_id: @tax_return.id })
-            return nil
-          end
-
-          items = list.map do |item|
-            fields = item.permit(*ITEM_FIELDS)
-            fields.to_h.symbolize_keys.merge(needed_by: parsed_date(fields[:needed_by]))
-          end
-          return items if items.none? { |item| item[:needed_by] == :invalid }
-
-          refuse_date
-          nil
-        end
-
-        # A date, nil for none, or :invalid.
-        def parsed_date(value)
-          return nil if value.blank?
-          return :invalid unless value.to_s.match?(TaxPracticeRecord::ISO_DATE)
-
-          date = Date.iso8601(value.to_s)
-          date.year.between?(2000, 2100) ? date : :invalid
-        rescue Date::Error
-          :invalid
-        end
-
-        def refuse_date
-          render_tax_refused(code: "needed_by_invalid", resource_type: "TaxDocumentRequest", error: "Choose a real date",
-            metadata: { tax_return_id: @tax_return.id, invalid_fields: %w[needed_by] })
-        end
-
-        def audit_change!(request, fields, notice: nil)
-          record_tax_audit!("mutation", resource: request, metadata: {
-            tax_return_id: @tax_return.id, changed_fields: fields, status: request.status, ask_round: request.ask_round,
-            received_via: request.received_via, tax_return_document_id: request.tax_return_document_id,
-            tax_practice_notification_id: notice&.id, client_email: notice&.status
-          }.compact)
         end
 
         # The change, then the whole list again; a refusal is logged after its
