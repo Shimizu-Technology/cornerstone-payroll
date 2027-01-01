@@ -170,16 +170,50 @@ describe('Tax results in Find', () => {
     expect(screen.getByRole('button', { name: 'Search Employees for “Example Person”' })).toBeTruthy();
   });
 
+  it('sends no tax number to Tax or to the Employees search, and says why', async () => {
+    access.tax = true;
+    access.listClients.mockResolvedValue({ items: [] });
+    access.listReturns.mockResolvedValue({ items: [] });
+    access.listClients.mockClear();
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'Mina 123-45-6789' } });
+    expect(await screen.findByText('You can’t search by tax number. Use a name, phone or letter number.')).toBeTruthy();
+    expect(access.listClients).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /Search Employees/ })).toBeNull();
+  });
+
+  it.each(['Mina 123-45-6789', '123456789', '12-3456789'])('keeps %s out of the Employees address for staff without Tax access too', (text) => {
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    const box = screen.getByRole('textbox', { name: 'Find a page or client' });
+    fireEvent.change(box, { target: { value: 'Mina Toves' } });
+    expect(screen.getByRole('button', { name: 'Search Employees for “Mina Toves”' })).toBeTruthy();
+    fireEvent.change(box, { target: { value: text } });
+    expect(screen.queryByRole('button', { name: /Search Employees/ })).toBeNull();
+    expect(screen.getByText('You can’t search by tax number. Use a name, phone or letter number.')).toBeTruthy();
+    expect(screen.queryByText('Nothing matches')).toBeNull();
+  });
+
   it('selects the first tax result after an empty search and uses the letter form when its number is blank', async () => {
     access.tax = true;
     access.listClients.mockResolvedValue({ items: [] });
     access.listReturns.mockResolvedValue({
-      items: [{ id: 71, client_display_name: 'Sample Taxpayer', return_type: 'notice', form_type: 'CP2000' }],
+      items: [{ id: 71, client_display_name: 'Sample Taxpayer', return_type: 'notice', form_type: 'CP2000', tax_year: 2026, agency_name: 'IRS', notice_number: null }],
     });
     render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
     fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'CP2000' } });
-    const letter = await screen.findByRole('button', { name: /Sample Taxpayer Tax letter.*CP2000/ });
+    const letter = await screen.findByRole('button', { name: /Sample Taxpayer Tax letter.*2026 · CP2000 · IRS/ });
     expect(letter.className).toContain('bg-primary-50');
+  });
+
+  it('says nothing for what a letter is about until somebody has described it', async () => {
+    access.tax = true;
+    access.listClients.mockResolvedValue({ items: [] });
+    access.listReturns.mockResolvedValue({
+      items: [{ id: 72, client_display_name: 'Sample Taxpayer', return_type: 'notice', form_type: 'Letter to read', tax_year: 2026, agency_name: 'DRT', notice_number: 'A12' }],
+    });
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'A12' } });
+    expect(await screen.findByRole('button', { name: /Sample Taxpayer Tax letter.*2026 · DRT · A12/ })).toBeTruthy();
   });
 
   it('does not repeat Tax requests when only the text after 100 characters changes', async () => {

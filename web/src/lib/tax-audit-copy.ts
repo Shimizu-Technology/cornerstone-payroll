@@ -20,6 +20,7 @@ function articleFor(noun: string): string {
 
 const DESCRIPTIONS: Record<string, ActionWords> = {
   context: { show: 'Opened Tax Practice', admin: 'Opened a Tax admin page' },
+  home: { show: 'Viewed Tax Home' },
   staff_members: { index: 'Viewed staff list' },
   clients: {
     ...STANDARD('client'),

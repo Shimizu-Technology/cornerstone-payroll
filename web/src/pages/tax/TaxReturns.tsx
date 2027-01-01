@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { ChevronLeft, ChevronRight, Plus, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -11,12 +11,16 @@ import { TaxNewReturnDialog, type NewReturnClient } from '@/components/tax/TaxNe
 import { TaxDialog } from '@/components/tax/TaxFormParts';
 import { PersonSelect } from '@/components/tax/TaxPickers';
 import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
+import { SearchNote } from '@/components/tax/SearchNote';
 import { TaxReturnRows } from '@/components/tax/TaxReturnRows';
+import { useListSearch } from '@/hooks/useListSearch';
+import { useLiveReturns } from '@/hooks/useLiveReturns';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { TaxReturnsBulkBar } from '@/components/tax/TaxReturnsBulkBar';
 import {
-  errorCode, guamToday, isInReviewStage, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
-  returnListReturnKey, returnTitle, stageColor, TAX_LETTERS_PATH, TAX_STAGES_PATH, taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
+  errorCode, guamToday, isInReviewStage, JURISDICTION_LABELS, keptListSearch, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
+  rememberReturnOrigin, returnListReturnKey, returnTitle, stageColor, TAX_LETTERS_PATH, TAX_RETURNS_PATH, TAX_STAGES_PATH, taxClientPath,
+  taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -130,7 +134,6 @@ function TaxReturnsList(): ReactElement {
   const navigate = useNavigate();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
-  const query = params.get('q') ?? '';
   const year = positiveId(params.get('year'));
   const stageId = positiveId(params.get('stage'));
   const returnType = oneOf(params.get('type'), RETURN_TYPES);
@@ -145,7 +148,6 @@ function TaxReturnsList(): ReactElement {
   const quickStage = oneOf(params.get('quick'), QUICK_FILTERS);
   const clientId = positiveId(params.get('client'));
   const page = positiveId(params.get('page')) ?? 1;
-  const [searchText, setSearchText] = useState(query);
   const [result, setResult] = useState<TaxReturnPage>();
   const [moreOpen, setMoreOpen] = useState(false);
   const chipsRef = useRef<HTMLFieldSetElement>(null);
@@ -182,6 +184,13 @@ function TaxReturnsList(): ReactElement {
     return () => globalThis.clearTimeout(timer);
   }, [inlineNotice]);
 
+  // What “Back to Returns” on a return comes back to.
+  const rememberList = useCallback((search: URLSearchParams) => {
+    const kept = keptListSearch(search);
+    writeTaxSession(returnListReturnKey(context), kept);
+    rememberReturnOrigin(context, `${TAX_RETURNS_PATH}${kept}`);
+  }, [context]);
+
   // Filters live in the URL, so back, reload and a shared link land on the same list (UX-05).
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
     setParams((current) => {
@@ -190,23 +199,16 @@ function TaxReturnsList(): ReactElement {
         if (value === null || value === '') next.delete(key);
         else next.set(key, value);
       });
+      // Now, not once the list is drawn again: a return opened straight away still comes back here.
+      rememberList(next);
       return next;
     }, { replace });
-  }, [setParams]);
+  }, [setParams, rememberList]);
 
-  useEffect(() => { setSearchText(query); }, [query]);
-  useEffect(() => {
-    if (searchText.trim() === query) return;
-    const timer = globalThis.setTimeout(() => setParam({ q: searchText.trim() || null, page: null }), 300);
-    return () => globalThis.clearTimeout(timer);
-  }, [searchText, query, setParam]);
+  const searchFor = useCallback((next: string) => setParam({ q: next || null, page: null }), [setParam]);
+  const { text: searchText, setText: setSearchText, query, taxNumber } = useListSearch(params.get('q') ?? '', searchFor);
 
-  useEffect(() => {
-    const search = new URLSearchParams(location.search);
-    search.delete('new');
-    const value = search.toString();
-    writeTaxSession(returnListReturnKey(context), value ? `?${value}` : '');
-  }, [location.search, context]);
+  useEffect(() => { rememberList(new URLSearchParams(location.search)); }, [location.search, rememberList]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -247,6 +249,24 @@ function TaxReturnsList(): ReactElement {
     setAllMatching(false);
   }, [filterKey]);
 
+  // A ticked return that leaves the page it was ticked on isn't ticked any more, so a change never reaches one
+  // nobody can see. Ticks on other pages stay.
+  const ticked = useRef(selectedIds);
+  const shownPage = useRef<TaxReturnPage>(undefined);
+  useLayoutEffect(() => { ticked.current = selectedIds; }, [selectedIds]);
+  useLayoutEffect(() => {
+    // A failed load shows nothing; the one after it is compared with the last page that did show.
+    if (!result) return;
+    const before = shownPage.current;
+    shownPage.current = result;
+    if (!before || before.page !== result.page) return;
+    const now = new Set(result.items.map((item) => item.id));
+    const gone = before.items.filter((item) => !now.has(item.id) && ticked.current.has(item.id)).map((item) => item.id);
+    if (gone.length === 0) return;
+    setSelectedIds((current) => new Set([...current].filter((id) => !gone.includes(id))));
+    setSelectionHint(gone.length === 1 ? 'A return you’d selected left this page, so it isn’t selected now.' : `${gone.length} returns you’d selected left this page, so they aren’t selected now.`);
+  }, [result]);
+
   const filtered = query !== '' || Boolean(
     year || stageId || returnType || jurisdiction || payment || assigned || clientId
     || reviewMine || dueFilter || reviewerParam || unpaidOnly || quickStage
@@ -270,6 +290,17 @@ function TaxReturnsList(): ReactElement {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [filterKey, page, attempt]);
+
+  // A change by somebody else shows by itself, without moving the list under whoever is using it.
+  const listRef = useRef<HTMLDivElement>(null);
+  const readAgain = useCallback((signal: AbortSignal) => taxPracticeApi.listReturns({
+    ...(JSON.parse(filterKey) as Omit<TaxReturnFilters, 'page' | 'per_page'>), counts: true, page, per_page: PER_PAGE, refresh: true,
+  }, signal), [filterKey, page]);
+  const live = useLiveReturns({
+    listRef, result, setResult, read: readAgain, listKey: `${page}:${filterKey}`, choosing: selectedIds.size > 0,
+    paused: loading || savingRowId !== null || bulkBusy || allMatching || params.has('new') || Boolean(reviewPrompt?.open) || Boolean(bulkConfirm?.open),
+    onRefused: () => setAttempt((value) => value + 1),
+  });
 
   const staffPeople = useTaxStaffPeople(context, { seedReturns: result?.items, skipReturnsFetch: true });
 
@@ -681,7 +712,7 @@ function TaxReturnsList(): ReactElement {
   const finishedCount = counts?.finished ?? 0;
   const offerFinished = allOpen && finishedCount > 0;
   const showFinished = () => setParam({ ...NO_CHIPS, state: 'finished' });
-  const hasMessage = Boolean(inlineError || inlineNotice || selectionHint || bulkReport);
+  const hasMessage = Boolean(inlineError || inlineNotice || selectionHint || bulkReport || live.waiting || live.outOfDate);
   const narrowed = query !== '' || Boolean(clientId || year || reviewerParam || returnType || jurisdiction || payment);
 
   return (
@@ -705,6 +736,8 @@ function TaxReturnsList(): ReactElement {
           <Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />New return
         </Button>
       </div>
+
+      <SearchNote show={taxNumber} />
 
       {clientId && (
         <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -872,7 +905,7 @@ function TaxReturnsList(): ReactElement {
           )}
         </div>
       ) : result ? (
-        <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
+        <div ref={listRef} tabIndex={-1} className={cn('outline-none', loading && 'opacity-60 transition-opacity motion-reduce:transition-none')} aria-busy={loading || undefined}>
           <TaxReturnRows
             items={displayedItems}
             stages={stages}
@@ -928,6 +961,18 @@ function TaxReturnsList(): ReactElement {
             </Alert>
           )}
           {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
+          {live.outOfDate && (
+            <Alert className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>We couldn’t check for changes, so this list may be out of date. We’ll keep trying.</span>
+              <Button type="button" variant="outline" loading={live.checking} onClick={live.checkNow}>Check now</Button>
+            </Alert>
+          )}
+          {live.waiting && !live.outOfDate && (
+            <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>The list changed while you were using it.</span>
+              <Button type="button" variant="outline" onClick={live.showLatest}>Show the latest</Button>
+            </Alert>
+          )}
           {selectionHint && <Alert tone="info" role="status">{selectionHint}</Alert>}
           {bulkReport && (
             <Alert tone={bulkReport.tone} className="space-y-2">

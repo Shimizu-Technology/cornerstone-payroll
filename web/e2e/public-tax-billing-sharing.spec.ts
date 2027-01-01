@@ -160,7 +160,7 @@ async function mockStaff(page: Page) {
         truncated: false,
       });
     }
-    if (path === '/tax_practice/returns/summary') return json({ counts: { total: 1, open: 1, finished: 0, late: 0, due_soon: 0, in_review: 0, ready_for_pickup: 0, unpaid: 1, mine: 1, waiting_for_my_review: 0 }, by_stage: [], today: '2026-12-10', late_returns: [], waiting_for_my_review: [] });
+    if (path === '/tax_practice/home') return json({ today: '2026-12-10', counts: { total: 1, open: 1, late: 0, mine: 1, waiting_for_my_review: 0, due_soon: 0, nobody: 0, unpaid: 1 }, stages: [], next_up: { total: 0, skipped: 0, items: [] }, tasks: [] });
     if (path === '/tax_practice/returns') return json({ returns: [record], meta: { page: 1, per_page: 100, total: 1 } });
     if (path === '/tax_practice/returns/71') {
       if (method === 'PATCH') Object.assign(record, body().tax_return as Json);
@@ -567,8 +567,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
     test('says once where a Social Security number belongs, and saving a birth date says so', async ({ page }) => {
       await mockStaff(page);
-      await page.goto('/tax');
-      await page.getByRole('button', { name: 'New client' }).click();
+      await page.goto('/tax/clients');
+      await page.getByRole('button', { name: 'Add client' }).first().click();
       await expect(page.getByRole('dialog').getByText(/doesn’t keep Social Security numbers/)).toBeVisible();
       await shot(page, 'new-client-ssn', width, page.getByRole('dialog').getByText(/doesn’t keep Social Security numbers/));
 

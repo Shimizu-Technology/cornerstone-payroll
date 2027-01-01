@@ -82,6 +82,9 @@ export const dailyTaskDraftKey = (scope: TaxStorageScope, day: string) => storag
 /** The unsaved new-transmittal draft. It names its client, so it never reappears for another one. */
 export const newTransmittalDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-transmittal-draft');
 
+/** The returns this person put off on Tax Home, for this visit only. */
+export const skippedReturnsKey = (scope: TaxStorageScope) => storageKey(scope, 'home-skipped');
+
 export function readTaxSession(key: string): string | null {
   try {
     return globalThis.sessionStorage?.getItem(key) ?? null;
@@ -103,31 +106,37 @@ export function returnListReturnPath(scope: TaxStorageScope): string {
   return `${TAX_RETURNS_PATH}${readTaxSession(returnListReturnKey(scope)) ?? ''}`;
 }
 
+/** A list's filters as kept for coming back to it: never the "new" form, never a tax number somebody searched for. */
+export function keptListSearch(search: string | URLSearchParams): string {
+  const kept = new URLSearchParams(search);
+  kept.delete('new');
+  if (hasTaxNumber(kept.get('q') ?? '')) kept.delete('q');
+  return kept.size ? `?${kept.toString()}` : '';
+}
+
 const isReturnPath = (path: string) => /^\/tax\/returns\/\d+(\/|\?|$)/.test(path);
 
 /** Keeps the Tax page someone is on, filters included, unless it is a return itself. */
 export function rememberReturnOrigin(scope: TaxStorageScope, path: string): void {
   if (isReturnPath(path)) return;
   const [pathname, search] = path.split('?');
-  const params = new URLSearchParams(search);
-  // Going back never opens the "new" form again.
-  params.delete('new');
-  writeTaxSession(returnOriginKey(scope), `${pathname}${params.size ? `?${params.toString()}` : ''}`);
+  writeTaxSession(returnOriginKey(scope), `${pathname}${keptListSearch(search ?? '')}`);
 }
 
 const ORIGIN_LABELS: [RegExp, string][] = [
   [/^\/tax\/?$/, 'Home'], [/^\/tax\/returns\/?$/, 'Returns'], [/^\/tax\/clients\/\d+/, 'Client'], [/^\/tax\/clients\/?$/, 'Clients'],
+  [/^\/tax\/letters\/?$/, 'Letters'],
   [/^\/tax\/daily-tasks/, 'Daily tasks'], [/^\/tax\/transmittals/, 'Transmittals'], [/^\/tax\/audit-logs/, 'Activity log'],
 ];
 
 /** Where a return's back link goes and what it says: the page it was opened from, or the Returns list as it was last filtered. */
 export function returnOrigin(scope: TaxStorageScope): { path: string; label: string } {
   const stored = readTaxSession(returnOriginKey(scope)) ?? '';
-  const [pathname, search = ''] = stored.split('?');
+  const [pathname] = stored.split('?');
   const label = ORIGIN_LABELS.find(([pattern]) => pattern.test(pathname))?.[1];
   if (!label || label === 'Returns') {
     const path = label ? stored : returnListReturnPath(scope);
-    return { path, label: new URLSearchParams(search || path.split('?')[1]).get('type') === 'notice' ? 'Letters' : 'Returns' };
+    return { path, label: new URLSearchParams(path.split('?')[1]).get('type') === 'notice' ? 'Letters' : 'Returns' };
   }
   return { path: stored, label };
 }
@@ -171,12 +180,13 @@ interface ReturnNameParts { tax_year: number; return_type: string; form_type: st
 
 /** The full name of a return, for dialogs, checkboxes and messages. */
 export function returnTitle(item: ReturnNameParts): string {
-  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · ${item.return_type === 'notice' ? '' : 'Form '}${item.form_type}` : ''}`;
+  const name = letterSubject(item);
+  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${name ? ` · ${item.return_type === 'notice' ? '' : 'Form '}${name}` : ''}`;
 }
 
 /** The short name that fits one line of the list, such as "2026 1040". */
 export function shortReturnTitle(item: ReturnNameParts): string {
-  if (item.return_type === 'notice') return `${item.tax_year} ${item.form_type && item.form_type !== 'general' ? item.form_type : 'Letter'}`;
+  if (item.return_type === 'notice') return `${item.tax_year} ${letterSubject(item) ?? 'Letter'}`;
   const form = item.form_type && item.form_type !== 'general' ? item.form_type : RETURN_TYPE_LABELS[item.return_type] ?? 'Return';
   return `${item.tax_year} ${form}`;
 }
@@ -184,12 +194,32 @@ export function shortReturnTitle(item: ReturnNameParts): string {
 /** A stage's own color, or gray for a return with no stage or a stage with no color. */
 export const stageColor = (color?: string | null): string => color ?? '#64748B';
 
+/** A light wash of the stage's own color with text dark enough to read on it, whatever color the firm picked. */
+export function stageStyle(color?: string | null): { backgroundColor: string; borderColor: string; color: string } {
+  const own = stageColor(color);
+  return {
+    backgroundColor: `color-mix(in srgb, ${own} 14%, #fff)`,
+    borderColor: `color-mix(in srgb, ${own} 35%, #fff)`,
+    color: `color-mix(in srgb, ${own} 40%, #020617)`,
+  };
+}
+
 export const JURISDICTION_LABELS: Record<TaxJurisdiction | string, string> = {
   guam: 'Guam (DRT)', federal: 'Federal (IRS)', both: 'Guam and federal', other: 'Other agency',
 };
 
 export function returnAgency(item: { agency_name?: string | null; jurisdiction: string }): string {
   return item.agency_name ?? JURISDICTION_LABELS[item.jurisdiction] ?? 'Agency';
+}
+
+/** What a letter is about; nothing for one nobody has described yet. */
+export function letterSubject(item: { form_type: string | null }): string | null {
+  return item.form_type && !['general', 'Letter to read'].includes(item.form_type) ? item.form_type : null;
+}
+
+/** Which letter it is, in one line: "Letter CP2000 · IRS · Proposed changes to your return". */
+export function letterLine(item: { form_type: string | null; notice_number?: string | null; agency_name?: string | null; jurisdiction: string }): string {
+  return [['Letter', item.notice_number?.trim()].filter(Boolean).join(' '), returnAgency(item), letterSubject(item)].filter(Boolean).join(' · ');
 }
 
 export const TAX_DATE_ERROR = 'Enter a date with a year from 1990 to 2100.';
@@ -696,3 +726,16 @@ export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Ent
 
 /** Shows the bill to the client. A bill sits on its return, so the return has to be in their portal too. */
 export const SHARE_BILL: TaxReturnInput = { bill_shared: true, portal_visible: true };
+
+const DIGIT_RUN = /\d(?:[\s.\u2010-\u2015\u2212-]*\d)*/g;
+// 123-45-6789 or 12-3456789 as far as it has been typed (no phone number is written that way), inside a longer run of digits.
+const TAX_NUMBER_SHAPE = /(?<!\d)(?:\d{3}[\s.\u2010-\u2015\u2212-]+\d{2}[\s.\u2010-\u2015\u2212-]+(?:\d{4}(?!\d)|\d{1,3}$)|\d{2}[\s.\u2010-\u2015\u2212-]+(?:\d{7}(?!\d)|\d{5,6}$)|\d{9}(?!\d))/;
+
+/**
+ * Whether text has an SSN, ITIN or EIN in it, however it's spaced: nine digits
+ * in a row, or one of their shapes beside other numbers. Phone numbers have 7,
+ * 10 or 11 digits. Such text is never sent in a web address or kept.
+ */
+export function hasTaxNumber(text: string): boolean {
+  return (text.normalize('NFKC').match(DIGIT_RUN) ?? []).some((run) => run.replace(/\D/g, '').length === 9 || TAX_NUMBER_SHAPE.test(run));
+}

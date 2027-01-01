@@ -1,4 +1,6 @@
-import { askCategory, defaultTaxYear, guamToday, parseDollarsToCents, requestKey, TAX_DATE_ERROR, validTaxDate } from '@/lib/tax-practice';
+import {
+  askCategory, defaultTaxYear, guamToday, hasTaxNumber, parseDollarsToCents, requestKey, TAX_DATE_ERROR, validTaxDate,
+} from '@/lib/tax-practice';
 import type {
   TaxClientInput, TaxClientType, TaxJurisdiction, TaxPriority, TaxReturnStartInput, TaxReturnType, TaxWorkflowStage,
 } from '@/services/tax-practice';
@@ -65,6 +67,34 @@ export function emptyStartDraft(): StartDraft {
     assigned_to_id: '', reviewed_by_id: '', stage_id: null, jurisdiction: null, priority: 'normal', notes: '',
     papers: [], paper: '', confirmed_client_ids: [],
   };
+}
+
+const BUSINESS_WORDS = /\b(llc|l\.l\.c|inc|corp|corporation|company|co|ltd|lp|llp|pllc|pc|dba|enterprises?|services?|restaurant|kitchen|store|shop|market|group)\b\.?/i;
+
+const capital = (words: string) => words.replace(/(^|[\s'-])(\p{Ll})/gu, (_, before: string, letter: string) => before + letter.toUpperCase())
+  .replace(/\b(llc|llp|pllc|lp|dba)\b/gi, (word) => word.toUpperCase());
+
+/**
+ * What someone typed to look for a client, as the start of a new one: a phone
+ * number, an email, a business, or a name as "First Last" or "Last, First".
+ * One word alone is the last name, since that's what Home suggests typing.
+ * Nothing is kept from text with a tax number in it.
+ */
+export function typedClient(typed: string): Partial<StartDraft> {
+  const text = typed.trim().replace(/\s+/g, ' ');
+  if (!text || hasTaxNumber(typed)) return {};
+  if (/^[+()\d.\s-]+$/.test(text)) return /\d{4}/.test(text.replace(/\D/g, '')) ? { phone: text } : {};
+  if (/^\S+@\S+$/.test(text)) return { email: text };
+  // A letter number (CP2000) isn't anybody's name.
+  if (/^[a-z]{1,4}[\s-]?\d+[a-z]?$/i.test(text)) return {};
+  const name = text === text.toLowerCase() ? capital(text) : text;
+  if (BUSINESS_WORDS.test(name) || /\d|&/.test(name)) return { client_type: 'business', business_name: name };
+  if (name.includes(',')) {
+    const [last, ...first] = name.split(',');
+    return { first_name: first.join(' ').trim(), last_name: last.trim() };
+  }
+  const words = name.split(' ');
+  return words.length === 1 ? { last_name: name } : { first_name: words.slice(0, -1).join(' '), last_name: words[words.length - 1] };
 }
 
 /** What's kept across a reload: everything typed except the birth date. */

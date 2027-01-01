@@ -139,7 +139,7 @@ class TaxReturnListQuery
   # GROUP BY stage.
   def counts
     count_each(base, total: :all, open: :open, finished: :finished, late: :late, due_soon: :due_soon, in_review: :in_review,
-      ready_for_pickup: :ready_for_pickup, unpaid: :unpaid, mine: :mine, waiting_for_my_review: :waiting_for_my_review)
+      ready_for_pickup: :ready_for_pickup, unpaid: :unpaid, mine: :mine, nobody: :nobody, waiting_for_my_review: :waiting_for_my_review)
       .merge(by_stage: stage_rows(base.group(:tax_workflow_stage_id).count))
   end
 

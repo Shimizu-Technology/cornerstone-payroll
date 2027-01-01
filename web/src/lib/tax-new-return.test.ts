@@ -2,8 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkStartDraft, emptyStartDraft, readStartDraft, startDueDate, startForm, startInput, startLabel, startPapers, startStage, storedStartDraft,
-  usualDueDate, type StartDraft,
+  typedClient, usualDueDate, type StartDraft,
 } from './tax-new-return';
+import { hasTaxNumber } from './tax-practice';
 import type { TaxWorkflowStage } from '@/services/tax-practice';
 
 const TODAY = '2027-01-05';
@@ -108,5 +109,43 @@ describe('the New return form', () => {
     expect(readStartDraft(stored)).toEqual({ ...typed, date_of_birth: '' });
     expect(readStartDraft('not json')).toBeNull();
     expect(readStartDraft('[]')).toBeNull();
+  });
+});
+
+describe('someone new, from what was typed to look for them', () => {
+  it.each([
+    ['rosa quan', { first_name: 'Rosa', last_name: 'Quan' }],
+    ['Quan, Rosa Marie', { first_name: 'Rosa Marie', last_name: 'Quan' }],
+    ['Ana de la Cruz', { first_name: 'Ana de la', last_name: 'Cruz' }],
+    ['quan', { last_name: 'Quan' }],
+    ['MacArthur', { last_name: 'MacArthur' }],
+    ['  harbor  kitchen llc ', { client_type: 'business', business_name: 'Harbor Kitchen LLC' }],
+    ['Smith & Sons', { client_type: 'business', business_name: 'Smith & Sons' }],
+    ['671-555-0142', { phone: '671-555-0142' }],
+    ['rosa@example.com', { email: 'rosa@example.com' }],
+    ['0142', { phone: '0142' }],
+    ['12', {}],
+    ['CP2000', {}],
+    ['LT-11', {}],
+    ['', {}],
+  ])('reads “%s”', (typed, expected) => {
+    expect(typedClient(typed)).toEqual(expected);
+  });
+});
+
+describe('tax numbers typed to look for someone', () => {
+  it.each([
+    '123-45-6789', '123 45 6789', '123–45–6789', '123.45.6789', '900-70-1234', '12-3456789', '12 3456789', '123456789', '123 456 789',
+    'Mina 123-45-6789', '123-45-6789 Mina', 'Mina123456789', '671-555-0142 123-45-6789', 'CP2000 12-3456789', '123-45-67', '12-34567', '12-345678', '12 34567', 'Mina 12-345678', '１２３４５６７８９',
+  ])('sees one in %s, and starts nobody from it', (typed) => {
+    expect(hasTaxNumber(typed)).toBe(true);
+    expect(typedClient(typed)).toEqual({});
+  });
+
+  it.each([
+    '555-0142', '5550142', '671-555-0142', '(671) 555-0142', '6715550142', '1-671-555-0142', '+1 (671) 555-0142', '16715550142', '0142',
+    '555-0142 671-555-0188', 'CP2000', 'CP 2000', 'LTR 3219C', 'DRT-2026-0012345', 'L0123456789', '202601234567', 'Mina Toves', '2026 1040', '12-31-2026', '12/31/2026', '2026-12-31', '12-3456',
+  ])('leaves %s alone', (typed) => {
+    expect(hasTaxNumber(typed)).toBe(false);
   });
 });

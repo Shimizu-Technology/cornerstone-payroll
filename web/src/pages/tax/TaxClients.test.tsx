@@ -86,6 +86,16 @@ describe('Tax client list', () => {
     }
   });
 
+  it('never searches for a tax number or puts one in the address, and says why', async () => {
+    renderList('/tax/clients?status=archived');
+    await screen.findAllByText('Sample Taxpayer');
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search clients' }), '12-3456789');
+    expect(await screen.findByText('You can’t search by tax number. Use a name, phone or letter number.')).toBeTruthy();
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 350); }); });
+    expect(screen.getByTestId('where').textContent).toBe('/tax/clients?status=archived');
+    expect(mocks.listClients.mock.calls.every(([filters]) => !/\d/.test(filters.q))).toBe(true);
+  });
+
   it('links each client to its own page, uses the updated search placeholder, and shows the Latest return stage badge from the server', async () => {
     mocks.listClients.mockResolvedValue({
       items: [
