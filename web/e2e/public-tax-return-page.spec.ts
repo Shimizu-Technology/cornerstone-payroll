@@ -190,13 +190,12 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(target).toBeFocused();
         await page.waitForTimeout(400);
         await expect(target).toBeInViewport();
-        // Not under the bar that stays at the top of a phone.
-        const covered = await target.evaluate((element) => {
+        // Not under the bar that stays at the top of a phone. The cards above may still be settling.
+        await expect.poll(() => target.evaluate((element) => {
           const at = element.getBoundingClientRect();
           const front = document.elementFromPoint(at.left + 4, at.top + at.height / 2);
           return !(front && (element.contains(front) || front.contains(element)));
-        });
-        expect(covered, `${part} is covered`).toBe(false);
+        }), { message: `${part} is covered` }).toBe(false);
       }
       await desk.open(page, '/tax/returns/71/documents?ask=1');
       await expect(page.getByRole('dialog', { name: 'Ask for papers' })).toBeVisible();
