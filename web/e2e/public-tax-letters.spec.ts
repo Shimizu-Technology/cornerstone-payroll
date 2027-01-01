@@ -45,6 +45,7 @@ class LettersFixture {
   uploads = 0;
   failUpload = false;
   refuseUpdate = false;
+  pageSize?: number;
 
   constructor(private payroll: boolean, empty = false) {
     this.tax = empty ? [] : [{ ...TAX }];
@@ -92,10 +93,13 @@ class LettersFixture {
       const rows = [...this.tax, ...(this.payroll && !url.searchParams.has('client') ? [PAYROLL] : [])].filter((row) =>
         !q || row.client_name.toLowerCase().includes(q) || row.number.toLowerCase().includes(q))
         .sort((left, right) => (left.due_on ?? '').localeCompare(right.due_on ?? '') || left.kind.localeCompare(right.kind) || left.id - right.id);
+      const matching = tab === 'mine' ? rows.filter((row) => row.assigned_to_id === 3) : tab === 'answered' ? [] : rows;
+      const after = Number(url.searchParams.get('after'));
+      const next = after + (this.pageSize ?? matching.length);
       return json({
-        letters: tab === 'mine' ? rows.filter((row) => row.assigned_to_id === 3) : tab === 'answered' ? [] : rows,
+        letters: matching.slice(after, next),
         counts: { to_answer: rows.length, mine: rows.filter((row) => row.assigned_to_id === 3).length, answered: 0 },
-        meta: { today: TODAY, after: null, can_open_payroll: this.payroll, can_log_payroll: this.payroll },
+        meta: { today: TODAY, after: next < matching.length ? String(next) : null, can_open_payroll: this.payroll, can_log_payroll: this.payroll },
       });
     }
     if (path === '/tax_practice/returns/start') {
@@ -247,6 +251,21 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('link', { name: /DEMO-SAVED/ })).toBeVisible();
       expect(firm.starts).toHaveLength(1);
       expect(firm.starts[0]).toMatchObject({ letter: { no_answer_by: true } });
+    });
+
+    test('keeps the second page and row focus after handing the letter over', async ({ page }) => {
+      const firm = new LettersFixture(true);
+      firm.pageSize = 1;
+      firm.tax.push({ ...TAX, id: 73, number: 'SECOND-PAGE' });
+      await firm.open(page, '/tax/letters?client=12');
+      await page.getByRole('button', { name: 'Next' }).click();
+      const row = page.getByRole('listitem').filter({ hasText: 'SECOND-PAGE' });
+      const owner = row.getByRole('combobox');
+      await row.getByRole('button', { name: /Change answer-by date/ }).press('Shift+Tab');
+      await owner.selectOption('7');
+      await expect(owner).toHaveValue('7');
+      await expect(owner).toBeFocused();
+      await expect(page.getByRole('button', { name: 'Previous' })).toBeEnabled();
     });
 
     test('a refused assignment leaves the row and keyboard focus in place', async ({ page }) => {
