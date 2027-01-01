@@ -444,6 +444,13 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Move return' }).click();
       await expect(page.getByRole('alert').filter({ hasText: 'A reviewer needs to approve this first.' })).toBeVisible();
       await reviewEvidence(page, 'refused-move', viewport.width);
+      if (!phone) {
+        await page.goto('/tax/returns?state=all');
+        const stage = page.getByLabel('Stage for Sample Taxpayer 2026');
+        await stage.selectOption('5');
+        await expect(page.getByText(/A reviewer needs to approve this first/)).toBeVisible();
+        await expect(stage).toHaveValue('4');
+      }
     });
 
     test('an allowed self-approval asks for a reason', async ({ page }) => {

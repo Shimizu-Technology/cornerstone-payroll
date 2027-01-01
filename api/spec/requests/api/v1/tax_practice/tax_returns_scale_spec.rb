@@ -199,6 +199,8 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       end
 
       it "asks the database the same number of times for one return as for many" do
+        # The elapsed setup time must not add a cold RLS check to one measurement.
+        stub_const("RlsDatabase::ISOLATED_RUNTIME_TTL", 1.hour)
         queries = lambda do |path|
           seen = 0
           counter = ->(*, payload) { seen += 1 unless payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name]) }
@@ -777,6 +779,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
             created_at: now, updated_at: now }
         end
         client_ids = TaxClient.insert_all!(client_rows, returning: %w[id]).rows.flatten
+        stages.fetch("ready_to_sign").update!(requires_review_before_entry: false)
         open_stages = %w[intake_received documents_pending in_preparation in_review ready_to_sign].map { |key| stages.fetch(key).id }
         rows = []
         client_ids.each_with_index do |client_id, index|
@@ -796,6 +799,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
     end
 
     it "serves the summary and list with a fixed number of queries, and notes the timings" do
+      stub_const("RlsDatabase::ISOLATED_RUNTIME_TTL", 1.hour)
       headers = tax_sign_in(preparer)
       get "#{returns_path}/summary", headers: headers # warm up
       summary_queries = nil
