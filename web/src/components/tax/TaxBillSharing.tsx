@@ -84,7 +84,10 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
     if (!preview) return;
     void run(async () => {
       setFailure(undefined);
-      const { recipient_email: _address, skip_label: _label, ...plan } = preview;
+      const plan: TaxBillConfirmation = {
+        method: preview.method, skip_reason: preview.skip_reason, show_return: preview.show_return,
+        balance_cents: preview.balance_cents, test_capture: preview.test_capture, confirmation_digest: preview.confirmation_digest,
+      };
       const request = pendingBillRequest(keySlot) ?? pending ?? { key: requestKey(), dueOn, plan };
       setPending(request);
       setDueOn(request.dueOn);
@@ -137,11 +140,13 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
         {preview && pending
           ? <Alert tone="info">Check what happened to the bill you already confirmed.</Alert>
           : preview
-            ? <Alert tone="info">{billPlan(preview, name)} {preview.recipient_email && !preview.skip_reason && (
-              <span className="mt-1 block break-all">Email address {preview.recipient_email}</span>
-            )} {printing && (
-            <Link to={taxClientPath(taxReturn.tax_client_id)} className="font-semibold underline">Add an email on the client’s page.</Link>
-          )}</Alert>
+            ? <Alert tone="info">
+              {billPlan(preview, name)} {preview.recipient_email && !preview.skip_reason && (
+                <span className="mt-1 block break-all">Email address {preview.recipient_email}</span>
+              )} {printing && (
+                <Link to={taxClientPath(taxReturn.tax_client_id)} className="font-semibold underline">Add an email on the client’s page.</Link>
+              )}
+            </Alert>
             : <p role="status" className="text-sm text-neutral-700">{previewFailure?.message ?? 'Checking how the client will get the bill…'}</p>}
         {failure && <Alert tone="error">{failure}</Alert>}
       </form>

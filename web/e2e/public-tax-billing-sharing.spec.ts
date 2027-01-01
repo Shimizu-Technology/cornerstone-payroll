@@ -68,7 +68,7 @@ async function mockStaff(page: Page) {
   const state = {
     record, invoice: null as Json | null, payments: [] as Json[], consents: [] as Json[], requests: [] as Json[], invitations: [] as Json[], documents: [] as Json[],
     billMode: 'portal' as TaxBillPreview['method'], billSkip: null as string | null, billSkipLabel: null as string | null,
-    billTestCapture: false, billArchived: false,
+    billTestCapture: false, billArchived: false, billWaiting: false,
     billSends: new Map<string, NonNullable<TaxBillDelivery['last']>>(), billRequests: [] as string[],
     confirmedBill: null as { fee: number; due: unknown } | null, loseNextBillAnswer: false, paymentReads: 0,
     settings: { transmittal_prefix: 'T', number_format: 'T-{year}-{number}', saved: true, payment_instructions: null } as Json,
@@ -95,6 +95,10 @@ async function mockStaff(page: Page) {
       last: last ? { ...last, changed } : null };
   };
   const shown = (): Json => ({ ...record, bill: billed(), bill_delivery: delivery() });
+  const clientEmail = (notice: NonNullable<TaxBillDelivery['last']>) => ({
+    id: notice.id, subject: 'Your bill is ready', status: notice.status, skip_label: notice.skip_label,
+    deliver_after: notice.deliver_after, test_capture: notice.test_capture,
+  });
   const plan = (): TaxBillPreview => ({
     method: state.billMode, show_return: state.billMode === 'portal' && !record.portal_visible,
     skip_reason: state.billSkip, skip_label: state.billSkipLabel, test_capture: state.billTestCapture, balance_cents: Number(billed().balance_cents),
@@ -200,9 +204,9 @@ async function mockStaff(page: Page) {
         const { method: billMethod, skip_label: skipLabel } = plan();
         record.bill_due_on = input.due_on;
         if (billMethod === 'portal') Object.assign(record, { bill_shared: true, portal_visible: true });
-        const status = billMethod === 'print' ? 'printed' : skipLabel ? 'skipped' : state.billTestCapture ? 'pending' : 'sent';
+        const status = billMethod === 'print' ? 'printed' : skipLabel ? 'skipped' : state.billTestCapture || state.billWaiting ? 'pending' : 'sent';
         state.billSends.set(key, { id: state.billSends.size + 1, method: billMethod, status, at: '2027-01-02T00:00:00Z',
-          deliver_after: null, skip_label: skipLabel, changed: false, test_capture: state.billTestCapture });
+          deliver_after: status === 'pending' ? '2027-01-02T00:05:00Z' : null, skip_label: skipLabel, changed: false, test_capture: state.billTestCapture });
         state.confirmedBill = { fee: Number(record.final_fee_cents), due: record.bill_due_on };
       }
       if (state.loseNextBillAnswer) {
@@ -215,6 +219,14 @@ async function mockStaff(page: Page) {
     }
     if (path === '/tax_practice/returns/71/bill/pdf') {
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4' });
+    }
+    if (path === '/tax_practice/returns/71/client_emails') {
+      return json({ client_emails: Array.from(state.billSends.values()).filter((notice) => notice.method !== 'print').map(clientEmail) });
+    }
+    if (path === '/tax_practice/returns/71/client_emails/1/skip') {
+      const notice = Array.from(state.billSends.values()).find(({ id }) => id === 1)!;
+      Object.assign(notice, { status: 'skipped', skip_label: 'Stopped by staff' });
+      return json({ email: clientEmail(notice) });
     }
     if (path === '/tax_practice/returns/71/document_requests') {
       return json({
@@ -552,6 +564,24 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByText(/Bring the client back from the archive/)).toBeVisible();
       await expect(dialog.getByRole('button', { name: /Print the bill|Send the bill/ })).toHaveCount(0);
+    });
+
+    test('the fee card and client emails stay current after saving and stopping the bill email', async ({ page }) => {
+      const state = await mockStaff(page);
+      state.billWaiting = true;
+      await page.goto('/tax/returns/71/fees');
+      const clientCard = page.getByRole('region', { name: 'What Rosa Sample can see' });
+      await clientCard.scrollIntoViewIfNeeded();
+      const emails = page.getByRole('region', { name: 'Client emails' });
+      await expect(emails.getByText('No client emails yet.')).toBeVisible();
+      const card = page.getByRole('region', { name: 'Our fee' });
+      await card.getByRole('button', { name: 'Send the bill' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Send the bill' }).click();
+      await expect(card.getByText(/Email queued/)).toBeVisible();
+      await expect(emails.getByText('Waiting to send')).toBeVisible();
+      await emails.getByRole('button', { name: 'Don’t send' }).click();
+      await expect(card.getByText(/no email sent.*Stopped by staff/)).toBeVisible();
+      await expect(emails.getByText('Stopped by staff')).toBeVisible();
     });
 
     test('the draft made on a return opens, is sent, takes a payment, and the return shows it', async ({ page }) => {
