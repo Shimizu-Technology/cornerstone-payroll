@@ -138,6 +138,21 @@ RSpec.describe "Tax return review", type: :request do
         "review" => include("approved_by" => reviewer.name)))
   end
 
+  it "sends a return back to its only preparation stage when the seeded review stage is inactive" do
+    stages_to_hide = stages.values_at("intake_received", "documents_pending", "in_review").map(&:id)
+    as_tax_staff(organization) { TaxWorkflowStage.for_organization(organization).where(id: stages_to_hide).update_all(is_active: false) }
+    preparation = stages.fetch("in_preparation")
+    record = create_return!(stage: preparation, assigned_to: preparer, reviewed_by: reviewer)
+    approve(record: record, skip_client_email: true)
+    expect(response).to have_http_status(:ok), response.body
+
+    post "#{path(record)}/send_back", headers: tax_sign_in(reviewer), as: :json,
+      params: { expected_updated_at: response.parsed_body.dig("return", "review", "expected_updated_at"), send_back_note: "Check the form" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("return")).to include("stage" => include("id" => preparation.id),
+      "review" => include("approved_by" => nil))
+  end
+
   it "sends a flagged return back from its own stage when there is no stage before the first flagged stage" do
     as_tax_staff(organization) do
       TaxWorkflowStage.for_organization(organization).where(id: stages.fetch("in_review").id)

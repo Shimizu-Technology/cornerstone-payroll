@@ -103,6 +103,29 @@ RSpec.describe TaxMigration::Runner, :rls do
     TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), snapshot.objects, decryptor)
   end
 
+  [ [ 3, false ], [ 4, true ] ].product([ %w[individual notice], %w[notice individual] ]).each do |(stage_id, flagged), (original, corrected)|
+    it "reimports a legacy #{original} corrected to #{corrected} in the #{flagged ? 'flagged' : 'review'} stage" do
+      snapshot = changed(TaxMigrationFixture.build(large_documents: false), tax_returns: ->(row) {
+        row["id"] == 1 ? row.merge("workflow_stage_id" => stage_id, "return_type" => original) : row
+      })
+      enforce_as_runtime_role!
+      expect(runner(snapshot, enqueue_scans: false).run!).to be_ok
+      native_id = tax_system { LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(1) }
+      refreshed = changed(snapshot, tax_returns: ->(row) {
+        row["id"] == 1 ? row.merge("return_type" => corrected, "form_type" => "Corrected form") : row
+      })
+
+      report = runner(refreshed, enqueue_scans: false).run!
+
+      expect(report).to be_ok
+      expect(report.stats.fetch("tax_returns")).to include("updated" => 1)
+      tax_system do
+        expect(TaxReturn.find(native_id)).to have_attributes(return_type: corrected, form_type: "Corrected form",
+          review_rule_exempt: flagged && corrected == "individual", review_approval_event_id: nil)
+      end
+    end
+  end
+
   it "reconciles a refreshed snapshot, including adopted returns, and preserves Payroll review actions" do
     staff = bound_staff
     snapshot = changed(TaxMigrationFixture.build(large_documents: false, **staff), tax_returns: ->(row) {

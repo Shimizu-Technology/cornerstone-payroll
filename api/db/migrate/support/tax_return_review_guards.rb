@@ -90,6 +90,7 @@ module TaxReturnReviewGuards
 
         IF TG_OP = 'UPDATE' THEN
           IF fields_changed AND needs_review AND NOT imported_past_review
+            AND NOT (historical_import AND NEW.return_type = 'notice')
             AND NOT (OLD.return_type = 'notice' AND NEW.return_type = 'notice') THEN
             RAISE EXCEPTION '#{EDIT_ERROR}: send it back before changing the return' USING ERRCODE = 'check_violation';
           END IF;

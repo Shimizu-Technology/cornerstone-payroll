@@ -73,9 +73,12 @@ module TaxReturns
 
       checked = checked_note(note, field: "note", message: "Write what needs fixing in 480 characters or fewer.", length: 1..480)
       from = review_stage || tax_return.stage
-      target = stages.active.where(requires_review_before_entry: false)
-        .where("(position, id) < (?, ?)", from.position, from.id)
-        .order(position: :desc, id: :desc).lock("FOR SHARE").first
+      available = stages.active.where(requires_review_before_entry: false).lock("FOR SHARE")
+      target = available.where("(position, id) < (?, ?)", from.position, from.id).order(position: :desc, id: :desc).first
+      # An inferred review stage may also be the firm's only preparation stage.
+      if !target && from.platform_default_key != TaxWorkflowStage::REVIEW_STAGE_KEY && from.id != tax_return.tax_workflow_stage_id
+        target = available.find_by(id: from.id)
+      end
       refuse("no_previous_stage", "Set an active stage before review to send this return back.") unless target
 
       tax_return.stage = target

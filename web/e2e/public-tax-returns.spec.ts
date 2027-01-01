@@ -347,7 +347,7 @@ async function reviewFixture(
     }
     if (path.endsWith('/approve')) {
       if (review.signature_needed_to_move) {
-        expect(input).toMatchObject({ expected_updated_at: reviewVersion, expected_next_stage_id: 5 });
+        expect(input).toMatchObject({ expected_updated_at: reviewVersion, expected_next_stage_id: 5, skip_client_email: true });
         record.review = { ...review, can_approve: false, approved_by: 'Demo Reviewer', approved_at: reviewVersion };
         return route.fulfill({ json: { return: record, message: signatureWaitMessage } });
       }
