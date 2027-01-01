@@ -119,7 +119,7 @@ describe('Tax Practice shell access', () => {
 
     mocks.context.mockResolvedValue({ ...granted, tax_role: 'employee', public_intake_active: true });
     renderShell('/tax/settings');
-    await screen.findByRole('group', { name: 'Tax', exact: true });
+    await screen.findByRole('group', { name: 'Tax' });
     await userEvent.click(screen.getByRole('button', { name: /^More/ }));
     expect(screen.getByRole('link', { name: 'Intake review' }).getAttribute('href')).toBe('/tax/intake');
   });
@@ -180,7 +180,7 @@ describe('Tax Practice shell access', () => {
     expect(screen.getByText(/admins included. Give yourself access in Tax Practice setup/)).toBeTruthy();
     expect(screen.getByRole('link', { name: /Open Tax Practice setup/ }).getAttribute('href')).toBe('/settings/tax-practice');
     expect(screen.queryByText('Client list')).toBeNull();
-    expect(screen.queryByRole('group', { name: 'Tax', exact: true })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Tax' })).toBeNull();
     expect(mocks.context).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole('button', { name: /Check again/ }));
     expect(mocks.refreshUser).toHaveBeenCalledWith({ skipTokenCache: true });
