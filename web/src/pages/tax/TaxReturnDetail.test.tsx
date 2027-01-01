@@ -377,6 +377,9 @@ describe('Return page', () => {
     renderDetail('/tax/returns/71/fees');
     await userEvent.click(await screen.findByRole('button', { name: 'Record a payment' }));
     const dialog = screen.getByRole('dialog', { name: 'Record a payment' });
+    // It starts on what's still owed.
+    expect(within(dialog).getByLabelText<HTMLInputElement>('Amount received ($)').value).toBe('250.00');
+    await userEvent.clear(within(dialog).getByLabelText('Amount received ($)'));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
     expect(within(dialog).getByText('Enter the amount received, like 150.00.')).toBeTruthy();
     expect(mocks.api.recordPayment).not.toHaveBeenCalled();
@@ -407,6 +410,7 @@ describe('Return page', () => {
     const type = async (amount: string) => {
       await userEvent.click(await screen.findByRole('button', { name: 'Record a payment' }));
       const dialog = screen.getByRole('dialog', { name: 'Record a payment' });
+      await userEvent.clear(within(dialog).getByLabelText('Amount received ($)'));
       await userEvent.type(within(dialog).getByLabelText('Amount received ($)'), amount);
       await userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
     };

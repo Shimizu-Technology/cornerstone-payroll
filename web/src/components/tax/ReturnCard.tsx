@@ -42,6 +42,21 @@ export function FactRow({ label, children }: { label: string; children: ReactNod
   );
 }
 
+/** Opens and folds what it names. */
+export function FoldButton({ label, open, onOpenChange }: { label: string; open: boolean; onOpenChange: (open: boolean) => void }): ReactElement {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={() => onOpenChange(!open)}
+      className="-ml-1 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-1 text-left text-sm font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9 sm:pointer-coarse:min-h-11"
+    >
+      {label}
+      <ChevronDown aria-hidden="true" className={cn('h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none', open && 'rotate-180')} />
+    </button>
+  );
+}
+
 /** Something longer, one press away. Once opened it stays in place while folded, so nothing typed in it is lost. */
 export function Fold({ label, openLabel = label, open, onOpenChange, children }: {
   label: string; openLabel?: string; open: boolean; onOpenChange: (open: boolean) => void; children: ReactNode;
@@ -50,15 +65,7 @@ export function Fold({ label, openLabel = label, open, onOpenChange, children }:
   if (open && !opened) setOpened(true);
   return (
     <div>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-        className="-ml-1 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-1 text-left text-sm font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9 sm:pointer-coarse:min-h-11"
-      >
-        {open ? openLabel : label}
-        <ChevronDown aria-hidden="true" className={cn('h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none', open && 'rotate-180')} />
-      </button>
+      <FoldButton label={open ? openLabel : label} open={open} onOpenChange={onOpenChange} />
       {opened && <div hidden={!open} className="pb-1 pt-1">{children}</div>}
     </div>
   );
@@ -90,5 +97,5 @@ export function WhenNear({ now = false, label, onNear, children }: {
   const tell = useRef(onNear);
   useEffect(() => { if (near) tell.current?.(); }, [near]);
   if (near) return <>{children}</>;
-  return <div ref={spot} className="py-1"><Button type="button" variant="ghost" size="sm" onClick={() => setNear(true)}>{label}</Button></div>;
+  return <div ref={spot} className="py-1"><Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setNear(true)}>{label}</Button></div>;
 }

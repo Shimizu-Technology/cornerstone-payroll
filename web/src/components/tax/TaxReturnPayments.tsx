@@ -20,7 +20,8 @@ const REFERENCE_LABELS: Record<TaxPaymentMethod, string> = {
 };
 
 interface PaymentDraft { amount: string; receivedOn: string; method: TaxPaymentMethod; reference: string; note: string; key: string }
-const emptyPayment = (): PaymentDraft => ({ amount: '', receivedOn: guamToday(), method: 'cash', reference: '', note: '', key: requestKey() });
+/** Starts on what's still owed: most people pay it all at once, and it is easy to change. */
+const emptyPayment = (owedCents = 0): PaymentDraft => ({ amount: owedCents > 0 ? centsToDollarsInput(owedCents) : '', receivedOn: guamToday(), method: 'cash', reference: '', note: '', key: requestKey() });
 
 interface Props {
   returnId: number;
@@ -177,9 +178,11 @@ function RecordPaymentDialog({ open, returnId, balanceCents, onClose, onDone, on
   const formId = useId();
   useEffect(() => {
     if (!open) return;
-    setDraft(emptyPayment());
+    setDraft(emptyPayment(balanceCents));
     setErrors({});
     setFailure(undefined);
+    // Only as it opens: a balance that changes behind it never overwrites what's being typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const change = (changes: Partial<PaymentDraft>) => setDraft((current) => ({ ...current, ...changes }));
 

@@ -39,8 +39,8 @@ export function TaxReturnNotes({ taxReturn, onSaved }: { taxReturn: TaxReturnDet
       <form noValidate onSubmit={submit} className="mt-2 space-y-2">
         <Textarea
           aria-label="Notes for the team"
-          rows={draft.notes ? 4 : 1}
-          className="min-h-11"
+          rows={draft.notes ? Math.min(8, 1 + draft.notes.split('\n').length) : 1}
+          className="min-h-11! field-sizing-content"
           placeholder="Write a note"
           value={draft.notes}
           onChange={(event) => { edit({ notes: event.target.value }); setTold(false); }}

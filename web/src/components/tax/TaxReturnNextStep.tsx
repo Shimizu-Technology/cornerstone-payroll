@@ -153,7 +153,7 @@ export function TaxReturnNextStep({ taxReturn, stages, people, move, forms, onSa
         </div>
         <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
           {actions.reviewer && <ReviewerStep key={taxReturn.reviewed_by?.id ?? 'none'} use={actions.reviewer} {...{ taxReturn, stages, people, move, onSaved }} />}
-          {actions.main && <StepButton action={actions.main} main disabled={move.busy} loading={move.busy && !move.asking} />}
+          {actions.main && <StepButton key={actions.main.label} action={actions.main} main disabled={move.busy} loading={move.busy && !move.asking} />}
           {actions.others.map((action) => <StepButton key={action.label} action={action} disabled={move.busy} />)}
         </div>
       </div>
@@ -211,7 +211,7 @@ export function ReturnMessages({ taxReturn, stages, move, forms, children }: Omi
   const signed = signatureComplete(taxReturn.signature_status);
   return (
     <div aria-live="polite" className="space-y-3 empty:hidden">
-      {message && <Alert tone={message.tone}>{message.text}</Alert>}
+      {message && <Alert tone={message.tone} className="py-2.5">{message.text}</Alert>}
       {blocked && blocked.reason === 'signature' && signed && (
         <Alert tone="success" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>{taxReturn.signature_status === 'signed' ? 'The return is marked signed.' : 'The signature is marked as not needed.'} You can move it on now.</span>

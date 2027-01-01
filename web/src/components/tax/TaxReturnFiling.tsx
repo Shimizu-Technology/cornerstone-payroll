@@ -252,7 +252,7 @@ export function TaxReturnFiling({ taxReturn, onSaved, onEditFiling, onSendBack }
 
   return (
     <ReturnCard part="filing" title={letter ? 'Answer' : 'Review, signature, filing'}
-      actions={<Button type="button" variant="outline" size="sm" onClick={onEditFiling}>{letter ? 'Change the answer' : 'Change signature or filing'}</Button>}
+      actions={<Button type="button" variant="outline" size="sm" aria-label={letter ? 'Change the answer' : 'Change signature or filing'} onClick={onEditFiling}>Change</Button>}
     >
       <dl className="mt-1">
         {!letter && <FactRow label="Reviewed">{reviewed}</FactRow>}

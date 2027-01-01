@@ -11,7 +11,7 @@ import {
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxPersonReference, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
-import { Fold } from './ReturnCard';
+import { FoldButton } from './ReturnCard';
 import { DetailItem } from './TaxFormParts';
 import { PersonSelect } from './TaxPickers';
 import { useTaxPractice } from './TaxPracticeContext';
@@ -75,8 +75,7 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
             </Link>
           </h1>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.9375rem] text-neutral-700">
-            <span className="wrap-anywhere">{returnTitle(taxReturn)}</span>
-            {!isLetter && <span>· {taxReturn.due_on ? `Due ${formatDate(taxReturn.due_on)}` : 'No due date'}</span>}
+            <span className="wrap-anywhere">{returnTitle(taxReturn)}{isLetter && taxReturn.notice_number && ` · ${taxReturn.notice_number}`}{!isLetter && ` · ${taxReturn.due_on ? `Due ${formatDate(taxReturn.due_on)}` : 'No due date'}`}</span>
             {late}
             {taxReturn.priority && taxReturn.priority !== 'normal' && <Badge variant="warning">{PRIORITY_LABELS[taxReturn.priority]} priority</Badge>}
           </p>
@@ -101,14 +100,15 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
             }}
           />
           <PersonPicker item={taxReturn} people={people} userId={context.user_id} busy={busy} onPerson={(_, value) => savePerson('assigned_to_id', value)} />
+          <div className="col-span-2 sm:text-right"><FoldButton label="Details" open={details} onOpenChange={setDetails} /></div>
         </div>
       </div>
       {isLetter && <AnswerBy taxReturn={taxReturn} onSaved={onSaved} />}
-      <div aria-live="polite">
+      <div aria-live="polite" className="empty:hidden">
         {failure && <Alert tone="error">{failure}</Alert>}
         {told && <p className="text-sm text-success-800">{told}</p>}
       </div>
-      <Fold label="Details" open={details} onOpenChange={setDetails}>
+      {details && (
         <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4">
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
             <DetailItem label="Agency" value={JURISDICTION_LABELS[taxReturn.jurisdiction] ?? 'Agency'} />
@@ -136,7 +136,7 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
           </div>
           <p className="text-xs text-neutral-600">All dates and times on this page are Guam time.</p>
         </div>
-      </Fold>
+      )}
     </header>
   );
 }

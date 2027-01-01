@@ -695,7 +695,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
       ) : !documents ? (
         <WorkspaceLoader label="Loading documents" minHeightClassName="min-h-12" />
       ) : documents.length === 0 ? (
-        <p className="text-sm text-neutral-600">No papers on this return yet.</p>
+        <p className="text-sm text-neutral-600">No papers yet.</p>
       ) : (
         <>
           {checking && (
