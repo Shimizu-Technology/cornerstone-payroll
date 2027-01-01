@@ -113,6 +113,12 @@ export interface YearEndPerson {
   employee_id: number;
   name: string;
   kind: 'employee' | 'contractor';
+  printed_name?: string[];
+  printed_address?: string[];
+  tax_id_type?: 'SSN' | 'EIN' | null;
+  tax_id_last4?: string | null;
+  w9_on_file?: boolean | null;
+  needs_attention?: boolean;
   missing_fields: Array<'ssn' | 'address'>;
   address_line1: string | null;
   address_line2: string | null;
@@ -352,6 +358,7 @@ export interface YearEndDocument {
   available: boolean;
   unavailable_reason: string | null;
   missing_transmitter_code?: boolean;
+  missing_firm_fields?: string[] | null;
   download: { path: string; params: Record<string, string | number> };
 }
 
@@ -383,6 +390,8 @@ export type YearEndStep =
   | StepBase<'employer', {
       name: string;
       ein: string | null;
+      printed_ein?: string | null;
+      printed_address?: string[];
       address_line1: string | null;
       address_line2: string | null;
       city: string | null;

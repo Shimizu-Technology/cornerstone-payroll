@@ -1219,6 +1219,23 @@ describe('Client payroll file formats', () => {
     }
   });
 
+  it.each([
+    ['name', /client name/i],
+    ['ein', /^EIN$/],
+    ['address_line1', /^Address Line 1$/],
+  ] as const)('focuses the %s field linked from employer details', async (field, label) => {
+    const url = window.location.href;
+    window.history.replaceState({}, '', `?edit=${target.id}#${field}`);
+    apiMocks.get.mockResolvedValue({ company: { ...details, editable_fields: ['name', 'ein', 'address_line1'] } });
+    try {
+      render(<Clients />);
+      const input = await screen.findByRole('textbox', { name: label });
+      await waitFor(() => expect(document.activeElement).toBe(input));
+    } finally {
+      window.history.replaceState({}, '', url);
+    }
+  });
+
   it.each(['Cancel', 'Update Client'])('only jumps once after %s and when manually opening another client', async (action) => {
     const url = window.location.href;
     const second = { ...target, id: 44, name: 'Other Example Client' };

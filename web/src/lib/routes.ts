@@ -291,3 +291,7 @@ export function currentAppPath(pathname: string, search = ''): string {
 }
 
 export const addClientPath = '/settings/clients?add=1';
+
+export function clientDetailsEditPath(companyId: number, field: 'name' | 'ein' | 'address_line1'): string {
+  return `/settings/clients?edit=${companyId}#${field}`;
+}

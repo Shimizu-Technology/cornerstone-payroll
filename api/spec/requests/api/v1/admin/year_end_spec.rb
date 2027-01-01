@@ -624,6 +624,80 @@ RSpec.describe "Year-end checklist", type: :request do
   end
 
   describe "GET /api/v1/admin/year_end/checklist" do
+    it "returns the printed people and employer details with only the last four of personal tax IDs" do
+      employee.update!(first_name: "Demo", middle_name: "Paper", last_name: "Worker",
+        address_line1: "100 Sample Street", address_line2: "Unit 2", city: "Test City", state: "GU", zip: "96910")
+      contractor = create(:employee, :business_contractor, company: company, department: department,
+        business_name: "Demo Sample Services", address_line1: "200 Sample Street", address_line2: "Suite 3",
+        city: "Test City", state: "GU", zip: "96910", w9_on_file: true)
+      pay(company, Date.new(2026, 3, 6), worker: employee)
+      pay(company, Date.new(2026, 3, 6), worker: contractor, employment_type: "contractor",
+        gross_pay: 3_000, net_pay: 3_000, withholding_tax: 0)
+      company.update_columns(ein: company.ein.delete("-"))
+      record_decision(filing_types: %w[w2_gu form_1099], party: "cornerstone")
+
+      people = checklist_step("people")
+      expect(people.dig("data", "employees")).to contain_exactly(include(
+        "printed_name" => [ "Demo P. Worker" ], "printed_address" => [ "100 Sample Street", "Unit 2", "Test City, GU 96910" ],
+        "tax_id_type" => "SSN", "tax_id_last4" => employee.ssn_last_four, "missing_fields" => [],
+        "edit_path" => "/companies/#{company.id}/employees/#{employee.id}/edit"))
+      expect(people.dig("data", "contractors")).to contain_exactly(include(
+        "printed_name" => [ "Demo Sample Services" ], "printed_address" => [ "200 Sample Street", "Suite 3", "Test City, GU 96910" ],
+        "tax_id_type" => "EIN", "tax_id_last4" => contractor.form_1099_tin.fetch(:digits).last(4), "w9_on_file" => true))
+      expect(response.body).not_to include(employee.ssn_digits, employee.ssn_encrypted, contractor.form_1099_tin.fetch(:digits))
+      expect(checklist_step("employer").dig("data", "printed_ein")).to eq("98-7654321")
+    end
+
+    it "names the missing firm fields for W-2 drafts without changing which files can be requested" do
+      pay(company, Date.new(2026, 3, 6), worker: employee)
+      record_decision(filing_types: %w[w2_gu], party: "cornerstone")
+      documents = checklist_step("print_and_file").dig("data", "documents").index_by { |document| document.fetch("key") }
+
+      expect(documents.fetch("w2_efile")).to include(
+        "available" => true, "draft" => true,
+        "missing_firm_fields" => include("ein", "contact_email", "bso_user_id"))
+      expect(documents.fetch("w2_employee_copies").fetch("missing_firm_fields", nil)).to be_nil
+    end
+
+    it "loads 60 people without looking up each worker separately" do
+      date = Date.new(2026, 3, 6)
+      pay(company, date, worker: employee)
+      record_decision(filing_types: %w[w2_gu], party: "cornerstone")
+      measure = lambda do
+        queries = 0
+        callback = ->(*, payload) { queries += 1 unless payload[:cached] || payload[:name].in?(%w[SCHEMA TRANSACTION]) }
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { checklist_step("people") }
+        queries
+      end
+      baseline = measure.call
+      create_list(:employee, 59, company: company, department: department).each do |worker|
+        pay(company, date, worker: worker)
+      end
+
+      expect(measure.call).to be <= baseline + 3
+      people = response.parsed_body.dig("data", "steps").find { |step| step["key"] == "people" }
+      expect(people.dig("data", "employees").size).to eq(60)
+    end
+
+    %w[client portal_employee].each do |role|
+      context "as a #{role}" do
+        let(:acting_user) do
+          if role == "client"
+            create(:user, :with_client_assignment, company: company, role: role, client_access_level: "viewer")
+          else
+            create(:user, company: company, role: role)
+          end
+        end
+
+        it "returns no checklist" do
+          get "/api/v1/admin/year_end/checklist", params: { year: 2026 }
+
+          expect(response).to have_http_status(:forbidden)
+          expect(response.parsed_body).not_to have_key("data")
+        end
+      end
+    end
+
     it "rejects years before the checklist starts" do
       get "/api/v1/admin/year_end/checklist", params: { year: 2025 }
 

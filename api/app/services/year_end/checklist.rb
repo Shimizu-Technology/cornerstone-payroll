@@ -417,6 +417,8 @@ module YearEnd
         summary: issues.empty? ? "EIN, address and contact details are complete." : "These print on every #{forms}.",
         data: {
           name: company.name, ein: company.ein,
+          printed_ein: OfficialPdfOverlay.formatted_ein(company).presence,
+          printed_address: printed_employer_address,
           address_line1: company.address_line1, address_line2: company.address_line2,
           ssa_address_line1: company.ssa_address_line1, ssa_address_line2: company.ssa_address_line2,
           efile_address_changes: efile_preflight? ? Efw2Formatting.filing_address_changes(company) : [],
@@ -429,6 +431,14 @@ module YearEnd
 
     def files_any?
       files?("w2_gu") || files?("form_1099")
+    end
+
+    def printed_employer_address
+      if !files?("w2_gu") && (copies = form_1099_copy_layout)
+        copies.printed_addresses([ company ], payer: true).fetch(company)
+      else
+        W2GuOfficialCopies.address_lines(company)
+      end
     end
 
     # -- Step 3 ----------------------------------------------------------
@@ -462,13 +472,13 @@ module YearEnd
     def people_step
       return not_needed_step("people", "Employees and payees", "#{self.class.firm_name(company)} files no #{year} forms for this client.") unless files_any?
 
-      employees = files?("w2_gu") ? w2_employees.filter_map { |employee| person_row(employee, w2: true) } : []
-      contractors = files?("form_1099") ? reportable_contractors.filter_map { |employee| person_row(employee, w2: false) } : []
-      issues = employees.map do |row|
+      employees = files?("w2_gu") ? employee_people : []
+      contractors = files?("form_1099") ? contractor_people : []
+      issues = employees.select { |row| row[:missing_fields].any? }.map do |row|
         issue("EMPLOYEE_DETAILS_MISSING", "#{row[:name]} is missing #{row[:missing_fields].map { |field| field == 'ssn' ? 'an SSN' : 'an address' }.to_sentence}.",
               employee_id: row[:employee_id])
       end
-      issues += contractors.map do |row|
+      issues += contractors.select { |row| row[:missing_fields].any? }.map do |row|
         issue("PAYEE_DETAILS_MISSING", "#{row[:name]} is missing #{row[:missing_fields].map { |field| field == 'ssn' ? 'a TIN' : 'an address' }.to_sentence}.",
               employee_id: row[:employee_id])
       end
@@ -519,12 +529,13 @@ module YearEnd
       issues << issue("PAYEES_UNAVAILABLE", @contractor_error) if files?("form_1099") && !contractors_available?
 
       has_actionable_issues = issues.any? { |entry| !entry[:code].in?(DEMO_EXPECTED_CODES) }
+      issue_people = issues.flat_map { |entry| [ entry[:employee_id], *entry[:employee_ids] ] }.compact.to_set
       step(
         "people", "Employees and payees", issues,
-        summary: has_actionable_issues ? "Fix each one below. The list clears as you save." : "Every employee#{files?('form_1099') ? ' and 1099 payee' : ''} has a filing ID and address.",
+        summary: has_actionable_issues ? "Fix the details flagged below." : "Nothing is missing. Check the names and numbers below against the paperwork.",
         data: {
-          employees: employees,
-          contractors: contractors,
+          employees: employees.map { |row| row.merge(needs_attention: issue_people.include?(row[:employee_id])) },
+          contractors: contractors.map { |row| row.merge(needs_attention: issue_people.include?(row[:employee_id])) },
           one_off_payees: payees,
           smaller_one_off_payees: smaller,
           w9_missing: w9_missing.map do |employee|
@@ -569,6 +580,34 @@ module YearEnd
         ids = form_1099_rows.filter_map { |row| row[:employee_id] }
         Employee.where(company_id: company.id, id: ids).order(:last_name, :first_name, :id).to_a
       end
+    end
+
+    def form_1099_copy_layout
+      form_1099_rows
+      return unless @form_1099_report && Form1099NecOfficialCopies.supported_tax_year?(year)
+
+      @form_1099_copy_layout ||= Form1099NecOfficialCopies.new(company: company, report: @form_1099_report, kind: "recipient", draft: true)
+    end
+
+    def contractor_people
+      people = reportable_contractors
+      return [] if people.empty?
+
+      addresses = form_1099_copy_layout&.printed_addresses(people) || {}
+      people.map { |employee| person_row(employee, w2: false, printed_address: addresses[employee]) }
+    end
+
+    def employee_people
+      rows = w2_employees.map { |employee| person_row(employee, w2: true) }
+      form_people = w2_report&.fetch(:employees)
+      return rows unless form_people
+
+      reported_ids = form_people.pluck(:employee_id).to_set
+      extra_ids = reported_ids - rows.pluck(:employee_id)
+      # Keep the original missing-detail checks, even for a worker excluded
+      # from the total by a history decision.
+      rows.select { |row| reported_ids.include?(row[:employee_id]) || row[:missing_fields].any? } +
+        company.employees.where(id: extra_ids.to_a).order(:last_name, :first_name, :id).map { |employee| person_row(employee, w2: true, check_details: false) }
     end
 
     # Reportable payees paid only by one-off contractor checks, with no
@@ -679,15 +718,22 @@ module YearEnd
       end
     end
 
-    def person_row(employee, w2:)
+    def person_row(employee, w2:, printed_address: nil, check_details: true)
+      tin = employee.form_1099_tin unless w2
       missing = []
-      missing << "ssn" unless w2 ? employee.valid_filing_ssn? : employee.form_1099_tin.present?
-      missing << "address" if [ employee.address_line1, employee.city, employee.state, employee.zip ].any?(&:blank?)
-      return if missing.empty?
+      if check_details
+        missing << "ssn" unless w2 ? employee.valid_filing_ssn? : tin.present?
+        missing << "address" if [ employee.address_line1, employee.city, employee.state, employee.zip ].any?(&:blank?)
+      end
 
       {
         employee_id: employee.id,
         name: employee.full_name,
+        printed_name: w2 ? [ W2GuOfficialCopies.employee_name(employee) ] : Form1099NecOfficialCopies.recipient_name_lines(employee),
+        printed_address: printed_address || W2GuOfficialCopies.address_lines(employee),
+        tax_id_type: w2 ? "SSN" : tin&.dig(:type),
+        tax_id_last4: w2 ? (employee.ssn_last_four if employee.valid_filing_ssn?) : tin&.dig(:digits)&.last(4),
+        w9_on_file: w2 ? nil : employee.w9_on_file?,
         kind: w2 ? "employee" : "contractor",
         missing_fields: missing,
         address_line1: employee.address_line1,
@@ -1148,14 +1194,16 @@ module YearEnd
         efile = format == "txt"
         unavailable = reason || (restriction && (efile ? "#{restriction} — it contains full TINs." : "#{restriction}."))
         unavailable ||= demo_efile_reason if efile
-        missing_transmitter_code = efile && final && unavailable.nil? &&
-          FilingSubmitter.find_by(organization_id: company.organization_id)&.tcc.blank?
+        profile_needed = efile && unavailable.nil?
+        missing_fields = filing_submitter.missing_fields & Form1099Pub1220Generator::REQUIRED_TRANSMITTER_FIELDS if profile_needed
+        missing_transmitter_code = profile_needed && final && filing_submitter.tcc.blank?
         document = {
           key: path, title: title, format: format, draft: !final,
           description: efile ? "Upload to GuamTax after the 1099s are marked ready." : "For your records — not for filing.",
           detail: "Totals use reportable payees only. Each download is recorded in the activity log.",
           contains_full_ssn: efile, contains_full_tin: efile, available: unavailable.nil? && !missing_transmitter_code,
           unavailable_reason: unavailable,
+          missing_firm_fields: missing_fields,
           draft_confirmation: !final && efile ? "Test file only — review it, but don't upload it as your filing." : nil,
           download: { path: "/admin/reports/#{path}", params: { year: year, mode: final ? "final" : "draft" } }
         }
@@ -1231,12 +1279,18 @@ module YearEnd
           "Not available in a practice copy."
         end
         reason = unavailable || restriction || (demo_efile_reason if document[:key] == "w2_efile")
+        profile_needed = reason.nil? && (document[:key] == "w2_efile" || !company.demo?)
         document.except(:path).merge(
           draft: !final, draft_confirmation: final ? nil : document[:draft_confirmation],
           available: reason.nil?, unavailable_reason: reason,
+          missing_firm_fields: (filing_submitter.missing_fields if profile_needed),
           download: { path: document[:path], params: { year: year, mode: final ? "final" : "draft" } }
         )
       end
+    end
+
+    def filing_submitter
+      @filing_submitter ||= FilingSubmitter.find_by(organization_id: company.organization_id) || FilingSubmitter.new
     end
 
     # Copy 1 carries full SSNs: never in a practice workspace, and only for
