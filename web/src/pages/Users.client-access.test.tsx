@@ -94,12 +94,13 @@ describe('Client access level', () => {
     expect(screen.getAllByText('Client Portal User · Client manager').length).toBeGreaterThan(0);
 
     // The desktop table row (the mobile cards render alongside it in tests).
-    const findRow = () => screen.getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('viewer@example.test')) as HTMLElement;
-    await user.click(within(findRow()).getByRole('button', { name: 'Edit' }));
-    const access = within(findRow()).getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement;
+    const row = screen.getByRole('rowgroup', { name: 'Sample Viewer' });
+    await user.click(within(row).getByRole('button', { name: 'Edit' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Sample Viewer' }));
+    const access = editor.getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement;
     expect(access.value).toBe('viewer');
     await user.selectOptions(access, 'manager');
-    await user.click(within(findRow()).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledWith(21, expect.objectContaining({
       role: 'client', client_access_level: 'manager', expected_client_access_level: 'viewer',
     })));
@@ -112,12 +113,13 @@ describe('Client access level', () => {
     render(<Users />);
 
     await screen.findAllByText('Client Portal User · Client viewer');
-    const findRow = () => screen.getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('viewer@example.test')) as HTMLElement;
-    await user.click(within(findRow()).getByRole('button', { name: 'Edit' }));
-    const name = within(findRow()).getByRole('textbox', { name: 'Name' });
+    const row = screen.getByRole('rowgroup', { name: 'Sample Viewer' });
+    await user.click(within(row).getByRole('button', { name: 'Edit' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Sample Viewer' }));
+    const name = editor.getByRole('textbox', { name: 'Name' });
     await user.clear(name);
     await user.type(name, 'Renamed Viewer');
-    await user.click(within(findRow()).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledOnce());
     const payload = apiMocks.users.update.mock.calls[0][1] as Record<string, unknown>;
@@ -131,24 +133,30 @@ describe('Client access level', () => {
     apiMocks.users.list.mockResolvedValueOnce({ data: [viewer, pending] })
       // Another admin made the viewer a manager while this form was open.
       .mockResolvedValue({ data: [{ ...viewer, client_access_level: 'manager' }, pending] });
-    apiMocks.users.resendInvitation.mockResolvedValue({ data: pending, invitation_delivery_status: 'queued', invitation_sent: true });
+    let finishResend: () => void = () => undefined;
+    apiMocks.users.resendInvitation.mockReturnValue(new Promise(resolve => {
+      finishResend = () => resolve({ data: pending, invitation_delivery_status: 'queued', invitation_sent: true });
+    }));
     apiMocks.users.update.mockResolvedValue({ data: viewer });
     const user = userEvent.setup();
     render(<Users />);
 
     await screen.findAllByText('Client Portal User · Client viewer');
-    const rowFor = (email: string) => screen.getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText(email)) as HTMLElement;
-    await user.click(within(rowFor('viewer@example.test')).getByRole('button', { name: 'Edit' }));
-    expect((within(rowFor('viewer@example.test')).getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement).value).toBe('viewer');
+    const pendingRow = within(screen.getByRole('rowgroup', { name: 'Pending Person' }));
+    await user.click(pendingRow.getByRole('button', { name: /Resend/ }));
+    const viewerRow = within(screen.getByRole('rowgroup', { name: 'Sample Viewer' }));
+    await user.click(viewerRow.getByRole('button', { name: 'Edit' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Sample Viewer' }));
+    expect((editor.getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement).value).toBe('viewer');
 
-    // A refresh while the form is open.
-    await user.click(within(rowFor('pending@example.test')).getByRole('button', { name: /Resend/ }));
+    // The resend started before Edit. Its response refreshes the list mid-edit.
+    finishResend();
     await waitFor(() => expect(apiMocks.users.list).toHaveBeenCalledTimes(2));
 
-    const name = within(rowFor('viewer@example.test')).getByRole('textbox', { name: 'Name' });
+    const name = editor.getByRole('textbox', { name: 'Name' });
     await user.clear(name);
     await user.type(name, 'Renamed Viewer');
-    await user.click(within(rowFor('viewer@example.test')).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledOnce());
     const payload = apiMocks.users.update.mock.calls[0][1] as Record<string, unknown>;

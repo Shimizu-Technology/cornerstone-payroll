@@ -13,14 +13,13 @@ const TALLEST_PANEL = 364;
 const COMFORTABLE_PANEL = 264;
 
 interface CompanySwitcherProps {
-  /** Small heading above the client name, e.g. "Working on". */
-  label?: string;
+  isClient?: boolean;
   canAddClient?: boolean;
   /** Closes the phone menu when a link in here opens a page. */
   onNavigate?: () => void;
 }
 
-export function CompanySwitcher({ label = 'Working on', canAddClient = false, onNavigate }: CompanySwitcherProps) {
+export function CompanySwitcher({ isClient = false, canAddClient = false, onNavigate }: CompanySwitcherProps) {
   const { companies, activeCompany, activeOrganizationId, canSwitchCompany, switchCompany } = useCompany();
   const location = useLocation();
   const navigate = useNavigate();
@@ -32,6 +31,10 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
   const dropdownId = useId();
   const searchId = useId();
   const organizationCompanies = organizationClients(companies, activeOrganizationId);
+  const showSearch = !isClient || organizationCompanies.length >= 8;
+  const searchLabel = isClient ? 'Search your companies' : 'Search clients';
+  const listLabel = isClient ? 'Your companies' : 'Payroll clients';
+  const switchLabel = isClient ? `Your companies (${organizationCompanies.length})` : 'Working on';
   const normalizedQuery = query.trim().toLowerCase();
   const matchingCompanies = normalizedQuery
     ? organizationCompanies.filter(company => company.name.toLowerCase().includes(normalizedQuery))
@@ -79,6 +82,12 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
     };
   }, [isOpen, normalizedQuery]);
 
+  useLayoutEffect(() => {
+    if (!isOpen || showSearch) return;
+    const firstCompany = panelRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+    (firstCompany ?? panelRef.current)?.focus({ preventScroll: true });
+  }, [isOpen, showSearch]);
+
   const toggleOpen = (): void => {
     setQuery('');
     setIsOpen(!isOpen);
@@ -86,6 +95,7 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
 
   const handleCompanySelect = (companyId: number): void => {
     setIsOpen(false);
+    if (isClient) triggerRef.current?.focus({ preventScroll: true });
 
     if (companyId === activeCompany?.id) {
       return;
@@ -102,10 +112,18 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
     }
   };
 
+  const closeFromKeyboard = (event: React.KeyboardEvent): void => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  };
+
   if (!canSwitchCompany || organizationCompanies.length <= 1) {
     return (
       <div className="sticky top-0 z-20 rounded-t-2xl bg-amber-50 px-2.5 pb-2 pt-2.5">
-        <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{label}</p>
+        <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{isClient ? 'Your company' : 'Working on'}</p>
         <div className="mt-0.5 flex items-center gap-1.5">
           <p className={`min-w-0 text-[15px] font-bold text-neutral-950 ${activeCompany && hasDuplicateName(activeCompany) ? 'break-words' : 'truncate'}`}>
             {activeLabel || 'Loading...'}
@@ -125,18 +143,19 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
       <button
         type="button"
         ref={triggerRef}
-        aria-label={activeCompany && hasDuplicateName(activeCompany) ? `${label}: ${activeLabel}` : undefined}
+        aria-label={activeCompany && hasDuplicateName(activeCompany) ? `${switchLabel}: ${activeLabel}${isClient ? '. Switch' : ''}` : undefined}
         aria-expanded={isOpen}
         aria-controls={isOpen ? dropdownId : undefined}
         onClick={toggleOpen}
+        onKeyDown={isClient && isOpen ? closeFromKeyboard : undefined}
         className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left shadow-xs transition-colors hover:bg-amber-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{label}</p>
-            <span className="hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex" aria-hidden="true">
+            <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{switchLabel}</p>
+            {!isClient && <span className="hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex" aria-hidden="true">
               {platformShortcut('Option K')}
-            </span>
+            </span>}
           </div>
           <div className="flex items-center gap-1.5">
             <p className={`min-w-0 text-[15px] font-bold text-neutral-950 ${activeCompany && hasDuplicateName(activeCompany) ? 'break-words' : 'truncate'}`}>
@@ -151,26 +170,23 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
             {activeCompany?.active_employees || 0} employees
           </p>
         </div>
-        <svg
-          aria-hidden="true"
-          className={`h-4 w-4 shrink-0 text-neutral-600 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
-          fill="none" stroke="currentColor" viewBox="0 0 24 24"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
+        <span className="flex shrink-0 items-center gap-1">
+          {isClient && <span className="text-xs font-semibold text-neutral-700">Switch</span>}
+          <svg
+            aria-hidden="true"
+            className={`h-4 w-4 shrink-0 text-neutral-600 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+            fill="none" stroke="currentColor" viewBox="0 0 24 24"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+          </svg>
+        </span>
       </button>
 
       {isOpen && (
-        <div id={dropdownId} ref={panelRef} role="group" aria-label="Payroll clients" onKeyDown={event => {
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            event.stopPropagation();
-            setIsOpen(false);
-            triggerRef.current?.focus();
-          }
-        }} className="absolute left-1 right-1 z-50 mt-1 max-h-[364px] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg">
-          <div className="border-b border-neutral-100 p-2">
-            <label htmlFor={searchId} className="sr-only">Search clients</label>
+        <div id={dropdownId} ref={panelRef} role="group" aria-label={listLabel} tabIndex={showSearch ? undefined : -1} onKeyDown={closeFromKeyboard}
+          className="absolute left-1 right-1 z-50 mt-1 max-h-[364px] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg">
+          {showSearch && <div className="border-b border-neutral-100 p-2">
+            <label htmlFor={searchId} className="sr-only">{searchLabel}</label>
             <input
               id={searchId}
               type="search"
@@ -185,24 +201,24 @@ export function CompanySwitcher({ label = 'Working on', canAddClient = false, on
                 event.preventDefault();
                 handleCompanySelect(firstMatch.id);
               }}
-              placeholder="Search clients…"
+              placeholder={`${searchLabel}…`}
               className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 lg:text-[15px]"
             />
-          </div>
+          </div>}
           {canAddClient && <Link to={addClientPath} onClick={() => { setIsOpen(false); onNavigate?.(); }}
             className="flex min-h-11 items-center border-b border-neutral-100 px-4 text-sm font-semibold text-primary-700">Add a client</Link>}
           <div>
           {productionCompanies.length === 0 && testWorkspaces.length === 0 && (
-            <p className="px-4 py-4 text-sm text-neutral-700">No clients match “{query.trim()}”.</p>
+            <p className="px-4 py-4 text-sm text-neutral-700">No {isClient ? 'companies' : 'clients'} match “{query.trim()}”.</p>
           )}
           {[
-            { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Production clients', items: productionCompanies },
-            { label: 'Test workspaces', items: testWorkspaces },
+            { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Production clients', items: productionCompanies, showHeading: !isClient || testWorkspaces.length > 0 },
+            { label: 'Test workspaces', items: testWorkspaces, showHeading: true },
           ].filter(group => group.items.length > 0).map(group => (
             <div key={group.label}>
-              <div className="sticky top-0 z-10 border-y border-neutral-100 bg-neutral-50 px-4 py-2 text-xs font-bold text-neutral-600 first:border-t-0">
+              {group.showHeading && <div className="sticky top-0 z-10 border-y border-neutral-100 bg-neutral-50 px-4 py-2 text-xs font-bold text-neutral-600 first:border-t-0">
                 {group.label}
-              </div>
+              </div>}
               {group.items.map(company => {
                 const workspaceUnavailable = isUnreadyTestWorkspace(company);
                 return (

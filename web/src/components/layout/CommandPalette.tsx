@@ -414,6 +414,7 @@ export function CommandPalette({
   if (!open || typeof document === 'undefined') return null;
 
   const isCompanyMode = mode === 'companies';
+  const findLabel = isClient ? 'Find a page' : 'Find a page or client';
   const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
@@ -426,7 +427,7 @@ export function CommandPalette({
   const normalizedQuery = normalize(query);
 
   return createPortal(
-    <div className="fixed inset-0 z-[140] overflow-hidden" role="dialog" aria-modal="true" aria-label={isCompanyMode ? 'Switch client' : 'Find a page or client'}>
+    <div className="fixed inset-0 z-[140] overflow-hidden" role="dialog" aria-modal="true" aria-label={isCompanyMode ? 'Switch client' : findLabel}>
       <button
         type="button"
         aria-label="Close search"
@@ -471,8 +472,8 @@ export function CommandPalette({
                     runCommand(filteredCommands[safeSelectedIndex]);
                   }
                 }}
-                aria-label={isCompanyMode ? 'Search clients' : 'Find a page or client'}
-                placeholder={isCompanyMode ? 'Search clients…' : 'Type a page, a client, or a word like “printer”'}
+                aria-label={isCompanyMode ? 'Search clients' : findLabel}
+                placeholder={isCompanyMode ? 'Search clients…' : isClient ? 'Find a page…' : 'Type a page, a client, or a word like “printer”'}
                 className="h-10 flex-1 bg-transparent text-base font-medium text-neutral-950 outline-none placeholder:text-neutral-400"
               />
               <div className="hidden items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 py-1 text-xs font-semibold text-neutral-600 sm:flex">

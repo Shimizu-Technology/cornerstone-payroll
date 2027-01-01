@@ -311,7 +311,7 @@ export function Layout() {
             type="button"
             onClick={() => openCommandPalette('all')}
             className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 text-sm font-semibold text-neutral-800 shadow-sm transition hover:bg-neutral-50"
-            aria-label="Find a page or client"
+            aria-label={isClient ? 'Find a page' : 'Find a page or client'}
           >
             <Search className="h-[18px] w-[18px]" aria-hidden="true" />
             Find
@@ -388,12 +388,18 @@ export function Layout() {
         remittanceQueueAvailable={remittanceQueueAvailable}
       />
 
-      <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen} placement="left" onAfterClose={() => {
+      <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen} placement="left" dismissOnEscape={!isClient} onAfterClose={() => {
         const mode = pendingMobileCommand.current;
         pendingMobileCommand.current = null;
         if (mode) openCommandPalette(mode);
       }}>
-        <DialogContent variant="drawer" aria-label="Navigation">
+        <DialogContent variant="drawer" aria-label="Navigation" onKeyDown={isClient ? event => {
+          // Let the company list close before its enclosing phone menu.
+          if (event.key === 'Escape' && !event.defaultPrevented) {
+            event.preventDefault();
+            setMobileNavOpen(false);
+          }
+        } : undefined}>
           <Sidebar
             className="w-full"
             onNavigate={() => setMobileNavOpen(false)}

@@ -111,7 +111,7 @@ describe('WorkerStatementsPanel (#880)', () => {
     expect(within(chooser).queryByRole('alert')).toBeNull();
   });
 
-  it('revokes an active link only with a reason and shows it Revoked at once, with nothing about the stub or address', async () => {
+  it('revokes an active link only with a reason and shows it as turned off at once, with nothing about the stub or address', async () => {
     statementsApi.getWorker.mockResolvedValue({ ...KAI, recent_links: [ACTIVE_LINK, EXPIRED_LINK, FAILED_LINK] });
     statementsApi.revoke.mockResolvedValue({ link: { ...ACTIVE_LINK, state: 'revoked' } });
     renderPanel(statementsApi);
@@ -126,11 +126,11 @@ describe('WorkerStatementsPanel (#880)', () => {
     expect(within(rows[2]).getByText('Not sent')).toBeTruthy();
     expect(within(rows[2]).queryByText(/^Sent/)).toBeNull();
     // Only the active link can be revoked.
-    expect(within(links).getAllByRole('button', { name: 'Revoke the Nov 27, 2026 link' })).toHaveLength(1);
+    expect(within(links).getAllByRole('button', { name: 'Turn off this link for Nov 27, 2026' })).toHaveLength(1);
     expect(within(rows[1]).queryByRole('button')).toBeNull();
 
-    fireEvent.click(within(rows[0]).getByRole('button', { name: 'Revoke the Nov 27, 2026 link' }));
-    const confirm = within(rows[0]).getByRole('button', { name: 'Revoke link' });
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'Turn off this link for Nov 27, 2026' }));
+    const confirm = within(rows[0]).getByRole('button', { name: 'Turn off this link' });
     fireEvent.click(confirm);
     expect(within(rows[0]).getByText("Say why you're turning off this link.")).toBeTruthy();
     expect(statementsApi.revoke).not.toHaveBeenCalled();
@@ -138,7 +138,7 @@ describe('WorkerStatementsPanel (#880)', () => {
     fireEvent.change(within(rows[0]).getByLabelText('Why turn it off?'), { target: { value: '  Forwarded by mistake ' } });
     fireEvent.click(confirm);
     await waitFor(() => expect(statementsApi.revoke).toHaveBeenCalledWith('88', 'Forwarded by mistake'));
-    expect(await within(rows[0]).findByText('Revoked')).toBeTruthy();
+    expect(await within(rows[0]).findByText('Turned off', { exact: true })).toBeTruthy();
     expect(within(rows[0]).queryByRole('button')).toBeNull();
     expect(within(dialog).getByText('Turned off the Nov 27, 2026 link for Kai Reyes. It no longer opens.')).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/\$|@|https?:|token/i);
@@ -151,15 +151,15 @@ describe('WorkerStatementsPanel (#880)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Choose a pay stub for Ana Cruz' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(await within(dialog).findByRole('button', { name: 'Revoke the Nov 27, 2026 link' }));
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Turn off this link for Nov 27, 2026' }));
     fireEvent.change(within(dialog).getByLabelText('Why turn it off?'), { target: { value: 'Wrong person' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke link' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off this link' }));
     expect(await within(dialog).findByText('That link has already expired.')).toBeTruthy();
     expect(within(dialog).getByText('Active')).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Keep link' }));
     expect(within(dialog).queryByLabelText('Why turn it off?')).toBeNull();
-    expect(within(dialog).getByRole('button', { name: 'Revoke the Nov 27, 2026 link' })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Turn off this link for Nov 27, 2026' })).toBeTruthy();
   });
 
   it('says pay stub sending is unavailable where pay stub links are switched off', async () => {
