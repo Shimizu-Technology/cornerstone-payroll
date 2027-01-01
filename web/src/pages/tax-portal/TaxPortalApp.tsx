@@ -107,7 +107,7 @@ export default function TaxPortalApp({ host }: { host: TaxPortalHost }): ReactEl
       ui={clerkUi}
       localization={{ reverification: reverificationCopy }}
       // A phone added under Profile would become a text-code sign-in (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
-      appearance={{ elements: { profileSection__phoneNumbers: { display: 'none' } } }}
+      appearance={{ elements: { profileSection__phoneNumbers: { display: 'none' }, formFieldInput: { fontSize: '16px' } } }}
     >
       <ClerkPortalAuth>{session}</ClerkPortalAuth>
     </ClerkProvider>

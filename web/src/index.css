@@ -229,3 +229,11 @@ h6,
     -webkit-tap-highlight-color: transparent;
   }
 }
+
+/*
+ * The sign-in code box sizes its text from a height it only knows after it has focus,
+ * so iPhones saw 13px, zoomed in and stayed zoomed. Keep it at 16px or more from the start.
+ */
+input[data-input-otp] {
+  font-size: max(16px, var(--root-height, 16px)) !important;
+}

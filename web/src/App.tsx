@@ -94,7 +94,7 @@ import { StartSupportView } from '@/support/StartSupportView';
 import { SupportAccessLogs } from '@/support/SupportAccessLogs';
 import { GiveCoworkerAccess } from '@/pages/client/GiveCoworkerAccess';
 import { supportToken } from '@/support/grant';
-import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
+import { duplicatePhoneClerkErrors, firstSignInCopy, reverificationCopy } from '@/lib/clerkReverificationCopy';
 
 const ClientDashboard = lazyPage(() => import('@/pages/client/ClientDashboard').then((module) => ({ default: module.ClientDashboard })));
 const ClientPayPeriods = lazyPage(() => import('@/pages/client/ClientPayPeriods').then((module) => ({ default: module.ClientPayPeriods })));
@@ -639,6 +639,7 @@ function TaxOnlyRoutes(): ReactElement {
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 const staffClerkLocalization = {
+  ...firstSignInCopy,
   reverification: reverificationCopy,
   unstable__errors: duplicatePhoneClerkErrors,
 };
@@ -648,7 +649,9 @@ const staffClerkLocalization = {
 // employee phone sign-in on in Clerk, it would become a text-code sign-in.
 // Two-step text codes are set up under Two-step verification
 // (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
-const NO_PROFILE_PHONE = { elements: { profileSection__phoneNumbers: { display: 'none' } } };
+// Clerk's own windows ("Verify it's you", account settings) use 13px fields; iPhones
+// zoom into anything under 16px and stay zoomed.
+const CLERK_APPEARANCE = { elements: { profileSection__phoneNumbers: { display: 'none' }, formFieldInput: { fontSize: '16px' } } };
 
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
@@ -656,7 +659,7 @@ function AppWithClerk({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
   return (
-    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization} appearance={NO_PROFILE_PHONE}>
+    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization} appearance={CLERK_APPEARANCE}>
       {children}
     </ClerkProvider>
   );
