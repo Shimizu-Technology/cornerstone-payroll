@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLocation, useNavigationType } from 'react-router';
+import { hasSavedPlace } from '@/components/layout/useRouteScroll';
 
 /** The parts an address can open: /tax/returns/:id/<part>. */
 export const RETURN_PARTS = ['income', 'fees', 'documents', 'consents', 'history'] as const;
@@ -13,11 +15,16 @@ const SETTLE_MS = 6_000;
  * Takes the reader to one part of the return: its heading goes to the top of
  * the screen (below the phone's top bar) and has the focus. Cards above it
  * may still be loading, so it is lined up again as they grow, until the
- * reader scrolls, types or taps.
+ * reader scrolls, types or taps. Back and Forward go to where the page was
+ * left instead.
  */
 export function useLandOnPart(page: RefObject<HTMLElement | null>, returnId: number, part: ReturnPart | undefined, ready: boolean): void {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const returning = useRef(false);
+  returning.current = navigationType === 'POP' && hasSavedPlace(location);
   useEffect(() => {
-    if (!part || !ready) return undefined;
+    if (!part || !ready || returning.current) return undefined;
     const heading = document.getElementById(returnPartHeadingId(part));
     const root = page.current;
     if (!heading || !root) return undefined;

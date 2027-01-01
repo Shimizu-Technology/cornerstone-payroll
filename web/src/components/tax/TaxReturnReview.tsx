@@ -6,7 +6,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { errorCode, FILED_STATUSES, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxReturnReview as Review } from '@/services/tax-practice';
 import { TaxDialog } from './TaxFormParts';
-import { ClientEmailNotice, previewReady, useClientEmailPreview } from './ClientEmailNotice';
+import { ClientEmailNotice } from './ClientEmailNotice';
+import { previewReady, useClientEmailPreview } from './useClientEmailPreview';
 import { useSingleFlight } from './useSingleFlight';
 
 /** Approve a return or send it back with a note. It answers for the version of the return that was open when it was pressed. */

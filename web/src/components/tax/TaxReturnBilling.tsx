@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Plus } from 'lucide-react';
-import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
@@ -45,7 +44,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
   const hasFee = bill.fee_cents > 0 || waived;
   const hasMoney = hasFee || bill.paid_cents > 0;
   const shown = taxReturn.bill_shared === true && taxReturn.portal_visible === true;
-  const takesPayments = !taxReturn.linked_invoice_id && !waived;
+  const takesPayments = !taxReturn.linked_invoice_id && payments.data?.recorded_on !== 'invoice' && !waived;
 
   useEffect(() => { if (billNow) { setBillOpen(true); setInvoiceOpen(true); } }, [billNow]);
   useEffect(() => { if (taxReturn.linked_invoice_id) setInvoiceOpen(true); }, [taxReturn.linked_invoice_id]);

@@ -615,7 +615,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
       setDocuments((current) => mergeDocuments(current, page.documents));
       setNextAfterId(page.nextAfterId);
     } catch {
-      if (generation.current === started) setNotice({ tone: 'error', text: 'More documents couldn’t be loaded. Try again.' });
+      if (generation.current === started) setNotice({ tone: 'error', text: 'More papers couldn’t be loaded. Try again.' });
     } finally {
       if (generation.current === started) setLoadingMore(false);
     }
@@ -689,7 +689,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
       </div>
       {loadError ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>The documents couldn’t be loaded.</span>
+          <span>The files couldn’t be loaded.</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
       ) : !documents ? (

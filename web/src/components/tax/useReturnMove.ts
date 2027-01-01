@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { errorCode, isInReviewStage, signatureComplete, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
-import type { EmailPreviewState } from './ClientEmailNotice';
+import type { EmailPreviewState } from './useClientEmailPreview';
 import { useSingleFlight } from './useSingleFlight';
 
 export const SIGNATURE_REFUSAL = 'signature_required_before_filing';

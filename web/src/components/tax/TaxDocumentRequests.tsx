@@ -639,6 +639,12 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     });
   }
 
+  // Asked to ask while the list couldn't load: the way to try again is where they end up, not nothing at all.
+  const askedButFailed = asking && failed && !state;
+  useEffect(() => {
+    if (askedButFailed) section.current?.querySelector('button')?.focus();
+  }, [askedButFailed]);
+
   const requests = state?.document_requests ?? [];
   const live = requests.filter((item) => item.status !== 'cancelled').length;
   const today = guamToday();
