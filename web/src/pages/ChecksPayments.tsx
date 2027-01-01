@@ -56,7 +56,7 @@ import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSugg
 import { hasNoCheckToPreview, previewBlockedReason } from '@/components/checks/checkPreview';
 import { SavedPaymentPicker } from '@/components/checks/SavedPaymentPicker';
 import {
-  applyPick, clearPick, editedSincePick, fieldList, followTemplateMemo, pickFields, typedFieldsOverwritten, withPrefillFields,
+  applyPick, clearPick, editedSincePick, fieldList, followTemplateMemo, pickFields, typedFieldsOverwritten, withoutPick, withPrefillFields,
   type AppliedPick, type PrefillField, type SavedPick,
 } from '@/components/checks/savedPaymentPrefill';
 
@@ -152,6 +152,17 @@ function periodForNewType(form: FormState, type: FormState['check_type']): Parti
     && (was.payment_period_type === 'none' || (form.tax_year === was.tax_year && form.tax_month === was.tax_month));
   const next = periodForType(type);
   return untouched && next.payment_period_type !== form.payment_period_type ? next : {};
+}
+
+// The period a saved payee's usual type starts with, worked out without the
+// last pick: its untouched period goes when the payee replaces it.
+function periodForPayee(form: FormState, pick: AppliedPick | null, type: FormState['check_type']): Partial<FormState> {
+  if (!pick) return periodForNewType(form, type);
+  const period = periodForNewType(withoutPick(form, pick), type);
+  const edited = editedSincePick(form, pick).some((field) => field === 'tax_year' || field === 'tax_month');
+  // A month or year changed by hand stays when the new payee uses the same kind of period.
+  return edited && period.payment_period_type === form.payment_period_type
+    ? { ...period, tax_year: form.tax_year, tax_month: form.tax_month } : period;
 }
 
 // A clone keeps the source payment's tax period and fills any missing field,
@@ -592,6 +603,11 @@ export function ChecksPayments() {
       return;
     }
 
+    if (paidRoute && form.payment_date > guamBusinessDate()) {
+      setError('The payment date can’t be in the future. Enter the day it was paid.');
+      return;
+    }
+
     const payload = {
       pay_period_id: form.pay_period_id,
       payable_to: form.payable_to.trim(),
@@ -744,7 +760,7 @@ export function ChecksPayments() {
     }
     const { source, fields: picked } = pickFields(pick);
     // A payee's usual type brings that type's period, as choosing the type does.
-    const fields = pick.kind === 'payee' && picked.check_type ? { ...periodForNewType(form, picked.check_type), ...picked } : picked;
+    const fields = pick.kind === 'payee' && picked.check_type ? { ...periodForPayee(form, savedPick, picked.check_type), ...picked } : picked;
     const typed = typedFieldsOverwritten(form, formBaseline.current, savedPick, fields);
     if (typed.length > 0 && !force) {
       setSavedConfirm({ kind: 'replace', pick, label: source.name, fields: typed });

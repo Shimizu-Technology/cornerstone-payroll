@@ -127,6 +127,31 @@ describe('ChecksPayments saved payee and template pickers', () => {
     expect(select('Tax/reporting period').value).toBe('none');
   });
 
+  it('keeps the monthly period when a saved GRT payee replaces a GRT template', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await pick(user, /Monthly GRT/);
+    await waitFor(() => expect(textbox('Memo').value).toBe('GRT November 2026'));
+    await pick(user, /^Treasurer of Guam/);
+    expect(textbox('Memo').value).toBe('');
+    expect(select('What is this payment for?').value).toBe('grt');
+    expect(select('Tax/reporting period').value).toBe('month');
+  });
+
+  it('keeps a month changed by hand when a saved GRT payee replaces a GRT template', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await pick(user, /Monthly GRT/);
+    await waitFor(() => expect(textbox('Memo').value).toBe('GRT November 2026'));
+    await user.selectOptions(select('Tax month'), '9');
+    await pick(user, /^Treasurer of Guam/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(select('Tax/reporting period').value).toBe('month');
+    expect(select('Tax month').value).toBe('9');
+  });
+
   it('keeps a period the person chose when the saved payee is cleared', async () => {
     const user = userEvent.setup();
     renderPage();

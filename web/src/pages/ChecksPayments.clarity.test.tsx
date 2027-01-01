@@ -166,6 +166,16 @@ it('refuses a paid date before the payroll ended, which could not be caught up',
   expect(sent).toHaveLength(0);
 });
 
+it.each(['Already paid DRT', 'Already paid'])('refuses a paid date still to come (%s)', async (name) => {
+  companyState.admin = true;
+  const user = userEvent.setup();
+  await openPaid(user, name);
+  fireEvent.change(screen.getByLabelText('Payment date'), { target: { value: '2199-01-01' } });
+  await user.click(screen.getByRole('button', { name: /^(Save and continue|Prepare payment)$/ }));
+  expect(await screen.findByText('The payment date can’t be in the future. Enter the day it was paid.')).toBeTruthy();
+  expect(sent).toHaveLength(0);
+});
+
 it('sends staff who can’t catch up checks to a firm admin, and stays on the saved payment', async () => {
   const user = userEvent.setup();
   await openPaid(user, 'Already paid DRT');

@@ -215,6 +215,15 @@ export function applyPick<F extends PrefillableForm>(
   return { next, applied: { source, wrote: { ...incoming }, before } };
 }
 
+/** The form with only the pick's untouched values taken back. What the user changed since stays. */
+export function withoutPick<F extends PrefillableForm>(form: F, applied: AppliedPick): F {
+  const next = { ...form };
+  for (const field of fieldsOf(applied.wrote)) {
+    if (untouched(form, applied, field)) next[field] = applied.before[field] as never;
+  }
+  return next;
+}
+
 /** The form with the pick taken back: every field it filled in returns to what it held before. */
 export function clearPick<F extends PrefillableForm>(form: F, applied: AppliedPick): F {
   return { ...form, ...applied.before, template_memo: null };

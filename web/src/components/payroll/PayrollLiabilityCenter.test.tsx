@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -275,6 +275,43 @@ describe('PayrollLiabilityCenter', () => {
     expect(onPrepare).not.toHaveBeenCalled();
   });
 
+  it('waits to hear whether an older API records payments before offering another way', async () => {
+    let refuse!: (reason: unknown) => void;
+    recordingMocks.get.mockReset().mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_recording_enabled: undefined }} selectedCompanyId={7} loading={false} error={null}
+      onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    await waitFor(() => expect(recordingMocks.get).toHaveBeenCalled());
+    expect(paidLinks()).toHaveLength(0);
+    refuse(new ApiError('Remittance recording is off for this client', 404));
+    await waitFor(() => expect(paidLinks().length).toBeGreaterThan(0));
+  });
+
+  it('closes an open payment window, and one still opening, when the page turns view-only', async () => {
+    const payday = center.obligations[1];
+    let answer!: (page: unknown) => void;
+    recordingMocks.get.mockReset().mockResolvedValueOnce(recordingPage([payday.pay_period_id], 2))
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const page = (readOnly: boolean) => <PayrollLiabilityCenter center={recordingCenter} selectedCompanyId={7} loading={false} error={null}
+      readOnly={readOnly} onPrepare={vi.fn()} onUpdated={vi.fn()} />;
+    const { rerender } = render(page(false));
+    const row = () => screen.getByRole('button', { name: 'Prepare $124.00' }).parentElement!;
+    await userEvent.click(await within(row()).findByRole('button', { name: 'Already paid this?' }));
+    expect(await screen.findByRole('dialog', { name: 'Record payment' })).toBeTruthy();
+    rerender(page(true));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rerender(page(false));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    const earlier = screen.getByLabelText('Due date for United States Treasury 2026-08-15').closest<HTMLElement>('.grid')!;
+    await userEvent.click(within(earlier).getByRole('button', { name: 'Already paid this?' }));
+    await waitFor(() => expect(recordingMocks.get).toHaveBeenCalledTimes(2));
+    rerender(page(true));
+    await act(async () => answer(recordingPage([center.obligations[0].pay_period_id], null)));
+    rerender(page(false));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((paidLinks()[0] as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('marks a firm date from a draft DRT rule in the date editor', () => {
     const [first, second, drt] = center.obligations;
     const withDraft = { ...center, obligations: [
@@ -284,6 +321,10 @@ describe('PayrollLiabilityCenter', () => {
       onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     const input = screen.getByLabelText('Due date for Guam Department of Revenue and Taxation 2026-08-31') as HTMLInputElement;
     expect(input.value).toBe('2026-10-15');
+    expect(screen.getByText('From draft DRT rule')).toBeTruthy();
+    cleanup();
+    render(<PayrollLiabilityCenter center={withDraft} selectedCompanyId={7} loading={false} error={null} readOnly
+      onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     expect(screen.getByText('From draft DRT rule')).toBeTruthy();
   });
 

@@ -55,9 +55,11 @@ export function LiabilityDueDateEditor({ companyId, obligation, displayEstimate,
   const estimateNote = !savedDate && displayedDate && <p className="text-xs leading-5 text-neutral-600">
     {proposal?.draft ? 'Draft deposit estimate' : 'Estimated due date'} {formatDate(displayedDate)}
   </p>;
+  const draftNote = savedDate && obligation.firm_date_from_draft_drt && <p className="text-xs text-warning-900">From draft DRT rule</p>;
   if (readOnly) return <div className="space-y-1 text-sm text-neutral-700">
     <p>{savedDate ? `Due ${formatDate(savedDate)}` : 'No due date entered'}</p>
     {estimateNote}
+    {draftNote}
   </div>;
 
   return <div className="space-y-2">
@@ -73,7 +75,7 @@ export function LiabilityDueDateEditor({ companyId, obligation, displayEstimate,
       </Button>
     </div>
     {estimateNote}
-    {savedDate && obligation.firm_date_from_draft_drt && <p className="text-xs text-warning-900">From draft DRT rule</p>}
+    {draftNote}
     {canExplain && <Input label="Reason (optional)" value={reason} disabled={saving} maxLength={500}
       onChange={event => setReason(event.target.value)}
       helperText={`This date is later than the ${formatDate(estimate)} estimate. The reason is saved in the audit history.`} />}

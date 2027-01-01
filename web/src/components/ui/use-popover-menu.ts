@@ -55,7 +55,8 @@ export function usePopoverMenu({ open, setOpen, available = true }: {
       const below = Math.max(0, bottomEdge - anchor.bottom - 8);
       const above = Math.max(0, anchor.top - topEdge - 8);
       const placeAbove = below < height && above > below;
-      const availableHeight = placeAbove ? above : below;
+      // A button scrolled out of sight leaves more room on one side than the screen has.
+      const availableHeight = Math.min(placeAbove ? above : below, bottomEdge - topEdge);
       menu.style.maxHeight = `${availableHeight}px`;
       menu.style.left = `${Math.max(leftEdge, Math.min(anchor.right - width, rightEdge - width))}px`;
       menu.style.top = `${Math.max(topEdge, Math.min(

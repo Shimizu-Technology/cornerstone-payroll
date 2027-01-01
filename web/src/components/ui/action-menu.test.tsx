@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -42,6 +42,23 @@ it('lists an action that has to wait, says why, and does nothing when it is chos
   expect(item.getAttribute('aria-disabled')).toBe('true');
   await user.click(item);
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('never grows taller than the screen when its button scrolls out of sight', async () => {
+  const user = userEvent.setup();
+  render(<MemoryRouter><ActionMenu menuLabel="Payment" items={[{ key: 'void', label: 'Void', onSelect: vi.fn() }]} /></MemoryRouter>);
+  const more = screen.getByRole('button', { name: 'More' });
+  let top = 300;
+  vi.spyOn(more, 'getBoundingClientRect').mockImplementation(() => new DOMRect(300, top, 44, 44));
+  await user.click(more);
+  const menu = screen.getByRole('menu');
+  vi.spyOn(menu, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 256, 2000));
+  for (const offscreen of [window.innerHeight + 400, -400]) {
+    top = offscreen;
+    fireEvent(window, new Event('resize'));
+    expect(parseFloat(menu.style.top)).toBeGreaterThanOrEqual(8);
+    expect(parseFloat(menu.style.top) + parseFloat(menu.style.maxHeight)).toBeLessThanOrEqual(window.innerHeight - 8);
+  }
 });
 
 it('shows no button when there is nothing to offer', () => {

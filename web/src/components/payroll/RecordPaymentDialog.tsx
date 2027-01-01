@@ -107,6 +107,8 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const focusNotice = useRef(false);
   const [fetchError, setFetchError] = useState('');
+  // An older API that leaves the flag out has answered that recording is off.
+  const [legacyOff, setLegacyOff] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const refreshController = useRef<AbortController | null>(null);
@@ -123,6 +125,17 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
     pagination.current?.abort();
     focusNotice.current = false;
   }, [sameClient]);
+
+  // View-only closes whatever was open, and stops a payday still being opened.
+  useLayoutEffect(() => {
+    if (!readOnly) return;
+    scopeGeneration.current += 1;
+    pagination.current?.abort();
+    setLoadingMore(false);
+    setOpeningKey(null);
+    setOpenProblem(null);
+    setEditor(null);
+  }, [readOnly]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -161,6 +174,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
         setRecording(null);
         // Older API responses omit the flag during a web-first deploy; keep legacy dark-gate 404 silent until the API sends it.
         if (!flagKnown) {
+          setLegacyOff(true);
           setFetchError('');
           return;
         }
@@ -221,7 +235,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
       <span>The payments already recorded couldn’t be loaded, so a payment you already made can’t be recorded right now. {fetchError}</span>
       <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={retry} loading={retrying} loadingLabel="Trying again…">Try again</Button>
     </div> : null}
-    {children?.(undefined, flagKnown || Boolean(fetchError))}
+    {children?.(undefined, (enabled && (flagKnown || !legacyOff)) || Boolean(fetchError))}
     {saveNotice && <div className="p-4">{saveNotice}</div>}
   </>;
 
