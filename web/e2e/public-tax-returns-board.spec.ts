@@ -272,7 +272,7 @@ for (const viewport of VIEWPORTS) {
       await expect(cards(page, heading('Ready to Sign', 1))).toContainText('Here since today');
       // Nobody recorded when this one got here, so nothing is claimed.
       await goTo(page, 'Filing');
-      await expect(cards(page, heading('Filing', 1))).not.toContainText(/here|Late/);
+      await expect(cards(page, heading('Filing', 1))).not.toContainText(/days? here|since today|Late/);
     });
 
     test('opens a return from a far lane, and Back comes to the same place', async ({ page }) => {
@@ -336,6 +336,11 @@ for (const viewport of VIEWPORTS) {
       await expect(cards(page, heading('In Preparation', 4))).toHaveCount(4);
       await expect(status(page, 'Kai Lujan, 2026 1040')).toHaveValue('3');
       await expect(status(page, 'Kai Lujan, 2026 1040')).toBeFocused();
+      // Opening it from the message comes back to its card too.
+      await page.getByRole('link', { name: 'Open return' }).click();
+      await expect(page.locator('[data-board-card]')).toHaveCount(0);
+      await page.goBack();
+      await expect(cards(page, heading('In Preparation', 4)).filter({ hasText: 'Kai Lujan' }).getByRole('link')).toBeFocused();
     });
 
     for (const where of ['Board', 'List'] as const) {
@@ -463,6 +468,7 @@ for (const viewport of VIEWPORTS) {
       await mockApi(page);
       await open(page);
       await chips(page).getByRole('button', { name: 'Owes us 1' }).click();
+      await expect(page.locator('[data-board-card]')).toHaveCount(1);
       await expect(cards(page, heading('Ready for Pickup', 1))).toContainText('Mina owes $250');
       await page.getByRole('button', { name: 'Show 1 finished on the List' }).click();
       await expect(page).toHaveURL(/balance=unpaid&state=all$/);
@@ -493,10 +499,10 @@ for (const viewport of VIEWPORTS) {
       await mockApi(page);
       await page.goto('/tax/returns');
       for (const name of ['Kai Lujan', 'Nico Borja']) await page.getByRole('checkbox', { name: new RegExp(`Select ${name}`) }).filter({ visible: true }).check();
-      await expect(page.getByText('2 selected')).toBeVisible();
+      await expect(page.getByText('Selected 2 of 12')).toBeVisible();
       await view(page, 'Board').click();
       await expect(page.getByText('The 2 returns you’d selected aren’t selected any more. Choosing several is on the List.')).toBeVisible();
-      await expect(page.getByText('2 selected')).toHaveCount(0);
+      await expect(page.getByText(/^Selected \d/)).toHaveCount(0);
       await expect(page.getByRole('checkbox')).toHaveCount(0);
       await view(page, 'List').click();
       await expect(page.getByText('1–12 of 12')).toBeVisible();
@@ -564,13 +570,18 @@ for (const viewport of VIEWPORTS) {
         const right = page.getByRole('button', { name: 'Show more stages to the right' });
         await expect(right).toBeInViewport();
         await expect(page.getByRole('button', { name: 'Show the stages to the left' })).toHaveCount(0);
-        // The fifth lane shows a little, and the whole Board fits on the screen.
+        // Neither button covers a lane's name or count.
+        const arrow = await right.boundingBox();
+        const named = await page.getByRole('heading', { level: 2 }).first().boundingBox();
+        expect(arrow?.y ?? 0).toBeGreaterThan((named?.y ?? 0) + (named?.height ?? 0));
+        // The last lane in view is cut off, and the whole Board fits on the screen.
         const cut = await area.evaluate((element) => {
           const box = element.getBoundingClientRect();
           return { partly: Array.from(element.querySelectorAll('[data-lane]')).some((column) => { const at = column.getBoundingClientRect(); return at.left < box.right - 8 && at.right > box.right; }), bottom: box.bottom };
         });
         expect(cut.partly).toBe(true);
         expect(cut.bottom).toBeLessThanOrEqual(800);
+        expect(await page.locator('#main-content').evaluate((element) => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
         while (await right.isVisible()) {
           const before = await area.evaluate((element) => element.scrollLeft);
           await right.click();

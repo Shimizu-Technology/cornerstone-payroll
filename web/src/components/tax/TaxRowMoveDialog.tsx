@@ -16,9 +16,9 @@ export interface RowMoveChoices {
 }
 
 /** Who reviews it, and whether the client is emailed: asked once, before the return moves. */
-export function TaxRowMoveDialog({ item, stage, open, people, userId, busy, onCancel, onConfirm }: {
+export function TaxRowMoveDialog({ item, stage, open, people, userId, busy, onCancel, onConfirm, onAfterClose }: {
   item: TaxReturnSummary; stage: TaxWorkflowStage; open: boolean; people: TaxPersonReference[]; userId: number; busy: boolean;
-  onCancel: () => void; onConfirm: (choices: RowMoveChoices) => void;
+  onCancel: () => void; onConfirm: (choices: RowMoveChoices) => void; onAfterClose: () => void;
 }): ReactElement {
   const [reviewer, setReviewer] = useState('');
   const [emailClient, setEmailClient] = useState(true);
@@ -31,6 +31,7 @@ export function TaxRowMoveDialog({ item, stage, open, people, userId, busy, onCa
       open={open}
       onOpenChange={(next) => { if (!next) onCancel(); }}
       busy={busy}
+      onAfterClose={onAfterClose}
       title={asksReviewer ? 'Who should review this return?' : `Move to ${stage.name}?`}
       description={asksReviewer ? `${which} Choose a reviewer, or send it now and pick one later.` : which}
       footer={(

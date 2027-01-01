@@ -147,7 +147,8 @@ function SideBySide({ scrollRef, lanes, children }: { scrollRef: Ref<HTMLDivElem
     area.scrollBy({ left: direction * Math.max(240, area.clientWidth - 240), behavior: calm ? 'auto' : 'smooth' });
   }
 
-  const button = 'absolute top-1 z-30 inline-flex h-9 w-9 items-center justify-center rounded-full border border-neutral-300 bg-white text-neutral-900 shadow-md hover:border-primary-400 hover:bg-primary-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 pointer-coarse:h-11 pointer-coarse:w-11';
+  // Halfway down and partly outside, so neither covers a lane's name or count.
+  const button = 'absolute top-1/2 z-30 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-neutral-300 bg-white text-neutral-900 shadow-md hover:border-primary-400 hover:bg-primary-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 pointer-coarse:h-11 pointer-coarse:w-11';
   return (
     <div className="relative">
       <div
@@ -157,20 +158,20 @@ function SideBySide({ scrollRef, lanes, children }: { scrollRef: Ref<HTMLDivElem
         aria-label="Board: one lane for each stage. Scroll sideways for more."
         tabIndex={0}
         onScroll={look}
-        className="max-h-[max(24rem,calc(100dvh-11.5rem))] overflow-auto overscroll-x-contain scroll-px-3 scroll-pb-3 scroll-pt-12 rounded-2xl pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+        className="relative max-h-[max(24rem,calc(100dvh-10.5rem))] overflow-auto overscroll-x-contain scroll-px-3 scroll-pb-3 scroll-pt-12 rounded-2xl pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
       >
         {children}
       </div>
       {more.left && (
         <>
           <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-20 w-12 rounded-l-2xl bg-gradient-to-r from-neutral-50 to-transparent" />
-          <button type="button" aria-label="Show the stages to the left" onClick={() => go(-1)} className={cn(button, 'left-1')}><ChevronLeft aria-hidden="true" className="h-5 w-5" /></button>
+          <button type="button" aria-label="Show the stages to the left" onClick={() => go(-1)} className={cn(button, '-left-4')}><ChevronLeft aria-hidden="true" className="h-5 w-5" /></button>
         </>
       )}
       {more.right && (
         <>
           <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 z-20 w-12 rounded-r-2xl bg-gradient-to-l from-neutral-50 to-transparent" />
-          <button type="button" aria-label="Show more stages to the right" onClick={() => go(1)} className={cn(button, 'right-1')}><ChevronRight aria-hidden="true" className="h-5 w-5" /></button>
+          <button type="button" aria-label="Show more stages to the right" onClick={() => go(1)} className={cn(button, '-right-4')}><ChevronRight aria-hidden="true" className="h-5 w-5" /></button>
         </>
       )}
     </div>
@@ -204,7 +205,7 @@ function Lane({ lane, perLane, maxPerLane, phone, stages, busy, loadingLane, fai
         tabIndex={-1}
         data-return-picker={`lane-${key}`}
         className={cn(
-          'sticky z-20 flex min-h-10 items-center gap-2 rounded-t-2xl bg-neutral-100 px-3.5 text-[0.9375rem] font-semibold text-neutral-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500',
+          'sticky z-20 flex min-h-10 items-center gap-2 rounded-t-2xl bg-neutral-100 px-3.5 text-[0.9375rem] font-semibold tracking-normal text-neutral-950 [font-family:inherit]! focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500',
           phone ? 'top-(--app-sticky-top,0px)' : 'top-0',
         )}
       >

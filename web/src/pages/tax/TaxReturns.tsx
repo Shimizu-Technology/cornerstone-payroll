@@ -240,6 +240,13 @@ function TaxReturnsList(): ReactElement {
     const timer = globalThis.setTimeout(() => setInlineNotice(undefined), 8000);
     return () => globalThis.clearTimeout(timer);
   }, [inlineNotice]);
+  // On the Board there is nothing ticked for a note about ticks to stay beside.
+  const onBoard = askedView === 'board';
+  useEffect(() => {
+    if (!onBoard || !selectionHint) return;
+    const timer = globalThis.setTimeout(() => setSelectionHint(undefined), 12_000);
+    return () => globalThis.clearTimeout(timer);
+  }, [onBoard, selectionHint]);
 
   // What “Back to Returns” on a return comes back to.
   const rememberList = useCallback((search: URLSearchParams) => {
@@ -506,24 +513,27 @@ function TaxReturnsList(): ReactElement {
     laneShown.current = lane ?? '';
   }, [boardShown, lane]);
 
-  function openFromBoard(item: TaxReturnSummary): void {
+  function openFromBoard({ id }: { id: number }): void {
     const across = boardScrollRef.current;
     const place: BoardPlace = {
-      search: location.search, sizes: lanes.sizes(), page: appScroller(boardRef.current).scrollTop, down: across?.scrollTop ?? 0, across: across?.scrollLeft ?? 0, id: item.id,
+      search: location.search, sizes: lanes.sizes(), page: appScroller(boardRef.current).scrollTop, down: across?.scrollTop ?? 0, across: across?.scrollLeft ?? 0, id,
     };
     writeTaxSession(boardPlaceKey(context), JSON.stringify(place));
   }
 
   // Saving turns the pickers off for a moment, which drops keyboard focus: put it back on the one just used.
   const lastPicker = useRef<string | null>(null);
-  useEffect(() => {
-    if (savingRowId !== null || loading || !lastPicker.current) return;
+  const backToPicker = useCallback(() => {
     const name = lastPicker.current;
+    // The question before a move keeps the focus until it has closed, and calls this then.
+    if (!name || document.querySelector('[data-dialog-portal]')) return;
     lastPicker.current = null;
-    if (document.activeElement && document.activeElement !== document.body) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
     Array.from(document.querySelectorAll<HTMLElement>(`[data-return-picker="${name}"]`))
       .find((element) => element.offsetParent !== null)?.focus({ preventScroll: true });
-  }, [savingRowId, loading]);
+  }, []);
+  useEffect(() => { if (savingRowId === null && !loading) backToPicker(); }, [savingRowId, loading, backToPicker]);
 
   const displayedItems = useMemo(() => result?.items ?? [], [result?.items]);
   const totalMatching = result?.total ?? 0;
@@ -1174,7 +1184,7 @@ function TaxReturnsList(): ReactElement {
               <span>{inlineError.message}</span>
               <span className="flex items-center gap-2">
                 {inlineError.returnId && (
-                  <Link to={taxReturnPath(inlineError.returnId)} className="inline-flex min-h-11 items-center rounded-full border border-danger-300 bg-white px-3.5 text-sm font-semibold text-danger-800 hover:bg-danger-50">
+                  <Link to={taxReturnPath(inlineError.returnId)} onClick={() => { if (board && inlineError.returnId) openFromBoard({ id: inlineError.returnId }); }} className="inline-flex min-h-11 items-center rounded-full border border-danger-300 bg-white px-3.5 text-sm font-semibold text-danger-800 hover:bg-danger-50">
                     Open return
                   </Link>
                 )}
@@ -1297,6 +1307,7 @@ function TaxReturnsList(): ReactElement {
           busy={savingRowId !== null}
           onCancel={closeMovePrompt}
           onConfirm={(choices) => { void confirmMove(choices); }}
+          onAfterClose={backToPicker}
         />
       )}
     </div>
