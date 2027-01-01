@@ -248,9 +248,9 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
         open={params.get('edit') === '1' || editingDueDate}
         focusDueDate={editingDueDate}
         taxReturn={taxReturn}
-        stages={stages}
         people={people}
         onClose={closeEdit}
+        onLatest={saved}
         onSaved={(next) => { savedWith(next, 'Changes saved.'); closeEdit(); }}
       />
     </div>

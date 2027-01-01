@@ -100,7 +100,7 @@ export function TaxPortalReturnDetail(): ReactElement {
       <div>
         <h1 className="font-display text-2xl font-extrabold text-neutral-950 sm:text-3xl">{returnTitle(taxReturn)}</h1>
         <p className="mt-1 text-sm text-neutral-600">
-          {JURISDICTION_LABELS[taxReturn.jurisdiction] ?? taxReturn.jurisdiction}
+          {taxReturn.agency_name ?? JURISDICTION_LABELS[taxReturn.jurisdiction] ?? taxReturn.jurisdiction}
           {taxReturn.current_stage ? ` · ${taxReturn.current_stage.name}` : ''}
         </p>
         {taxReturn.current_stage?.description && <p className="mt-2 text-sm leading-6 text-neutral-700">{taxReturn.current_stage.description}</p>}

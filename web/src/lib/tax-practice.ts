@@ -171,12 +171,12 @@ interface ReturnNameParts { tax_year: number; return_type: string; form_type: st
 
 /** The full name of a return, for dialogs, checkboxes and messages. */
 export function returnTitle(item: ReturnNameParts): string {
-  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}`;
+  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · ${item.return_type === 'notice' ? '' : 'Form '}${item.form_type}` : ''}`;
 }
 
 /** The short name that fits one line of the list, such as "2026 1040". */
 export function shortReturnTitle(item: ReturnNameParts): string {
-  if (item.return_type === 'notice') return `${item.tax_year} Letter`;
+  if (item.return_type === 'notice') return `${item.tax_year} ${item.form_type && item.form_type !== 'general' ? item.form_type : 'Letter'}`;
   const form = item.form_type && item.form_type !== 'general' ? item.form_type : RETURN_TYPE_LABELS[item.return_type] ?? 'Return';
   return `${item.tax_year} ${form}`;
 }
@@ -187,6 +187,13 @@ export const stageColor = (color?: string | null): string => color ?? '#64748B';
 export const JURISDICTION_LABELS: Record<TaxJurisdiction | string, string> = {
   guam: 'Guam (DRT)', federal: 'Federal (IRS)', both: 'Guam and federal', other: 'Other agency',
 };
+
+export function returnAgency(item: { agency_name?: string | null; jurisdiction: string }): string {
+  return item.agency_name ?? JURISDICTION_LABELS[item.jurisdiction] ?? 'Agency';
+}
+
+export const TAX_DATE_ERROR = 'Enter a date with a year from 1990 to 2100.';
+export const validTaxDate = (value: string): boolean => /^(199[0-9]|20[0-9]{2}|2100)-[0-9]{2}-[0-9]{2}$/.test(value);
 
 export const PRIORITY_LABELS: Record<TaxPriority, string> = { normal: 'Normal', high: 'High', urgent: 'Urgent' };
 

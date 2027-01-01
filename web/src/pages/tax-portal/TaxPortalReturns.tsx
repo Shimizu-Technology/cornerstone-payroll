@@ -74,7 +74,7 @@ export function TaxPortalReturns(): ReactElement {
                   <span className="min-w-0 flex-1">
                     <span className="block font-semibold text-neutral-950">{returnTitle(item)}</span>
                     <span className="mt-0.5 block text-sm text-neutral-600">
-                      {JURISDICTION_LABELS[item.jurisdiction] ?? item.jurisdiction} · {item.current_stage?.name ?? 'Not started'}
+                      {item.agency_name ?? JURISDICTION_LABELS[item.jurisdiction] ?? item.jurisdiction} · {item.current_stage?.name ?? 'Not started'}
                     </span>
                     {bill && <span className="mt-0.5 block text-sm font-semibold text-neutral-900">{bill}</span>}
                     {actions.length > 0 && (

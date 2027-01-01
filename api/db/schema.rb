@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_02_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -9214,6 +9214,9 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.bigint "review_approval_event_id"
     t.boolean "review_rule_exempt", default: false, null: false
     t.bigint "review_preparer_ids", default: [], null: false, array: true
+    t.string "letter_subject", limit: 200
+    t.date "letter_printed_on"
+    t.string "letter_agency", limit: 8
     t.index ["id", "organization_id"], name: "idx_tax_returns_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index ["linked_invoice_id"], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
@@ -9259,6 +9262,10 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.check_constraint "tax_outcome_status::text = ANY (ARRAY['unknown'::character varying::text, 'refund'::character varying::text, 'tax_due'::character varying::text, 'no_balance'::character varying::text])", name: "tax_returns_tax_outcome_status_check"
     t.check_constraint "tax_year >= 1990 AND tax_year <= 2100", name: "tax_returns_tax_year_check"
     t.check_constraint "return_type::text = 'notice'::text OR review_rule_exempt OR review_approval_event_id IS NOT NULL OR filed_at IS NULL AND (filing_status::text <> ALL (ARRAY['filed_drt'::character varying, 'filed_irs'::character varying, 'paper_filed'::character varying, 'accepted'::character varying, 'rejected'::character varying]::text[]))", name: "tax_returns_review_before_filing"
+    t.check_constraint "letter_agency::text = ANY (ARRAY['guam_drt'::character varying, 'irs'::character varying, 'ssa'::character varying, 'other'::character varying, 'both'::character varying]::text[])", name: "tax_returns_letter_agency_check"
+    t.check_constraint "letter_printed_on >= '1990-01-01'::date AND letter_printed_on <= '2100-12-31'::date", name: "tax_returns_letter_printed_on_check"
+    t.check_constraint "letter_subject IS NULL OR char_length(btrim(letter_subject::text)) > 0", name: "tax_returns_letter_subject_check"
+    t.check_constraint "return_type::text = 'notice'::text OR letter_subject IS NULL AND letter_printed_on IS NULL AND letter_agency IS NULL", name: "tax_returns_letter_details_only_on_notices"
   end
 
   create_table "tax_staff_access_grants", force: :cascade do |t|

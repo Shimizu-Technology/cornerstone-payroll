@@ -183,37 +183,38 @@ module Api
 
           letter_edit = params.key?(:letter)
           letter = params[:letter].permit(:subject, :printed_on, :agency).to_h if params[:letter].respond_to?(:permit)
-          if letter_edit && !TaxReturns::LetterDetails.valid?(letter)
-            return render_tax_refused(code: "letter_invalid", resource_type: "TaxReturn", error: "Check the subject, agency and date on the letter.")
+          if letter_edit && (letter.blank? || (letter.key?("subject") && (!letter["subject"].is_a?(String) || letter["subject"].blank?)))
+            return render_tax_refused(code: "letter_invalid", resource_type: "TaxReturn", error: "Enter what the letter is about.")
           end
 
           save_return!(@tax_return) do
             @tax_return.lock!
-            attributes = return_params
-            if letter_edit
-              unless @tax_return.notice? && attributes[:return_type].in?([ nil, "notice" ])
-                next render_tax_refused(code: "letter_invalid", record: @tax_return, error: "These details are only for a letter.")
-              end
-              unless params[:expected_updated_at] == TaxReturns::LetterDetails.version(@tax_return)
-                record_tax_audit!("mutation", resource: @tax_return, outcome: "denied", http_status: 409, reason: "Letter details changed")
-                next render json: { code: "letter_stale", error: "This letter changed while you were editing it. Close and reopen Edit details to see the latest version." }, status: :conflict
-              end
-              previous_letter = TaxReturns::LetterDetails.read(@tax_return)
-              letter["subject"] = letter.fetch("subject").squish
-              letter["printed_on"] = letter["printed_on"].presence
-              attributes.delete(:form_type)
-              attributes[:jurisdiction] = TaxReturns::LetterDetails::AGENCIES.fetch(letter.fetch("agency"))
-              attributes[:updated_at] = Time.current if previous_letter != letter
+            attributes = params[:tax_return].is_a?(ActionController::Parameters) && params[:tax_return].empty? ? {} : return_params.to_h
+            next_type = attributes.fetch("return_type", @tax_return.return_type)
+            if letter_edit && next_type != "notice" && !params.key?(:expected_fields)
+              next render_tax_refused(code: "letter_invalid", record: @tax_return, error: "These details are only for a letter.")
             end
+            if letter_edit
+              attributes.merge!(TaxReturns::LetterDetails.attributes(letter))
+              attributes["jurisdiction"] = TaxReturns::LetterDetails::AGENCIES[letter["agency"]] if letter["agency"]
+            elsif @tax_return.notice? && next_type != "notice"
+              TaxReturns::LetterDetails::FIELDS.each_key { |field| attributes[field] = nil }
+              attributes["form_type"] ||= "general" if @tax_return.letter_subject.present?
+            end
+
+            baseline = TaxReturnPayload.edit_fields(@tax_return)
             @tax_return.assign_attributes(attributes)
+            conflict = edit_conflicts(baseline, letter_edit)
+            next refuse_conflicting_edit(conflict) if conflict.any?
+            if letter_edit && next_type != "notice"
+              next render_tax_refused(code: "letter_invalid", record: @tax_return, error: "These details are only for a letter.")
+            end
+
             refuse_future_dates!(@tax_return)
             refuse_typed_total!
             refuse_waiver_beside_invoice!
             lock_stage_for_share!(@tax_return)
             @tax_return.save!
-            if letter_edit && previous_letter != letter
-              TaxReturns::LetterDetails.record!(@tax_return, previous: previous_letter, details: letter, actor: current_user)
-            end
           end
           return if performed?
 
@@ -351,6 +352,24 @@ module Api
           @tax_return.errors.add(:base, invoice.draft? ? "This return has a draft invoice. Unlink it under Invoice, then waive the fee." :
             "Void the invoice first, then waive the fee.")
           raise ActiveRecord::RecordInvalid, @tax_return
+        end
+
+        def edit_conflicts(baseline, letter_edit)
+          expected = params[:expected_fields]
+          return [] unless expected.respond_to?(:key?) || letter_edit
+
+          fields = @tax_return.changed & baseline.keys
+          # A letter edit cannot follow a change to the type of this record.
+          fields |= [ "return_type" ] if letter_edit
+          fields.select { |field| !expected.respond_to?(:key?) || !expected.key?(field) || expected[field] != baseline[field] }
+        end
+
+        def refuse_conflicting_edit(fields)
+          @tax_return.reload
+          record_tax_audit!("mutation", resource: @tax_return, outcome: "denied", http_status: 409,
+            reason: "Return details changed", metadata: { changed_fields: fields })
+          render json: { code: "letter_stale", error: "Someone changed these details while you were editing.",
+            changed_fields: fields, return: detail(@tax_return) }, status: :conflict
         end
 
         def detail(tax_return)

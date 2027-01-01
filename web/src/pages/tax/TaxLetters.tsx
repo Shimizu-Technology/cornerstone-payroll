@@ -13,7 +13,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
-import { LETTER_AGENCIES, PAYROLL_LETTERS_PATH, taxReturnPath, validationMessage } from '@/lib/tax-practice';
+import { LETTER_AGENCIES, PAYROLL_LETTERS_PATH, TAX_DATE_ERROR, taxReturnPath, validTaxDate, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import {
   taxPracticeApi, type TaxLetter, type TaxLetterPage, type TaxLetterTab, type TaxReturnInput,
@@ -30,6 +30,7 @@ function answerBy(letter: TaxLetter, today: string): { date: string; urgency?: s
   if (!letter.due_on) return { date: 'No answer-by date yet' };
 
   const due = new Date(`${letter.due_on}T00:00:00Z`);
+  if (!Number.isFinite(due.getTime())) return { date: `By ${letter.due_on}` };
   const days = Math.round((due.getTime() - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
   const date = `By ${SHORT_DATE.format(due)}`;
   const span = `${Math.abs(days)} ${Math.abs(days) === 1 ? 'day' : 'days'}`;
@@ -47,8 +48,10 @@ function DueDateDialog({ letter, onClose, onSave, busy, error }: {
 }): ReactElement {
   const [date, setDate] = useState(letter.due_on ?? '');
   const [noDate, setNoDate] = useState(false);
+  const [dateError, setDateError] = useState<string>();
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (date && !noDate && !validTaxDate(date)) { setDateError(TAX_DATE_ERROR); return; }
     if (date || noDate) onSave(noDate ? null : date);
   };
   return (
@@ -58,11 +61,11 @@ function DueDateDialog({ letter, onClose, onSave, busy, error }: {
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
         <Button type="submit" form="letter-answer-by" loading={busy} disabled={!date && !noDate}>Save date</Button>
       </>}>
-      <form id="letter-answer-by" onSubmit={submit} className="space-y-3">
+      <form id="letter-answer-by" noValidate onSubmit={submit} className="space-y-3">
         {error && <Alert tone="error">{error}</Alert>}
-        <Input label="Answer by" type="date" value={noDate ? '' : date} helperText="Check the date printed on the letter."
-          disabled={noDate || busy} onChange={(event) => setDate(event.target.value)} />
-        <CheckboxRow label="The letter has no date" checked={noDate} onChange={setNoDate} disabled={busy} />
+        <Input label="Answer by" type="date" value={noDate ? '' : date} error={dateError} helperText="Check the date printed on the letter."
+          disabled={noDate || busy} onChange={(event) => { setDateError(undefined); setDate(event.target.value); }} />
+        <CheckboxRow label="The letter has no date" checked={noDate} onChange={(value) => { setDateError(undefined); setNoDate(value); }} disabled={busy} />
       </form>
     </TaxDialog>
   );

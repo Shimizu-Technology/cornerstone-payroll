@@ -309,27 +309,111 @@ RSpec.describe "Tax Practice Letters", type: :request do
     expect(response.body).not_to include(*keys)
   end
 
-  it "corrects letter facts through append-only history and refuses stale edits" do
+  it "reads letter details from the return and leaves the old and new values in history" do
     headers = tax_sign_in(tax_user)
-    created = tax_letter(form_type: "Wrong subject", jurisdiction: "federal")
+    created = tax_letter(form_type: "Wrong subject", jurisdiction: "federal",
+      letter_subject: "Original subject", letter_agency: "irs")
     letter_path = "/api/v1/tax_practice/returns/#{created.id}"
     get letter_path, headers: headers
-    version = response.parsed_body.dig("return", "notice_routing", "letter", "version")
-    correction = { tax_return: { return_type: "notice" }, expected_updated_at: version,
+    unopened = response.parsed_body.fetch("return")
+    expect(unopened).to include("form_type" => "Original subject", "agency_name" => "IRS")
+    baseline = unopened.fetch("edit_fields")
+    correction = { tax_return: {}, expected_fields: baseline,
       letter: { agency: "ssa", subject: "Corrected subject", printed_on: (today - 2).iso8601 } }
     patch letter_path, headers: headers, params: correction, as: :json
     expect(response).to have_http_status(:ok), response.body
     detail = response.parsed_body.fetch("return")
+    expect(detail).to include("form_type" => "Corrected subject", "agency_name" => "Social Security")
     expect(detail.dig("notice_routing", "letter")).to include(correction.fetch(:letter).stringify_keys)
-    expect(detail.fetch("events")).to include(include("old_value" => "Wrong subject", "new_value" => "Corrected subject"),
+    expect(detail.fetch("events")).to include(include("old_value" => "Original subject", "new_value" => "Corrected subject"),
       include("old_value" => "Not entered", "new_value" => (today - 2).strftime("%b %-d, %Y")))
-    patch letter_path, headers: headers, params: correction, as: :json
-    expect(response).to have_http_status(:conflict)
+    as_tax_staff(organization) do
+      expect(created.reload).to have_attributes(letter_subject: "Corrected subject", letter_agency: "ssa", letter_printed_on: today - 2)
+      expect(created.workflow_events.flat_map { |event| event.metadata.keys }).not_to include("letter")
+    end
+    expect(tax_audit_entries.last.metadata.fetch("changed_fields")).to include(
+      "letter_subject", "letter_printed_on", "letter_agency"
+    )
     get path, headers: headers, params: { q: "Corrected subject" }
     expect(response.parsed_body.fetch("letters")).to contain_exactly(include("id" => created.id, "agency" => "ssa"))
     get path, headers: headers, params: { q: "Wrong subject" }
     expect(response.parsed_body.fetch("letters")).to be_empty
     get "/api/v1/tax_practice/returns", headers: headers, params: { q: "Corrected subject" }
-    expect(response.parsed_body.fetch("returns").pluck("id")).to contain_exactly(created.id)
+    expect(response.parsed_body.fetch("returns")).to contain_exactly(include("id" => created.id, "form_type" => "Corrected subject"))
+  end
+
+  it "only conflicts on fields the edit would overwrite and returns the latest details for a retry" do
+    headers = tax_sign_in(tax_user)
+    created = tax_letter(letter_subject: "Original subject", letter_agency: "ssa", jurisdiction: "federal")
+    letter_path = "/api/v1/tax_practice/returns/#{created.id}"
+    get letter_path, headers: headers
+    original = response.parsed_body.fetch("return")
+
+    patch letter_path, headers: headers, params: { tax_return: { notes: "Someone added a note" } }, as: :json
+    expect(response).to have_http_status(:ok)
+    edit = { tax_return: { return_type: "notice" }, expected_fields: original["edit_fields"],
+      expected_updated_at: original.dig("notice_routing", "letter", "version"), letter: { subject: "First edit" } }
+    patch letter_path, headers: headers, params: edit, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("return", "notes")).to eq("Someone added a note")
+
+    edit[:letter][:subject] = "My edit"
+    patch letter_path, headers: headers, params: edit, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("changed_fields")).to eq([ "letter_subject" ])
+    expect(response.parsed_body.dig("return", "form_type")).to eq("First edit")
+
+    edit[:expected_fields] = response.parsed_body.dig("return", "edit_fields")
+    patch letter_path, headers: headers, params: edit, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("return", "form_type")).to eq("My edit")
+  end
+
+  it "clears letter details when changing to a return and does not revive the old details" do
+    headers = tax_sign_in(tax_user)
+    created = tax_letter(form_type: "Old subject", letter_subject: "Old subject", letter_agency: "ssa", letter_printed_on: today)
+    letter_path = "/api/v1/tax_practice/returns/#{created.id}"
+    get letter_path, headers: headers
+    patch letter_path, headers: headers, params: {
+      tax_return: { return_type: "individual" }, expected_fields: response.parsed_body.dig("return", "edit_fields")
+    }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("return", "notice_routing")).to be_nil
+    patch letter_path, headers: headers, params: { tax_return: { return_type: "notice" } }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("return", "notice_routing", "letter")).to include(
+      "subject" => "Letter to read", "printed_on" => nil, "agency" => "both"
+    )
+  end
+
+  it "refuses invalid dates on their own fields while still paging past previously stored dates" do
+    headers = tax_sign_in(tax_user)
+    old = tax_letter
+    later = tax_letter(form_type: "Later letter")
+    # These rows predate the write validation.
+    as_tax_staff(organization) do
+      old.update_columns(due_on: Date.new(207, 1, 1))
+      later.update_columns(due_on: Date.new(12_001, 1, 1))
+    end
+    letter_path = "/api/v1/tax_practice/returns/#{old.id}"
+    patch letter_path, headers: headers, params: {
+      tax_return: { due_on: "0208-01-01", notice_received_on: "2101-01-01" }
+    }, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("field_errors")).to include(
+      "due_on" => [ TaxReturns::LetterDetails::DATE_MESSAGE ],
+      "notice_received_on" => [ TaxReturns::LetterDetails::DATE_MESSAGE ]
+    )
+    last = tax_letter(form_type: "Last letter")
+    as_tax_staff(organization) { last.update_columns(due_on: Date.new(12_002, 1, 1)) }
+    seen = []
+    cursor = nil
+    3.times do
+      get path, headers: headers, params: { per_page: 1, after: cursor }.compact
+      expect(response).to have_http_status(:ok), response.body
+      seen << response.parsed_body.fetch("letters").sole.fetch("id")
+      cursor = response.parsed_body.dig("meta", "after")
+    end
+    expect(seen).to eq([ old.id, later.id, last.id ])
   end
 end

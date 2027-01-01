@@ -571,8 +571,175 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByLabel('Type', { exact: true })).toHaveValue('individual');
     });
 
-    test('a saved letter keeps the routing cue and focuses its due date when asked', async ({ page }) => {
+    test('a saved letter keeps its subject, agency, routing cue, and due date link', async ({ page }) => {
       const state = await mockApi(page);
-      Object.assign(state.returns[0], { return_type: 'notice', due_on: null, notice_routing: NOTICE_ROUTING });
+      const letter = { agency: 'ssa', subject: 'Review benefit statement', printed_on: '2026-12-01',
+        received_on: '2026-12-02', number: 'EXAMPLE-2026', answer_by: null };
+      Object.assign(state.returns[0], {
+        return_type: 'notice', form_type: letter.subject, agency_name: 'Social Security', jurisdiction: 'federal',
+        due_on: null, notice_received_on: letter.received_on, notice_number: letter.number,
+        notice_routing: { ...NOTICE_ROUTING, letter },
+      });
       await page.goto('/tax/returns/71/documents');
-      await expect(page.getByRole('heading', { name: /2026 Notice response/ })).toBeVisible();
+      await expect(page.getByText('2026 Notice response · Review benefit statement · EXAMPLE-2026')).toBeVisible();
+      await expect(page.getByText('Social Security', { exact: true })).toBeVisible();
+      await expect(page.getByText('Federal (IRS)', { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
+      await expect(page.getByLabel('Answer by')).toBeVisible();
+      await page.getByRole('button', { name: 'Details', exact: true }).click();
+      await expect(page.getByText('Date on the letter', { exact: true })).toBeVisible();
+      await reviewEvidence(page, 'letter-details', viewport.width);
+      await page.goto('/tax/returns/71?edit=due-date');
+      const dueDate = page.getByRole('dialog').getByLabel('Due date');
+      await expect(dueDate).toBeFocused();
+      await expect(dueDate).toBeInViewport({ ratio: 1 });
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('J1: a renamed filing stage still needs a signature; staff mark it signed, file, and record the fee payment', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/stages');
+      await page.getByRole('button', { name: 'Edit Filing' }).click();
+      await expectFooterOnScreen(page, 'Edit Filing', 'Save stage', viewport.height);
+      const stageDialog = page.getByRole('dialog', { name: 'Edit Filing' });
+      await stageDialog.getByLabel('Stage name').fill('Filing with Agency');
+      await expect(stageDialog.getByRole('checkbox', { name: /Needs the taxpayer’s signature before a return can enter/ })).toBeChecked();
+      await stageDialog.getByRole('button', { name: 'Save stage' }).click();
+      await expect(page.getByText('Filing with Agency was saved.')).toBeVisible();
+      expect(state.stages[1]).toMatchObject({ name: 'Filing with Agency', requires_signature_before_entry: true });
+      if (phone) expect(await smallTargets(page)).toEqual([]);
+
+      await page.goto('/tax/returns/71');
+      await page.getByRole('combobox', { name: /^Status for/ }).selectOption({ label: 'Filing with Agency' });
+      await expect(page.getByText(/signed or waived signature before it can be filed.*It stayed where it was\./)).toBeVisible();
+      await page.getByRole('button', { name: 'Mark as signed' }).click();
+      await expect(page.getByText(/The return is marked signed/)).toBeVisible();
+      await page.getByRole('button', { name: 'Move to Filing with Agency' }).click();
+      await expect(page.getByText('Moved to Filing with Agency.')).toBeVisible();
+
+      await page.getByRole('button', { name: 'Change signature or filing' }).click();
+      await page.getByLabel('Filing', { exact: true }).selectOption('filed_drt');
+      await page.getByLabel('Guam DRT confirmation number').fill('DRT-2026-0001');
+      await page.getByRole('button', { name: 'Save filing details' }).click();
+      await expect(page.getByText('Signature and filing saved.')).toBeVisible();
+      expect(state.returns[0]).toMatchObject({ drt_confirmation: 'DRT-2026-0001', filing_status: 'filed_drt' });
+
+      await page.getByRole('button', { name: 'Record a payment' }).click();
+      const payment = page.getByRole('dialog', { name: 'Record a payment' });
+      await payment.getByLabel('Amount received ($)').fill('250');
+      await payment.getByRole('button', { name: 'Record payment' }).click();
+      await expect(page.getByText('$250.00 recorded. Nothing more is owed.')).toBeVisible();
+      expect(state.returns[0]).toMatchObject({ amount_paid_cents: 25000, payment_status: 'paid' });
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (phone) expect(await smallTargets(page)).toEqual([]);
+    });
+
+    test('J1: dual-authorized staff invoice a return through Invoice Center and copy its payment in one click', async ({ page }) => {
+      const state = await mockApi(page, { firmOps: true });
+      await page.goto('/tax/returns/71/fees');
+      const panel = page.getByRole('region', { name: 'Invoice', exact: true });
+      await expect(panel.getByText(/Tax bills are kept apart/)).toBeVisible();
+      await panel.getByRole('button', { name: 'Make the draft invoice' }).click();
+      await expect(panel.getByText(/Draft invoice INV-0042 is made. Nothing has been sent yet/)).toBeVisible();
+      await expect(panel.getByRole('link', { name: 'Open the bill to send it' })).toHaveAttribute('href', '/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
+      await panel.getByRole('button', { name: 'Update paid amount' }).click();
+      await expect(panel.getByText('This return now shows $250.00 paid, the same as the invoice.')).toBeVisible();
+      expect(state.requests).toContain('POST /tax_practice/returns/71/invoice_link/sync_payment');
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('linked tax invoice window uses a temporary book and sends fee changes back to the return', async ({ page }) => {
+      await mockApi(page, { firmOps: true });
+      await page.goto('/tax/returns/71/fees');
+      await page.getByRole('button', { name: 'Make the draft invoice' }).click();
+      await page.getByRole('link', { name: 'Open the bill to send it' }).click();
+      const window = page.getByRole('dialog', { name: 'Draft · Sample Taxpayer' });
+      await expect(window.getByRole('button', { name: 'Issue invoice' })).toBeVisible();
+      const evidenceDir = process.env.TAX_INVOICE_EVIDENCE_DIR;
+      const phase = process.env.TAX_INVOICE_EVIDENCE_PHASE ?? 'after';
+      if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${phase}-${viewport.width}-invoice-window.png`, animations: 'disabled' });
+      if (phase === 'before') return;
+
+      await expect(window.getByText('Invoice · Draft · Tax billing')).toBeVisible();
+      await expect(window.getByRole('button', { name: 'Edit draft' })).toHaveCount(0);
+      expect(await page.evaluate(() => localStorage.getItem('finance-book:v1:3:1'))).toBe('8');
+      await window.getByRole('link', { name: 'Change the fee on the return' }).click();
+      await expect(page).toHaveURL(/\/tax\/returns\/71\/fees$/);
+    });
+
+    test('J1: the vault blocks unscanned downloads and keeps a consent’s signed copy', async ({ page }) => {
+      await mockApi(page);
+      await page.goto('/tax/returns/71/documents');
+      const list = page.getByRole('list', { name: 'Papers on this return' });
+      await expect(list.getByText('Checking for viruses')).toBeVisible();
+      await expect(list.getByRole('button', { name: 'Download w2-still-scanning.pdf' })).toBeDisabled();
+      await page.getByRole('button', { name: 'Add a paper' }).click();
+      const add = page.getByRole('dialog', { name: 'Add a paper' });
+      await add.locator('input[type=file]').setInputFiles({ name: 'sample.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF synthetic') });
+      await expect(add.getByRole('checkbox', { name: /Show to the client in their portal/ })).not.toBeChecked();
+      await add.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('button', { name: 'Delete signed-consent-form.pdf' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Delete signed-consent-form.pdf?' });
+      await dialog.getByRole('button', { name: 'Delete file' }).click();
+      await expect(dialog.getByText(/signed copy of a §7216 consent, so it’s kept for the record/)).toBeVisible();
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (phone) expect(await smallTargets(page, 'main button:not([disabled]), main [role="radio"]')).toEqual([]);
+    });
+
+    test('J3: a signed Use consent opens the Payroll link, and revoking it blocks the link at once', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/clients/12/payroll');
+      await expect(page.getByText('Not linked.')).toBeVisible();
+      await page.getByRole('button', { name: 'Record a signed paper consent' }).click();
+      await expectFooterOnScreen(page, 'Record a signed paper consent', 'Record consent', viewport.height);
+      const dialog = page.getByRole('dialog', { name: 'Record a signed paper consent' });
+      // One kind per record: the Payroll link is a Use consent, never combined with a Disclosure.
+      await expect(dialog.getByLabel('They agreed to')).toHaveCount(0);
+      await dialog.getByLabel('Client who signed').fill('Sample Owner');
+      await dialog.getByLabel('Version or date on the form').fill('2026-1');
+      await dialog.getByLabel('The wording they signed').fill('I consent to my tax information being used with my payroll provider.');
+      // Without signature evidence nothing is sent.
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(dialog.getByText('Say where the signed paper is.')).toBeVisible();
+      expect(state.consents).toHaveLength(0);
+      await dialog.getByRole('radio', { name: 'Scanned here' }).click();
+      await dialog.getByLabel('Scan of the signed form').selectOption({ index: 1 });
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(page.getByText(/The Use consent is recorded and active/)).toBeVisible();
+      expect(state.consents[0]).toMatchObject({ consent_kind: 'use', purpose_key: 'payroll_entity_link', signature_evidence_document_id: 81 });
+
+      await expect(page.getByText('Ready to link.')).toBeVisible();
+      await page.getByLabel('Payroll company', { exact: true }).selectOption('7');
+      await page.getByRole('button', { name: 'Link company' }).click();
+      await expect(page.getByText('Linked to Example Trading Payroll.')).toBeVisible();
+
+      await page.getByRole('button', { name: 'Revoke' }).click();
+      await page.getByRole('dialog', { name: 'Revoke this consent?' }).getByRole('button', { name: 'Revoke consent' }).click();
+      await expect(page.getByText('Linked, but blocked.')).toBeVisible();
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (phone) expect(await smallTargets(page)).toEqual([]);
+    });
+
+    test('J3: a Disclosure consent needs a named recipient and stays separate from Use consents', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/returns/71/consents');
+      await page.getByRole('button', { name: 'Record a signed paper consent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Record a signed paper consent' });
+      await dialog.getByLabel('They agreed to').selectOption('third_party_disclosure');
+      await dialog.getByLabel('Client who signed').fill('Sample Taxpayer');
+      await dialog.getByLabel('Version or date on the form').fill('2026-1');
+      await dialog.getByLabel('The wording they signed').fill('I consent to disclosure of my return to my lender.');
+      await dialog.getByRole('radio', { name: 'Scanned here' }).click();
+      await dialog.getByLabel('Scan of the signed form').selectOption({ index: 1 });
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(dialog.getByText('Name who the information goes to.')).toBeVisible();
+      await dialog.getByLabel('Who receives the information').fill('Example Lender');
+      await dialog.getByRole('button', { name: 'Record consent' }).click();
+      await expect(page.getByText(/The Disclosure consent is recorded/)).toBeVisible();
+      expect(state.consents[0]).toMatchObject({ consent_kind: 'disclosure', recipient_name: 'Example Lender', tax_return_id: 71 });
+      await expect(page.getByRole('list', { name: 'Disclosure consents' }).getByText(/shared with Example Lender/)).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Use consents' })).toHaveCount(0);
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+  });
+}

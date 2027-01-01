@@ -8,11 +8,11 @@ class TaxLetterListQuery
   class InvalidCursor < StandardError; end
 
   TABS = %w[to_answer mine answered].freeze
-  ORDER = Arel.sql("due_on ASC NULLS FIRST, kind ASC, id ASC")
+  ORDER = Arel.sql("due_key ASC NULLS FIRST, kind ASC, id ASC")
   PAYROLL_CANDIDATES = <<~SQL.squish.freeze
     jsonb_to_recordset(?::jsonb) AS payroll_candidates(
       kind text, id bigint, client_name text, agency text, number text,
-      subject text, assigned_to_id bigint, assignee_name text, due_on date, answered boolean
+      subject text, assigned_to_id bigint, assignee_name text, due_on date, answered boolean, due_key integer
     )
   SQL
   EMPTY_COUNTS = TABS.index_with(0).freeze
@@ -37,8 +37,9 @@ class TaxLetterListQuery
         source = notices.joins(:company).left_joins(:assigned_to).select(<<~SQL.squish)
           'payroll'::text AS kind, agency_notices.id, companies.name AS client_name,
           agency_notices.agency, agency_notices.notice_code AS number, agency_notices.title AS subject,
-          agency_notices.assigned_to_id, users.name AS assignee_name, agency_notices.response_due_on AS due_on,
-          agency_notices.status IN ('response_sent', 'resolved', 'closed_no_action') AS answered
+          agency_notices.assigned_to_id, users.name AS assignee_name, CASE WHEN isfinite(agency_notices.response_due_on) THEN agency_notices.response_due_on END AS due_on,
+          agency_notices.status IN ('response_sent', 'resolved', 'closed_no_action') AS answered,
+          CASE WHEN isfinite(agency_notices.response_due_on) THEN agency_notices.response_due_on - DATE '2000-01-01' END AS due_key
         SQL
         filtered = searched(source, AgencyNotice)
         { counts: counts(filtered), rows: page(filtered).to_a, can_log: enabled_ids.any? }
@@ -57,7 +58,7 @@ class TaxLetterListQuery
       rows = combined_page(tax_rows, payroll&.fetch(:rows))
       last = rows.first(@limit).last
       payload = {
-        letters: rows.first(@limit),
+        letters: rows.first(@limit).map { |row| row.except("due_key") },
         counts: tax_counts.merge(payroll ? payroll.fetch(:counts) : EMPTY_COUNTS) { |_tab, tax, wages| tax + wages },
         meta: {
           today: PayrollBusinessClock.today.iso8601,
@@ -76,27 +77,16 @@ class TaxLetterListQuery
     scope = TaxReturn.for_organization(@organization).where(return_type: "notice")
     scope = scope.where(tax_client_id: @client_id) if @client_id
     scope.joins(:tax_client).left_joins(:stage, :assigned_to)
-      .joins(<<~SQL.squish)
-        LEFT JOIN LATERAL (
-          SELECT metadata -> 'letter' AS details
-          FROM tax_return_workflow_events
-          WHERE tax_return_workflow_events.tax_return_id = tax_returns.id
-            AND tax_return_workflow_events.organization_id = tax_returns.organization_id
-            AND event_type IN ('return_created', 'notice_updated')
-            AND jsonb_typeof(metadata -> 'letter') = 'object'
-          ORDER BY id DESC
-          LIMIT 1
-        ) AS letter ON TRUE
-      SQL
       .select(<<~SQL.squish)
         'tax'::text AS kind, tax_returns.id,
         CASE WHEN tax_clients.client_type = 'business' THEN tax_clients.business_name
              ELSE concat_ws(' ', tax_clients.first_name, tax_clients.last_name) END AS client_name,
-        CASE WHEN letter.details ->> 'agency' = 'ssa' AND tax_returns.jurisdiction = 'federal' THEN 'ssa'
-             ELSE tax_returns.jurisdiction END AS agency, tax_returns.notice_number AS number,
-        COALESCE(letter.details ->> 'subject', NULLIF(regexp_replace(tax_returns.form_type, ' · [0-9a-f]{32}$', ''), 'general'), 'Letter to read') AS subject,
-        tax_returns.assigned_to_id, users.name AS assignee_name, tax_returns.due_on,
-        COALESCE(tax_workflow_stages.is_terminal, FALSE) AS answered
+        COALESCE(tax_returns.letter_agency, tax_returns.jurisdiction) AS agency, tax_returns.notice_number AS number,
+        #{TaxReturn::LETTER_SUBJECT_SQL} AS subject,
+        tax_returns.assigned_to_id, users.name AS assignee_name,
+        CASE WHEN isfinite(tax_returns.due_on) THEN tax_returns.due_on END AS due_on,
+        COALESCE(tax_workflow_stages.is_terminal, FALSE) AS answered,
+        CASE WHEN isfinite(tax_returns.due_on) THEN tax_returns.due_on - DATE '2000-01-01' END AS due_key
       SQL
   end
 
@@ -126,9 +116,9 @@ class TaxLetterListQuery
     rows = filtered.where("answered = ?", @tab == "answered")
     rows = rows.where("assigned_to_id = ?", @user.id) if @tab == "mine"
     if @cursor
-      due_on, kind, id = @cursor
-      rows = rows.where("(COALESCE(due_on, '-infinity'::date), kind, id) > (COALESCE(?::date, '-infinity'::date), ?, ?)",
-        due_on, kind, id)
+      due_key, kind, id = @cursor
+      rows = rows.where("(COALESCE(due_key, -2147483648), kind, id) > (COALESCE(?::integer, -2147483648), ?, ?)",
+        due_key, kind, id)
     end
     rows.select("letters.*").order(ORDER).limit(@limit + 1)
   end
@@ -147,7 +137,7 @@ class TaxLetterListQuery
   end
 
   def encode_cursor(row)
-    Base64.urlsafe_encode64([ row.fetch("due_on"), row.fetch("kind"), row.fetch("id") ].join("/"), padding: false)
+    Base64.urlsafe_encode64([ row.fetch("due_key"), row.fetch("kind"), row.fetch("id") ].join("/"), padding: false)
   end
 
   def decode_cursor(raw)
@@ -158,14 +148,10 @@ class TaxLetterListQuery
     raise InvalidCursor if extra || !%w[tax payroll].include?(kind) || !id&.match?(TenantScope::POSITIVE_ID) || id.to_i > 2**63 - 1
 
     if date.present?
-      # PostgreSQL and its date decoder cannot represent arbitrary Ruby Date years.
-      raise InvalidCursor unless date.match?(/\A\d{4}-\d{2}-\d{2}\z/)
-
-      date = Date.iso8601(date)
-      raise InvalidCursor unless date.year.positive?
+      raise InvalidCursor unless date.match?(/\A-?\d{1,10}\z/) && date.to_i.between?(-2_147_483_647, 2_147_483_647)
     end
 
-    [ date.presence, kind, id.to_i ]
+    [ (date.to_i if date.present?), kind, id.to_i ]
   rescue ArgumentError
     raise InvalidCursor
   end

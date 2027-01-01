@@ -239,6 +239,48 @@ describe('Notice Responses', () => {
     expect(await screen.findByText('Answer by Feb 10, 2027. Saved.')).toBeTruthy();
   });
 
+  it('keeps edits in the dialog and retries against the latest values after a conflict', async () => {
+    const original = record({
+      return_type: 'notice', form_type: 'The original subject', agency_name: 'Social Security', jurisdiction: 'federal',
+      edit_fields: { letter_subject: 'The original subject', return_type: 'notice' },
+    });
+    const latest = { ...original, form_type: 'A colleague’s correction', edit_fields: { letter_subject: 'A colleague’s correction', return_type: 'notice' } };
+    mocks.api.getReturn.mockResolvedValue(original);
+    mocks.api.updateReturn
+      .mockRejectedValueOnce(new ApiError('Someone changed these details', 409, undefined, {
+        code: 'letter_stale', changed_fields: ['letter_subject'], return: latest,
+      }))
+      .mockResolvedValueOnce({ ...latest, form_type: 'My correction' });
+    renderDetail('/tax/returns/71?edit=1');
+    const dialog = await screen.findByRole('dialog');
+    const subject = within(dialog).getByRole('textbox', { name: 'What the letter is about' });
+    await userEvent.clear(subject);
+    await userEvent.type(subject, 'My correction');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    expect(await within(dialog).findByText(/Someone changed what the letter is about/)).toBeTruthy();
+    expect((subject as HTMLInputElement).value).toBe('My correction');
+    expect(screen.getByText(/2026 Notice response · A colleague’s correction/)).toBeTruthy();
+    expect(screen.getByText('Social Security')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, {}, {
+      expected_fields: latest.edit_fields, letter: { subject: 'My correction' },
+    });
+    expect(await screen.findByText(/2026 Notice response · My correction/)).toBeTruthy();
+  });
+
+  it('shows the date error on Answer by and clears it on the next edit', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice', due_on: null }));
+    renderDetail();
+    const date = await screen.findByLabelText('Answer by');
+    await userEvent.type(date, '0207-01-12');
+    await userEvent.click(screen.getByRole('button', { name: 'Save date' }));
+    expect(await screen.findByText('Enter a date with a year from 1990 to 2100.')).toBeTruthy();
+    expect(date.getAttribute('aria-invalid')).toBe('true');
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
+    await userEvent.type(date, '2027-01-12');
+    expect(date.getAttribute('aria-invalid')).toBe('false');
+  });
+
   it('writes down that a letter needs no signature when its answer is recorded', async () => {
     mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice', signature_status: 'not_needed' }));
     mocks.api.updateReturn.mockResolvedValue(record({ return_type: 'notice', signature_status: 'waived', filing_status: 'filed_drt' }));

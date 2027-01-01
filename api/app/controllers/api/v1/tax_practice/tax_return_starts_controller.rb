@@ -125,15 +125,18 @@ module Api
             return refuse("letter_subject_invalid", "Enter what the letter is about")
           end
           if letter["printed_on"].present? && !TaxReturns::LetterDetails.date?(letter["printed_on"])
-            return refuse("letter_printed_on_invalid", "Check the date on the letter")
+            return refuse("letter_printed_on_invalid", TaxReturns::LetterDetails::DATE_MESSAGE)
           end
 
           unless TaxReturns::LetterDetails.date?(params.dig(:tax_return, :notice_received_on))
-            return refuse("letter_received_on_invalid", "Check the day the letter came in")
+            return refuse("letter_received_on_invalid", TaxReturns::LetterDetails::DATE_MESSAGE)
           end
 
           answer_by = params.dig(:tax_return, :due_on)
-          if letter["no_answer_by"] == true ? answer_by.present? : !TaxReturns::LetterDetails.date?(answer_by)
+          if answer_by.present? && !TaxReturns::LetterDetails.date?(answer_by)
+            return refuse("letter_answer_by_invalid", TaxReturns::LetterDetails::DATE_MESSAGE)
+          end
+          if letter["no_answer_by"] == true ? answer_by.present? : answer_by.blank?
             return refuse("letter_answer_by_required", "Enter the answer-by date or say the letter has no date")
           end
           true
@@ -209,14 +212,14 @@ module Api
             number += 1 while same_year.exists?(form_type: "#{stem} · Letter #{number}")
             form = "#{stem} · Letter #{number}"
           end
-          attributes.merge(form_type: form, jurisdiction: TaxReturns::LetterDetails::AGENCIES.fetch(letter["agency"]))
+          attributes.merge(TaxReturns::LetterDetails.attributes(letter).merge(form_type: form,
+            jurisdiction: TaxReturns::LetterDetails::AGENCIES.fetch(letter["agency"])))
         end
 
         def add_return!(tax_return)
           lock_stage_for_share!(tax_return)
           tax_return.save!
           metadata = { request_key: request_key, request_digest: request_digest }
-          metadata[:letter] = letter_details.slice("agency", "subject", "printed_on") if letter_details
           record_return_write!(tax_return, created: true, event_metadata: metadata)
         end
 

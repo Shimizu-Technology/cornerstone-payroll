@@ -357,7 +357,6 @@ export interface TaxNoticeRouting {
     agency: string;
     subject: string;
     printed_on: string | null;
-    version?: string;
     received_on: string | null;
     number: string | null;
     answer_by: string | null;
@@ -387,6 +386,7 @@ export interface TaxReturnSummary {
   return_type: TaxReturnType | string;
   form_type: string | null;
   jurisdiction: TaxJurisdiction | string;
+  agency_name?: string | null;
   source?: string;
   priority?: TaxPriority;
   /** A calendar date (YYYY-MM-DD), due in Guam (ChST). */
@@ -505,6 +505,7 @@ export interface TaxReturnClientContact {
 }
 
 export interface TaxReturnDetail extends TaxReturnSummary {
+  edit_fields?: Record<string, string | number | null>;
   /** Missing only from a server that doesn't send it yet. */
   client?: TaxReturnClientContact;
   review?: TaxReturnReview;
@@ -1064,8 +1065,8 @@ export const taxPracticeApi = {
   /** Someone new or a client we have, their return, its fee and the papers to ask for, in one save. */
   startReturn: (input: TaxReturnStartInput): Promise<TaxReturnStarted> => api.post<TaxReturnStarted>(`${base}/returns/start`, input),
   updateReturn: (id: number, input: TaxReturnInput, letterEdit?: {
-    expected_updated_at: string;
-    letter: Pick<TaxLetterStartInput, 'subject' | 'printed_on'> & { agency: string };
+    expected_fields: Record<string, string | number | null>;
+    letter?: Partial<Pick<TaxLetterStartInput, 'subject' | 'printed_on'>> & { agency?: string };
   }) =>
     api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input, ...letterEdit }).then((response) => response.return),
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */

@@ -19,7 +19,7 @@ import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
 import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import {
-  CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, JURISDICTION_LABELS,
+  CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, returnAgency, returnTitle,
   RETURN_TYPE_LABELS, TAX_LETTERS_PATH, askForDocumentPath, errorCode, taxClientPath, taxReturnPath, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
@@ -83,10 +83,10 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
                 <Link to={taxReturnPath(item.id)} className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-3 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:flex-row sm:items-center sm:justify-between">
                   <span className="min-w-0">
                     <span className="block font-semibold text-primary-800">
-                      {item.tax_year} {RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}{item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}
+                      {returnTitle(item)}
                     </span>
                     <span className="block text-sm text-neutral-600">
-                      {JURISDICTION_LABELS[item.jurisdiction] ?? 'Agency'}{item.due_on ? ` · due ${guamDueLabel(item.due_on)}` : ''}
+                      {returnAgency(item)}{item.due_on ? ` · due ${guamDueLabel(item.due_on)}` : ''}
                       {item.filed_at ? ` · filed ${formatGuamDate(item.filed_at)}` : ''}
                     </span>
                   </span>
@@ -144,7 +144,7 @@ function LatestReturnCard({ clientId }: { clientId: number }): ReactElement | nu
             <div className="mt-1.5 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-neutral-950">
-                  {latest.tax_year} {RETURN_TYPE_LABELS[latest.return_type] ?? 'Return'}{latest.form_type && latest.form_type !== 'general' ? ` · Form ${latest.form_type}` : ''}
+                  {returnTitle(latest)}
                 </span>
                 <Badge variant={latest.stage?.is_terminal ? 'success' : 'info'}>{latest.stage?.name ?? 'No stage yet'}</Badge>
                 {latest.late && <Badge variant="danger">Late</Badge>}

@@ -9,7 +9,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
-  canOpenPayrollLetters, errorCode, guamToday, LETTER_AGENCIES, PAYROLL_LETTERS_PATH, TAX_LETTER_ROUTING, validationMessage,
+  canOpenPayrollLetters, errorCode, guamToday, LETTER_AGENCIES, PAYROLL_LETTERS_PATH, TAX_DATE_ERROR, TAX_LETTER_ROUTING, validTaxDate, validationMessage,
 } from '@/lib/tax-practice';
 import { emptyStartDraft, newClientName, startClientInput, type StartDraft } from '@/lib/tax-new-return';
 import { ApiError } from '@/services/api';
@@ -56,6 +56,7 @@ const SERVER_FIELDS: Record<string, Field> = {
   letter_subject_invalid: 'subject',
   letter_printed_on_invalid: 'printedOn',
   letter_answer_by_required: 'answerBy',
+  letter_answer_by_invalid: 'answerBy',
   tax_client_archived: 'client',
 };
 
@@ -155,8 +156,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
       for (const key of ['printedOn', 'receivedOn', 'answerBy'] as const) {
         if (key === 'answerBy' && details.noAnswerBy) continue;
         const date = details[key];
-        const year = Number(date.slice(0, 4));
-        if (date && (year < 1990 || year > 2100)) found[key] = 'Enter a date with a year from 1990 to 2100.';
+        if (date && !validTaxDate(date)) found[key] = TAX_DATE_ERROR;
       }
       if (Object.keys(found).length) {
         refuse(found);
