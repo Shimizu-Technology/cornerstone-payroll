@@ -224,6 +224,9 @@ Rails.application.routes.draw do
               post :ask_again
             end
           end
+          resource :bill, controller: "tax_return_bills", only: %i[show create] do
+            get :pdf
+          end
           # §7216-safe Invoice Center link and one-click payment sync (#976).
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
             post :sync_payment

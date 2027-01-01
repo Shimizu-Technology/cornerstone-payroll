@@ -1,157 +1,222 @@
-import { useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link } from 'react-router';
-import { EyeOff } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
-import { billOf, formatCents, hasBillToShow, INVOICE_VOIDED, SHARE_BILL, TAX_SETTINGS_PATH, validationMessage } from '@/lib/tax-practice';
-import { taxPracticeApi, type TaxReturnDetail, type TaxReturnInput } from '@/services/tax-practice';
-import { ShowToClient } from './ShowToClient';
+import { printBlob } from '@/lib/print-blob';
+import { addDays, billOf, errorCode, formatCents, guamToday, readTaxSession, requestKey, taxClientPath, validationMessage, writeTaxSession } from '@/lib/tax-practice';
+import { formatGuamDate } from '@/lib/utils';
+import { ApiError } from '@/services/api';
+import { taxPracticeApi, type TaxBillPreview, type TaxReturnDetail } from '@/services/tax-practice';
+import { FactRow } from './ReturnCard';
+import { TaxDialog } from './TaxFormParts';
 import { useTaxPractice } from './TaxPracticeContext';
-import { useReturnDraft } from './useReturnDraft';
 import { useSingleFlight } from './useSingleFlight';
 
-const BILL_SHOWN = 'The client can now see this bill in their portal.';
-const BILL_HIDDEN = 'The client no longer sees this bill. They still see the return.';
+const monthDay = { month: 'short', day: 'numeric' } as const;
 
-/** Offered right after a fee is saved or a bill is sent. The client sees nothing until someone chooses this. */
-export function ShareBillOffer({ returnId, portalVisible, onShared }: {
-  returnId: number; portalVisible: boolean; onShared: (saved: TaxReturnDetail) => void;
-}): ReactElement {
-  const [busy, run] = useSingleFlight();
-  const [failure, setFailure] = useState<string>();
-  const [shared, setShared] = useState(false);
-  if (shared) return <Alert tone="success">{BILL_SHOWN}</Alert>;
-  return (
-    <ShowToClient
-      thing="bill" returnShown={portalVisible} busy={busy} failure={failure}
-      onShow={() => {
-        void run(async () => {
-          setFailure(undefined);
-          try {
-            const saved = await taxPracticeApi.updateReturn(returnId, SHARE_BILL);
-            setShared(true);
-            onShared(saved);
-          } catch (error) {
-            setFailure(`${validationMessage(error, 'The bill couldn’t be shown to the client.')} They still can’t see it.`);
-          }
-        });
-      }}
-    />
-  );
-}
-
-const dueDraft = (taxReturn: TaxReturnDetail) => ({ dueOn: taxReturn.bill_due_on ?? '' });
-
-interface Props {
-  taxReturn: TaxReturnDetail;
-  /** Whether Tax settings say how clients pay; undefined while that's loading. */
-  paymentInstructionsSet?: boolean;
-  onSaved: (saved: TaxReturnDetail) => void;
-}
-
-/** Whether the client sees "Your bill" in their portal, and exactly what it says. Off until staff choose it. */
-export function TaxBillSharing({ taxReturn, paymentInstructionsSet, onSaved }: Props): ReactElement {
-  const { tax_role: taxRole } = useTaxPractice();
-  const { draft, edit, settle } = useReturnDraft(taxReturn, dueDraft);
-  const [busy, run] = useSingleFlight();
-  const [failure, setFailure] = useState<string>();
-  const [notice, setNotice] = useState<string>();
+export function billAction(taxReturn: TaxReturnDetail): 'Send the bill' | 'Send it again' | undefined {
   const bill = billOf(taxReturn);
-  const issued = bill.source === 'invoice';
-  const voided = bill.source === 'voided_invoice';
-  // An issued invoice is still owed, whatever the return says.
-  const waived = taxReturn.payment_status === 'waived' && !issued;
-  const hasFee = bill.fee_cents > 0;
-  const onInvoice = Boolean(taxReturn.linked_invoice_id);
-  const shared = taxReturn.bill_shared === true;
-  // A shared bill still needs the return in the client's portal; both are turned on together.
-  const showing = shared && taxReturn.portal_visible === true;
-  const owed = bill.balance_cents;
-  const dueOn = issued ? bill.due_on : onInvoice ? null : draft.dueOn;
+  if (bill.balance_cents <= 0 || bill.source === 'voided_invoice' || taxReturn.bill_delivery?.blocked_by_invoice) return undefined;
+  if (taxReturn.linked_invoice_id) return 'Send the bill';
+  const last = taxReturn.bill_delivery?.last;
+  if (last?.status === 'pending' && !last.changed) return undefined;
+  return last ? 'Send it again' : 'Send the bill';
+}
 
-  function save(input: TaxReturnInput, message: string): void {
+export const billClientName = (taxReturn: TaxReturnDetail): string =>
+  taxReturn.client?.short_name ?? taxReturn.client_display_name ?? 'the client';
+
+export function billResult(taxReturn: TaxReturnDetail): string | undefined {
+  const delivery = taxReturn.bill_delivery;
+  const last = delivery?.last;
+  if (!last) return undefined;
+  const name = billClientName(taxReturn);
+  const date = formatGuamDate(last.at, monthDay);
+  const shown = last.method === 'portal' && delivery.portal_shown;
+  switch (last.status) {
+    case 'sent': return `Bill sent to ${name} on ${date}.`;
+    case 'printed': return `Printed on ${date}.`;
+    case 'pending': return shown ? `Shown to ${name}. Email queued.` : `Bill email to ${name} queued.`;
+    case 'captured': return shown ? `Shown to ${name}, no email sent. Test email captured.` : 'Test email captured. No email sent to the client.';
+    default: {
+      const result = shown ? `Shown to ${name}, no email sent.` : 'No bill email sent.';
+      const reason = last.skip_label ?? (last.status === 'failed' ? 'The email couldn’t be delivered' : undefined);
+      return reason ? `${result} ${reason}.` : result;
+    }
+  }
+}
+
+function billPlan(preview: TaxBillPreview, name: string): string {
+  if (preview.method === 'print') return `There’s no email address for ${name}. Print a copy to give them.`;
+  if (preview.method === 'pdf') {
+    if (preview.skip_label) return `No email will go out. ${preview.skip_label}.`;
+    if (preview.test_capture) return 'This copy saves a test email with the PDF. No email goes to the client.';
+    return `The bill goes to ${name} by email as a PDF in about 5 minutes.`;
+  }
+  const shared = preview.show_return ? ' This also shows them the return’s progress.' : '';
+  const email = preview.skip_label ? ` No email will go out. ${preview.skip_label}.`
+    : preview.test_capture ? ' This copy saves a test email. No email goes to the client.' : ' They’ll get an email in about 5 minutes.';
+  return `${name} can see the bill on their phone.${shared}${email}`;
+}
+
+export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
+  taxReturn: TaxReturnDetail;
+  onSaved: (saved: Partial<TaxReturnDetail>) => void;
+  onClose: () => void;
+}): ReactElement {
+  const { organization_id: organizationId, user_id: userId } = useTaxPractice();
+  const keySlot = `tax-practice:bill-request:${organizationId}:${userId}:${taxReturn.id}`;
+  // A reload that already shows a newer receipt has recovered the answer.
+  const lastId = taxReturn.bill_delivery?.last?.id ?? 0;
+  const [storedId, storedKey] = (readTaxSession(keySlot) ?? '').split(':');
+  const request = useRef<string | null>(storedId === String(lastId) ? storedKey ?? null : null);
+  const [dueOn, setDueOn] = useState(taxReturn.bill_due_on ?? addDays(guamToday(), 21));
+  const [attempt, setAttempt] = useState(0);
+  const [preview, setPreview] = useState<TaxBillPreview>();
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const [busy, run] = useSingleFlight();
+  const name = billClientName(taxReturn);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    taxPracticeApi.previewBill(taxReturn.id, controller.signal)
+      .then((next) => { if (!controller.signal.aborted) setPreview(next); })
+      .catch(() => { if (!controller.signal.aborted) setPreviewFailed(true); });
+    return () => controller.abort();
+  }, [taxReturn.id, attempt]);
+
+  function reloadPreview(): void {
+    setPreview(undefined);
+    setPreviewFailed(false);
+    setAttempt((n) => n + 1);
+  }
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    if (!preview) return;
     void run(async () => {
       setFailure(undefined);
-      setNotice(undefined);
+      const key = request.current ?? requestKey();
+      request.current = key;
+      writeTaxSession(keySlot, `${lastId}:${key}`);
       try {
-        const saved = await taxPracticeApi.updateReturn(taxReturn.id, input);
-        settle();
+        const { pdf_base64: pdf, ...saved } = await taxPracticeApi.sendBill(taxReturn.id, dueOn || null, key, preview);
+        request.current = null;
+        writeTaxSession(keySlot, null);
+        if (pdf) printBlob(new Blob([Uint8Array.from(atob(pdf), (char) => char.charCodeAt(0))], { type: 'application/pdf' }));
         onSaved(saved);
-        setNotice(message);
       } catch (error) {
-        setFailure(`${validationMessage(error, 'That couldn’t be saved.')} Nothing was changed.`);
+        const refused = error instanceof ApiError && error.status >= 400 && error.status < 500;
+        if (refused) {
+          request.current = null;
+          writeTaxSession(keySlot, null);
+        }
+        if (errorCode(error) === 'bill_preview_changed') reloadPreview();
+        setFailure(refused ? validationMessage(error, 'The bill couldn’t be saved.') : 'We couldn’t confirm what happened. Try again to check the same bill.');
       }
     });
   }
 
-  // The due date typed below goes with the bill when it's shown, so it isn't lost.
-  const dueInput = onInvoice || waived ? {} : { bill_due_on: draft.dueOn || null };
+  const printing = preview?.method === 'print';
+  const action = printing ? 'Print the bill'
+    : preview?.skip_reason ? preview.method === 'portal' ? 'Show without email' : 'Save without email' : 'Send the bill';
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    save(dueInput, draft.dueOn ? `The due date is ${formatDate(draft.dueOn)}.` : 'The bill shows no due date.');
+  return (
+    <TaxDialog
+      open busy={busy}
+      onOpenChange={(open) => { if (!open) onClose(); }}
+      title={printing ? `Print the bill for ${name}` : `Send ${name} the bill`}
+      footer={<>
+        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+        {previewFailed
+          ? <Button type="button" onClick={reloadPreview}>Try again</Button>
+          : <Button type="submit" form="tax-send-bill" disabled={!preview} loading={busy}>{action}</Button>}
+      </>}
+    >
+      <form id="tax-send-bill" className="space-y-4" onSubmit={submit}>
+        <dl><FactRow label="They owe">{formatCents(preview?.balance_cents ?? billOf(taxReturn).balance_cents)}</FactRow></dl>
+        <div className="sm:max-w-60">
+          <Input label="Pay by (optional)" type="date" value={dueOn} disabled={busy} onChange={(event) => setDueOn(event.target.value)} />
+        </div>
+        {preview
+          ? <Alert tone="info">{billPlan(preview, name)} {printing && (
+            <Link to={taxClientPath(taxReturn.tax_client_id)} className="font-semibold underline">Add an email on the client’s page.</Link>
+          )}</Alert>
+          : <p role="status" className="text-sm text-neutral-700">{previewFailed ? 'Couldn’t check how the client can get this bill.' : 'Checking how the client will get the bill…'}</p>}
+        {failure && <Alert tone="error">{failure}</Alert>}
+      </form>
+    </TaxDialog>
+  );
+}
+
+export function TaxBillSharing({ taxReturn, onSaved }: {
+  taxReturn: TaxReturnDetail;
+  onSaved: (saved: TaxReturnDetail) => void;
+}): ReactElement {
+  const bill = billOf(taxReturn);
+  const last = taxReturn.bill_delivery?.last;
+  const shown = bill.source !== 'voided_invoice' &&
+    (taxReturn.bill_delivery?.portal_shown ?? (taxReturn.bill_shared && taxReturn.portal_visible));
+  const result = billResult(taxReturn);
+  const [busy, run] = useSingleFlight();
+  const [failure, setFailure] = useState<string>();
+  const [dueDraft, setDueDraft] = useState<string>();
+  const canPrint = !taxReturn.linked_invoice_id && !taxReturn.bill_delivery?.blocked_by_invoice && bill.balance_cents > 0 && Boolean(last);
+  const canEditDate = !taxReturn.linked_invoice_id && bill.balance_cents > 0 && (last || shown);
+
+  function save(input: { bill_due_on: string | null } | { bill_shared: false }): void {
+    void run(async () => {
+      setFailure(undefined);
+      try {
+        onSaved(await taxPracticeApi.updateReturn(taxReturn.id, input));
+        setDueDraft(undefined);
+      } catch (error) {
+        setFailure(validationMessage(error, 'The bill couldn’t be updated.'));
+      }
+    });
+  }
+
+  function print(): void {
+    void run(async () => {
+      setFailure(undefined);
+      try {
+        const { blob } = await taxPracticeApi.billPdf(taxReturn.id, 'print');
+        printBlob(blob);
+      } catch (error) {
+        setFailure(validationMessage(error, 'The bill couldn’t be opened for printing.'));
+      }
+    });
   }
 
   return (
-    <section aria-label="What the client sees" className="space-y-3">
-      <p className="text-sm text-neutral-700">
-        {showing
-          ? 'The client sees “Your bill” on this return in their portal.'
-          : voided
-            ? 'There’s no bill to show the client, because this return’s invoice was voided.'
-            : 'The client doesn’t see what they owe until you choose to show it.'}
-      </p>
-      {!hasFee && !waived && !showing ? (
-        <p className="text-sm text-neutral-700">Add the fee first, then you can show the bill to the client.</p>
-      ) : (
-        <form noValidate onSubmit={submit} className="space-y-4">
-          {!showing && hasBillToShow(taxReturn) && (
-            <ShowToClient
-              thing="bill" returnShown={taxReturn.portal_visible === true} busy={busy}
-              onShow={() => save({ ...SHARE_BILL, ...dueInput }, BILL_SHOWN)}
-            />
-          )}
-          <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 text-sm text-neutral-800" data-testid="client-bill-preview">
-            <p className="font-semibold text-neutral-950">{showing ? 'They see' : 'They would see'}</p>
-            {voided ? <p className="mt-1">No bill, because this return’s invoice was voided.</p> : waived ? <p className="mt-1">Nothing owed.</p> : (
-              <p className="mt-1">
-                Fee {formatCents(bill.fee_cents)}, paid {formatCents(bill.paid_cents)}
-                {bill.credit_cents > 0 ? `, credit ${formatCents(bill.credit_cents)}` : ''}, still owed {formatCents(owed)}
-                {owed > 0 && dueOn ? `, due ${formatDate(dueOn)}` : ''}.
-                {onInvoice && !issued ? ' Once the invoice is sent, its own amounts and due date show instead.' : ''}
-              </p>
-            )}
-            <p className="mt-1 text-neutral-600">Never shown: fee lines, discounts and their reasons, receipt numbers or your notes.</p>
-          </div>
-          {voided && <Alert tone="warning">{INVOICE_VOIDED}</Alert>}
-          {!waived && !voided && paymentInstructionsSet === false && (
-            <Alert tone="warning">
-              The bill doesn’t say how to pay yet.{' '}
-              {taxRole === 'admin'
-                ? <Link to={TAX_SETTINGS_PATH} className="font-semibold underline underline-offset-4">Write it once in Tax settings</Link>
-                : 'A Tax admin can write it once in Tax settings'}
-              {' '}and it shows on every bill.
-            </Alert>
-          )}
-          {!waived && !onInvoice && (
-            <div className="max-w-60">
-              <Input label="Due date (optional)" type="date" value={draft.dueOn} onChange={(event) => { edit({ dueOn: event.target.value }); setNotice(undefined); }} />
-            </div>
-          )}
-          {failure && <Alert tone="error">{failure}</Alert>}
-          <div className="flex flex-wrap gap-2">
-            {!waived && !onInvoice && <Button type="submit" variant="outline" loading={busy}>Save due date</Button>}
-            {showing && (
-              <Button type="button" variant="ghost" disabled={busy} onClick={() => save({ bill_shared: false }, BILL_HIDDEN)}>
-                <EyeOff aria-hidden="true" className="mr-2 h-4 w-4" />Stop showing the bill
-              </Button>
-            )}
-          </div>
-          <p role="status" className={notice ? 'text-sm text-success-800' : 'sr-only'}>{notice ?? ''}</p>
+    <section aria-label="Bill" className="space-y-2 border-t border-neutral-200 pt-2">
+      {result && <p role="status" className="text-sm font-semibold text-neutral-950">{result}</p>}
+      {bill.due_on && <p className="text-sm text-neutral-700">Pay by {formatDate(bill.due_on)}.</p>}
+      {last && !bill.due_on && bill.balance_cents > 0 && <p className="text-sm text-neutral-700">No pay-by date.</p>}
+      {shown
+        ? <p className="text-sm text-neutral-700">{billClientName(taxReturn)} can see this bill when they sign in.</p>
+        : <p className="text-sm text-neutral-700">The client can’t see this bill online.</p>}
+      {last?.changed && bill.balance_cents > 0 && <p className="text-sm text-neutral-700">
+        {shown ? 'The client can see the updated bill. Send it again to let them know.' : 'The bill changed. Send it again so the client has the new bill.'}
+      </p>}
+      {dueDraft !== undefined && (
+        <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); save({ bill_due_on: dueDraft || null }); }}>
+          <Input label="Pay by (optional)" type="date" value={dueDraft} onChange={(event) => setDueDraft(event.target.value)} />
+          <Button type="submit" variant="outline" loading={busy}>Save date</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => setDueDraft(undefined)}>Cancel</Button>
         </form>
       )}
+      <div className="flex flex-wrap gap-1">
+        {canEditDate && dueDraft === undefined && (
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => setDueDraft(taxReturn.bill_due_on ?? '')}>Change pay-by date</Button>
+        )}
+        {canPrint && <Button type="button" variant="ghost" disabled={busy} onClick={print}>Print a copy</Button>}
+        {taxReturn.bill_shared && <Button type="button" variant="ghost" disabled={busy} onClick={() => save({ bill_shared: false })}>Stop showing the bill</Button>}
+      </div>
+      {failure && <Alert tone="error">{failure}</Alert>}
     </section>
   );
 }

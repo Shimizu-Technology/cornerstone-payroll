@@ -100,7 +100,8 @@ module Api
             copy_payments(invoice) if invoice&.issued?
             @tax_return.linked_invoice_id = nil
             @tax_return.save!
-            TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user)
+            TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user,
+              metadata: { unlinked_bill_invoice_id: (invoice.id if invoice && !invoice.voided?) }.compact)
             record_tax_audit!("mutation", resource: @tax_return, metadata: { target: TARGET, unlinked_invoice_id: previous,
               changed_fields: changed_fields })
           end
@@ -229,6 +230,14 @@ module Api
           if @tax_return.linked_invoice_id
             return -> { render_tax_refused(code: "invoice_already_linked", resource_type: "TaxReturn",
               error: "This return already has an invoice; unlink it first") }
+          end
+          if TaxReturns::BillDelivery.billed_directly?(@tax_return)
+            return -> { render_tax_refused(code: "return_billed_directly", resource_type: "TaxReturn",
+              error: "This return already has its own bill. Keep billing it here so the client gets one bill.") }
+          end
+          if TaxReturns::BillDelivery.detached_invoice?(@tax_return)
+            return -> { render_tax_refused(code: "bill_invoice_unlinked", resource_type: "TaxReturn",
+              error: TaxReturns::BillDelivery::DETACHED_INVOICE_MESSAGE) }
           end
           if @tax_return.payment_status == "waived"
             return -> { render_tax_refused(code: "invoice_fee_waived", resource_type: "TaxReturn",

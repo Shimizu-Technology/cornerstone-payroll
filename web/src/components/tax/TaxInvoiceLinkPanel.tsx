@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { useAuth } from '@/contexts/AuthContext';
 import {
-  errorCode, formatCents, guamToday, INVOICE_VOIDED, invoiceBookKey, readTaxSession, taxReturnPath, validationMessage, writeTaxSession,
+  errorCode, formatCents, guamToday, INVOICE_VOIDED, invoiceBookKey, readTaxSession, taxInvoicePath, taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import { formatCurrency } from '@/lib/utils';
 import { ApiError, financeBooksApi, invoiceRecipientsApi, type FinanceBook, type InvoiceRecipient } from '@/services/api';
@@ -171,7 +171,8 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
     <div>
       <h3 id="tax-invoice-title" tabIndex={-1} className="rounded text-base font-bold text-neutral-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">Invoice</h3>
       <p className="mt-1 text-sm text-neutral-600">
-        Make an invoice when you want to send the client a bill. Tax bills are kept apart: they never show in Payroll reports, AI features or outside finance tools.
+        {taxReturn.linked_invoice_id ? 'This invoice stays with the other Tax bills.'
+          : 'Use Invoices when a customer pays for several things on one invoice.'}
       </p>
     </div>
   );
@@ -339,7 +340,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
           <div className="flex flex-wrap gap-2">
             {state.link.invoice_id && state.link.finance_book_id && (
               <ButtonLink
-                to={`/tools/invoices?invoice=${state.link.invoice_id}&finance_book_id=${state.link.finance_book_id}&organization_id=${context.organization_id}`}
+                to={taxInvoicePath(state.link.invoice_id, state.link.finance_book_id, context.organization_id)}
                 state={{ taxInvoice: { invoiceId: state.link.invoice_id, returnId } }}
                 variant={behind ? 'outline' : 'default'}
               >
@@ -352,6 +353,10 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             </Button>
           </div>
         </div>
+      ) : taxReturn.bill_delivery?.billed_directly ? (
+        <p className="text-sm text-neutral-700">This return already has its own bill. Keep billing it here so the client gets one bill.</p>
+      ) : taxReturn.bill_delivery?.blocked_by_invoice ? (
+        <p className="text-sm text-neutral-700">Keep using the existing invoice in Invoices, or void it before making a new bill.</p>
       ) : taxReturn.payment_status === 'waived' ? (
         <p className="text-sm text-neutral-700">The fee is waived, so there’s nothing to invoice. To bill the client after all, turn off “Waive the fee” in the fee and save.</p>
       ) : taxReturn.final_fee_cents && taxReturn.final_fee_cents > 0 ? (

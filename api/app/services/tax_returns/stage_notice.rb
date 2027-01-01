@@ -60,7 +60,12 @@ module TaxReturns
       "email_on_hold" => "Client emails are on hold for this practice",
       "email_not_set_up" => "Email sending isn't set up",
       "demo_address_refused" => "A demo practice only emails approved addresses",
-      "not_delivered_here" => "This copy of the app doesn't send email"
+      "not_delivered_here" => "This copy of the app doesn't send email",
+      "bill_no_longer_owed" => "There’s nothing left to bill on this return",
+      "bill_changed" => "The bill changed before the email went out",
+      "bill_no_longer_shown" => "The client can no longer see this bill online",
+      "bill_email_changed" => "The client’s email address changed before the bill went out",
+      "bill_pdf_attachments_off" => "This copy of the app doesn’t send PDF attachments"
     }.freeze
 
     Preview = Data.define(:will_email, :subject, :skip_reason, :skip_label, :hold_minutes)
@@ -238,7 +243,8 @@ module TaxReturns
 
     def history(tax_return, limit: HISTORY_LIMIT)
       TaxPracticeNotification.for_organization(tax_return.organization_id)
-        .where(tax_return_id: tax_return.id, kind: [ KIND, DocumentRequestNotice::KIND ]).where.not(dedupe_key: nil)
+        .where(tax_return_id: tax_return.id, kind: [ KIND, DocumentRequestNotice::KIND, BillDelivery::KIND ], channel: "email")
+        .where.not(dedupe_key: nil)
         .order(created_at: :desc, id: :desc).limit(limit).to_a
     end
 
@@ -258,7 +264,7 @@ module TaxReturns
 
     # An email this service or DocumentRequestNotice sends by itself.
     def client_email?(notice)
-      stage_notice?(notice) || DocumentRequestNotice.notice?(notice)
+      stage_notice?(notice) || DocumentRequestNotice.notice?(notice) || BillDelivery.notice?(notice)
     end
 
     # After the outermost commit, so the jobs never see an uncommitted
@@ -325,7 +331,7 @@ module TaxReturns
     # The address to record: the client's, when the email table can take it.
     def usable_address(client)
       address = client&.email.to_s.strip
-      address if address.match?(TaxPracticeNotification::EMAIL_FORMAT)
+      address if address.length <= 320 && address.match?(TaxPracticeNotification::EMAIL_FORMAT)
     end
 
     # Whether the stage leaves the client something to do or a return to

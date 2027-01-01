@@ -59,26 +59,53 @@ module TaxReturns
       tax_return = notice.tax_return
       stage = tax_return&.stage
       asking = DocumentRequestNotice.notice?(notice)
-      reason = (asking ? asking_skip_reason(tax_return) : currency_skip_reason(notice, tax_return, stage)) ||
-        StageNotice.recipient_skip_reason(tax_return, tax_return.tax_client,
-          client_must_act: asking || StageNotice.client_must_act?(stage)) ||
+      billing = BillDelivery.notice?(notice)
+      client = tax_return&.tax_client
+      portal_url = if billing
+        BillDelivery.portal_url(tax_return, organization) if tax_return && notice.metadata["method"] == "portal"
+      elsif client
+        portal_url_for(organization, client, tax_return)
+      end
+
+      reason = currency_reason(notice, tax_return, stage, asking: asking, billing: billing, portal_url: portal_url) ||
+        StageNotice.recipient_skip_reason(tax_return, client,
+          client_must_act: billing || asking || StageNotice.client_must_act?(stage)) ||
         delivery_skip_reason(organization, notice)
       if reason
         notice.update!(status: "skipped", skip_reason: reason)
         return :skipped
       end
 
-      client = tax_return.tax_client
-      portal_url = portal_url_for(organization, client, tax_return)
+      template = if billing
+        BillDelivery::TEMPLATE
+      elsif asking
+        DocumentRequestNotice::TEMPLATE
+      else
+        StageNoticeEmail.template_for(stage)
+      end
       office = office_for(organization).with(portal_url: portal_url)
-      content = StageNoticeEmail.content(asking ? DocumentRequestNotice::TEMPLATE : StageNoticeEmail.template_for(stage),
-        tax_return: tax_return, stage_name: stage&.name, office: office)
+      content = StageNoticeEmail.content(template, tax_return: tax_return, stage_name: stage&.name, office: office)
       message = StageNoticeEmail.message(content, office: office)
-      # A pending notice follows the client's current address.
-      notice.update!(recipient_email: client.email, subject: content.subject,
+      # A bill stays with the address that was on file at confirmation.
+      notice.update!(recipient_email: billing ? notice.recipient_email : client.email, subject: content.subject,
         body_preview: content.paragraphs.join("\n").first(2_000))
+      payload = message.payload(to: notice.recipient_email)
+      if billing && notice.metadata["method"] == "pdf"
+        pdf = BillPdf.new(tax_return, organization: organization, created_at: notice.created_at).render
+        payload[:attachments] = [ { filename: BillPdf::FILENAME, content: pdf.bytes } ]
+      end
       Prepared.new(notice_id: notice.id, organization_id: @organization_id, tax_client_id: client.id, email: notice.recipient_email,
-        payload: message.payload(to: notice.recipient_email), portal_link: portal_url.present?)
+        payload: payload, portal_link: portal_url.present?)
+    end
+
+    def currency_reason(notice, tax_return, stage, asking:, billing:, portal_url:)
+      if billing
+        BillDelivery.delivery_skip_reason(notice, tax_return, portal_url: portal_url)
+      elsif asking
+        asking_skip_reason(tax_return)
+      else
+        currency_skip_reason(notice, tax_return, stage)
+      end
     end
 
     def deliver(organization, prepared)
@@ -92,7 +119,7 @@ module TaxReturns
         end
       end
 
-      captured = response["captured"] || response["staging_captured"] ? true : nil
+      captured = response["captured"] || response["staging_captured"] || response["local_captured"] ? true : nil
       record(prepared, "tax_stage_notice_sent") do |notice|
         notice.update!(status: "sent", failure_reason: nil, next_attempt_at: nil,
           metadata: notice.metadata.merge("portal_link" => prepared.portal_link, "captured" => captured).compact)

@@ -642,8 +642,9 @@ for (const viewport of VIEWPORTS) {
     test('J1: dual-authorized staff invoice a return through Invoice Center and copy its payment in one click', async ({ page }) => {
       const state = await mockApi(page, { firmOps: true });
       await page.goto('/tax/returns/71/fees');
+      await page.getByRole('button', { name: 'Bill through Invoices instead' }).click();
       const panel = page.getByRole('region', { name: 'Invoice', exact: true });
-      await expect(panel.getByText(/Tax bills are kept apart/)).toBeVisible();
+      await expect(panel.getByText(/a customer pays for several things on one invoice/)).toBeVisible();
       await panel.getByRole('button', { name: 'Make the draft invoice' }).click();
       await expect(panel.getByText(/Draft invoice INV-0042 is made. Nothing has been sent yet/)).toBeVisible();
       await expect(panel.getByRole('link', { name: 'Open the bill to send it' })).toHaveAttribute('href', '/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
@@ -656,6 +657,7 @@ for (const viewport of VIEWPORTS) {
     test('linked tax invoice window uses a temporary book and sends fee changes back to the return', async ({ page }) => {
       await mockApi(page, { firmOps: true });
       await page.goto('/tax/returns/71/fees');
+      await page.getByRole('button', { name: 'Bill through Invoices instead' }).click();
       await page.getByRole('button', { name: 'Make the draft invoice' }).click();
       await page.getByRole('link', { name: 'Open the bill to send it' }).click();
       const window = page.getByRole('dialog', { name: 'Draft · Sample Taxpayer' });

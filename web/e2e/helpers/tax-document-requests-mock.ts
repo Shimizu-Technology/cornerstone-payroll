@@ -262,6 +262,15 @@ export class SampleFirm {
       this.billShown = changes.bill_shared ?? this.billShown;
       return json({ return: this.staffReturn() });
     }
+    if (path === '/tax_practice/returns/71/bill') {
+      if (request.method() === 'GET') return json({ preview: {
+        method: 'portal', show_return: !this.returnShown, balance_cents: this.fee - this.paid,
+        skip_reason: null, skip_label: null, test_capture: false,
+      } });
+      this.returnShown = true;
+      this.billShown = true;
+      return json({ bill: this.staffReturn().bill, portal_visible: true, bill_shared: true });
+    }
     if (path === '/tax_practice/settings') return json({ settings: { payment_instructions: HOW_TO_PAY } });
     if (path === '/tax_practice/returns/71/payments') {
       const staff = this.staffReturn();

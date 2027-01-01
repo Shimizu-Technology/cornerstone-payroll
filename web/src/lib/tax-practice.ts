@@ -2,7 +2,7 @@ import { ApiError } from '@/services/api';
 import { formatDate } from '@/lib/display-date';
 import type {
   TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
-  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnFilingStatus, TaxReturnInput, TaxReturnType,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnFilingStatus, TaxReturnType,
   TaxScanStatus, TaxSignatureStatus,
 } from '@/services/tax-practice';
 
@@ -39,6 +39,8 @@ export function newTransmittalPath(clientId: number, returnId?: number): string 
   return `${TAX_TRANSMITTALS_PATH}?${params.toString()}`;
 }
 export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
+export const taxInvoicePath = (invoiceId: number, bookId: number, organizationId: number) =>
+  `/tools/invoices?invoice=${invoiceId}&finance_book_id=${bookId}&organization_id=${organizationId}`;
 /** The return's Documents tab with "Ask for a document" open. */
 export const askForDocumentPath = (id: number) => `${taxReturnPath(id, 'documents')}?ask=1`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
@@ -432,16 +434,6 @@ export function billOf(source: {
   };
 }
 
-/**
- * Whether the client would get a bill if staff chose to show one, the rule the
- * portal uses (TaxPortal::BillPresenter): never from a voided invoice, and
- * otherwise a fee or a waiver.
- */
-export function hasBillToShow(source: Parameters<typeof billOf>[0] & { payment_status?: string }): boolean {
-  const bill = billOf(source);
-  return bill.source !== 'voided_invoice' && (bill.fee_cents > 0 || source.payment_status === 'waived');
-}
-
 export const INVOICE_VOIDED = 'This invoice was voided. Unlink it or make a new one.';
 
 /** 32 hex characters naming one attempt, so a retry after a lost answer is recorded once. */
@@ -693,6 +685,3 @@ export const AUDIT_OUTCOME_LABELS: Record<string, string> = { success: 'Allowed'
 
 /** Said once wherever staff look for a place to type the number. */
 export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Enter the number in your tax software; the client’s own papers, like a W-2, go under Documents on their return.';
-
-/** Shows the bill to the client. A bill sits on its return, so the return has to be in their portal too. */
-export const SHARE_BILL: TaxReturnInput = { bill_shared: true, portal_visible: true };

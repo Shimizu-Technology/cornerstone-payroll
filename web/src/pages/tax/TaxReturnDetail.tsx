@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { Navigate, useOutletContext, useParams, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { billResult, TaxSendBillDialog } from '@/components/tax/TaxBillSharing';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
@@ -21,10 +22,12 @@ import { TaxReturnPapers, type AddingPaper } from '@/components/tax/TaxReturnPap
 import { TaxReturnProgress } from '@/components/tax/TaxReturnProgress';
 import { ReviewDialog } from '@/components/tax/TaxReturnReview';
 import { RETURN_PARTS, useHasRoom, useLandOnPart, type ReturnPart } from '@/components/tax/useReturnPart';
+import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { useReturnMove } from '@/components/tax/useReturnMove';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { useTaxReturnRecord, type TaxReturnRecordState } from '@/hooks/useTaxReturnRecord';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
-import { isInReviewStage } from '@/lib/tax-practice';
+import { isInReviewStage, taxInvoicePath, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxReturnReview, type TaxWorkflowStage } from '@/services/tax-practice';
 
@@ -109,7 +112,9 @@ interface ReturnPageProps {
 function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed, retry: retryStages }, part }: ReturnPageProps): ReactElement {
   const { loadError, reload, refresh, saved, documentsChanged } = record;
   const [params, setParams] = useSearchParams();
-  const people = useTaxStaffPeople(useTaxPractice(), { extras: [taxReturn.assigned_to, taxReturn.reviewed_by] });
+  const navigate = useNavigate();
+  const context = useTaxPractice();
+  const people = useTaxStaffPeople(context, { extras: [taxReturn.assigned_to, taxReturn.reviewed_by] });
   const move = useReturnMove({ taxReturn, onSaved: saved });
   const [adding, setAdding] = useState<AddingPaper>();
   const [receiving, setReceiving] = useState(false);
@@ -120,6 +125,9 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
   const [reviewing, setReviewing] = useState<{ action: 'approve' | 'send_back'; review: TaxReturnReview }>();
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [invoiceAsked, setInvoiceAsked] = useState(0);
+  const [sendingBill, setSendingBill] = useState(false);
+  const [billConfirmed, setBillConfirmed] = useState(false);
+  const [, openLinkedBill] = useSingleFlight();
   const [wholeHistory, setWholeHistory] = useState(false);
   // What staff do here may put an email in line for the client.
   const [changes, setChanges] = useState(0);
@@ -128,11 +136,39 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
   const wide = useHasRoom(page, TWO_COLUMNS, true);
   useLandOnPart(page, taxReturn.id, part);
 
+  useLiveRefresh({ intervalMs: 30_000, onRefresh: refresh, enabled: taxReturn.bill_delivery?.last?.status === 'pending' });
   const changedElsewhere = useCallback(() => { setChanges((value) => value + 1); refresh(); }, [refresh]);
   const receivingDone = useCallback(() => setReceiving(false), []);
   const say = (text: string) => move.say({ tone: 'success', text });
   const setAsking = (asking: boolean) => setParams(asking ? { ask: '1' } : {}, { replace: true });
   const goToInvoice = () => setInvoiceAsked((value) => value + 1);
+  const sendBill = () => {
+    if (!taxReturn.linked_invoice_id) {
+      setSendingBill(true);
+      return;
+    }
+    void openLinkedBill(async () => {
+      try {
+        const invoice = await taxPracticeApi.getInvoiceLink(taxReturn.id);
+        if (invoice.invoice_id && invoice.finance_book_id) {
+          navigate(taxInvoicePath(invoice.invoice_id, invoice.finance_book_id, context.organization_id),
+            { state: { taxInvoice: { invoiceId: invoice.invoice_id, returnId: taxReturn.id } } });
+          return;
+        }
+        move.say({ tone: 'error', text: 'The linked invoice couldn’t be opened. Check the bill on this return.' });
+        refresh();
+      } catch (error) {
+        move.say({ tone: 'error', text: validationMessage(error, 'The linked invoice couldn’t be opened.') });
+      }
+      goToInvoice();
+    });
+  };
+  const billSaved = (next: Partial<TaxReturnRecord>) => {
+    record.patch(next);
+    refresh();
+    setSendingBill(false);
+    setBillConfirmed(true);
+  };
   const savedWith = (next: TaxReturnRecord, text: string) => { saved(next); say(text); };
   const openReview = (action: 'approve' | 'send_back') => {
     move.say(undefined);
@@ -148,6 +184,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
     recordFiling: () => setFiling('record'),
     recordPayment: () => setRecordingPayment(true),
     openInvoice: goToInvoice,
+    sendBill,
     review: openReview,
     choosePreparer: () => {
       const picker = document.querySelector<HTMLSelectElement>(`[data-return-picker="person-${taxReturn.id}"]`);
@@ -158,6 +195,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
   };
 
   const name = taxReturn.client?.short_name ?? taxReturn.client_display_name ?? 'the client';
+  const billConfirmation = billConfirmed ? billResult(taxReturn) : undefined;
   const editingDueDate = params.get('edit') === 'due-date';
   const closeEdit = () => setParams({}, { replace: true });
 
@@ -173,7 +211,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
     ),
     fees: (
       <TaxReturnBilling
-        taxReturn={taxReturn} onSaved={saved} onReload={reload}
+        taxReturn={taxReturn} onSaved={saved} onReload={reload} onSendBill={sendBill}
         recording={recordingPayment} onRecordingChange={setRecordingPayment}
         billNow={part === 'fees'} invoiceAsked={invoiceAsked} onGoToInvoice={goToInvoice}
         onRecorded={(text) => { say(text); return true; }}
@@ -214,6 +252,8 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
           </Alert>
         )}
       </ReturnMessages>
+      {billConfirmation && <Alert tone="info" role="status">{billConfirmation}</Alert>}
+      {sendingBill && <TaxSendBillDialog taxReturn={taxReturn} onSaved={billSaved} onClose={() => setSendingBill(false)} />}
       <TaxReturnProgress taxReturn={taxReturn} stages={stages} failed={stagesFailed} onRetry={retryStages} />
       {taxReturn.return_type === 'notice' && <TaxNoticeRoutingCue routing={taxReturn.notice_routing} where="page" />}
 

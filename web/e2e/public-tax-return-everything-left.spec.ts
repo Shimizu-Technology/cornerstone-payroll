@@ -45,13 +45,13 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(client.getByText('We still need your signature. Contact your tax preparer to sign.')).toBeVisible();
       await expect(client.getByRole('heading', { name: 'Your bill' })).toHaveCount(0);
 
-      // Then the bill, from the same kind of box.
       await page.goto('/tax/returns/71/fees');
-      const sharing = page.getByRole('region', { name: 'What the client sees' });
-      await expect(sharing.getByText(/The client can’t see this bill yet\./)).toBeVisible();
+      const sharing = page.getByRole('region', { name: 'Bill', exact: true });
+      await expect(sharing.getByText('The client can’t see this bill online.')).toBeVisible();
       await checkPage(page, 'all-left-staff-bill');
-      await sharing.getByRole('button', { name: 'Show this bill to the client' }).click();
-      await expect(sharing.getByText('The client sees “Your bill” on this return in their portal.')).toBeVisible();
+      await page.getByRole('button', { name: 'Send the bill' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Send the bill' }).click();
+      await expect(sharing.getByText(/can see this bill when they sign in/)).toBeVisible();
       await page.goto('/tax/returns/71');
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await checkPage(page, 'all-left-staff-overview');
