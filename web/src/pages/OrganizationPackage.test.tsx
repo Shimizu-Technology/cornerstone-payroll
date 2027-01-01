@@ -688,7 +688,7 @@ describe('Organization package locked states', () => {
     actor.companyLoading = true;
     actor.activeOrganizationId = null;
     renderPage('/settings/organization-package?tab=package&view=change');
-    expect(screen.getByText('Loading organization workspace')).toBeTruthy();
+    expect(screen.getByText('Loading firm settings')).toBeTruthy();
     expect(screen.queryByRole('tablist')).toBeNull();
     await act(async () => { await Promise.resolve(); });
     expect(entitlementsApi.organization).not.toHaveBeenCalled();

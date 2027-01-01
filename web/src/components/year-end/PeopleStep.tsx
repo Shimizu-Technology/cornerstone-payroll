@@ -277,6 +277,7 @@ function PeopleList({ people, companyId, canEditInline, returnTo, onSaved }: {
 }): ReactElement | null {
   const [showAll, setShowAll] = useState(false);
   if (people.length === 0) return null;
+  const checked = people.filter((person) => person.details_checked !== false);
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -288,7 +289,7 @@ function PeopleList({ people, companyId, canEditInline, returnTo, onSaved }: {
         )}
       </div>
       <p className="mt-1 text-sm text-neutral-700">
-        We checked for a valid SSN or tax ID and a full address{people.some((person) => person.kind === 'contractor') ? ', and a W-9 for contractors' : ''}.
+        {checked.length > 0 && <>We checked for a valid SSN or tax ID and a full address{checked.some((person) => person.kind === 'contractor') ? ', and a W-9 for contractors' : ''}. </>}
         Compare the name, the last four digits and the address with their paperwork.
       </p>
       <ul id="year-end-people-list" className="divide-y divide-neutral-200">

@@ -11,9 +11,9 @@ import { ChecksPanel } from './ChecksPanel';
 const companyContext = vi.hoisted(() => ({ activeCompany: null as CompanyListItem | null }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyContext }));
 
-const apiMocks = vi.hoisted(() => ({ list: vi.fn(), reprint: vi.fn(), batchPdf: vi.fn() }));
+const apiMocks = vi.hoisted(() => ({ list: vi.fn(), reprint: vi.fn(), batchPdf: vi.fn(), checkPdf: vi.fn() }));
 vi.mock('@/services/api', () => ({
-  checksApi: { list: apiMocks.list, reprint: apiMocks.reprint },
+  checksApi: { list: apiMocks.list, reprint: apiMocks.reprint, checkPdf: apiMocks.checkPdf },
   payStubsApi: { batchPdf: apiMocks.batchPdf },
 }));
 
@@ -73,6 +73,18 @@ describe('Lost check on the pay period check list', () => {
     const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
     fireEvent.keyDown(dialog, { key: 'Escape' });
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it('waits while that check is opening, and says why, in the first list too', async () => {
+    apiMocks.checkPdf.mockReturnValue(new Promise(() => {}));
+    renderPanel([base], {}, [{ id: base.id, employee_name: base.employee_name, payment_delivery_method: 'paper_check', statement_only: false }]);
+    const row = await screen.findByRole('listitem', { name: 'Pay stub for Avery Example' });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Preview' })[0]);
+    fireEvent.click(within(row).getByRole('button', { name: 'More for Avery Example' }));
+    const lost = await screen.findByRole('menuitem', { name: /Lost check.*This check is still opening\. Try again in a moment\./ });
+    expect(lost.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(lost);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it.each([

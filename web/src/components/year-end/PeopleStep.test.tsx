@@ -34,4 +34,13 @@ it('never claims a check on someone whose details were not checked', () => {
   renderPeople([person(1, {}), person(3, { details_checked: false })]);
   expect(screen.getAllByText(/We didn\u2019t check this person\u2019s number and address/)).toHaveLength(1);
   expect(screen.queryByText(/W-9 for contractors/)).toBeNull();
+
+  // Nobody checked, then only the contractor unchecked.
+  cleanup();
+  renderPeople([person(1, { details_checked: false }), person(2, { kind: 'contractor', details_checked: false })]);
+  expect(screen.queryByText(/We checked/)).toBeNull();
+  expect(screen.getByText(/Compare the name, the last four digits and the address with their paperwork\./)).toBeTruthy();
+  cleanup();
+  renderPeople([person(1, {}), person(2, { kind: 'contractor', details_checked: false })]);
+  expect(screen.getByText(/We checked for a valid SSN or tax ID and a full address\./)).toBeTruthy();
 });

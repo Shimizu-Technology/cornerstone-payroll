@@ -203,7 +203,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
             <CardContent>
               <ul className="divide-y divide-neutral-100">
                 {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)}
-                  offFeature={offFeature(check)} showDiagnostics={isSuperAdmin} companyId={companyId} />)}
+                  offFeature={offFeature(check)} showDiagnostics={isSuperAdmin} company={state.company} />)}
               </ul>
             </CardContent>
           </details>
@@ -299,6 +299,11 @@ function supportLink(company: string, titles: string[]): string {
   return `mailto:${SHIMIZU_SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
+/** Opens an email to Shimizu Technology about the setup only they can finish. */
+function AskShimizu({ company, titles, children }: { company: string; titles: string[]; children: string }) {
+  return <a className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" href={supportLink(company, titles)}>{children}</a>;
+}
+
 /** What the firm does about its own item: a page when there is one. */
 function FirmNextStep({ checkKey, companyId }: { checkKey: string; companyId: number }) {
   if (checkKey === 'w4_digital') {
@@ -312,14 +317,17 @@ function ReadinessSummary({ master, checks, names, company, checking, onCheckAga
   master: SwitchRow; checks: ReadinessCheck[]; names: Record<string, string>; company: EmployeeAppSwitchState['company'];
   checking: boolean; onCheckAgain: () => void;
 }) {
-  const failing = checks.filter((check) => check.status === 'failed').length;
+  const failingKeys = checks.filter((check) => check.status === 'failed').map((check) => check.key);
+  const failing = failingKeys.length;
   const blocking = master.blocked_by;
   const ready = master.on || blocking.length === 0;
+  // Once the app is on, nothing blocks it, but a failing check still stops the parts that need it.
+  const toFinish = master.on ? failingKeys : blocking;
   const titleOf = (key: string) => checks.some((check) => check.key === key && check.status === 'failed')
     ? names[key] : CHECK_COPY[key]?.failLabel ?? names[key] ?? key;
   const ownerOf = (key: string): Owner => CHECK_COPY[key]?.owner ?? 'platform';
-  const firmItems = blocking.filter((key) => ownerOf(key) === 'firm');
-  const platformItems = blocking.filter((key) => ownerOf(key) === 'platform');
+  const firmItems = toFinish.filter((key) => ownerOf(key) === 'firm');
+  const platformItems = toFinish.filter((key) => ownerOf(key) === 'platform');
   const title = master.on ? 'The employee app is on'
     : ready ? 'Ready to turn on'
       : `Not ready yet: ${blocking.length} ${blocking.length === 1 ? 'thing' : 'things'} to fix`;
@@ -397,8 +405,8 @@ function hasPlainCheckDetail(check: ReadinessCheck): boolean {
   return copy?.owner === 'firm' || copy?.showDetail === true || check.status === 'waived';
 }
 
-function CheckRow({ check, scope, offFeature, showDiagnostics, companyId }: {
-  check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean; companyId: number;
+function CheckRow({ check, scope, offFeature, showDiagnostics, company }: {
+  check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean; company: EmployeeAppSwitchState['company'];
 }) {
   const owner = CHECK_COPY[check.key]?.owner ?? 'platform';
   const notNeeded = isNotNeeded(check, offFeature);
@@ -424,9 +432,12 @@ function CheckRow({ check, scope, offFeature, showDiagnostics, companyId }: {
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
         {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
-        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs text-neutral-600"><strong><OwnerName owner={owner} /> does this</strong>.{owner === 'firm' && <> <FirmNextStep checkKey={check.key} companyId={companyId} /></>}</p>}
+        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs text-neutral-600"><strong><OwnerName owner={owner} /> does this</strong>.{owner === 'firm' && <> <FirmNextStep checkKey={check.key} companyId={company.id} /></>}</p>}
         {laterNote && <p className="mt-1 text-sm text-neutral-700">{laterNote}</p>}
         {check.detail && plainDetail && !laterNote && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
+        {check.status === 'failed' && owner === 'platform' && (
+          <p className="text-sm"><AskShimizu company={company.name} titles={[checkTitle(check, notNeeded)]}>Email Shimizu Technology about this</AskShimizu></p>
+        )}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (
           <details className="mt-1 text-sm">
             <summary className="cursor-pointer text-neutral-600 hover:text-neutral-900">Technical details</summary>
@@ -527,7 +538,8 @@ function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, 
           <div role="status">
             {notLiveYet && (
               <p className="mt-1 text-sm text-neutral-700">
-                {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.
+                {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out.{' '}
+                <AskShimizu company={company.name} titles={["The company's web address doesn't open the employee app yet"]}>Email Shimizu Technology about this</AskShimizu>
               </p>
             )}
             {company.subdomain_ready === true && company.subdomain_host && (

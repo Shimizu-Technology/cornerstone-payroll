@@ -746,13 +746,11 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
             <Button size="sm" variant="outline" onClick={() => void handlePrintPayStubs()} disabled={batchLoading || (!selectedStubIds.length && !hasNonCheckStub)}>
               {selectedStubIds.length ? `Print ${selectedStubIds.length} selected pay stub${selectedStubIds.length === 1 ? '' : 's'}` : 'Print stubs (no paper check)'}
             </Button>
-            <ActionMenu ariaLabel="More pay stub actions" menuLabel="Pay stub actions" disabled={batchLoading} items={[
+            {hasPrintableStub && <ActionMenu ariaLabel="More pay stub actions" menuLabel="Pay stub actions" disabled={batchLoading} items={[
               { key: 'download', label: selectedStubIds.length ? 'Download selected pay stubs' : 'Download stubs (no paper check)', unavailable: !selectedStubIds.length && !hasNonCheckStub ? 'Everyone here is paid by paper check.' : undefined, onSelect: () => void handleDownloadPayStubs() },
-              ...(hasPrintableStub ? [
-                { key: 'print-all', label: 'Print every pay stub', onSelect: () => void handlePrintPayStubs(true) },
-                { key: 'download-all', label: 'Download every pay stub', onSelect: () => void handleDownloadPayStubs(true) },
-              ] : []),
-            ]} />
+              { key: 'print-all', label: 'Print every pay stub', onSelect: () => void handlePrintPayStubs(true) },
+              { key: 'download-all', label: 'Download every pay stub', onSelect: () => void handleDownloadPayStubs(true) },
+            ]} />}
           </div>
         </div>
         {statementItems.length > 0 ? (
@@ -798,6 +796,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                               ...(check && offersLostCheck(check) ? [{
                                 key: 'lost', label: `${LOST_CHECK_LABEL} (torn or damaged too)`,
                                 ariaLabel: `${LOST_CHECK_LABEL} #${check.check_number} for ${item.employee_name} (also for torn or damaged checks)`,
+                                unavailable: actionLoading?.id === check.id ? 'This check is still opening. Try again in a moment.' : undefined,
                                 onSelect: (trigger: HTMLButtonElement | null) => { lostReturnFocus.current = trigger; setLostTarget(check); },
                               }] : []),
                             ]} />

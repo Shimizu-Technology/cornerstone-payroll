@@ -1945,7 +1945,7 @@ export function Clients() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setArchiveWorkspace(null)} disabled={workspaceLifecycleId !== null}>Cancel</Button>
             <Button onClick={() => void handleArchiveWorkspace()} disabled={workspaceLifecycleId !== null}>
-              <Archive className="mr-2 h-4 w-4" />{workspaceLifecycleId !== null ? 'Archiving…' : 'Archive workspace'}
+              <Archive className="mr-2 h-4 w-4" />{workspaceLifecycleId !== null ? 'Archiving…' : 'Archive practice client'}
             </Button>
           </DialogFooter>
         </DialogContent>

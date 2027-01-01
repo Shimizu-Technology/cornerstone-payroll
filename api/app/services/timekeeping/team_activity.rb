@@ -313,8 +313,9 @@ module Timekeeping
     end
 
     # Who can fix each of these clock-outs: the active reviewers of the shift's
-    # review group, resolved the way the review queue does. An empty list means
-    # nobody reviews that worker yet.
+    # review group, resolved the way the review queue does, who may still review
+    # this company. Never the worker themselves, even when they review that
+    # group. An empty list means nobody can fix it yet.
     def reviewer_names_by_shift(company, shifts, actor)
       return {} if shifts.empty?
 
@@ -322,15 +323,22 @@ module Timekeeping
       group_by_shift = shifts.to_h do |shift|
         [ shift.id, Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, historical_assignments_by_subject: history) ]
       end
-      names = TimekeepingReviewGroupReviewer.active
+      reviewers = TimekeepingReviewGroupReviewer.active
         .where(company_id: company.id, review_group_id: group_by_shift.values.compact.uniq)
         .where.not(user_id: actor&.id)
-        .joins(:user).merge(User.active)
+        .joins(:user)
         .order("users.name", :id)
-        .pluck(:review_group_id, "users.name")
-        .group_by(&:first)
-        .transform_values { |rows| rows.map(&:second).uniq.first(REVIEWERS_TO_ASK) }
-      group_by_shift.transform_values { |group_id| names.fetch(group_id, []) }
+        .pluck(:review_group_id, :user_id, "users.name")
+      able = Timekeeping::ShiftReview.user_ids_able_to_review(company: company, user_ids: reviewers.map(&:second).uniq)
+      reviewers_by_group = reviewers.select { |_group_id, user_id, _name| able.include?(user_id) }.group_by(&:first)
+      own_user_ids = EmployeeAccountLink.where(company_id: company.id, user_id: able.to_a)
+        .pluck(:employee_id, :user_id).group_by(&:first).transform_values { |rows| rows.map(&:second) }
+      shifts.to_h do |shift|
+        own = own_user_ids.fetch(shift.clock_subject.employee_id, [])
+        names = reviewers_by_group.fetch(group_by_shift[shift.id], [])
+          .filter_map { |_group_id, user_id, name| name unless own.include?(user_id) }
+        [ shift.id, names.uniq.first(REVIEWERS_TO_ASK) ]
+      end
     end
 
     # A scheduled shift belongs to the review group of the worker's

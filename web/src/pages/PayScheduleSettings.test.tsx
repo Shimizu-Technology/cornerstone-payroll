@@ -582,7 +582,10 @@ describe('C-01 firm schedule dates', () => {
     await waitForSaveReady();
     expect(screen.queryByText(note)).toBeNull();
     change('If a payday falls on a bank holiday', 'no_shift');
-    expect(screen.getByText(note)).toBeTruthy();
+    // No paydays are listed here until Files due or Approve by changes.
+    expect(screen.queryByText(note)).toBeNull();
+    change('Files due', '2');
+    expect(await screen.findByText(note)).toBeTruthy();
     view.unmount();
 
     mocks.get.mockImplementation(async (params) => withEffectiveRule(withSchedule({
@@ -594,7 +597,9 @@ describe('C-01 firm schedule dates', () => {
     await screen.findByLabelText('Payday weekday');
     expect(screen.queryByText(note)).toBeNull();
     change('Payday weekday', '5');
-    expect(screen.getByText(note)).toBeTruthy();
+    expect(screen.queryByText(note)).toBeNull();
+    fireEvent.change(document.getElementById('files-due-days')!, { target: { value: '2' } });
+    expect(await screen.findByText(note)).toBeTruthy();
   });
 
   it('reloads Coming paydays after a conflict reload brings a new future schedule', async () => {

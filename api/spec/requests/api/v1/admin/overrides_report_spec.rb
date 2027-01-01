@@ -256,7 +256,7 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
     row = ->(name, overrides, **fields) do
       create(:payroll_intake_row, payroll_intake_session: session, employee: nil, source_employee_name: name, staff_overrides: overrides, **fields)
     end
-    row.call("Ana Reyes", { "regular_hours" => "38", "bonus" => "100.50", "row_id" => 7 })
+    row.call("Ana Reyes", { "regular_hours" => "38", "bonus" => "100.5", "tips_paid_out" => "1200", "row_id" => 7 })
     row.call("Ben Cruz", { "acknowledge_warnings" => true }, position: 1, disposition: "excluded", disposition_reason: "Left before this pay period",
       dispositioned_at: Time.current, dispositioned_by: manager)
     row.call("Cora Diaz", { "disposition" => "included" }, position: 2)
@@ -267,7 +267,7 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
     expect(response).to have_http_status(:ok), response.body
     rows = response.parsed_body.fetch("rows")
     expect(rows.map { |entry| entry["description"] }).to contain_exactly(
-      "Ana Reyes · imported payroll, set regular hours to 38 and bonus to 100.5",
+      "Ana Reyes · imported payroll, set regular hours to 38, tips already paid to $1,200.00, and bonus to $100.50",
       "Ben Cruz · imported payroll, warnings accepted",
       "Cora Diaz · imported payroll, changed by staff"
     )

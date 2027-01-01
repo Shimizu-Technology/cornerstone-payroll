@@ -478,7 +478,8 @@ class OverridesReport
     "reported_tips" => "reported tips", "week1_tips" => "week 1 tips", "week2_tips" => "week 2 tips",
     "tips_paid_out" => "tips already paid", "loan_deduction" => "loan deduction", "bonus" => "bonus"
   }.freeze
-  private_constant :INTAKE_CHANGES
+  INTAKE_MONEY = %w[reported_tips week1_tips week2_tips tips_paid_out loan_deduction bonus].freeze
+  private_constant :INTAKE_CHANGES, :INTAKE_MONEY
 
   # What staff changed on one person's imported payroll, in words. The
   # imported figure isn't kept once the payroll is saved, so only the value
@@ -489,7 +490,11 @@ class OverridesReport
       next if value.blank?
 
       number = BigDecimal(value.to_s, exception: false)
-      "#{label} to #{number ? number.to_s('F').delete_suffix('.0') : value}"
+      shown = if number.nil? then value
+      elsif INTAKE_MONEY.include?(key) then ActiveSupport::NumberHelper.number_to_currency(number)
+      else number.to_s("F").delete_suffix(".0")
+      end
+      "#{label} to #{shown}"
     end
     return "imported payroll, set #{set.to_sentence}" if set.any?
     return "imported payroll, warnings accepted" if ActiveModel::Type::Boolean.new.cast(overrides["acknowledge_warnings"])

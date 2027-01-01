@@ -122,7 +122,8 @@ describe('EmployeeAppSwitch', () => {
     mocks.get.mockResolvedValue({ data: waiting });
     renderPage();
     expect(await screen.findByText('Not live yet')).toBeTruthy();
-    expect(screen.getByText(`${host} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.`)).toBeTruthy();
+    const notLive = screen.getByText((_text, node) => node?.tagName === 'P' && node.textContent!.startsWith(`${host} doesn't open the employee app yet, so invites and sign-up codes can't go out.`));
+    expect(within(notLive).getByRole('link', { name: 'Email Shimizu Technology about this' }).getAttribute('href')).toMatch(/^mailto:support@shimizu-technology\.com\?/);
     expect(screen.queryByText(setup)).toBeNull();
     cleanup();
 
@@ -336,6 +337,27 @@ describe('EmployeeAppSwitch', () => {
     const href = decodeURIComponent(ask[0].getAttribute('href')!);
     expect(href).toContain('mailto:support@shimizu-technology.com?subject=Employee app setup for Example Grill');
     expect(href).toContain("- The company's web address isn't set yet\n- The employee app's privacy protection isn't on yet");
+  });
+
+  it('still shows how to ask Shimizu Technology once the app is on, and for a part that is off', async () => {
+    mocks.isSuperAdmin = false;
+    const fixture = state({}, [passed('company', 'Active'), { key: 'rls_guard', name: 'Company isolation', status: 'failed', detail: null }]);
+    fixture.switches[0] = { ...fixture.switches[0], on: true, blocked_by: [] };
+    fixture.switches.push({ key: 'employee_portal.features.delivery_consent', label: 'Electronic delivery', description: 'Agree to get forms online.', on: false, open_today: false, feature: true, blocked_by: ['consent'] });
+    fixture.readiness.counsel_checks.consent = { key: 'consent', name: 'Consent wording', status: 'failed', detail: null };
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+
+    const summary = await screen.findByRole('region', { name: 'The employee app is on' });
+    const ask = within(summary).getByRole('link', { name: 'Ask Shimizu Technology to finish this' });
+    expect(decodeURIComponent(ask.getAttribute('href')!)).toContain("- The employee app's privacy protection isn't on yet\n");
+    expect(decodeURIComponent(ask.getAttribute('href')!)).not.toContain('consent wording');
+
+    for (const [title, subject] of [["The employee app's privacy protection isn't on yet", "privacy protection isn't on yet"], ['Electronic delivery consent wording', 'Electronic delivery consent wording']]) {
+      const row = screen.getAllByText(title, { selector: 'p' })[0].closest('li') as HTMLElement;
+      const href = within(row).getByRole('link', { name: 'Email Shimizu Technology about this' }).getAttribute('href')!;
+      expect(decodeURIComponent(href)).toContain(subject);
+    }
   });
 
   it('turns a part off with a reason, without needing the checks', async () => {

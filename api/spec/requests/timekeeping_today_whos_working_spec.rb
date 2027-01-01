@@ -881,6 +881,66 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response.parsed_body["working"].find { |row| row["full_name"] == ben.full_name }["ask_names"]).to eq([])
     end
 
+    # Anyone named here can fix the clock-out: the server takes their answer.
+    it "never names the worker themself, or someone who can't review this company any more" do
+      admin = staff_user(:org_admin, "whole")
+      names = lambda do
+        get board_paths.first, headers: staff_headers(admin)
+        response.parsed_body["working"].to_h { |row| [ row["full_name"], row["ask_names"] ] }
+      end
+      travel_to(now_guam + 12.hours)
+      expect(names.call[ana.full_name]).to eq([ "Carl Config", "Rosa Admin", "Sam Supervisor" ])
+
+      # Sam reviews Ana's group and works there too: nobody fixes their own shift.
+      TimekeepingShift.create!(company_id: company.id, clock_subject: ensure_subject(sam_emp), module_switch: @phone_switch, status: "working",
+        entry_source: "manual_recovery", clocked_in_at: 13.hours.ago, clock_in_work_date: PayrollBusinessClock.today,
+        workweek_started_on: PayrollBusinessClock.today - PayrollBusinessClock.today.wday, timezone: PayrollBusinessClock::TIME_ZONE)
+      allow(Timekeeping::ShiftReview).to receive(:resolve_shift_review_group_id).and_wrap_original do |original, **arguments|
+        arguments[:shift].clock_subject.employee_id == sam_emp.id ? @north : original.call(**arguments)
+      end
+      expect(names.call).to include(sam_emp.full_name => [ "Carl Config", "Rosa Admin" ], ana.full_name => [ "Carl Config", "Rosa Admin", "Sam Supervisor" ])
+
+      # Both are still listed as reviewers, but one lost the client and the other's time here ran out.
+      config_only_accountant.company_assignments.where(company: company).delete_all
+      supervisor.company_assignments.where(company: company).update_all(expires_at: 1.minute.ago)
+      expect(names.call[ana.full_name]).to eq([ "Rosa Admin" ])
+
+      org_admin.update_columns(active: false)
+      expect(names.call[ana.full_name]).to eq([])
+    end
+
+    it "looks up who to ask with the same number of queries however many people and shifts there are" do
+      admin = staff_user(:org_admin, "whole")
+      travel_to(now_guam + 12.hours)
+      queries = lambda do
+        count = 0
+        counter = ->(*, payload) { count += 1 unless payload[:name].in?(%w[SCHEMA TRANSACTION]) }
+        board = ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+          Timekeeping::TeamActivity.new.whos_working_payload(company: company, actor: admin)
+        end
+        expect(board["working"]).to all(include("ask_names"))
+        [ count, board["working"].find { |row| row["full_name"] == ben.full_name }["ask_names"] ]
+      end
+      queries.call
+      before, = queries.call
+
+      managers = Array.new(4) do |index|
+        user = create(:user, role: :manager, organization: organization, company: company, name: "Zed Manager #{index}", email: "zed#{index}@example.test", clerk_id: "user_today_zed#{index}")
+        CompanyAssignment.find_or_create_by!(user: user, company: company)
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group_id: @south, user: user, assigned_by_user: org_admin, assigned_at: Time.current)
+        user
+      end
+      managers.first.company_assignments.delete_all
+      3.times do |index|
+        worker = create(:employee, company: company, department: nil, first_name: "Extra#{index}", last_name: "Worker")
+        TimekeepingShift.create!(company_id: company.id, clock_subject: ensure_subject(worker), module_switch: @phone_switch, status: "working",
+          entry_source: "manual_recovery", clocked_in_at: 13.hours.ago, clock_in_work_date: PayrollBusinessClock.today,
+          workweek_started_on: PayrollBusinessClock.today - PayrollBusinessClock.today.wday, timezone: PayrollBusinessClock::TIME_ZONE)
+      end
+      # The first new manager lost the client, so the next one is named.
+      expect(queries.call).to eq([ before, [ "Carl Config", "Rosa Admin", "Zed Manager 1" ] ])
+    end
+
     it "shows a groupless admin's Today with the board and no review work" do
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(staff_user(:org_admin, "whole"))
       expect(response).to have_http_status(:ok), response.body

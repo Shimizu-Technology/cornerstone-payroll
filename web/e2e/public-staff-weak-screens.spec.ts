@@ -155,7 +155,7 @@ const PAY_SCHEDULE: Bodies = {
 const skipped = (id: string, description: string, actor: string | null, reason: string | null) => ({ id, client: KITCHEN.name, company_id: 1, type: 'payroll_intake',
   description, actor, occurred_at: '2026-12-10T00:00:00Z', reason, expires_on: null, status: 'recorded', path: '/companies/1/pay-runs/2' });
 const OVERRIDES: Bodies = { '/admin/reports/overrides': {
-  rows: [skipped('a', 'Casey Example · imported payroll, set bonus to 100', 'Morgan Test', null), skipped('b', 'Jordan Sample · imported payroll, warnings accepted', null, 'The client confirmed it.')],
+  rows: [skipped('a', 'Casey Example · imported payroll, set bonus to $100.00', 'Morgan Test', null), skipped('b', 'Jordan Sample · imported payroll, warnings accepted', null, 'The client confirmed it.')],
   total: 2, page: 1, per_page: 25, from: '2026-12-01', through: '2026-12-31',
   clients: [{ id: 1, name: KITCHEN.name }], types: { payroll_intake: 'Imported payroll' }, statuses: { recorded: 'Recorded' },
 } };
@@ -365,6 +365,11 @@ const SCREENS: Screen[] = [
   { name: 'reminders', path: '/payroll-reminders', bodies: REMINDERS, check: async (page) => {
     await expect(button(page, 'Save reminders')).toBeVisible();
     await expect(seen(page, 'Everything is saved.')).toBeVisible();
+    const typed = page.getByRole('textbox', { name: 'Reminder recipient email' });
+    await typed.fill('office@');
+    await expect(seen(page, 'The email address you typed isn’t saved yet. Save reminders adds it.')).toBeVisible();
+    await typed.fill('');
+    await expect(seen(page, 'Everything is saved.')).toBeVisible();
   } },
   { name: 'client-list', path: '/settings/clients', bodies: CLIENTS, check: async (page) => {
     await expect(seen(page, /^Your clients$/)).toBeVisible();
@@ -378,6 +383,12 @@ const SCREENS: Screen[] = [
   { name: 'invoices', path: '/tools/invoices', bodies: INVOICES, check: async (page) => {
     await expect(page.getByText(/^New invoice$/).filter({ visible: true })).toHaveCount(1);
     await expect(seen(page, /01001/)).toBeVisible();
+    await button(page, 'More for invoices').click();
+    await page.getByRole('menuitem', { name: 'Add financial book' }).click();
+    await expect(page.getByRole('dialog', { name: 'Add financial book' }).getByRole('button', { name: 'Create book' })).toBeVisible();
+    await fits(page);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
   } },
   { name: 'users', path: '/settings/users', bodies: USERS, check: async (page) => {
     await expect(seen(page, 'Morgan Test')).toBeVisible();

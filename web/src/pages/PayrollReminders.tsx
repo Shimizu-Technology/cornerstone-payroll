@@ -33,6 +33,8 @@ const REMINDER_TYPES: Record<string, { label: string; variant: 'danger' | 'info'
   pay_period_not_ready: { label: 'Next pay period not ready', variant: 'warning' },
 };
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 function reminderType(type: string) {
   return REMINDER_TYPES[type] ?? { label: 'Reminder', variant: 'default' as const };
 }
@@ -68,6 +70,8 @@ export default function PayrollReminders() {
   const [recipients, setRecipients] = useState<string[]>([]);
   const [newEmail, setNewEmail] = useState('');
   const [daysBefore, setDaysBefore] = useState(3);
+  // The days box is empty while someone types a new number. It goes back to daysBefore when they leave it.
+  const [daysBlank, setDaysBlank] = useState(false);
   const [sendOverdue, setSendOverdue] = useState(true);
 
   // Logs
@@ -76,6 +80,8 @@ export default function PayrollReminders() {
   const [showLogs, setShowLogs] = useState(false);
 
   const loadConfig = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
       const data = await payrollReminderApi.getConfig();
       const c = data.payroll_reminder_config;
@@ -85,7 +91,7 @@ export default function PayrollReminders() {
       setDaysBefore(c.days_before_due);
       setSendOverdue(c.send_overdue_alerts);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load config');
+      setError(err instanceof Error ? err.message : 'Something went wrong on our side.');
     } finally {
       setLoading(false);
     }
@@ -113,7 +119,15 @@ export default function PayrollReminders() {
     setError(null);
     setSuccess(null);
 
-    if (enabled && recipients.length === 0) {
+    // An address still in the box is saved with the rest: Add isn't needed first.
+    const typed = newEmail.trim().toLowerCase();
+    if (typed && !EMAIL_PATTERN.test(typed)) {
+      setError(`Check the email address you typed: ${newEmail.trim()}. Fix it or clear the box, then save.`);
+      setSaving(false);
+      return;
+    }
+    const nextRecipients = typed && !recipients.includes(typed) ? [...recipients, typed] : recipients;
+    if (enabled && nextRecipients.length === 0) {
       setError('Add at least one email address, or turn reminders off.');
       setSaving(false);
       return;
@@ -122,11 +136,13 @@ export default function PayrollReminders() {
     try {
       const data = await payrollReminderApi.updateConfig({
         enabled,
-        recipients,
+        recipients: nextRecipients,
         days_before_due: daysBefore,
         send_overdue_alerts: sendOverdue,
       });
       setConfig(data.payroll_reminder_config);
+      setRecipients(data.payroll_reminder_config.recipients || []);
+      setNewEmail('');
       setSuccess('Reminders saved.');
       setTimeout(() => setSuccess(null), 4000);
     } catch (err) {
@@ -156,7 +172,7 @@ export default function PayrollReminders() {
   const addRecipient = () => {
     const email = newEmail.trim().toLowerCase();
     if (!email) return;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!EMAIL_PATTERN.test(email)) {
       setError('Please enter a valid email address.');
       return;
     }
@@ -188,16 +204,34 @@ export default function PayrollReminders() {
     );
   }
 
-  // Notes describe the saved list; an address added since has none until saved.
-  const notesByEmail = new Map((config?.recipient_notes ?? []).map((row) => [row.email, row]));
-
-  const hasChanges =
-    config != null && (
-      enabled !== config.enabled ||
-      daysBefore !== config.days_before_due ||
-      sendOverdue !== config.send_overdue_alerts ||
-      JSON.stringify(recipients) !== JSON.stringify(config.recipients || [])
+  // Nothing to show or save without the real settings: the form would hold made-up starting values.
+  if (!config) {
+    return (
+      <div className="min-h-screen bg-neutral-50/60">
+        <Header title="Payroll reminders" description="Emails that go out by themselves before a payroll deadline, and when payroll is late." />
+        <div className="mx-auto max-w-3xl space-y-4 px-4 py-8 sm:px-6 lg:px-8">
+          <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={`These settings didn’t load. ${error ?? ''}`.trim()} />
+          <Button variant="outline" onClick={() => void loadConfig()}>Try again</Button>
+        </div>
+      </div>
     );
+  }
+
+  // Notes describe the saved list; an address added since has none until saved.
+  const notesByEmail = new Map((config.recipient_notes ?? []).map((row) => [row.email, row]));
+
+  const typedEmail = newEmail.trim();
+  const hasChanges =
+    typedEmail !== '' ||
+    enabled !== config.enabled ||
+    daysBefore !== config.days_before_due ||
+    sendOverdue !== config.send_overdue_alerts ||
+    JSON.stringify(recipients) !== JSON.stringify(config.recipients || []);
+  const saveStatus = !canConfigure ? 'You can see these settings, but your login can’t change them.'
+    : typedEmail ? 'The email address you typed isn’t saved yet. Save reminders adds it.'
+      : hasChanges ? 'Your changes aren’t saved yet.'
+        : daysBlank ? `Type how many days before, or leave it at ${daysBefore}.`
+          : 'Everything is saved.';
 
   return (
     <div className="min-h-screen bg-neutral-50/60">
@@ -353,6 +387,9 @@ export default function PayrollReminders() {
                   min={1}
                   max={14}
                   fixedDecimalsOnBlur={0}
+                  restoreOnEmpty
+                  onInput={(event) => setDaysBlank(event.currentTarget.value.trim() === '')}
+                  onBlur={() => setDaysBlank(false)}
                   className="w-20"
                   inputMode="numeric"
                 />
@@ -532,7 +569,7 @@ export default function PayrollReminders() {
         {/* Only Save stays in view, so the bar covers little of a phone. */}
         <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 bg-white/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border">
           <p role="status" className="text-sm text-neutral-700">
-            {!canConfigure ? 'You can see these settings, but your login can’t change them.' : hasChanges ? 'Your changes aren’t saved yet.' : 'Everything is saved.'}
+            {saveStatus}
           </p>
           <Button onClick={handleSave} disabled={saving || !hasChanges || !canConfigure}>
             {saving ? 'Saving...' : 'Save reminders'}

@@ -393,6 +393,14 @@ async function chooseFrom(menu: string, name: string | RegExp): Promise<void> {
 }
 const STUBS_MENU = 'More pay stub actions';
 
+it('offers no pay stub actions when there are no pay stubs, and never says everyone is paid by check', async () => {
+  apiMocks.list.mockResolvedValue({ checks: [], direct_deposit_items: [], earnings_statement_items: [], meta: { total: 0 } });
+  render(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} /></FeedbackProvider>);
+  expect(await screen.findByText('No pay stubs are needed for this payday: nobody was paid.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: STUBS_MENU })).toBeNull();
+  cleanup();
+});
+
 describe('ChecksPanel pay stubs', () => {
   beforeEach(() => {
     vi.clearAllMocks();

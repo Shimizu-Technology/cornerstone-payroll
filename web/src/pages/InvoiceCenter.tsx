@@ -13,6 +13,7 @@ import { TaxBillNextSteps, TaxBillsCard } from '@/components/tax/TaxBills';
 import { useTaxBills } from '@/hooks/useTaxBills';
 import {
   Archive,
+  BookPlus,
   Bot,
   Building2,
   CalendarClock,
@@ -38,7 +39,7 @@ import {
 import { Header } from '@/components/layout/Header';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { FinanceBookSelector, useFinanceBook } from '@/contexts/FinanceBookContext';
+import { ADD_FINANCE_BOOK_HELP, AddFinanceBookForm, FinanceBookSelector, useCanAddFinanceBook, useFinanceBook } from '@/contexts/FinanceBookContext';
 import { Badge } from '@/components/ui/badge';
 import { ActionMenu } from '@/components/ui/action-menu';
 import { Button, ButtonLink } from '@/components/ui/button';
@@ -72,7 +73,7 @@ import {
   type InvoiceStatus,
 } from '@/services/api';
 
-type Modal = 'new' | 'import' | 'details' | null;
+type Modal = 'new' | 'import' | 'details' | 'book' | null;
 type DetailAction = 'voided' | 'uncollectible' | 'payment' | 'delivery' | 'credit' | 'recurrence' | 'schedule_email' | null;
 type Payment = NonNullable<Invoice['payments']>[number];
 type CreditNote = NonNullable<Invoice['credit_notes']>[number];
@@ -279,6 +280,7 @@ function ModalShell({ title, subtitle, onClose, children, wide = false }: {
 export function InvoiceCenter() {
   const { user } = useAuth();
   const { activeBook, books, switchBook } = useFinanceBook();
+  const canAddBook = useCanAddFinanceBook();
   const { activeCompany, activeOrganizationId, activeOrganizationName, companies, billingCompanyIds } = useCompany();
   const financeReadOnly = isTestWorkspaceCompany(activeCompany);
   const invoiceOrganizationId = activeOrganizationId || user?.organization_id;
@@ -1023,6 +1025,7 @@ export function InvoiceCenter() {
               { key: 'import', label: 'Add an invoice made somewhere else', icon: <Import className="h-4 w-4" />, unavailable: financeReadOnly ? financeWriteBlockedMessage : undefined, onSelect: () => setModal('import') },
               { key: 'senders', label: 'Who invoices come from, and logos', icon: <Building2 className="h-4 w-4" />, to: '/tools/invoices/assistant#billing-profiles' },
               { key: 'assistant', label: 'Write one with the AI assistant', icon: <Bot className="h-4 w-4" />, to: '/tools/invoices/assistant' },
+              ...(canAddBook ? [{ key: 'book', label: 'Add financial book', icon: <BookPlus className="h-4 w-4" />, unavailable: busy || scopeLoading ? 'Wait for this page to finish.' : undefined, onSelect: () => setModal('book') }] : []),
             ]} />
           </div>
         )}
@@ -1030,7 +1033,7 @@ export function InvoiceCenter() {
 
       {/* Content gets the header's side gutter (px-4 / sm:px-6 / lg:px-8). */}
       <div className="space-y-6 px-4 pb-8 sm:px-6 lg:px-8">
-      <FinanceBookSelector compact disabled={busy || scopeLoading} />
+      <FinanceBookSelector compactLabel="Whose invoices" disabled={busy || scopeLoading} />
 
       {(error || success) && (
         <ActionFeedback retryKey={errorFeedbackAttempt} tone={error ? "error" : "success"} message={error || success || ""} />
@@ -1194,6 +1197,10 @@ export function InvoiceCenter() {
             <div className="mt-6 space-y-2"><Button className="w-full" onClick={submitDraft} disabled={busy || financeReadOnly}>{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{editingDraftId ? 'Save changes' : 'Save draft'}</Button><Button className="w-full" variant="outline" onClick={closeDraftModal}>Cancel</Button></div>
           </div>
         </div>
+      </ModalShell>}
+
+      {modal === 'book' && canAddBook && <ModalShell title="Add financial book" subtitle={ADD_FINANCE_BOOK_HELP} onClose={() => setModal(null)}>
+        <AddFinanceBookForm className="space-y-4" disabled={scopeLoading} onAdded={() => setModal(null)} />
       </ModalShell>}
 
       {modal === 'import' && <ModalShell title="Import an outside invoice" subtitle="For outgoing invoices created somewhere else. Vendor bills and expenses do not belong here." onClose={() => setModal(null)}>

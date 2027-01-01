@@ -77,7 +77,7 @@ export function OrganizationPackage() {
     description={tab.id === FIRM_CHECKLISTS_TAB ? undefined : "What every new client starts with, who clients call, and what your plan includes."} />;
 
   // Until the client list loads, the selected organization and any demo or practice lock aren't known yet.
-  if (companyLoading) return <>{header}<WorkspaceLoader label="Loading organization workspace" /></>;
+  if (companyLoading) return <>{header}<WorkspaceLoader label="Loading firm settings" /></>;
 
   // A support view shows what a client sees; organization settings are explained, never shown.
   if (viewAs) {

@@ -211,7 +211,7 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
           onChange={days => onChange({ filesDue, approvalDue: days })} />
         <div className="min-w-0 space-y-2 sm:col-span-2" aria-live="polite">
           {changed && <p className="text-sm font-semibold text-neutral-950">The next {PREVIEW_COUNT} paydays with these dates</p>}
-          {scheduleChanged && <p className="text-xs leading-5 text-neutral-600">Paydays here are from the saved schedule. Save the schedule change to see its new paydays.</p>}
+          {scheduleChanged && changed && !!preview?.length && <p className="text-xs leading-5 text-neutral-600">Paydays here are from the saved schedule. Save the schedule change to see its new paydays.</p>}
           {changed && (preview?.length ? <><PreviewHeader deadlines /><PreviewList rows={preview} deadlines /></>
             : <p className="text-sm text-neutral-600">{previewError ?? 'Loading the coming dates…'}</p>)}
           {[...new Set((preview ?? []).flatMap(row => row.warnings ?? []))].map(warning => (

@@ -119,20 +119,30 @@ export function useFinanceBook() {
   return context;
 }
 
-/** `compact`: one line to switch books, and nothing at all when there's only one. */
-export function FinanceBookSelector({ disabled = false, compact = false }: { disabled?: boolean; compact?: boolean }) {
+/** Who may add a book: firm admins, and never while a practice client is open. */
+export function useCanAddFinanceBook(): boolean {
   const { user } = useAuth();
-  const { companies, activeOrganizationId, activeCompany, billingCompanyIds } = useCompany();
-  const { books, activeBook, switchBook, createBook } = useFinanceBook();
-  const [showSetup, setShowSetup] = useState(false);
+  const { activeCompany } = useCompany();
+  return !isTestWorkspaceCompany(activeCompany) && ['super_admin', 'org_admin', 'admin'].includes(user?.role || '');
+}
+
+export const ADD_FINANCE_BOOK_HELP = 'Choose whose finances this book will hold. A personal book is visible only to you.';
+
+/** Adds a book and opens it. Show it only when useCanAddFinanceBook says so. */
+export function AddFinanceBookForm({ disabled = false, className, onSaving, onAdded }: {
+  disabled?: boolean; className?: string; onSaving?: (saving: boolean) => void; onAdded: () => void;
+}) {
+  const { user } = useAuth();
+  const { companies, activeOrganizationId, billingCompanyIds } = useCompany();
+  const { books, activeBook, createBook } = useFinanceBook();
   const [name, setName] = useState('');
   const [legalName, setLegalName] = useState('');
   const [kind, setKind] = useState<FinanceBook['kind']>('client');
   const [companyId, setCompanyId] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [saving, setSavingState] = useState(false);
+  const setSaving = (value: boolean) => { setSavingState(value); onSaving?.(value); };
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
-  const canManage = !isTestWorkspaceCompany(activeCompany) && ['super_admin', 'org_admin', 'admin'].includes(user?.role || '');
-  const canCreatePersonal = canManage && (user?.role === 'super_admin' || activeOrganizationId === user?.organization_id);
+  const canCreatePersonal = user?.role === 'super_admin' || activeOrganizationId === user?.organization_id;
   const eligibleCompanies = companies.filter((company) => company.organization_id === activeBook.organization_id
     && isBillingClient(company, billingCompanyIds) && !books.some((book) => book.company_id === company.id));
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -144,17 +154,49 @@ export function FinanceBookSelector({ disabled = false, compact = false }: { dis
     try {
       await createBook({ name: name.trim(), legal_name: kind === 'personal' ? (user?.name || 'Personal') : legalName.trim(), kind,
         ...(kind === 'client' ? { company_id: Number(companyId) } : {}) });
-      setShowSetup(false);
+      onAdded();
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : 'Unable to create the finance book');
     } finally {
       setSaving(false);
     }
   };
-  if (compact) {
+  return (
+    <form onSubmit={(event) => void submit(event)} className={className} aria-label="Add financial book">
+      {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm font-medium">Book type<select value={kind} onChange={(event) => { setKind(event.target.value as FinanceBook['kind']); setCompanyId(''); }} disabled={saving}
+          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3"><option value="client">Client company</option><option value="organization">Organization</option>{canCreatePersonal && !books.some((book) => book.kind === 'personal') && <option value="personal">Private personal</option>}</select></label>
+        {kind === 'client' && <label className="text-sm font-medium">Client company<select required value={companyId} onChange={(event) => {
+          setCompanyId(event.target.value);
+          const company = eligibleCompanies.find((candidate) => candidate.id === Number(event.target.value));
+          if (company) {
+            setName((current) => current || company.name);
+            setLegalName((current) => current || company.name);
+          }
+        }} disabled={saving}
+          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3"><option value="">Choose company</option>{eligibleCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select></label>}
+        <label className="text-sm font-medium">Book name<input required value={name} onChange={(event) => setName(event.target.value)} disabled={saving} placeholder={kind === 'personal' ? 'Personal' : 'Client bookkeeping'}
+          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3" /></label>
+        {kind !== 'personal' && <label className="text-sm font-medium">Legal name<input required value={legalName} onChange={(event) => setLegalName(event.target.value)} disabled={saving} placeholder="Legal entity name"
+          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3" /></label>}
+      </div>
+      {kind === 'client' && eligibleCompanies.length === 0 && <p className="text-sm text-neutral-600">All eligible clients already have books in this organization.</p>}
+      <Button type="submit" disabled={saving || disabled || (kind === 'client' && eligibleCompanies.length === 0)}>{saving ? 'Creating…' : 'Create book'}</Button>
+    </form>
+  );
+}
+
+/** `compactLabel`: one line, named by the page, to switch books, and nothing at all when there's only one. */
+export function FinanceBookSelector({ disabled = false, compactLabel }: { disabled?: boolean; compactLabel?: string }) {
+  const { books, activeBook, switchBook } = useFinanceBook();
+  const canManage = useCanAddFinanceBook();
+  const [showSetup, setShowSetup] = useState(false);
+  const [saving, setSaving] = useState(false);
+  if (compactLabel) {
     return books.length > 1 ? (
       <label className="flex flex-col gap-1 text-sm font-medium text-neutral-700 sm:flex-row sm:items-center sm:gap-3">
-        Whose invoices
+        {compactLabel}
         <select aria-label="Switch financial book" value={activeBook.id} onChange={(event) => switchBook(Number(event.target.value))} disabled={disabled}
           className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600 disabled:opacity-60 sm:w-72">
           {books.map((book) => <option key={book.id} value={book.id}>{book.name}{bookKindLabel(book)}</option>)}
@@ -183,35 +225,16 @@ export function FinanceBookSelector({ disabled = false, compact = false }: { dis
           {books.map((book) => <option key={book.id} value={book.id}>{book.name}{bookKindLabel(book)}</option>)}
         </select>
       </label>}
-      {canManage && <button type="button" onClick={() => { setShowSetup((value) => !value); setError(null); }} disabled={disabled || saving}
+      {canManage && <button type="button" onClick={() => setShowSetup((value) => !value)} disabled={disabled || saving}
         className="self-start text-xs font-semibold text-primary-800 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600 disabled:opacity-60">
         {showSetup ? 'Cancel setup' : 'Add financial book'}
       </button>}
       </div>
     </section>
-    {showSetup && canManage && <form onSubmit={(event) => void submit(event)} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4" aria-label="Add financial book">
-      <div><h2 className="font-semibold text-neutral-950">Add financial book</h2><p className="text-sm text-neutral-600">Choose whose finances this book will hold. A personal book is visible only to you.</p></div>
-      {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm font-medium">Book type<select value={kind} onChange={(event) => { setKind(event.target.value as FinanceBook['kind']); setCompanyId(''); }} disabled={saving}
-          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3"><option value="client">Client company</option><option value="organization">Organization</option>{canCreatePersonal && !books.some((book) => book.kind === 'personal') && <option value="personal">Private personal</option>}</select></label>
-        {kind === 'client' && <label className="text-sm font-medium">Client company<select required value={companyId} onChange={(event) => {
-          setCompanyId(event.target.value);
-          const company = eligibleCompanies.find((candidate) => candidate.id === Number(event.target.value));
-          if (company) {
-            setName((current) => current || company.name);
-            setLegalName((current) => current || company.name);
-          }
-        }} disabled={saving}
-          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3"><option value="">Choose company</option>{eligibleCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select></label>}
-        <label className="text-sm font-medium">Book name<input required value={name} onChange={(event) => setName(event.target.value)} disabled={saving} placeholder={kind === 'personal' ? 'Personal' : 'Client bookkeeping'}
-          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3" /></label>
-        {kind !== 'personal' && <label className="text-sm font-medium">Legal name<input required value={legalName} onChange={(event) => setLegalName(event.target.value)} disabled={saving} placeholder="Legal entity name"
-          className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3" /></label>}
-      </div>
-      {kind === 'client' && eligibleCompanies.length === 0 && <p className="text-sm text-neutral-600">All eligible clients already have books in this organization.</p>}
-      <Button type="submit" disabled={saving || disabled || (kind === 'client' && eligibleCompanies.length === 0)}>{saving ? 'Creating…' : 'Create book'}</Button>
-    </form>}
+    {showSetup && canManage && <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4">
+      <div><h2 className="font-semibold text-neutral-950">Add financial book</h2><p className="text-sm text-neutral-600">{ADD_FINANCE_BOOK_HELP}</p></div>
+      <AddFinanceBookForm className="space-y-4" disabled={disabled} onSaving={setSaving} onAdded={() => setShowSetup(false)} />
+    </div>}
     </div>
   );
 }

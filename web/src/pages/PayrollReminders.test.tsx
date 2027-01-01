@@ -8,13 +8,14 @@ import PayrollReminders from './PayrollReminders';
 const mocks = vi.hoisted(() => ({
   getConfig: vi.fn<() => Promise<{ payroll_reminder_config: PayrollReminderConfig }>>(),
   getLogs: vi.fn<() => Promise<{ logs: PayrollReminderLog[] }>>(),
+  updateConfig: vi.fn(),
 }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompany: { id: 2, name: 'Sample Client', payroll_environment: 'live', test_workspace: false }, activeCompanyId: 2,
 }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock('@/services/api', () => ({ payrollReminderApi: {
-  getConfig: mocks.getConfig, getLogs: mocks.getLogs, updateConfig: vi.fn(), sendTest: vi.fn(),
+  getConfig: mocks.getConfig, getLogs: mocks.getLogs, updateConfig: mocks.updateConfig, sendTest: vi.fn(),
 } }));
 
 const config: PayrollReminderConfig = {
@@ -185,5 +186,50 @@ describe('payroll reminder log', () => {
     await userEvent.setup().click(screen.getByRole('switch', { name: 'Email reminders' }));
     expect(screen.getByText('Your changes aren’t saved yet.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save reminders' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('never says everything is saved with an address still in the box, and Save adds it', async () => {
+    mocks.updateConfig.mockImplementation(async (data: object) => ({ payroll_reminder_config: { ...config, ...data } }));
+    const user = userEvent.setup();
+    render(<PayrollReminders />);
+    const box = await screen.findByRole('textbox', { name: 'Reminder recipient email' });
+    const save = () => screen.getByRole('button', { name: 'Save reminders' }) as HTMLButtonElement;
+    await user.type(box, 'office@');
+    expect(screen.queryByText('Everything is saved.')).toBeNull();
+    expect(screen.getByText('The email address you typed isn’t saved yet. Save reminders adds it.')).toBeTruthy();
+
+    // Half an address is never sent, and stays in the box to fix.
+    await user.click(save());
+    expect(screen.getByText(/Check the email address you typed: office@\. Fix it or clear the box, then save\./)).toBeTruthy();
+    expect(mocks.updateConfig).not.toHaveBeenCalled();
+
+    await user.type(box, 'example.test');
+    await user.click(save());
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({ recipients: ['payroll@example.test', 'office@example.test'] }));
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+    expect((box as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('button', { name: 'Remove office@example.test' })).toBeTruthy();
+  });
+
+  it('shows no form and no saved message when the settings did not load, and tries again', async () => {
+    mocks.getConfig.mockRejectedValueOnce(new Error('Payroll could not be reached.'));
+    render(<PayrollReminders />);
+    expect(await screen.findByText(/These settings didn’t load\. Payroll could not be reached\./)).toBeTruthy();
+    expect(screen.queryByText('Everything is saved.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save reminders' })).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+  });
+
+  it('keeps the number of days when the box is emptied, and says so while it is empty', async () => {
+    const user = userEvent.setup();
+    render(<PayrollReminders />);
+    const days = await screen.findByLabelText('Send reminder') as HTMLInputElement;
+    await user.clear(days);
+    expect(screen.queryByText('Everything is saved.')).toBeNull();
+    expect(screen.getByText('Type how many days before, or leave it at 3.')).toBeTruthy();
+    await user.tab();
+    expect(days.value).toBe('3');
+    expect(screen.getByText('Everything is saved.')).toBeTruthy();
   });
 });
