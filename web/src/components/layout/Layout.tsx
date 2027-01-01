@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Outlet, useLocation, useOutlet } from 'react-router';
 import { ChevronDown, FlaskConical, Menu, Search, X } from 'lucide-react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -25,6 +25,7 @@ import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext
 
 import { supportToken } from '@/support/grant';
 import { useRouteScroll } from './useRouteScroll';
+import type { TaxPracticeContext } from '@/services/tax-practice';
 
 const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
@@ -74,11 +75,19 @@ function ViewerBanner({ companyId, companyName }: { companyId: number | null; co
   return <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message={`Your login can ${can}, but not change anything. A manager at ${companyName} can.`} />;
 }
 
-export function Layout() {
+interface LayoutProps {
+  children?: ReactNode;
+  /** Null on a Tax page while its access check is pending or refused. */
+  taxContext?: TaxPracticeContext | null;
+}
+
+export function Layout({ children, taxContext }: LayoutProps = {}) {
   useActivityHeartbeat();
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId, canSwitchCompany, companies } = useCompany();
   const { user, isAdmin, isClientViewer, hasCapability } = useAuth();
   const isClient = user?.role === 'client';
+  const taxOnly = user?.role === 'tax_only';
+  const taxPage = taxContext !== undefined;
   const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(
     activeCompanyId,
     !isClient && hasCapability('payroll_operations'),
@@ -100,12 +109,14 @@ export function Layout() {
   useRouteScroll();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
   const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin });
-  const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
+  const showClientHeader = !taxPage && (routeScope !== null ? routeScope === 'client' : !financePage);
   // The phone header says what the page acts on: the client on client pages, all
   // clients on firm pages, and just you on your own account pages.
   const routeEntry = resolveNavigationEntry(location.pathname, location.search);
-  const routeLabel = routeEntry?.label ?? (isClient ? 'Client portal' : 'Cornerstone Payroll');
-  const staffScopeLabel = financePage
+  const routeLabel = (taxContext !== null ? routeEntry?.label : 'Tax Practice') ?? (isClient ? 'Client portal' : 'Cornerstone Payroll');
+  const staffScopeLabel = taxPage
+    ? taxContext?.organization_name ?? activeOrganizationName ?? user?.organization_name ?? 'Tax Practice'
+    : financePage
     ? activeOrganizationName || 'All clients'
     : routeEntry?.phoneScopeLabel
       ? routeEntry.phoneScopeLabel
@@ -141,6 +152,7 @@ export function Layout() {
   }, []);
 
   const openCommandPalette = useCallback((mode: 'all' | 'companies' = 'all') => {
+    if (taxOnly && mode === 'companies') return;
     if (mobileNavOpen) {
       pendingMobileCommand.current = mode;
       setMobileNavOpen(false);
@@ -148,7 +160,7 @@ export function Layout() {
     }
     setCommandPaletteMode(mode);
     setCommandPaletteOpen(true);
-  }, [mobileNavOpen]);
+  }, [mobileNavOpen, taxOnly]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -240,6 +252,7 @@ export function Layout() {
       <Sidebar
         className="hidden lg:flex"
         collapsed={collapsed}
+        taxContext={taxContext}
         onToggleCollapse={toggleCollapse}
         onOpenCommandPalette={(): void => openCommandPalette('all')}
         w2cCorrectionsAvailable={w2cCorrectionsAvailable}
@@ -311,15 +324,15 @@ export function Layout() {
             type="button"
             onClick={() => openCommandPalette('all')}
             className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 text-sm font-semibold text-neutral-800 shadow-sm transition hover:bg-neutral-50"
-            aria-label={isClient ? 'Find a page' : 'Find a page or client'}
+            aria-label={isClient || taxContext === null && taxOnly ? 'Find a page' : 'Find a page or client'}
           >
             <Search className="h-[18px] w-[18px]" aria-hidden="true" />
             Find
           </button>
         </div>
 
-        <main className="relative min-w-0 flex-1 overflow-x-clip bg-neutral-50 lg:overflow-x-hidden lg:overflow-y-auto pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pl-0 lg:pr-0">
-          {!financePage && activeCompany && (activeCompany.test_workspace ?? activeCompany.payroll_environment === 'migration_rehearsal') && (
+        <main id={taxPage ? 'main-content' : undefined} className="relative min-w-0 flex-1 overflow-x-clip bg-neutral-50 lg:overflow-x-hidden lg:overflow-y-auto pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pl-0 lg:pr-0">
+          {!taxPage && !financePage && activeCompany && (activeCompany.test_workspace ?? activeCompany.payroll_environment === 'migration_rehearsal') && (
             <div className="sticky top-(--app-sticky-top) z-20 border-b border-amber-300 bg-amber-50 px-4 py-2.5 text-amber-950 sm:px-6">
               <div className="mx-auto flex max-w-screen-2xl items-start gap-2.5 text-sm">
                 <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -349,12 +362,12 @@ export function Layout() {
           <MajorReleaseBanner />
           <div
             className={`min-h-full transition-opacity duration-200 ease-out ${
-              isSwitchingCompany ? 'opacity-55' : 'opacity-100'
+              isSwitchingCompany && !taxPage ? 'opacity-55' : 'opacity-100'
             }`}
           >
-            <div key={location.pathname === '/app/client-inbox' ? `client-inbox:${activeOrganizationId ?? 'no-organization'}` : financePage ? `finance:${activeOrganizationId ?? 'no-organization'}` : displayedCompanyId ?? 'no-company'} className="min-h-full">
+            <div key={taxPage ? 'tax' : location.pathname === '/app/client-inbox' ? `client-inbox:${activeOrganizationId ?? 'no-organization'}` : financePage ? `finance:${activeOrganizationId ?? 'no-organization'}` : displayedCompanyId ?? 'no-company'} className="min-h-full">
               <RemittanceQueueAvailabilityContext.Provider value={remittanceQueueAvailable}>
-                {outlet ?? <Outlet />}
+                {children ?? outlet ?? <Outlet />}
               </RemittanceQueueAvailabilityContext.Provider>
             </div>
           </div>
@@ -363,7 +376,7 @@ export function Layout() {
             className={`pointer-events-none fixed inset-x-0 bottom-0 top-(--app-sticky-top) z-[35] transition-opacity lg:absolute lg:inset-0 lg:z-10 duration-300 ${
               isSwitchingCompany ? 'opacity-100' : 'opacity-0'
             }`}
-            aria-hidden={!isSwitchingCompany}
+            aria-hidden={!isSwitchingCompany || taxPage}
           >
             <div className="absolute inset-0 bg-white/38 backdrop-blur-[1.5px]" />
             <div className="absolute left-1/2 top-8 -translate-x-1/2">
@@ -382,6 +395,7 @@ export function Layout() {
         open={commandPaletteOpen}
         onOpenChange={setCommandPaletteOpen}
         mode={commandPaletteMode}
+        taxContext={taxContext}
         onModeChange={setCommandPaletteMode}
         w2cCorrectionsAvailable={w2cCorrectionsAvailable}
         accountingHandoffAvailable={accountingHandoffAvailable}
@@ -402,6 +416,7 @@ export function Layout() {
         } : undefined}>
           <Sidebar
             className="w-full"
+            taxContext={taxContext}
             onNavigate={() => setMobileNavOpen(false)}
             onOpenCommandPalette={() => openCommandPalette('all')}
             w2cCorrectionsAvailable={w2cCorrectionsAvailable}

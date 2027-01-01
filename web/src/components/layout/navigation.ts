@@ -42,6 +42,9 @@ import {
   FileText,
   FilePenLine,
   FileSpreadsheet,
+  FileStack,
+  ListOrdered,
+  Tags,
   FileWarning,
   Fingerprint,
   FolderClock,
@@ -100,6 +103,12 @@ import {
   UserRoundPlus,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
+import type { TaxPracticeContext } from '@/services/tax-practice';
+import {
+  TAX_AUDIT_LOG_PATH, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_HOME_PATH, TAX_IMPORT_PATH, TAX_OPERATIONS_PATH,
+  TAX_RETURNS_PATH, TAX_SERVICE_TYPES_PATH, TAX_SETTINGS_PATH, TAX_STAGES_PATH, TAX_TRANSMITTALS_PATH,
+} from '@/lib/tax-practice';
+import { TAX_INTAKE_PATH } from '@/components/tax/intake/intakeCopy';
 import type { CompanyListItem } from '@/services/api';
 import { coworkerAccessBlock } from '@/lib/coworker-access';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
@@ -137,12 +146,14 @@ export type NavigationGroupId =
   | 'client_setup'
   | 'firm'
   | 'firm_finances'
+  | 'tax'
+  | 'tax_more'
   | 'tax_practice'
   | 'platform'
   | 'account';
 
 /** Where a group renders: above the client switcher, inside the selected client's frame, or below it. */
-export type NavigationSection = 'all_clients' | 'client' | 'firm';
+export type NavigationSection = 'all_clients' | 'client' | 'firm' | 'tax';
 
 export interface NavigationGroup {
   id: NavigationGroupId;
@@ -243,6 +254,7 @@ export interface NavigationContext {
   /** A Sign in as or View As session (useSupportSession): pages that only send for the client stay out. */
   supportSession?: boolean;
   counts?: NavigationCounts | null;
+  taxContext?: TaxPracticeContext | null;
 }
 
 export interface NavigationEntry {
@@ -264,6 +276,7 @@ export interface NavigationEntry {
   count?: (ctx: NavigationContext) => number | undefined;
   /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
   matchesTab?: (tab: string | null) => boolean;
+  matchesSearch?: (params: URLSearchParams) => boolean;
   /** The phone header's line above the page name, when the scope's own words ("Just you") would be unclear. */
   phoneScopeLabel?: string;
   /** Whether child paths under this entry's path inherit its scope in the phone header. */
@@ -288,6 +301,8 @@ function canAskForCoworkerAccess(ctx: NavigationContext): boolean {
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
+  { id: 'tax', label: 'Tax', section: 'tax' },
+  { id: 'tax_more', label: 'More', section: 'tax', foldable: true },
   { id: 'all_clients', label: 'All clients', section: 'all_clients' },
   { id: 'payroll', label: 'Payroll', section: 'client' },
   {
@@ -326,6 +341,20 @@ const TAX_PRACTICE_MODULE = 'org.tax_practice';
 const WEBSITE_COMPANY_STAFF_ROLES = new Set(['super_admin', 'org_admin', 'admin']);
 /** Mirrors TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES on the backend. */
 const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', 'time_supervisor', 'website_editor']);
+
+export function canUseTaxNavigation(
+  ctx: Pick<NavigationContext, 'isClient' | 'isSuperAdmin' | 'supportSession' | 'activeOrganizationId' | 'user' | 'taxContext'>,
+): boolean {
+  if (ctx.isClient || ctx.supportSession || TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '')) return false;
+  if (ctx.taxContext !== undefined) return ctx.taxContext !== null;
+
+  // /auth/me describes the home firm. A different firm needs its own confirmed Tax context.
+  if (ctx.isSuperAdmin && ctx.activeOrganizationId != null && ctx.activeOrganizationId !== ctx.user?.organization_id) return false;
+  return ctx.user?.tax_staff === true && ctx.user.tax_workspace_active === true;
+}
+
+const canAdministerTax = (ctx: NavigationContext) => canUseTaxNavigation(ctx) && ctx.taxContext?.tax_role === 'admin';
+const isLetterFilter = (params: URLSearchParams) => params.get('type') === 'notice';
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
@@ -441,22 +470,6 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => !ctx.isClient,
     icon: CalendarCheck,
     keywords: ['year-end', 'year end', 'w-2', 'w2', 'w-2gu', 'w-3', '1099', 'filing'],
-  },
-  // Its own /tax workspace, only for someone with Tax access while the workspace is on.
-  {
-    id: 'tax-practice',
-    label: 'Tax Practice',
-    description: 'Open the Tax Practice workspace: tax clients, returns, and daily work.',
-    group: 'all_clients',
-    scope: 'tax',
-    href: () => '/tax',
-    visible: (ctx) =>
-      !ctx.isClient &&
-      !TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '') &&
-      ctx.user?.tax_staff === true &&
-      ctx.user.tax_workspace_active === true,
-    icon: Landmark,
-    keywords: ['tax practice', 'tax clients', 'tax returns', 'tax workspace', 'preparer'],
   },
   {
     // When the selected client has no queue, the link opens another client's, so it
@@ -1685,9 +1698,84 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
 
   // ── Tax Practice ─────────────────────────────────────────────────────
-  // The workspace link itself sits with the all-clients links at the top. Setup
-  // shows only to an organization or platform admin whose plan includes it. A
-  // live firm with the workspace off sees nothing new.
+  {
+    id: 'tax-practice',
+    label: 'Home',
+    commandLabel: 'Tax Home',
+    description: 'See what needs attention in Tax Practice.',
+    group: 'tax',
+    scope: 'tax',
+    href: () => TAX_HOME_PATH,
+    visible: canUseTaxNavigation,
+    icon: Landmark,
+    phoneScopeLabel: 'Tax',
+    keywords: ['tax practice', 'tax workspace', 'preparer'],
+  },
+  {
+    id: 'tax-returns',
+    label: 'Returns',
+    commandLabel: 'Tax Returns',
+    description: 'Open the returns in your tax practice.',
+    group: 'tax',
+    scope: 'tax',
+    href: () => TAX_RETURNS_PATH,
+    visible: canUseTaxNavigation,
+    icon: FileStack,
+    matchPrefix: true,
+    matchesSearch: (params) => !isLetterFilter(params),
+    keywords: ['tax returns', 'tax preparation', 'filing'],
+  },
+  {
+    id: 'tax-clients',
+    label: 'Clients',
+    commandLabel: 'Tax Clients',
+    description: 'Open the client list in your tax practice.',
+    group: 'tax',
+    scope: 'tax',
+    href: () => TAX_CLIENTS_PATH,
+    visible: canUseTaxNavigation,
+    icon: Users,
+    matchPrefix: true,
+    keywords: ['tax clients', 'taxpayer'],
+  },
+  {
+    id: 'tax-letters',
+    label: 'Letters',
+    commandLabel: 'Tax Letters',
+    description: 'Open letters from tax agencies for your tax clients.',
+    group: 'tax',
+    scope: 'tax',
+    href: () => `${TAX_RETURNS_PATH}?type=notice`,
+    visible: canUseTaxNavigation,
+    icon: Mail,
+    matchesSearch: isLetterFilter,
+    keywords: ['tax letters', 'notice responses'],
+  },
+  {
+    id: 'tax-daily-tasks',
+    label: 'Daily tasks',
+    commandLabel: 'Tax Daily tasks',
+    description: 'See today’s tasks for the tax practice.',
+    group: 'tax',
+    scope: 'tax',
+    href: () => TAX_DAILY_TASKS_PATH,
+    visible: canUseTaxNavigation,
+    icon: CalendarCheck,
+    keywords: ['tax daily tasks'],
+  },
+  ...([
+    ['operations', 'Recurring work', TAX_OPERATIONS_PATH, ClipboardList, canUseTaxNavigation],
+    ['transmittals', 'Transmittals', TAX_TRANSMITTALS_PATH, Send, canUseTaxNavigation],
+    ['intake', 'Intake review', TAX_INTAKE_PATH, Inbox, (ctx: NavigationContext) => canUseTaxNavigation(ctx) && ctx.taxContext?.public_intake_active === true],
+    ['settings', 'Practice settings', TAX_SETTINGS_PATH, SlidersHorizontal, canAdministerTax],
+    ['stages', 'Workflow stages', TAX_STAGES_PATH, ListOrdered, canAdministerTax],
+    ['service-types', 'Service types', TAX_SERVICE_TYPES_PATH, Tags, canAdministerTax],
+    ['import', 'Import clients', TAX_IMPORT_PATH, FileSpreadsheet, canAdministerTax],
+    ['audit-log', 'Audit log', TAX_AUDIT_LOG_PATH, ScrollText, canAdministerTax],
+  ] as const).map(([id, label, path, icon, visible]): NavigationEntry => ({
+    id: `tax-${id}`, label, description: '', group: 'tax_more', scope: 'tax', href: () => path,
+    icon, visible, matchPrefix: true, keywords: [`tax ${label.toLowerCase()}`],
+  })),
   {
     id: 'tax-practice-setup',
     label: 'Tax Practice setup',
@@ -1698,7 +1786,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) =>
       !ctx.isClient &&
       (ctx.user?.role === 'org_admin' || ctx.isSuperAdmin) &&
-      ctx.user?.organization_modules?.includes(TAX_PRACTICE_MODULE) === true,
+      (ctx.taxContext !== undefined || ctx.user?.organization_modules?.includes(TAX_PRACTICE_MODULE) === true),
     icon: Settings2,
     keywords: ['tax practice setup', 'tax practice settings', 'tax access', 'tax staff', 'tax workspace'],
   },
@@ -1788,6 +1876,7 @@ export interface BuildNavigationContextInput {
   accountingHandoffAvailable?: boolean;
   remittanceQueueAvailable?: boolean;
   counts?: NavigationCounts | null;
+  taxContext?: TaxPracticeContext | null;
 }
 
 function isAdminRole(role?: string): boolean {
@@ -1836,6 +1925,7 @@ export function buildNavigationContext(input: BuildNavigationContextInput): Navi
     remittanceQueueAvailable: input.remittanceQueueAvailable ?? false,
     supportSession: input.supportSession ?? false,
     counts: input.counts,
+    taxContext: input.taxContext,
   };
 }
 
@@ -1860,6 +1950,7 @@ export function getVisibleNavigationGroups(
 ): VisibleNavigationGroup[] {
   return NAVIGATION_GROUPS.flatMap((group) => {
     if (group.placement === 'account_menu' && !options.includeAccountMenu) return [];
+    if (ctx.user?.role === 'tax_only' && group.section !== 'tax') return [];
     let entries = NAVIGATION_ENTRIES.filter(
       (entry) => entry.group === group.id && (options.includeSearchOnly || !entry.searchOnly) && (ctx.user?.role === 'website_editor' ? entry.id === 'company-website' : entry.visible(ctx)),
     );
@@ -1947,7 +2038,8 @@ export function resolveNavigationScope(
 export function resolveNavigationEntry(pathname: string, search = ''): NavigationEntry | null {
   const normalized = normalizePath(pathname);
   const normalizedCompanyPath = normalizeCompanySegment(normalized);
-  const tab = new URLSearchParams(search).get('tab');
+  const params = new URLSearchParams(search);
+  const tab = params.get('tab');
 
   for (const entry of NAVIGATION_ENTRIES) {
     if (entry.shortcutTo) continue;
@@ -1964,6 +2056,7 @@ export function resolveNavigationEntry(pathname: string, search = ''): Navigatio
     }
 
     if (entry.matchesTab && !entry.matchesTab(tab)) continue;
+    if (entry.matchesSearch && !entry.matchesSearch(params)) continue;
     const staticPath = normalizePath(entry.href(PROBE_STATIC_CTX));
     const companyPath = normalizePath(entry.href(PROBE_COMPANY_CTX));
 

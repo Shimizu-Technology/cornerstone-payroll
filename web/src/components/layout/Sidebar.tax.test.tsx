@@ -36,13 +36,13 @@ describe('Tax Practice navigation', () => {
     actor.modules = ['org.tax_practice'];
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.getByRole('link', { name: 'Tax Practice setup' }).getAttribute('href')).toBe('/settings/tax-practice');
-    expect(screen.queryByRole('link', { name: 'Tax Practice' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Tax', exact: true })).toBeNull();
   });
 
   it('shows no Tax Practice link to granted staff while the workspace is off', () => {
     actor.taxStaff = true;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Tax Practice' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Tax', exact: true })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Tax Practice setup' })).toBeNull();
   });
 
@@ -52,7 +52,7 @@ describe('Tax Practice navigation', () => {
     actor.workspaceOn = true;
     actor.modules = ['org.tax_practice'];
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Tax Practice' }).getAttribute('href')).toBe('/tax');
+    expect(screen.getByRole('link', { name: 'Home', exact: true }).getAttribute('href')).toBe('/tax');
     expect(screen.queryByRole('link', { name: 'Tax Practice setup' })).toBeNull();
   });
 });

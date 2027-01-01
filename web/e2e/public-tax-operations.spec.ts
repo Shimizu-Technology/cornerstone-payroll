@@ -313,7 +313,9 @@ for (const viewport of VIEWPORTS) {
       const state = await mockApi(page);
       await page.goto('/tax/operations?view=templates');
       await expect(page.getByRole('heading', { name: 'Recurring work', exact: true })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Recurring work/ })).toHaveAttribute('aria-current', 'page');
+      if (phone) await page.getByRole('button', { name: /open navigation/i }).click();
+      await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Recurring work', exact: true })).toHaveAttribute('aria-current', 'page');
+      if (phone) await page.getByRole('button', { name: 'Close navigation' }).click();
       await expect(page.getByText('Migrated history · read-only').first()).toBeVisible();
 
       await page.getByRole('button', { name: 'New template' }).click();
@@ -475,10 +477,11 @@ for (const viewport of VIEWPORTS) {
     test('J3: Tax employees see no audit log tab and an admin-only notice, with no audit log request', async ({ page }) => {
       const state = await mockApi(page, { taxRole: 'employee' });
       await page.goto('/tax/transmittals');
-      const nav = page.getByRole('navigation', { name: 'Tax Practice', exact: true });
-      await expect(nav.getByRole('link', { name: 'Transmittals' })).toBeVisible();
-      await expect(nav.getByRole('link', { name: 'Audit log' })).toHaveCount(0);
-      await expect(nav.getByRole('link', { name: 'Settings' })).toHaveCount(0);
+      if (phone) await page.getByRole('button', { name: /open navigation/i }).click();
+      const more = page.getByRole('navigation', { name: 'Main menu' }).getByRole('group', { name: 'More', exact: true });
+      await expect(more.getByRole('link', { name: 'Transmittals' })).toBeVisible();
+      await expect(more.getByRole('link', { name: 'Audit log' })).toHaveCount(0);
+      await expect(more.getByRole('link', { name: 'Practice settings' })).toHaveCount(0);
       await page.goto('/tax/audit-logs');
       await expect(page.getByRole('heading', { name: 'This page is for Tax admins' })).toBeVisible();
       await expect(page.getByRole('button', { name: /Export/ })).toHaveCount(0);

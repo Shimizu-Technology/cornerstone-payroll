@@ -121,7 +121,7 @@ export function usePortalCounts(): InboxCounts | null {
   const userId = user?.id;
   const role = user?.role;
   const identity = `${userId}:${role}:${activeCompanyId}`;
-  const enabled = Boolean(userId) && !(role === 'client' && !activeCompanyId);
+  const enabled = Boolean(userId) && role !== 'tax_only' && !(role === 'client' && !activeCompanyId);
   const locationKey = location.key;
   const subscribe = useCallback((onChange: () => void) => {
     if (!enabled) return () => undefined;

@@ -70,11 +70,26 @@ class TaxClient < ApplicationRecord
     return all if term.empty?
 
     like = "%#{sanitize_sql_like(term)}%"
-    where(<<~SQL.squish, like: like)
-      tax_clients.first_name ILIKE :like OR tax_clients.last_name ILIKE :like OR tax_clients.business_name ILIKE :like
-      OR tax_clients.email ILIKE :like OR tax_clients.phone ILIKE :like
-      OR concat_ws(' ', tax_clients.first_name, tax_clients.last_name) ILIKE :like
-    SQL
+    where("tax_clients.email ILIKE :like OR tax_clients.phone ILIKE :like", like: like)
+      .or(matching_name_or_phone(term))
+  end
+
+  # Shared by client and return search. Bind every word and match it against the
+  # same client, so a name can be entered in either order.
+  def self.matching_name_or_phone(term)
+    words = term.tr(",", " ").split.presence || [ term ]
+    words = words.map { |word| "%#{sanitize_sql_like(word)}%" }
+    names = words.reduce(all) do |scope, word|
+      scope.where(<<~SQL.squish, word: word)
+        tax_clients.first_name ILIKE :word OR tax_clients.last_name ILIKE :word OR tax_clients.business_name ILIKE :word
+      SQL
+    end
+    return names unless term.match?(/\A[+()\d.\s-]+\z/)
+
+    digits = term.gsub(/\D/, "")
+    return names if digits.empty?
+
+    names.or(where("regexp_replace(tax_clients.phone, '[^0-9]', '', 'g') LIKE ?", "%#{digits}%"))
   end
 
   # The organization's internal firm client and whether this call created

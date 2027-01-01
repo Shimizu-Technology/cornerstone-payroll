@@ -7,6 +7,8 @@ import {
   Check,
   ClipboardCheck,
   FileSpreadsheet,
+  FileStack,
+  Mail,
   Search,
   Users,
   X,
@@ -24,8 +26,10 @@ import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { addClientPath, employeesPath, newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
-import { buildNavigationContext, getVisibleNavigationGroups, type NavigationScope } from './navigation';
+import { buildNavigationContext, canUseTaxNavigation, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
+import { taxClientPath, taxReturnPath } from '@/lib/tax-practice';
+import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
 
 type CommandPaletteMode = 'all' | 'companies';
 
@@ -37,6 +41,7 @@ interface CommandPaletteProps {
   w2cCorrectionsAvailable?: boolean;
   accountingHandoffAvailable?: boolean;
   remittanceQueueAvailable?: boolean;
+  taxContext?: TaxPracticeContext | null;
 }
 
 type CommandKind = 'navigation' | 'company';
@@ -130,6 +135,7 @@ export function CommandPalette({
   w2cCorrectionsAvailable: w2cCorrectionsAvailableProp,
   accountingHandoffAvailable: accountingHandoffAvailableProp,
   remittanceQueueAvailable: remittanceQueueAvailableProp,
+  taxContext,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -156,7 +162,59 @@ export function CommandPalette({
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
   // Sign in as or View As: pages that only send for the client stay out of the menu and Find.
   const supportSession = useSupportSession();
+  const taxOnly = user?.role === 'tax_only';
+  const taxSearchAllowed = canUseTaxNavigation({ user, isClient, isSuperAdmin, activeOrganizationId, supportSession, taxContext });
   const [query, setQuery] = useState('');
+  const typed = query.trim();
+  const searchOrganization = activeOrganizationId ?? user?.organization_id;
+  const taxRequest = useMemo(() => (
+    open && mode !== 'companies' && taxSearchAllowed && user?.id && typed
+      ? { query: typed.slice(0, 100), organization: searchOrganization, userId: user.id } : null
+  ), [mode, open, searchOrganization, taxSearchAllowed, typed, user?.id]);
+  const [taxAnswer, setTaxAnswer] = useState<{ request: typeof taxRequest; items: CommandItem[]; failed?: boolean }>();
+  // An answer is only usable for the exact search that started it, including its firm and login.
+  const currentTaxAnswer = taxRequest && taxAnswer?.request === taxRequest ? taxAnswer : null;
+
+  useEffect(() => {
+    if (!taxRequest) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const q = taxRequest.query;
+      Promise.all([
+        taxPracticeApi.listClients({ q, archived: 'all', per_page: 5 }, controller.signal),
+        taxPracticeApi.listReturns({ q, state: 'all', per_page: 5 }, controller.signal),
+      ]).then(([clients, returns]) => {
+        if (controller.signal.aborted) return;
+        const clientResults: CommandItem[] = clients.items.map((client) => ({
+          id: `tax-client-${client.id}`,
+          label: client.display_name,
+          group: 'Tax client',
+          description: [client.archived ? 'Archived' : null, client.phone].filter(Boolean).join(' · '),
+          icon: <Users className="h-4 w-4" />,
+          keywords: [],
+          kind: 'navigation',
+          href: taxClientPath(client.id),
+        }));
+        const returnResults: CommandItem[] = returns.items.map((item) => ({
+          id: `tax-return-${item.id}`,
+          label: item.client_display_name ?? 'Tax client',
+          group: item.return_type === 'notice' ? 'Tax letter' : 'Tax return',
+          description: [item.tax_year, item.return_type === 'notice' ? item.notice_number : item.form_type].filter(Boolean).join(' · '),
+          icon: item.return_type === 'notice' ? <Mail className="h-4 w-4" /> : <FileStack className="h-4 w-4" />,
+          keywords: [],
+          kind: 'navigation',
+          href: taxReturnPath(item.id),
+        }));
+        setTaxAnswer({ request: taxRequest, items: [...clientResults, ...returnResults] });
+      }).catch(() => {
+        if (!controller.signal.aborted) setTaxAnswer({ request: taxRequest, items: [], failed: true });
+      });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [taxRequest]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const commandButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -187,6 +245,7 @@ export function CommandPalette({
       accountingHandoffAvailable,
       remittanceQueueAvailable,
       supportSession,
+      taxContext,
     });
 
     for (const { entries } of getVisibleNavigationGroups(navContext, { includeAccountMenu: true, includeSearchOnly: true })) {
@@ -205,6 +264,8 @@ export function CommandPalette({
         });
       }
     }
+
+    if (taxOnly) return items;
 
     if (navContext.isClient) {
       add({
@@ -308,14 +369,14 @@ export function CommandPalette({
     }
 
     return items;
-  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, supportSession, canSwitchCompany]);
+  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, supportSession, canSwitchCompany, taxContext, taxOnly]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.id === 'add-client' || command.kind === 'company') : commands,
     [commands, mode]
   );
 
-  const filteredCommands = useMemo(() => {
+  const matchingCommands = useMemo(() => {
     const normalizedQuery = normalize(query);
     if (!normalizedQuery) {
       if (mode === 'companies') {
@@ -364,6 +425,10 @@ export function CommandPalette({
       .map((row) => row.command);
   }, [mode, query, visibleCommands]);
 
+  const filteredCommands = useMemo(() => currentTaxAnswer?.items.length
+    ? [...currentTaxAnswer.items, ...matchingCommands].slice(0, MAX_COMMAND_RESULTS)
+    : matchingCommands, [currentTaxAnswer, matchingCommands]);
+
   const safeSelectedIndex = filteredCommands.length === 0
     ? -1
     : Math.min(selectedIndex, filteredCommands.length - 1);
@@ -375,7 +440,7 @@ export function CommandPalette({
 
   // A fresh search each time it opens or changes mode. Cleared while rendering,
   // not in a timer: a timer wiped what someone typed right after Ctrl+K.
-  const resetKey = open ? mode : null;
+  const resetKey = open ? `${mode}:${user?.id}:${searchOrganization}` : null;
   const [lastResetKey, setLastResetKey] = useState(resetKey);
   if (resetKey !== lastResetKey) {
     setLastResetKey(resetKey);
@@ -414,14 +479,14 @@ export function CommandPalette({
   if (!open || typeof document === 'undefined') return null;
 
   const isCompanyMode = mode === 'companies';
-  const findLabel = isClient ? 'Find a page' : 'Find a page or client';
+  const findLabel = isClient || taxOnly && !taxSearchAllowed ? 'Find a page' : 'Find a page or client';
   const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
-    : isClient ? 'Try another word, like payroll, W-2, or deadline.' : 'Find looks for pages and clients, not people. Try another word, like payroll, printer, W-2, or a client name.';
+    : taxSearchAllowed ? 'Try a page, a client name, a phone number, or a letter number.'
+      : isClient || taxOnly ? 'Try another word, like payroll, W-2, or deadline.' : 'Find looks for pages and clients, not people. Try another word, like payroll, printer, W-2, or a client name.';
   // Find never searches people. Staff looking for one go to the client's Employees list, searched for what they typed.
-  const typed = query.trim();
-  const employeeSearchPath = !isCompanyMode && !isClient && activeCompanyId && typed
+  const employeeSearchPath = !isCompanyMode && !isClient && !taxOnly && activeCompanyId && typed
     ? employeesPath(activeCompanyId, new URLSearchParams({ search: typed }).toString())
     : null;
   const normalizedQuery = normalize(query);
@@ -473,8 +538,8 @@ export function CommandPalette({
                   }
                 }}
                 aria-label={isCompanyMode ? 'Search clients' : findLabel}
-                placeholder={isCompanyMode ? 'Search clients…' : isClient ? 'Find a page…' : 'Type a page, a client, or a word like “printer”'}
-                className="h-10 flex-1 bg-transparent text-base font-medium text-neutral-950 outline-none placeholder:text-neutral-400"
+                placeholder={isCompanyMode ? 'Search clients…' : taxSearchAllowed ? 'Page, name, phone, or letter number' : isClient || taxOnly ? 'Find a page…' : 'Type a page, a client, or a word like “printer”'}
+                className="h-10 min-w-0 flex-1 bg-transparent text-base font-medium text-neutral-950 outline-none placeholder:text-neutral-400"
               />
               <div className="hidden items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 py-1 text-xs font-semibold text-neutral-600 sm:flex">
                 {platformShortcut(isCompanyMode ? 'Option K' : 'K')}
@@ -491,7 +556,13 @@ export function CommandPalette({
           </div>
 
           <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
-            {filteredCommands.length === 0 ? (
+            {taxRequest && !currentTaxAnswer && (
+              <p role="status" className="px-3 py-2 text-sm text-neutral-600">Searching Tax Practice…</p>
+            )}
+            {currentTaxAnswer?.failed && (
+              <p role="status" className="px-3 py-2 text-sm text-neutral-600">Tax search couldn’t load.</p>
+            )}
+            {filteredCommands.length === 0 && (!taxRequest || currentTaxAnswer && !currentTaxAnswer.failed) ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>
                 <p className="mt-1 text-sm text-neutral-500">{emptyDescription}</p>
@@ -530,7 +601,7 @@ export function CommandPalette({
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2">
                         <span className="truncate text-sm font-semibold">{command.label}</span>
-                        <span className="rounded-full bg-white/80 px-2 py-0.5 text-xs font-bold text-neutral-600 ring-1 ring-neutral-200/80">
+                        <span className="shrink-0 rounded-full bg-white/80 px-2 py-0.5 text-xs font-bold text-neutral-600 ring-1 ring-neutral-200/80">
                           {command.group}
                         </span>
                       </span>

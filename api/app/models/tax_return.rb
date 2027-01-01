@@ -108,11 +108,9 @@ class TaxReturn < ApplicationRecord
     return all if term.empty?
 
     like = "%#{sanitize_sql_like(term)}%"
-    joins(:tax_client).where(<<~SQL.squish, like: like)
-      tax_clients.first_name ILIKE :like OR tax_clients.last_name ILIKE :like OR tax_clients.business_name ILIKE :like
-      OR concat_ws(' ', tax_clients.first_name, tax_clients.last_name) ILIKE :like
-      OR tax_returns.form_type ILIKE :like OR tax_returns.notice_number ILIKE :like
-    SQL
+    scope = joins(:tax_client)
+    scope.where("tax_returns.form_type ILIKE :like OR tax_returns.notice_number ILIKE :like", like: like)
+      .or(scope.merge(TaxClient.matching_name_or_phone(term)))
   end
 
   def notice?

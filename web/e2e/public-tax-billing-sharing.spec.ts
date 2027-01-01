@@ -545,7 +545,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await noSidewaysScroll(page);
     });
 
-    test('the menu puts Tax Practice with the all-clients links, and Tax agency letters points to it', async ({ page }) => {
+    test('the menu groups Tax separately, and Payroll letters point to Tax letters', async ({ page }) => {
       await mockStaff(page);
       await page.goto('/app/agency-notices');
       await expect(page.getByRole('heading', { name: 'Tax agency letters' })).toBeVisible();
@@ -554,8 +554,9 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await shot(page, 'tax-agency-letters', width);
       if (mobile) await page.getByRole('button', { name: 'Open navigation' }).or(page.getByRole('button', { name: 'Open menu' })).first().click();
       const menu = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Inbox' }) }).first();
-      const names = (await menu.getByRole('link').allTextContents()).map((text) => text.trim());
-      expect(names.indexOf('Tax Practice')).toBe(names.findIndex((text) => text.startsWith('Year-end filing')) + 1);
+      const tax = menu.getByRole('group', { name: 'Tax', exact: true });
+      await expect(tax.getByRole('link', { name: 'Letters' })).toHaveAttribute('href', '/tax/returns?type=notice');
+      await expect(menu.getByRole('link', { name: 'Year-end filing' })).toBeVisible();
       await shot(page, 'menu', width);
     });
 
