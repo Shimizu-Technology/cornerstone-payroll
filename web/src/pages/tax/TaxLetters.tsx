@@ -82,10 +82,12 @@ export function TaxLetters(): ReactElement {
   const cursorScope = useRef({ tab, client });
   const currentScope = cursorScope.current.tab === tab && cursorScope.current.client === client;
   const after = currentScope ? cursors.at(-1) : undefined;
+  const requestKey = JSON.stringify([context.organization_id, tab, client, query, after]);
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  const pendingFocus = useRef<{ key: string; index: number; control: 'owner' | 'date' }>(null);
-  const [result, setResult] = useState<TaxLetterPage>();
+  const pendingFocus = useRef<{ key: string; requestKey: string; index: number; control: 'owner' | 'date' }>(null);
+  const [loaded, setLoaded] = useState<{ requestKey: string; page: TaxLetterPage }>();
+  const result = loaded?.requestKey === requestKey ? loaded.page : undefined;
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -125,13 +127,13 @@ export function TaxLetters(): ReactElement {
     setLoadFailed(false);
     setLoading(true);
     taxPracticeApi.listLetters({ tab, client: client || undefined, q: query || undefined, after }, controller.signal)
-      .then((page) => { if (!controller.signal.aborted) setResult(page); })
+      .then((page) => { if (!controller.signal.aborted) setLoaded({ requestKey, page }); })
       .catch(() => {
         if (!controller.signal.aborted) setLoadFailed(true);
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [after, client, context.organization_id, query, refresh, tab]);
+  }, [after, client, query, refresh, requestKey, tab]);
 
   useEffect(() => {
     if (!client || !/^\d+$/.test(client)) return;
@@ -144,13 +146,14 @@ export function TaxLetters(): ReactElement {
 
   useEffect(() => {
     if (loading || !pendingFocus.current) return;
-    const { key, index, control } = pendingFocus.current;
+    const { key, index, control, requestKey: savedRequestKey } = pendingFocus.current;
     pendingFocus.current = null;
+    if (requestKey !== savedRequestKey) return;
     const rows = Array.from(list.current?.querySelectorAll<HTMLLIElement>('li') ?? []);
     const row = rows.find((item) => item.dataset.letterKey === key);
     const sameControl = row?.querySelector<HTMLElement>(control === 'owner' ? 'select' : 'button');
     (sameControl ?? rows[Math.min(index, rows.length - 1)]?.querySelector('a') ?? heading.current)?.focus();
-  }, [loading, result]);
+  }, [loading, requestKey, result]);
 
   async function update(letter: TaxLetter, changes: TaxReturnInput) {
     if (savingId !== undefined) return;
@@ -163,7 +166,7 @@ export function TaxLetters(): ReactElement {
       setFeedback(changes.due_on === undefined ? 'Assignment saved.' : 'Answer-by date saved.');
       const key = rowKey(letter);
       pendingFocus.current = {
-        key, index: Math.max(0, (result?.letters ?? []).findIndex((row) => rowKey(row) === key)),
+        key, requestKey, index: Math.max(0, (result?.letters ?? []).findIndex((row) => rowKey(row) === key)),
         control: changes.due_on === undefined ? 'owner' : 'date',
       };
       setLoading(true);

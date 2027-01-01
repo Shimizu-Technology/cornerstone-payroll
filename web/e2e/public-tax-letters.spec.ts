@@ -253,7 +253,7 @@ for (const viewport of VIEWPORTS) {
       expect(firm.starts[0]).toMatchObject({ letter: { no_answer_by: true } });
     });
 
-    test('keeps the second page and row focus after handing the letter over', async ({ page }) => {
+    test('keeps the second page and row focus after handing the letter over, then resets for a new filter', async ({ page }) => {
       const firm = new LettersFixture(true);
       firm.pageSize = 1;
       firm.tax.push({ ...TAX, id: 73, number: 'SECOND-PAGE' });
@@ -262,10 +262,16 @@ for (const viewport of VIEWPORTS) {
       const row = page.getByRole('listitem').filter({ hasText: 'SECOND-PAGE' });
       const owner = row.getByRole('combobox');
       await row.getByRole('button', { name: /Change answer-by date/ }).press('Shift+Tab');
+      await expect(owner).toBeFocused();
       await owner.selectOption('7');
       await expect(owner).toHaveValue('7');
       await expect(owner).toBeFocused();
       await expect(page.getByRole('button', { name: 'Previous' })).toBeEnabled();
+      if (viewport.width === 390) await page.getByRole('button', { name: /^Open navigation/ }).click();
+      await page.getByRole('link', { name: 'Letters', exact: true }).click();
+      await expect(page).toHaveURL(/\/tax\/letters$/);
+      await expect(page.getByRole('link', { name: /DEMO-172/ })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Previous' })).toBeDisabled();
     });
 
     test('a refused assignment leaves the row and keyboard focus in place', async ({ page }) => {
