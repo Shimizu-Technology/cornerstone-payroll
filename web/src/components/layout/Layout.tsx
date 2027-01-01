@@ -79,9 +79,10 @@ interface LayoutProps {
   children?: ReactNode;
   /** Null on a Tax page while its access check is pending or refused. */
   taxContext?: TaxPracticeContext | null;
+  taxLetterDetail?: boolean;
 }
 
-export function Layout({ children, taxContext }: LayoutProps = {}) {
+export function Layout({ children, taxContext, taxLetterDetail }: LayoutProps = {}) {
   useActivityHeartbeat();
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId, canSwitchCompany, companies } = useCompany();
   const { user, isAdmin, isClientViewer, hasCapability } = useAuth();
@@ -250,13 +251,14 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
     <ReleaseNotesUnreadProvider>
     <div
       data-testid="app-shell"
-      className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'} ${taxPage ? 'print:block print:h-auto print:min-h-0' : ''}`}
+      className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'} ${taxPage ? 'tax-shell' : ''}`}
       style={{ '--sidebar-width': collapsed ? '4rem' : '18rem' } as CSSProperties}
     >
       <Sidebar
         className={taxPage ? 'hidden lg:flex print:hidden' : 'hidden lg:flex'}
         collapsed={collapsed}
         taxContext={taxContext}
+        taxLetterDetail={taxLetterDetail}
         onToggleCollapse={toggleCollapse}
         onOpenCommandPalette={(): void => openCommandPalette('all')}
         w2cCorrectionsAvailable={w2cCorrectionsAvailable}
@@ -366,7 +368,7 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
               <ViewerBanner companyId={activeCompanyId} companyName={activeCompany?.name || 'your company'} />
             </div>
           )}
-          <MajorReleaseBanner />
+          <MajorReleaseBanner className={taxPage ? 'print:hidden' : undefined} />
           <div
             className={`min-h-full transition-opacity duration-200 ease-out ${
               switchingPayrollCompany ? 'opacity-55' : 'opacity-100'
@@ -424,6 +426,7 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
           <Sidebar
             className="w-full"
             taxContext={taxContext}
+            taxLetterDetail={taxLetterDetail}
             onNavigate={() => setMobileNavOpen(false)}
             onOpenCommandPalette={() => openCommandPalette('all')}
             w2cCorrectionsAvailable={w2cCorrectionsAvailable}

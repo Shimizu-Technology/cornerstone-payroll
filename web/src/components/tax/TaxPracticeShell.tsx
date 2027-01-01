@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
-import { Link, Navigate, Outlet, useLocation } from 'react-router';
+import { Link, Navigate, Outlet, useLocation, useMatch } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -32,6 +32,8 @@ export function TaxPracticeShell(): ReactElement {
   // Tax-only logins mount no CompanyProvider, so only a platform admin reads the active organization.
   const { activeOrganizationId, loading: companyLoading } = useCompany();
   const location = useLocation();
+  const returnRoute = useMatch('/tax/returns/:returnId/:tab?');
+  const [letterReturnId, setLetterReturnId] = useState<number | null>(null);
   const [context, setContext] = useState<TaxPracticeContext>();
   const [problem, setProblem] = useState<TaxAccessProblem>();
   const [attempt, setAttempt] = useState(0);
@@ -96,7 +98,7 @@ export function TaxPracticeShell(): ReactElement {
     ? context : undefined;
 
   return (
-    <Layout taxContext={activeContext ?? null}>
+    <Layout taxContext={activeContext ?? null} taxLetterDetail={letterReturnId === Number(returnRoute?.params.returnId)}>
       <div className="px-4 py-6 sm:px-6 lg:px-8">
         {shownProblem ? (
           <TaxAccessNotice
@@ -114,7 +116,7 @@ export function TaxPracticeShell(): ReactElement {
               title="This page ran into a problem. Nothing was lost."
               description="Try loading it again, or use the menu to open another part of Tax Practice."
             >
-              <Outlet />
+              <Outlet context={setLetterReturnId} />
             </TaxPanelErrorBoundary>
           </TaxPracticeContextProvider>
         )}

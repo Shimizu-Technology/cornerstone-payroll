@@ -6,18 +6,21 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { CommandPalette } from './CommandPalette';
 
 const access = vi.hoisted(() => ({
-  configuration: false, fields: false, viewAs: false, tax: false, listClients: vi.fn(), listReturns: vi.fn(),
+  configuration: false, fields: false, viewAs: false, tax: false, taxOnly: false,
+  companies: [] as Array<{ id: number; name: string; organization_id: number }>,
+  listClients: vi.fn(), listReturns: vi.fn(),
 }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => access.configuration }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  user: { id: 3, role: 'accountant', organization_id: 1, tax_staff: access.tax, tax_workspace_active: access.tax },
+  user: { id: 3, role: access.taxOnly ? 'tax_only' : 'accountant', organization_id: 1, tax_staff: access.tax, tax_workspace_active: access.tax },
   isAdmin: false, isSuperAdmin: false, isAccountant: true, isClient: false,
   hasCapability: (capability: string) =>
     (capability === 'manage_payroll_fields' && access.fields)
     || (capability === 'start_view_as' && access.viewAs),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
-  companies: [], activeCompany: { id: 1 }, activeCompanyId: 1, activeOrganizationId: 1, canViewClientManagement: false, canSwitchCompany: false, switchCompany: vi.fn(),
+  companies: access.companies, activeCompany: { id: 1 }, activeCompanyId: 1, activeOrganizationId: 1,
+  canViewClientManagement: false, canSwitchCompany: access.companies.length > 1, switchCompany: vi.fn(),
 }) }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: { listClients: access.listClients, listReturns: access.listReturns } }));
 beforeEach(() => {
@@ -25,6 +28,8 @@ beforeEach(() => {
   access.fields = false;
   access.viewAs = false;
   access.tax = false;
+  access.taxOnly = false;
+  access.companies = [];
   access.listClients.mockReset();
   access.listReturns.mockReset();
   Element.prototype.scrollIntoView = vi.fn();
@@ -109,6 +114,106 @@ describe('looking for a person', () => {
 });
 
 describe('Tax results in Find', () => {
+  it('keeps a highlighted page selected and in place when Tax results arrive', async () => {
+    access.tax = true;
+    access.fields = true;
+    access.configuration = true;
+    access.listClients.mockResolvedValue({ items: [{ id: 11, display_name: 'Example Tax Client' }] });
+    access.listReturns.mockResolvedValue({ items: [] });
+    const onOpenChange = vi.fn();
+    render(<MemoryRouter><CommandPalette open onOpenChange={onOpenChange} /></MemoryRouter>);
+    const box = screen.getByRole('textbox', { name: 'Find a page or client' });
+    fireEvent.change(box, { target: { value: 'Pay items & deductions' } });
+    const page = screen.getByRole('button', { name: /^Pay items & deductions/ });
+    fireEvent.mouseEnter(page);
+    const taxClient = await screen.findByRole('button', { name: /^Example Tax Client/ });
+    expect(page.compareDocumentPosition(taxClient) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(page.className).toContain('bg-primary-50');
+    expect(taxClient.className).not.toContain('bg-primary-50');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('adds ten Tax results after the existing twenty pages and Payroll clients', async () => {
+    access.tax = true;
+    access.companies = Array.from({ length: 22 }, (_, index) => ({
+      id: index + 2, name: `Example Client ${index + 1}`, organization_id: 1,
+    }));
+    access.listClients.mockResolvedValue({
+      items: Array.from({ length: 5 }, (_, index) => ({ id: index + 100, display_name: `Taxpayer ${index}` })),
+    });
+    access.listReturns.mockResolvedValue({
+      items: Array.from({ length: 5 }, (_, index) => ({
+        id: index + 100, client_display_name: `Filer ${index}`, return_type: 'individual', form_type: '1040',
+      })),
+    });
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'client' } });
+    const rows = () => screen.getAllByRole('button').filter((button) => button.getAttribute('aria-label') !== 'Close search');
+    const original = rows();
+    expect(original).toHaveLength(20);
+    expect(original.some((row) => row.textContent?.includes('Example Client'))).toBe(true);
+    expect(original.some((row) => !row.textContent?.includes('Example Client'))).toBe(true);
+    await screen.findByRole('button', { name: /^Filer 4/ });
+    expect(rows()).toHaveLength(30);
+    expect(rows().slice(0, 20)).toEqual(original);
+  });
+
+  it('offers the unmatched-search help and Employees lookup after a Tax error', async () => {
+    access.tax = true;
+    access.listClients.mockRejectedValue(new Error('Unavailable'));
+    access.listReturns.mockResolvedValue({ items: [] });
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'Example Person' } });
+    expect(await screen.findByText('Tax search couldn’t load.')).toBeTruthy();
+    expect(screen.getByText('Nothing matches')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Search Employees for “Example Person”' })).toBeTruthy();
+  });
+
+  it('selects the first tax result after an empty search and uses the letter form when its number is blank', async () => {
+    access.tax = true;
+    access.listClients.mockResolvedValue({ items: [] });
+    access.listReturns.mockResolvedValue({
+      items: [{ id: 71, client_display_name: 'Sample Taxpayer', return_type: 'notice', form_type: 'CP2000' }],
+    });
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'CP2000' } });
+    const letter = await screen.findByRole('button', { name: /Sample Taxpayer Tax letter.*CP2000/ });
+    expect(letter.className).toContain('bg-primary-50');
+  });
+
+  it('does not repeat Tax requests when only the text after 100 characters changes', async () => {
+    vi.useFakeTimers();
+    try {
+      access.tax = true;
+      access.listClients.mockResolvedValue({ items: [] });
+      access.listReturns.mockResolvedValue({ items: [] });
+      render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+      const box = screen.getByRole('textbox', { name: 'Find a page or client' });
+      const query = 'a'.repeat(100);
+      fireEvent.change(box, { target: { value: query } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(access.listClients).toHaveBeenCalledOnce();
+      fireEvent.change(box, { target: { value: `${query}b` } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(access.listClients).toHaveBeenCalledOnce();
+      expect(access.listReturns).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the Tax-only palette in Find and uses Tax-only help after a refusal', () => {
+    access.taxOnly = true;
+    const onModeChange = vi.fn();
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} onModeChange={onModeChange} taxContext={null} /></MemoryRouter>);
+    const box = screen.getByRole('textbox', { name: 'Find a page' });
+    fireEvent.change(box, { target: { value: 'unknown' } });
+    expect(screen.getByText('Nothing matches').parentElement?.textContent).not.toMatch(/payroll/i);
+    fireEvent.keyDown(box, { key: 'k', ctrlKey: true, altKey: true });
+    expect(onModeChange).not.toHaveBeenCalled();
+  });
+
   it('offers no Tax search and sends no Tax request for staff without a grant', async () => {
     vi.useFakeTimers();
     try {

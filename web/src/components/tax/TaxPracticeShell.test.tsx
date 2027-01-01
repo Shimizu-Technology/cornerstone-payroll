@@ -154,11 +154,35 @@ describe('Tax Practice shell access', () => {
       cleanup();
     }
 
-    mocks.user = { ...mocks.user, time_entry_url: 'https://time.example.test/clock' };
+    mocks.user = { ...mocks.user, role: 'tax_only', time_entry_url: 'https://time.example.test/clock' };
     renderShell();
     expect(await screen.findByText('Client list')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
     expect(screen.getByRole('link', { name: 'Log my time' }).getAttribute('href')).toBe('https://time.example.test/clock');
+  });
+
+  it.each([
+    { role: 'org_admin', timeUrl: 'https://time.example.test/clock', appUrl: null, label: /Time for costing/ },
+    { role: 'tax_only', timeUrl: null, appUrl: 'https://time.example.test/clock', label: /My employee app/ },
+    { role: 'org_admin', timeUrl: 'https://time.example.test/clock', appUrl: 'https://time.example.test/clock', label: /Time for costing/ },
+    { role: 'org_admin', timeUrl: 'https://time.example.test/clock/', appUrl: 'https://time.example.test/clock', label: /Time for costing/ },
+  ])('offers each time destination once for $role', async ({ role, timeUrl, appUrl, label }) => {
+    mocks.user = { ...mocks.user, role, time_entry_url: timeUrl, employee_app_url: appUrl };
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    const accountLinks = within(screen.getByTestId('account-menu')).getAllByRole('link');
+    const clockLinks = accountLinks.filter((link) => link.getAttribute('href')?.replace(/\/$/, '') === 'https://time.example.test/clock');
+    expect(clockLinks).toHaveLength(1);
+    expect(clockLinks[0].textContent).toMatch(label);
+  });
+
+  it('explains an unavailable Tax workspace to Tax-only staff in terms of Tax', async () => {
+    mocks.user = { ...mocks.user, role: 'tax_only' };
+    mocks.context.mockRejectedValue(refusal('tax_isolation_unavailable', 503));
+    const { container } = renderShell();
+    expect(await screen.findByRole('heading', { name: 'Tax Practice is briefly unavailable' })).toBeTruthy();
+    expect(container.textContent).not.toMatch(/payroll/i);
   });
 
   it('hides Settings from Tax staff and explains admin-only pages instead of showing them', async () => {

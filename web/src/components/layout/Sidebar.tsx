@@ -54,6 +54,7 @@ interface NavItem {
   /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
   matchesTab?: (tab: string | null) => boolean;
   matchesSearch?: (params: URLSearchParams) => boolean;
+  current?: boolean;
   /** Alternate URLs that open the same page, so this sidebar item stays highlighted there too. */
   alsoAt?: string[];
 }
@@ -68,6 +69,7 @@ interface SidebarProps {
   accountingHandoffAvailable?: boolean;
   remittanceQueueAvailable?: boolean;
   taxContext?: TaxPracticeContext | null;
+  taxLetterDetail?: boolean;
 }
 
 const OPEN_GROUPS_KEY_PREFIX = 'sidebar-open-groups:';
@@ -215,7 +217,7 @@ function CollapsedNavLink({
   const params = new URLSearchParams(location.search);
   const tabMatches = item.matchesTab?.(params.get('tab')) ?? true;
   const searchMatches = item.matchesSearch?.(params) ?? true;
-  const isCurrent = (pathMatches && tabMatches && searchMatches) || matchesAlsoAt(item.alsoAt, location.pathname);
+  const isCurrent = item.current ?? ((pathMatches && tabMatches && searchMatches) || matchesAlsoAt(item.alsoAt, location.pathname));
 
   return (
     <>
@@ -256,7 +258,7 @@ function CollapsedNavLink({
   );
 }
 
-function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext): NavItem[] {
+function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext, taxLetterDetail?: boolean): NavItem[] {
   return group.entries.map((entry) => {
     const Icon = entry.icon;
     return {
@@ -267,6 +269,8 @@ function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext
       hint: entry.hint,
       matchesTab: entry.matchesTab,
       matchesSearch: entry.matchesSearch,
+      current: taxLetterDetail && (entry.id === 'tax-letters' || entry.id === 'tax-returns')
+        ? entry.id === 'tax-letters' : undefined,
       alsoAt: entry.alsoAt,
     };
   });
@@ -369,7 +373,7 @@ function safeTaxTimeUrl(value: string | null | undefined): string | null {
   }
 }
 
-export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp, taxContext }: SidebarProps) {
+export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp, taxContext, taxLetterDetail }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAdmin, isAccountant, hasCapability } = useAuth();
   const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
@@ -384,6 +388,11 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const isClient = user?.role === 'client';
   const taxOnly = user?.role === 'tax_only';
   const taxPage = taxContext !== undefined;
+  const costingUrl = taxOnly ? null : timeEntryUrl;
+  const accountEmployeeAppUrl = taxPage && costingUrl === employeeAppUrl ? null : employeeAppUrl;
+  const sharedTaxTimeUrl = safeExternalUrl(taxTimeUrl);
+  const taxTimeLink = sharedTaxTimeUrl && (sharedTaxTimeUrl === accountEmployeeAppUrl || sharedTaxTimeUrl === costingUrl)
+    ? null : taxTimeUrl;
   const canSwitchOrganization = user?.role === 'super_admin' && organizations.length > 1;
   const taxRole = taxContext ? (taxContext.tax_role === 'admin' ? 'Tax admin' : 'Tax staff') : null;
   const findLabel = isClient || taxOnly && !taxContext ? 'Find a page' : 'Find a page or client';
@@ -472,7 +481,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const handleSignOut = useSignOutToLogin();
 
   const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
-    const items = toNavItems(group, navContext);
+    const items = toNavItems(group, navContext, taxLetterDetail);
     const containsCurrentPage = items.some(
       (item) => hrefIsActive(item.href, location.pathname) || matchesAlsoAt(item.alsoAt, location.pathname),
     );
@@ -713,24 +722,24 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 );
               })}
               {/* View switch for a login with more than one role (p2.01). Each destination checks its own access. */}
-              {employeeAppUrl && (
+              {accountEmployeeAppUrl && (
                 <a
-                  href={employeeAppUrl}
+                  href={accountEmployeeAppUrl}
                   className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
                 >
                   <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
                   My employee app
                 </a>
               )}
-              {taxTimeUrl && (
-                <a href={taxTimeUrl} className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-sm text-neutral-800 hover:bg-neutral-50">
+              {taxTimeLink && (
+                <a href={taxTimeLink} className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-sm text-neutral-800 hover:bg-neutral-50">
                   <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
                   Log my time
                 </a>
               )}
-              {timeEntryUrl && !taxOnly && (
+              {costingUrl && (
                 <a
-                  href={timeEntryUrl}
+                  href={costingUrl}
                   title="Record time for client costing. It isn't paid time."
                   className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
                 >

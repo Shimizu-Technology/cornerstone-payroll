@@ -62,6 +62,7 @@ interface CommandItem {
 
 const MAX_COMMAND_RESULTS = 20;
 const RESERVED_CLIENT_SLOTS = 3;
+const TAX_RESULTS_PER_LIST = 5;
 
 const EMPTY_QUERY_PRIORITY: readonly string[] = [
   'client-inbox',
@@ -166,11 +167,12 @@ export function CommandPalette({
   const taxSearchAllowed = canUseTaxNavigation({ user, isClient, isSuperAdmin, activeOrganizationId, supportSession, taxContext });
   const [query, setQuery] = useState('');
   const typed = query.trim();
+  const taxQuery = typed.slice(0, 100);
   const searchOrganization = activeOrganizationId ?? user?.organization_id;
   const taxRequest = useMemo(() => (
-    open && mode !== 'companies' && taxSearchAllowed && user?.id && typed
-      ? { query: typed.slice(0, 100), organization: searchOrganization, userId: user.id } : null
-  ), [mode, open, searchOrganization, taxSearchAllowed, typed, user?.id]);
+    open && mode !== 'companies' && taxSearchAllowed && user?.id && taxQuery
+      ? { query: taxQuery, organization: searchOrganization, userId: user.id } : null
+  ), [mode, open, searchOrganization, taxSearchAllowed, taxQuery, user?.id]);
   const [taxAnswer, setTaxAnswer] = useState<{ request: typeof taxRequest; items: CommandItem[]; failed?: boolean }>();
   // An answer is only usable for the exact search that started it, including its firm and login.
   const currentTaxAnswer = taxRequest && taxAnswer?.request === taxRequest ? taxAnswer : null;
@@ -181,11 +183,11 @@ export function CommandPalette({
     const timer = window.setTimeout(() => {
       const q = taxRequest.query;
       Promise.all([
-        taxPracticeApi.listClients({ q, archived: 'all', per_page: 5 }, controller.signal),
-        taxPracticeApi.listReturns({ q, state: 'all', per_page: 5 }, controller.signal),
+        taxPracticeApi.listClients({ q, archived: 'all', per_page: TAX_RESULTS_PER_LIST }, controller.signal),
+        taxPracticeApi.listReturns({ q, state: 'all', per_page: TAX_RESULTS_PER_LIST }, controller.signal),
       ]).then(([clients, returns]) => {
         if (controller.signal.aborted) return;
-        const clientResults: CommandItem[] = clients.items.map((client) => ({
+        const clientResults: CommandItem[] = clients.items.slice(0, TAX_RESULTS_PER_LIST).map((client) => ({
           id: `tax-client-${client.id}`,
           label: client.display_name,
           group: 'Tax client',
@@ -195,11 +197,11 @@ export function CommandPalette({
           kind: 'navigation',
           href: taxClientPath(client.id),
         }));
-        const returnResults: CommandItem[] = returns.items.map((item) => ({
+        const returnResults: CommandItem[] = returns.items.slice(0, TAX_RESULTS_PER_LIST).map((item) => ({
           id: `tax-return-${item.id}`,
           label: item.client_display_name ?? 'Tax client',
           group: item.return_type === 'notice' ? 'Tax letter' : 'Tax return',
-          description: [item.tax_year, item.return_type === 'notice' ? item.notice_number : item.form_type].filter(Boolean).join(' · '),
+          description: [item.tax_year, (item.return_type === 'notice' && item.notice_number?.trim()) || item.form_type].filter(Boolean).join(' · '),
           icon: item.return_type === 'notice' ? <Mail className="h-4 w-4" /> : <FileStack className="h-4 w-4" />,
           keywords: [],
           kind: 'navigation',
@@ -215,7 +217,7 @@ export function CommandPalette({
       controller.abort();
     };
   }, [taxRequest]);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const commandButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -426,12 +428,13 @@ export function CommandPalette({
   }, [mode, query, visibleCommands]);
 
   const filteredCommands = useMemo(() => currentTaxAnswer?.items.length
-    ? [...currentTaxAnswer.items, ...matchingCommands].slice(0, MAX_COMMAND_RESULTS)
+    ? [...matchingCommands, ...currentTaxAnswer.items]
     : matchingCommands, [currentTaxAnswer, matchingCommands]);
 
   const safeSelectedIndex = filteredCommands.length === 0
     ? -1
-    : Math.min(selectedIndex, filteredCommands.length - 1);
+    : Math.max(0, filteredCommands.findIndex((command) => command.id === selectedId));
+  const selectedCommand = filteredCommands[safeSelectedIndex];
 
   useEffect(() => {
     if (!open || safeSelectedIndex < 0) return;
@@ -446,8 +449,10 @@ export function CommandPalette({
     setLastResetKey(resetKey);
     if (open) {
       setQuery('');
-      setSelectedIndex(0);
+      setSelectedId(null);
     }
+  } else if (open && selectedId !== (selectedCommand?.id ?? null)) {
+    setSelectedId(selectedCommand?.id ?? null);
   }
 
   useEffect(() => {
@@ -484,7 +489,9 @@ export function CommandPalette({
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
     : taxSearchAllowed ? 'Try a page, a client name, a phone number, or a letter number.'
-      : isClient || taxOnly ? 'Try another word, like payroll, W-2, or deadline.' : 'Find looks for pages and clients, not people. Try another word, like payroll, printer, W-2, or a client name.';
+      : taxOnly ? 'Try a different page name.'
+        : isClient ? 'Try another word, like payroll, W-2, or deadline.'
+          : 'Find looks for pages and clients, not people. Try another word, like payroll, printer, W-2, or a client name.';
   // Find never searches people. Staff looking for one go to the client's Employees list, searched for what they typed.
   const employeeSearchPath = !isCompanyMode && !isClient && !taxOnly && activeCompanyId && typed
     ? employeesPath(activeCompanyId, new URLSearchParams({ search: typed }).toString())
@@ -509,12 +516,12 @@ export function CommandPalette({
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
-                  setSelectedIndex(0);
+                  setSelectedId(null);
                 }}
                 onKeyDown={(event) => {
                   if ((event.metaKey || event.ctrlKey) && (event.key.toLowerCase() === 'k' || event.code === 'KeyK')) {
                     event.preventDefault();
-                    onModeChange?.(event.altKey ? 'companies' : 'all');
+                    if (!event.altKey || !taxOnly) onModeChange?.(event.altKey ? 'companies' : 'all');
                     return;
                   }
                   if (event.key === 'Escape') {
@@ -522,19 +529,16 @@ export function CommandPalette({
                     onOpenChange(false);
                     return;
                   }
-                  if (event.key === 'ArrowDown') {
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                     event.preventDefault();
-                    setSelectedIndex((index) => Math.min(index + 1, Math.max(filteredCommands.length - 1, 0)));
+                    const nextIndex = safeSelectedIndex + (event.key === 'ArrowDown' ? 1 : -1);
+                    const nextCommand = filteredCommands[nextIndex];
+                    if (nextCommand) setSelectedId(nextCommand.id);
                     return;
                   }
-                  if (event.key === 'ArrowUp') {
+                  if (event.key === 'Enter' && selectedCommand) {
                     event.preventDefault();
-                    setSelectedIndex((index) => Math.max(index - 1, 0));
-                    return;
-                  }
-                  if (event.key === 'Enter' && safeSelectedIndex >= 0) {
-                    event.preventDefault();
-                    runCommand(filteredCommands[safeSelectedIndex]);
+                    runCommand(selectedCommand);
                   }
                 }}
                 aria-label={isCompanyMode ? 'Search clients' : findLabel}
@@ -556,13 +560,7 @@ export function CommandPalette({
           </div>
 
           <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
-            {taxRequest && !currentTaxAnswer && (
-              <p role="status" className="px-3 py-2 text-sm text-neutral-600">Searching Tax Practice…</p>
-            )}
-            {currentTaxAnswer?.failed && (
-              <p role="status" className="px-3 py-2 text-sm text-neutral-600">Tax search couldn’t load.</p>
-            )}
-            {filteredCommands.length === 0 && (!taxRequest || currentTaxAnswer && !currentTaxAnswer.failed) ? (
+            {filteredCommands.length === 0 && (!taxRequest || currentTaxAnswer) ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>
                 <p className="mt-1 text-sm text-neutral-500">{emptyDescription}</p>
@@ -586,7 +584,7 @@ export function CommandPalette({
                       commandButtonRefs.current[index] = element;
                     }}
                     onClick={() => runCommand(command)}
-                    onMouseEnter={() => setSelectedIndex(index)}
+                    onMouseEnter={() => setSelectedId(command.id)}
                     className={cn(
                       'flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition',
                       index === safeSelectedIndex ? 'bg-primary-50 text-primary-950 ring-1 ring-primary-100' : 'text-neutral-800 hover:bg-neutral-50'
@@ -612,6 +610,12 @@ export function CommandPalette({
                   </button>
                 ))}
               </div>
+            )}
+            {taxRequest && !currentTaxAnswer && (
+              <p role="status" className="px-3 py-2 text-sm text-neutral-600">Searching Tax Practice…</p>
+            )}
+            {currentTaxAnswer?.failed && (
+              <p role="status" className="px-3 py-2 text-sm text-neutral-600">Tax search couldn’t load.</p>
             )}
           </div>
         </div>

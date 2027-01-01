@@ -224,6 +224,11 @@ for (const viewport of [PHONE, { width: 1280, height: 800 }]) {
     await page.getByRole('button', { name: /Sample Taxpayer.*Tax letter.*DRT-EXAMPLE-143/ }).click();
     await expect(page).toHaveURL(/\/tax\/returns\/72$/);
     await expect(page.getByRole('region', { name: 'Notice details' })).toContainText('DRT-EXAMPLE-143');
+    if (viewport.width === PHONE.width) await page.getByRole('button', { name: /open navigation/i }).click();
+    const taxMenu = page.getByRole('group', { name: 'Tax', exact: true });
+    await expect(taxMenu.getByRole('link', { name: 'Letters', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(taxMenu.getByRole('link', { name: 'Returns', exact: true })).not.toHaveAttribute('aria-current', 'page');
+    if (viewport.width === PHONE.width) await page.getByRole('button', { name: 'Close navigation' }).click();
     await expectNoSidewaysScroll(page);
   });
 }
@@ -237,5 +242,7 @@ test('Find for Payroll staff without a Tax grant sends no Tax request', async ({
   await expect(page.getByText('Nothing matches')).toBeVisible();
   await expect(page.getByText(/Tax search|Searching Tax/)).toHaveCount(0);
   await expect(page.getByRole('group', { name: 'Tax', exact: true })).toHaveCount(0);
+  // Let the 250ms typing pause elapse before asserting a request never started.
+  await page.waitForTimeout(400);
   expect(requests).toEqual([]);
 });
