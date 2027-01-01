@@ -373,36 +373,39 @@ class W2GuOfficialCopies < OfficialPdfOverlay
   end
 
   def formatted_ein
-    digits = company.ein.to_s.gsub(/\D/, "")
-    digits.length == 9 ? "#{digits[0, 2]}-#{digits[2, 7]}" : company.ein.to_s
+    self.class.formatted_ein(company)
   end
 
   def employer_lines
     @employer_lines ||= begin
       PdfUnicodeFont.ensure_printable!(company.name, label: "Employer", cjk: false)
-      [ company.name, company.address_line1, company.address_line2, city_line(company) ].compact_blank
+      [ company.name, *self.class.address_lines(company) ].compact_blank
     end
   end
 
   def field_text(employee, field)
     case field
-    when :first_name then first_name_and_initial(employee)
+    when :first_name then self.class.first_name_and_initial(employee)
     when :last_name then employee.last_name
     when :suffix then employee.name_suffix
-    when :employee_address then employee_address_lines(employee).join("\n")
+    when :employee_address then self.class.address_lines(employee).join("\n")
     end
   end
 
-  def first_name_and_initial(employee)
+  def self.first_name_and_initial(employee)
     initial = employee.middle_name.to_s.strip.first
     [ employee.first_name, ("#{initial}." if initial.present?) ].compact.join(" ")
   end
 
-  def employee_address_lines(employee)
-    [ employee.address_line1, employee.address_line2, city_line(employee) ].compact_blank
+  def self.employee_name(employee)
+    [ first_name_and_initial(employee), employee.last_name, employee.name_suffix ].compact_blank.join(" ")
   end
 
-  def city_line(record)
+  def self.address_lines(record)
+    [ record.address_line1, record.address_line2, city_line(record) ].compact_blank
+  end
+
+  def self.city_line(record)
     city_state = [ record.city.presence, record.state.presence ].compact.join(", ")
     [ city_state.presence, record.zip.presence ].compact.join(" ")
   end

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { AlertCircle, ArrowLeft, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { useFeedback } from '@/components/ui/action-feedback';
@@ -101,12 +101,12 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
             </p>
           </div>
         </div>
-        {next && !ready && (
+        {((next && !ready) || (ready && checklist.steps.some(finalDocumentsReady))) && (
           <a
-            href={`#step-${next.key}`}
+            href={ready ? '#step-print_and_file' : `#step-${next?.key}`}
             className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
           >
-            Go to step {next.number}
+            {ready ? 'Print and file' : `Go to step ${next?.number}`}
           </a>
         )}
       </div>
@@ -116,6 +116,7 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
 
 export function YearEndChecklist(): ReactElement {
   const { companyId: companyIdParam } = useParams<{ companyId: string }>();
+  const { hash } = useLocation();
   const companyId = parsePositiveRouteId(companyIdParam) ?? 0;
   const { activeCompany } = useCompany();
   const canManageCopies = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
@@ -229,7 +230,7 @@ export function YearEndChecklist(): ReactElement {
                   <StepCard
                     step={step}
                     isNext={checklist.next_step === step.key}
-                    defaultOpen={finalDocumentsReady(step) ||
+                    defaultOpen={hash === `#step-${step.key}` || finalDocumentsReady(step) ||
                       (step.key === 'form_1099_ready' && isActiveStep(step) && !!step.data.paycheck_warnings?.length)}
                     keepMounted={step.key === 'print_and_file'}
                   >

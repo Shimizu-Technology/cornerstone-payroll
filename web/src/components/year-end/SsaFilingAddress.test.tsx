@@ -9,7 +9,7 @@ import { PeopleStep } from './PeopleStep';
 import { SsaAddressForm } from './SsaFilingAddress';
 
 vi.mock('@/services/api', () => ({
-  companiesApi: { get: vi.fn(), update: vi.fn() },
+  companiesApi: { get: vi.fn(async () => ({ company: { editable_fields: [] } })), update: vi.fn() },
   employeesApi: { update: vi.fn() },
 }));
 afterEach(() => {

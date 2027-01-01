@@ -242,6 +242,15 @@ class AnnualTaxConfig < ApplicationRecord
       (!worksheet_1a_year? || (verified_at.present? && verified_by.present? && final_worksheet_1a?))
   end
 
+  def withholding_hold_reason
+    return if usable_withholding?
+
+    return "The official withholding rules for #{tax_year} are not available in Payroll yet." unless self.class.supported_withholding_year?(tax_year)
+    return "Import the final IRS withholding tables for #{tax_year}." if worksheet_1a_year? && !final_worksheet_1a?
+
+    "An administrator needs to verify the #{tax_year} tables."
+  end
+
   def invalidate_changed_rules
     return unless (RULE_ATTRIBUTES + SUPPLEMENTAL_ATTRIBUTES + [ "withholding_source" ]).any? { |attribute| will_save_change_to_attribute?(attribute) }
 
@@ -258,8 +267,8 @@ class AnnualTaxConfig < ApplicationRecord
     lock ? where(tax_year: year).lock("FOR SHARE").first : find_by(tax_year: year)
   end
 
-  # Select rules strictly by the requested tax year. `is_active` controls the
-  # admin UI/default setup flow; it must never override a pay date's year.
+  # Select rules strictly by the requested tax year, independent of the
+  # legacy active flag.
   def self.current(year = Date.current.year, lock: false)
     return unless supported_withholding_year?(year)
 
