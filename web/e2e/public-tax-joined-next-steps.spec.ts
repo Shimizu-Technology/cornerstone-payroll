@@ -15,6 +15,9 @@ const VIEWPORTS = [
 const FORM = { name: 'form-8879-signed.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 signed sample') };
 const RETURN = '/tax_practice/returns/71';
 const MINUTE = 61_000;
+/** What a save sends unless staff saw "Email the client" and left it on. */
+const NO_EMAIL = { skip_client_email: true, real_skip_reason: true };
+const NOT_EMAILED = 'This stage emails clients now, and the client wasn’t emailed.';
 
 const box = (page: Page): Locator => page.getByRole('region', { name: 'Next step' });
 const step = (page: Page, text: string) => expect(box(page).getByRole('heading', { level: 2 })).toHaveText(text);
@@ -224,7 +227,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await dialog(page).getByRole('checkbox', { name: 'Email the client' }).uncheck();
         await button(page, 'Save and mark ready for pickup').click();
         await expect(page.getByText('Filing recorded. Moved to Ready for Pickup. The client wasn’t emailed.')).toBeVisible();
-        expect([desk.sent[0].body.skip_client_email, desk.emails.length]).toEqual([true, 0]);
+        expect([desk.sent[0].body, desk.emails.map((item) => item.status)]).toEqual([expect.objectContaining(NO_EMAIL), ['skipped']]);
       });
 
       test('it can be recorded without moving', async ({ page }) => {
@@ -382,6 +385,49 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       });
     });
 
+    test.describe('A stage that began emailing clients after the page loaded', () => {
+      test('the signed form’s move sends nothing, and says so', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await pickForm(page);
+        desk.startsEmailing(6);
+        await button(page, 'Save and move to Filing').click();
+        await expect(page.getByText(`Moved to Filing. ${NOT_EMAILED}`)).toBeVisible();
+        expect([desk.sent.find((item) => item.part === 'transition')?.body, desk.emails.map((item) => item.status)]).toEqual([expect.objectContaining(NO_EMAIL), ['skipped']]);
+        await shot(page, 'not-emailed');
+        await fits(page);
+      });
+
+      test('a move from the page’s own picker sends nothing, and the next one asks', async ({ page }) => {
+        const desk = new ReturnDesk({ stageId: 2 });
+        await desk.open(page);
+        await step(page, 'Check what papers we have');
+        desk.startsEmailing(3);
+        const picker = page.getByRole('combobox', { name: /^Status for/ });
+        await picker.selectOption('3');
+        await expect(page.getByText(`Moved to In Preparation. ${NOT_EMAILED}`)).toBeVisible();
+        expect([desk.sent[0].body, desk.emails.map((item) => item.status)]).toEqual([{ tax_workflow_stage_id: 3, ...NO_EMAIL }, ['skipped']]);
+        desk.stageId = 1;
+        await page.reload();
+        await picker.selectOption('3');
+        await dialog(page).getByRole('button', { name: 'Move to In Preparation' }).click();
+        await expect(page.getByText('Moved to In Preparation. The client will be emailed in 5 minutes.')).toBeVisible();
+        expect([desk.sent[1].body, desk.emails.map((item) => item.status)]).toEqual([{ tax_workflow_stage_id: 3 }, ['pending', 'skipped']]);
+      });
+
+      test('a payment that closes the return sends nothing, and says so', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        desk.startsEmailing(8);
+        await button(page, 'Take payment and close').click();
+        await step(page, 'Finished');
+        await expect(page.getByText(`The return is closed, in Complete. ${NOT_EMAILED}`)).toBeVisible();
+        expect([desk.sent[0].body, desk.emails.map((item) => item.status)]).toEqual([expect.objectContaining({ close: true, ...NO_EMAIL }), ['skipped']]);
+      });
+    });
+
     test.describe('Two people on one return', () => {
       test('a save never undoes what somebody else did since, and says what that was', async ({ page }) => {
         const desk = toSign();
@@ -415,9 +461,17 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await step(page, 'Ready for pickup. Tomas owes $225');
         await settled(page, desk);
         desk.requests = [];
-        for (let minute = 0; minute < 5; minute += 1) {
+        // The page plans its next look only once the last one is done, so that is what the clock waits for.
+        await page.evaluate(() => {
+          const counted = window as unknown as { planned: number };
+          const plan = window.setTimeout.bind(window);
+          counted.planned = 0;
+          window.setTimeout = ((run: () => void, wait?: number, ...rest: unknown[]) => { if (wait === 60_000) counted.planned += 1; return plan(run, wait, ...rest); }) as typeof window.setTimeout;
+        });
+        for (let minute = 1; minute <= 5; minute += 1) {
           await page.clock.runFor(MINUTE);
-          await expect.poll(() => desk.requests).toEqual(Array(minute + 1).fill('GET /returns/71'));
+          await expect.poll(() => page.evaluate(() => (window as unknown as { planned: number }).planned)).toBe(minute);
+          expect(desk.requests).toEqual(Array(minute).fill('GET /returns/71'));
         }
 
         await page.evaluate(() => {
@@ -427,6 +481,31 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         desk.requests = [];
         await page.clock.runFor(10 * MINUTE);
         expect(desk.requests).toEqual([]);
+      });
+
+      test('a bill somebody else sent shows, and then that it went out', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page, undefined, { ticking: true });
+        await expect(box(page).getByRole('button', { name: 'Send the bill' })).toBeVisible();
+        const card = page.getByRole('region', { name: 'Our fee' });
+        await card.scrollIntoViewIfNeeded();
+        await page.getByRole('heading', { name: 'What Tomas can see' }).scrollIntoViewIfNeeded();
+        await settled(page, desk);
+        desk.requests = [];
+        desk.meanwhile('ray', () => desk.billBecomes('pending'));
+        await aMinutePasses(page);
+        await expect(card.getByText('Bill email to Tomas queued.')).toBeAttached();
+        await expect(box(page).getByRole('button', { name: 'Send the bill' })).toHaveCount(0);
+        const emails = page.getByRole('list', { name: 'Client emails' });
+        await expect(emails.getByText('Waiting to send')).toBeAttached();
+        await card.scrollIntoViewIfNeeded();
+        await shot(page, 'bill-by-somebody-else');
+        desk.billBecomes('sent');
+        await aMinutePasses(page);
+        await expect(card.getByText('Bill sent to Tomas on Feb 15, 2027.')).toBeAttached();
+        await expect(emails.getByText('Sent', { exact: true })).toBeAttached();
+        // Each change is one read of the return, and of the lists that depend on it. Never the whole page again.
+        expect(desk.requests.filter((item) => item === 'GET /returns/71/client_emails')).toHaveLength(2);
       });
 
       test('a paper the client just sent shows among the papers, and is asked about once', async ({ page }) => {

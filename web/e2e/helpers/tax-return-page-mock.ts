@@ -73,8 +73,12 @@ export class ReturnDesk {
   /** The firm's own stages. Where a return is approved is `approveAt`. */
   stages = STAGES;
   approveAt = 4;
+  /** What became of the last bill, by any of its staff. */
+  lastBill: Json | null = null;
   /** Milliseconds a path takes to answer, for a part that comes in late. */
   slow: Record<string, number> = {};
+  /** What was recorded for the client when the return entered its stage. */
+  private stageEmail: Json | null = null;
   private clock = 0;
 
   constructor(start: Partial<ReturnDesk> = {}) {
@@ -192,6 +196,7 @@ export class ReturnDesk {
       signature_requested_at: null, signed_at: this.signedAt, drt_confirmation: this.drt, irs_confirmation: this.irs, tax_outcome_status: 'unknown', tax_outcome_amount_cents: 0, tax_outcome_notes: null,
       payment_status: this.paymentStatus(), final_fee_cents: this.fee, balance_due_cents: this.owes, base_fee_cents: this.fee, gross_fee_cents: this.fee, fee_line_items: [], fee_line_items_total_cents: 0,
       discount_amount_cents: 0, discount_reason: null, amount_paid_cents: this.paid, credit_cents: 0, paid_at: null, payment_notes: null, linked_invoice_id: null, bill_shared: false,
+      bill_delivery: { portal_shown: false, test_capture: false, billed_directly: this.lastBill !== null, blocked_by_invoice: false, invoice_message: null, last: this.lastBill },
       bill: { source: 'return', ...this.money() }, portal_visible: this.shown, documents_enabled: true, notice_category: this.letter ? 'income_tax' : null, received_at: MADE, completed_at: null,
       created_at: MADE, updated_at: this.updatedAt, notes: this.notes, notice_number: this.letter ? 'SAMPLE-1' : null, notice_received_on: null, payroll_notice_reference: null, related_tax_return_id: null,
       income_sources: this.letter ? [] : [{ id: 1, source_type: 'w2', payer_name: 'Example Hotel', notes: null }], events: this.events, document_count: this.files.length,
@@ -211,18 +216,34 @@ export class ReturnDesk {
     return undefined;
   }
 
-  private enter(stageId: number, email: boolean): void {
+  private enter(stageId: number, skip: unknown): void {
     this.stageId = stageId;
     if (this.stage.requests_signature_on_entry && !this.signed) this.signature = 'requested';
-    if (this.stage.notify_client && email) this.queueEmail(`About your 2026 tax return: ${this.stage.name}`);
+    this.stageEmail = this.stage.notify_client ? this.recordEmail(`About your 2026 tax return: ${this.stage.name}`, skip === true) : null;
     this.tell(`Moved to ${this.stage.name}`);
   }
 
-  private queueEmail(subject: string): void {
-    this.emails.unshift({
-      id: this.emails.length + 1, status: 'pending', subject, skip_reason: null, skip_label: null, failure_reason: null, attempts: 0, stage_id: this.stageId, sent_to_portal: null,
+  private recordEmail(subject: string, skipped = false): Json {
+    const email = {
+      id: this.emails.length + 1, status: skipped ? 'skipped' : 'pending', subject, skip_reason: skipped ? 'staff_skipped' : null,
+      skip_label: skipped ? 'Staff chose not to email the client' : null, failure_reason: null, attempts: 0, stage_id: this.stageId, sent_to_portal: null,
       created_by_id: 3, deliver_after: '2027-02-15T02:05:00Z', sent_at: null, skipped_at: null, created_at: NOW.toISOString(),
-    });
+    };
+    this.emails.unshift(email);
+    return email;
+  }
+
+  /** A stage that didn't email the client when the page loaded does now. */
+  startsEmailing(stageId: number): void { this.stages = this.stages.map((item) => (item.id === stageId ? { ...item, notify_client: true } : item)); }
+
+  /** A bill email goes into line, out, or is stopped. */
+  billBecomes(status: 'pending' | 'sent' | 'skipped'): void {
+    if (status === 'pending') this.recordEmail('Your bill for your 2026 tax return');
+    this.emails[0] = { ...this.emails[0], status, ...(status === 'sent' ? { sent_at: NOW.toISOString() } : {}), ...(status === 'skipped' ? { skip_reason: 'staff_skipped', skip_label: 'Staff chose not to email the client' } : {}) };
+    this.lastBill = {
+      id: 51, method: 'pdf', status, at: NOW.toISOString(), deliver_after: '2027-02-15T02:05:00Z', changed: false, test_capture: false,
+      skip_label: status === 'skipped' ? 'Staff chose not to email the client' : null,
+    };
   }
 
   private update(changes: Json): { code: string; error: string } | undefined {
@@ -334,15 +355,15 @@ export class ReturnDesk {
         ?? (body.tax_return ? this.update(facts) : undefined);
       if (refused) return json(refused, 422);
       this.sentBack = null;
-      if (target.id !== this.stageId) this.enter(target.id, !body.skip_client_email);
-      return json({ return: this.record(), previous_stage_id: null, client_email: null });
+      if (target.id !== this.stageId) this.enter(target.id, body.skip_client_email);
+      return json({ return: this.record(), previous_stage_id: null, client_email: this.stageEmail });
     }
     if (part === 'approve') {
       const body = input();
       this.approvedBy = me.name;
       this.reviewer = this.me;
-      this.enter(this.signed ? 6 : 5, !body.skip_client_email);
-      return json({ return: this.record(), message: `Approved. Moved to ${this.stage.name}.` });
+      this.enter(this.signed ? 6 : 5, body.skip_client_email);
+      return json({ return: this.record(), message: `Approved. Moved to ${this.stage.name}.`, client_email: this.stageEmail });
     }
     if (part === 'send_back') {
       this.sentBack = { by: me.name, note: String(input().send_back_note) };
@@ -351,14 +372,14 @@ export class ReturnDesk {
       return json({ return: this.record() });
     }
     if (part === 'client_emails/preview') {
-      const target = STAGES.find((item) => item.id === Number(url.searchParams.get('tax_workflow_stage_id')));
+      const target = this.stages.find((item) => item.id === Number(url.searchParams.get('tax_workflow_stage_id')));
       return json({ preview: { will_email: true, subject: `About your 2026 tax return: ${target?.name}`, skip_reason: null, skip_label: null, hold_minutes: 5 } });
     }
     if (part === 'client_emails') return json({ client_emails: this.emails, client_emails_off: false, client_wants_email: true, client_has_email: true });
     if (part === 'payments' && method === 'POST') {
       const body = noted('payments');
       const payment = body.payment as { amount_cents: number; request_key: string };
-      const closed = () => (body.close ? { closed: this.stage.is_terminal, stage: this.record().stage, previous_stage_id: null, client_email: null } : {});
+      const closed = () => (body.close ? { closed: this.stage.is_terminal, stage: this.record().stage, previous_stage_id: null, client_email: this.stage.is_terminal ? this.stageEmail : null } : {});
       const earlier = this.payments.find((item) => item.request_key === payment.request_key);
       if (earlier) return json({ payment: earlier, ...this.paymentState(), ...closed() });
       const no = (code: string, error: string) => json({ code, error }, 422);
@@ -374,7 +395,7 @@ export class ReturnDesk {
       const saved = { id: 900 + this.payments.length, ...payment, recorded_at: NOW.toISOString(), recorded_by: me.name, removed_at: null, removed_by: null, removal_reason: null };
       this.payments.push(saved);
       this.tell('Payment recorded');
-      if (body.close && done && !this.stage.is_terminal) this.enter(done.id, !body.skip_client_email);
+      if (body.close && done && !this.stage.is_terminal) this.enter(done.id, body.skip_client_email);
       return json({ payment: saved, ...this.paymentState(), ...closed() });
     }
     if (part === 'payments') return json(this.paymentState());
@@ -393,7 +414,7 @@ export class ReturnDesk {
     if (part === 'document_requests') {
       if (method === 'POST') {
         (input().requests as { label: string }[]).forEach(({ label }) => this.ask(label));
-        this.queueEmail('Please send us something for your 2026 tax return');
+        this.recordEmail('Please send us something for your 2026 tax return');
         this.tell('Asked the client for papers');
       }
       return json(this.requestState());

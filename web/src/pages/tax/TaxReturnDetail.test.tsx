@@ -1130,7 +1130,7 @@ describe('An open page keeping itself current', () => {
     mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v3', bill_delivery: bill({ status: 'sent', at: '2026-12-22T01:05:00Z' }) }));
     await passes(31_000);
     expect(mocks.api.refreshReturn).toHaveBeenLastCalledWith(71, 'v2', expect.any(AbortSignal));
-    expect(await screen.findByText(/^Bill sent to .* on Dec 22\.$/)).toBeTruthy();
+    expect(await screen.findByText(/^Bill sent to .* on Dec 22, 2026\.$/)).toBeTruthy();
     expect(mocks.api.listClientEmails).toHaveBeenCalledTimes(3);
     expect(mocks.api.getReturn).toHaveBeenCalledTimes(1);
   });

@@ -91,7 +91,8 @@ async function mockApi(page: Page): Promise<{ transitions: Json[]; skipped: numb
       state.transitions.push(input);
       const target = STAGES.find((item) => item.id === input.tax_workflow_stage_id) as Json;
       state.record = { ...state.record, stage: { id: target.id, name: target.name, slug: target.slug, color: target.color, is_terminal: false, portal_action_kind: target.portal_action_kind }, updated_at: '2026-12-22T02:00:00Z' };
-      return json({ return: state.record, previous_stage_id: 1, client_email: null });
+      return json({ return: state.record, previous_stage_id: 1, client_email: target.notify_client ? email(20, { stage_id: target.id, ...(input.skip_client_email
+        ? { status: 'skipped', skip_reason: 'staff_skipped', skip_label: 'Staff chose not to email the client' } : { status: 'pending' }), sent_at: null }) : null });
     }
     if (path === '/tax_practice/returns/71/client_emails/preview') {
       const stageId = Number(url.searchParams.get('tax_workflow_stage_id'));
@@ -142,7 +143,7 @@ for (const viewport of VIEWPORTS) {
       await box.uncheck();
       await page.getByRole('button', { name: 'Move to Ready to Sign' }).click();
       await expect(page.getByText('Moved to Ready to Sign. The client wasn’t emailed.')).toBeVisible();
-      expect(state.transitions).toEqual([{ tax_workflow_stage_id: 4, skip_client_email: true }]);
+      expect(state.transitions).toEqual([{ tax_workflow_stage_id: 4, skip_client_email: true, real_skip_reason: true }]);
     });
 
     test('the Client emails panel shows the history and stops an email still waiting', async ({ page }) => {
