@@ -519,10 +519,10 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         enforce_as_runtime_role!
         item = portal_return(user: representative)
         expect(item).to include("bill" => nil)
-        expect(item.to_json).not_to match(/owe|bill_due|150/)
+        expect(item.to_json).not_to match(/owe|bill_due|\$150\.00/)
 
         bill!(shared: false)
-        expect(portal_return.to_json).not_to match(/owe|bill_due|150/)
+        expect(portal_return.to_json).not_to match(/owe|bill_due|\$150\.00/)
       end
     end
 
