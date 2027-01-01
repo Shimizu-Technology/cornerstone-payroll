@@ -637,11 +637,13 @@ RSpec.describe "Year-end checklist", type: :request do
       record_decision(filing_types: %w[w2_gu form_1099], party: "cornerstone")
 
       people = checklist_step("people")
-      expect(people.dig("data", "employees")).to contain_exactly(include(
+      expect(people.fetch("data")).to include("employees" => [], "contractors" => [])
+      for_forms = people.dig("data", "people_for_forms").group_by { |row| row.fetch("kind") }
+      expect(for_forms.fetch("employee")).to contain_exactly(include(
         "printed_name" => [ "Demo P. Worker" ], "printed_address" => [ "100 Sample Street", "Unit 2", "Test City, GU 96910" ],
         "tax_id_type" => "SSN", "tax_id_last4" => employee.ssn_last_four, "missing_fields" => [],
         "edit_path" => "/companies/#{company.id}/employees/#{employee.id}/edit"))
-      expect(people.dig("data", "contractors")).to contain_exactly(include(
+      expect(for_forms.fetch("contractor")).to contain_exactly(include(
         "printed_name" => [ "Demo Sample Services" ], "printed_address" => [ "200 Sample Street", "Suite 3", "Test City, GU 96910" ],
         "tax_id_type" => "EIN", "tax_id_last4" => contractor.form_1099_tin.fetch(:digits).last(4), "w9_on_file" => true))
       expect(response.body).not_to include(employee.ssn_digits, employee.ssn_encrypted, contractor.form_1099_tin.fetch(:digits))
@@ -676,7 +678,7 @@ RSpec.describe "Year-end checklist", type: :request do
 
       expect(measure.call).to be <= baseline + 3
       people = response.parsed_body.dig("data", "steps").find { |step| step["key"] == "people" }
-      expect(people.dig("data", "employees").size).to eq(60)
+      expect(people.dig("data", "people_for_forms").size).to eq(60)
     end
 
     %w[client portal_employee].each do |role|

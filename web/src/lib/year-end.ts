@@ -409,6 +409,7 @@ export type YearEndStep =
   | StepBase<'people', {
       employees: YearEndPerson[];
       contractors: YearEndPerson[];
+      people_for_forms?: YearEndPerson[];
       one_off_payees: YearEndOneOffPayee[];
       /** Unlinked one-off payees below the 1099 threshold: never blocking, listed to link. */
       smaller_one_off_payees?: YearEndOneOffPayee[];

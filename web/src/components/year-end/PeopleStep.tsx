@@ -303,8 +303,7 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
 }): ReactElement {
   const location = useLocation();
   const returnTo = `${location.pathname}${location.search}#step-people`;
-  const employees = step.data.employees ?? [];
-  const contractors = step.data.contractors ?? [];
+  const { people_for_forms: peopleForForms, employees = [], contractors = [] } = step.data;
   const oneOffPayees = step.data.one_off_payees ?? [];
   const duplicates = step.data.duplicate_tins ?? [];
   const linked = step.data.linked_checks ?? [];
@@ -325,7 +324,7 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
     />
   );
 
-  const people = [...employees, ...contractors].sort((a, b) => (
+  const people = [...(peopleForForms ?? [...employees, ...contractors])].sort((a, b) => (
     Number(Boolean(b.needs_attention ?? b.missing_fields.length)) - Number(Boolean(a.needs_attention ?? a.missing_fields.length))
   ));
 

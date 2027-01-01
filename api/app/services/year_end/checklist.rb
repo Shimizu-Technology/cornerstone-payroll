@@ -474,11 +474,13 @@ module YearEnd
 
       employees = files?("w2_gu") ? employee_people : []
       contractors = files?("form_1099") ? contractor_people : []
-      issues = employees.select { |row| row[:missing_fields].any? }.map do |row|
+      incomplete_employees = employees.select { |row| row[:missing_fields].any? }
+      incomplete_contractors = contractors.select { |row| row[:missing_fields].any? }
+      issues = incomplete_employees.map do |row|
         issue("EMPLOYEE_DETAILS_MISSING", "#{row[:name]} is missing #{row[:missing_fields].map { |field| field == 'ssn' ? 'an SSN' : 'an address' }.to_sentence}.",
               employee_id: row[:employee_id])
       end
-      issues += contractors.select { |row| row[:missing_fields].any? }.map do |row|
+      issues += incomplete_contractors.map do |row|
         issue("PAYEE_DETAILS_MISSING", "#{row[:name]} is missing #{row[:missing_fields].map { |field| field == 'ssn' ? 'a TIN' : 'an address' }.to_sentence}.",
               employee_id: row[:employee_id])
       end
@@ -534,8 +536,10 @@ module YearEnd
         "people", "Employees and payees", issues,
         summary: has_actionable_issues ? "Fix the details flagged below." : "Nothing is missing. Check the names and numbers below against the paperwork.",
         data: {
-          employees: employees.map { |row| row.merge(needs_attention: issue_people.include?(row[:employee_id])) },
-          contractors: contractors.map { |row| row.merge(needs_attention: issue_people.include?(row[:employee_id])) },
+          # Older web builds treat these two arrays as problems to fix.
+          employees: incomplete_employees,
+          contractors: incomplete_contractors,
+          people_for_forms: (employees + contractors).map { |row| row.merge(needs_attention: issue_people.include?(row[:employee_id])) },
           one_off_payees: payees,
           smaller_one_off_payees: smaller,
           w9_missing: w9_missing.map do |employee|

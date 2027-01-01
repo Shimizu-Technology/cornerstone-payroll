@@ -27,6 +27,7 @@ interface EditableConfig {
 }
 
 function payrollStatus(config: TaxConfig) {
+  if (config.usable_for_payroll === undefined) return 'Payroll use could not be checked.';
   return config.usable_for_payroll
     ? `Used for paydays in ${config.tax_year}`
     : config.payroll_hold_reason ?? 'The tax tables need to be verified before payroll.';
@@ -268,6 +269,7 @@ export default function TaxConfigs() {
   }
 
   const currentConfig = configs.find((config) => config.tax_year === currentYear);
+  const cannotCheckCurrentYear = loadError || (currentConfig && currentConfig.usable_for_payroll === undefined);
   const rowActions = (config: TaxConfig) => (
     <>
       <Button size="sm" variant="outline" className="min-h-11" onClick={() => fetchConfigDetails(config.id)}>
@@ -300,7 +302,7 @@ export default function TaxConfigs() {
       />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-      {loadError ? (
+      {cannotCheckCurrentYear ? (
         <p role="alert" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
           Could not check which tax tables are ready for payroll. <Button size="sm" variant="outline" onClick={() => void fetchConfigs()}>Try again</Button>
         </p>
