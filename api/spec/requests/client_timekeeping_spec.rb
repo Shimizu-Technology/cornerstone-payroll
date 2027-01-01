@@ -134,9 +134,14 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
     call_time(:get, "workforce_exports", range)
     expect(response.parsed_body.fetch("rows").sole).to include("clock_out_missing" => false)
-    [ headers_for(viewer), headers_for(employee_login), headers_for(manager, target: other) ].each do |headers|
+    attempts = [
+      [ headers_for(viewer), [ 403 ] ],
+      [ headers_for(employee_login), [ 401, 403 ] ],
+      [ headers_for(manager, target: other), [ 403, 404 ] ]
+    ]
+    attempts.each do |headers, denied_statuses|
       get "/api/v1/client/timekeeping_workforce_exports", params: range, headers: headers
-      expect(response.status).to be_in([ 403, 404 ])
+      expect(response.status).to be_in(denied_statuses)
       expect(response.body).not_to include("clock_out_missing", worker.full_name)
     end
   end
