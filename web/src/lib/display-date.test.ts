@@ -1,6 +1,6 @@
 /** @vitest-environment node */
-import { describe, expect, it } from 'vitest';
-import { formatDate, formatDateRange, parseDay } from './display-date';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatDate, formatDateRange, parseDay, payPeriodEnding } from './display-date';
 
 describe('formatDate', () => {
   it('keeps ISO date-only values on the same calendar day', () => {
@@ -42,5 +42,17 @@ describe('formatDateRange', () => {
     expect(formatDateRange(null, '2026-11-21')).toBe('');
     expect(formatDateRange('2026-11-08', undefined)).toBe('');
     expect(formatDateRange('2026-11-08', '2026-11-31')).toBe('');
+  });
+});
+
+describe('payPeriodEnding', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('names the pay period by its last day, with the year only when it could be read as another one', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-05T00:00:00Z'));
+    expect(payPeriodEnding('2026-12-27')).toBe('Pay period ending Dec 27');
+    expect(payPeriodEnding('2026-03-15')).toBe('Pay period ending Mar 15, 2026');
+    expect(payPeriodEnding(null)).toBe('');
   });
 });

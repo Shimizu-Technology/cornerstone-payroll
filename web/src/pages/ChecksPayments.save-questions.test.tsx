@@ -62,9 +62,10 @@ function renderPage(path = '/checks-payments') {
 }
 
 async function openVendorForm(user: ReturnType<typeof userEvent.setup>, amount: string) {
-  await user.click(await screen.findByRole('button', { name: 'New Payment' }));
+  await user.click(await screen.findByRole('button', { name: 'New payment' }));
   await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement).value).toBe('3147'));
   await user.clear(screen.getByRole('textbox', { name: 'Check number' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'What is this payment for?' }), 'vendor');
   await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Island Supply');
   await user.type(screen.getByRole('textbox', { name: 'Amount' }), amount);
 }
@@ -78,7 +79,7 @@ it('leaves the check number blank on liability Prepare, offering the suggestion 
 
   expect(await screen.findByRole('button', { name: 'Use #3147' })).toBeTruthy();
   expect((screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement).value).toBe('');
-  await user.click(screen.getByRole('button', { name: 'Prepare Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Prepare payment' }));
   await waitFor(() => expect(createBodies).toHaveLength(1));
   const sent = createBodies[0];
   expect((sent.non_employee_check as Record<string, unknown>).check_number).toBeUndefined();
@@ -92,7 +93,7 @@ it('drops a duplicate question about values changed while the save was pending, 
   renderPage();
   await openVendorForm(user, '25');
 
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
   await waitFor(() => expect(createBodies).toHaveLength(1));
   expect((createBodies[0].non_employee_check as Record<string, unknown>).amount).toBe(25);
   const amount = screen.getByRole('textbox', { name: 'Amount' });
@@ -106,7 +107,7 @@ it('drops a duplicate question about values changed while the save was pending, 
 
   // Saving again asks the server fresh, for the 50, with no answer to the old question.
   createAnswers.push(async () => json(duplicate, 409));
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
   await waitFor(() => expect(createBodies).toHaveLength(2));
   expect((createBodies[1].non_employee_check as Record<string, unknown>).amount).toBe(50);
   expect(createBodies[1].duplicate_override_reason).toBeUndefined();
@@ -124,7 +125,7 @@ it('asks again, with every match and an empty reason, when another matching paym
   renderPage();
   await openVendorForm(user, '25');
 
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
   await user.type(await screen.findByLabelText('Why create another one?'), 'Amended return');
   await user.click(screen.getByRole('button', { name: 'Create anyway' }));
 
@@ -155,7 +156,7 @@ it('clears the counter question and its confirmation when the next check number 
   await openVendorForm(user, '25');
   await user.type(screen.getByRole('textbox', { name: 'Check number' }), '3200');
 
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
   await user.click(await screen.findByRole('button', { name: 'Confirm and save check numbers' }));
   await waitFor(() => expect(createBodies).toHaveLength(2));
   expect(createBodies[1]).toMatchObject({ confirm_next_check_number_advance: true, expected_next_check_number: 3146, confirmed_next_check_number: 3201 });
@@ -163,7 +164,7 @@ it('clears the counter question and its confirmation when the next check number 
   expect(await screen.findByText(/next check number changed to 3150/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
 
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
   await waitFor(() => expect(createBodies).toHaveLength(3));
   expect(createBodies[2].confirm_next_check_number_advance).toBeUndefined();
   expect(createBodies[2].expected_next_check_number).toBeUndefined();
@@ -180,7 +181,7 @@ it('warns with Refresh the list when the reload after a create fails, like every
   const user = userEvent.setup();
   renderPage();
   await openVendorForm(user, '50');
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
   expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Refresh the list' })).toBeTruthy();
 });

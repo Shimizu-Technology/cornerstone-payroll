@@ -25,6 +25,15 @@ export function shortDate(value?: string | null): string {
   return date ? MONTH_DAY.format(date) : '';
 }
 
+// "Pay period ending Dec 27". The year shows only when the day is more than
+// half a year away, where a bare month and day could be read as another year's.
+export function payPeriodEnding(end?: string | null): string {
+  const date = parseDay(end);
+  if (!date) return '';
+  const near = Math.abs(date.getTime() - Date.now()) < 183 * 86_400_000;
+  return `Pay period ending ${near ? shortDate(end) : formatDate(end)}`;
+}
+
 export function weekdayDate(value?: string | null): string {
   const date = parseDay(value);
   return date ? WEEKDAY.format(date) : '';

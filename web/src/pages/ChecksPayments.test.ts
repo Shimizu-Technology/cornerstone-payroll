@@ -11,9 +11,10 @@ describe('ChecksPayments form defaults', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-31T14:30:00Z'));
 
-    // GRT is paid for the month before: on Guam's Jan 1 that is December of the year before.
+    // Nothing is chosen until the person says what the payment is for. The month waits at the one
+    // before: on Guam's Jan 1 that is December of the year before.
     expect(initialFormState()).toMatchObject({
-      payment_date: '2027-01-01', check_type: 'grt', payment_period_type: 'month', tax_year: '2026', tax_quarter: '4', tax_month: '12',
+      payment_date: '2027-01-01', check_type: '', payment_period_type: 'none', tax_year: '2026', tax_quarter: '4', tax_month: '12',
     });
   });
 

@@ -17,7 +17,7 @@ export const PAYMENT_STATUS: Record<PaymentStatusWord, { label: string; tone: To
   issued: { label: 'Issued', tone: 'success', meaning: 'A paycheck handed over or delivered (Check register).' },
   cleared: { label: 'Cleared', tone: 'success', meaning: 'The bank shows the check cleared.' },
   replacement_needed: { label: 'Replacement needed', tone: 'danger', meaning: 'Lost, stale or damaged. Replace it from its pay run, or void it and create a new payment.' },
-  superseded: { label: 'Superseded', tone: 'info', meaning: 'Linked to the payroll check it duplicated. Kept for audit; not counted.' },
+  superseded: { label: 'Duplicate of a paycheck', tone: 'info', meaning: 'Linked to the paycheck it repeated. Kept in the history; not counted.' },
   voided: { label: 'Voided', tone: 'default', meaning: 'Cancelled. Its number stays used and it isn’t counted.' },
 };
 
@@ -26,7 +26,7 @@ export const OUTSIDE_APP = {
   meaning: 'Recorded as paid through Catch up past payments; it was never printed here.',
 };
 
-export const NOT_RECONCILABLE = 'No check number — not reconcilable';
+export const NOT_RECONCILABLE = 'No check number to match to the bank';
 
 /** Filters offered on the Payments tab, in this order. */
 export const PAYMENT_STATUS_FILTERS: PaymentListStatus[] = [
@@ -39,7 +39,7 @@ export const OBLIGATION_STATUS: Record<PayrollLiabilityObligationStatus, { label
   prepared: { label: 'Prepared', tone: 'info', meaning: 'A payment covers all of it, not yet paid.' },
   partially_paid: { label: 'Partly paid', tone: 'warning', meaning: 'Some of it is paid.' },
   paid: { label: 'Paid', tone: 'success', meaning: 'All of it is paid.' },
-  overdue: { label: 'Overdue', tone: 'danger', meaning: 'Past its due date and not fully paid.' },
+  overdue: { label: 'Late', tone: 'danger', meaning: 'Past the due date staff entered and not fully paid.' },
   credit: { label: 'Credit', tone: 'warning', meaning: 'More was paid than owed. Review it.' },
 };
 

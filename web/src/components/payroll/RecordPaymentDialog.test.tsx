@@ -70,19 +70,19 @@ it('keeps a due-date draft when a client switch is cancelled and hides recording
     {recordAction => <><input type="date" aria-label="Due date" />{recordAction?.(center.obligations[0])}</>}
   </RemittanceRecordingPanel>;
   const { rerender } = render(panel());
-  await screen.findByRole('button', { name: 'Already paid? Record it' });
+  await screen.findByRole('button', { name: 'Already paid this?' });
   const dueDate = screen.getByLabelText('Due date') as HTMLInputElement;
   fireEvent.change(dueDate, { target: { value: '2026-10-30' } });
 
   companyScope.activeCompanyId = 10;
   rerender(panel());
-  expect(screen.queryByRole('button', { name: 'Already paid? Record it' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Already paid this?' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
   expect(screen.getByLabelText('Due date')).toBe(dueDate);
 
   companyScope.activeCompanyId = 9;
   rerender(panel());
-  await screen.findByRole('button', { name: 'Already paid? Record it' });
+  await screen.findByRole('button', { name: 'Already paid this?' });
   expect(screen.getByLabelText('Due date')).toBe(dueDate);
   expect(dueDate.value).toBe('2026-10-30');
 });
@@ -405,7 +405,7 @@ it('removes the withdrawn proof locally even when the center refresh fails in wi
   fireEvent.change(within(dialog).getByLabelText('Why are you withdrawing this proof?'), { target: { value: 'duplicate' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Withdraw proof' }));
 
-  await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Refresh the Liability Center for updated balances.'));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Refresh this page for updated balances.'));
   expect(screen.queryByText(/TEST-ACH/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Withdraw proof' })).toBeNull();
   expect(get).toHaveBeenCalledTimes(1);
