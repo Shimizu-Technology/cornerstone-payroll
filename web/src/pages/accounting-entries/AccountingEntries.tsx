@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useSupportSession } from '@/lib/support-session';
@@ -8,26 +9,6 @@ import { Paydays } from './Paydays';
 import { PaydayReview } from './PaydayReview';
 import { Accounts } from './Accounts';
 import { panel } from './review';
-
-export default function AccountingEntries() {
-  const { activeCompany, activeCompanyId, loading } = useCompany();
-  const { user } = useAuth();
-  const support = useSupportSession();
-  const [params, setParams] = useSearchParams();
-  const ready = activeCompany && activeCompany.id === activeCompanyId && user;
-  return (
-    <div className="mx-auto w-full min-w-0 max-w-5xl space-y-5 px-4 py-5 sm:px-6 sm:py-7">
-      <header>
-        <h1 className="text-2xl font-bold text-gray-950 sm:text-3xl">Accounting entries</h1>
-        {ready && <p className="mt-1 break-words text-sm text-gray-600">{activeCompany.name}</p>}
-      </header>
-      {loading ? <p role="status">Loading the selected client…</p>
-        : ready ? <ClientEntries key={`${user.id}-${activeCompanyId}`} companyId={activeCompany.id} signer={user.name} support={support}
-            accountsView={params.get('view') === 'accounts'} changeView={(view) => setParams(view === 'accounts' ? { view } : {}, { replace: true })} />
-          : <p className={panel}>Choose a client to see their accounting entries.</p>}
-    </div>
-  );
-}
 
 function ClientEntries({ companyId, signer, support, accountsView, changeView }: {
   companyId: number;
@@ -56,5 +37,25 @@ function ClientEntries({ companyId, signer, support, accountsView, changeView }:
         ? <PaydayReview key={selection.payday.id} api={api} selection={selection} signer={signer} support={support} onBack={() => setSelection(null)} />
         : <Paydays key={page} api={api} page={page} setPage={setPage} open={(payday, focus) => setSelection({ payday, focus })} />}
     </>
+  );
+}
+
+export default function AccountingEntries() {
+  const { activeCompany, activeCompanyId, loading } = useCompany();
+  const { user } = useAuth();
+  const support = useSupportSession();
+  const [params, setParams] = useSearchParams();
+  const ready = activeCompany && activeCompany.id === activeCompanyId && user;
+  return (
+    <PageContainer className="mx-auto w-full max-w-5xl space-y-5">
+      <header>
+        <h1 className="text-2xl font-bold text-gray-950 sm:text-3xl">Accounting entries</h1>
+        {ready && <p className="mt-1 break-words text-sm text-gray-600">{activeCompany.name}</p>}
+      </header>
+      {loading ? <p role="status">Loading the selected client…</p>
+        : ready ? <ClientEntries key={`${user.id}-${activeCompanyId}`} companyId={activeCompany.id} signer={user.name} support={support}
+            accountsView={params.get('view') === 'accounts'} changeView={(view) => setParams(view === 'accounts' ? { view } : {}, { replace: true })} />
+          : <p className={panel}>Choose a client to see their accounting entries.</p>}
+    </PageContainer>
   );
 }
