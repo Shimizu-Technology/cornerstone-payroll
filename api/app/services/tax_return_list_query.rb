@@ -122,11 +122,13 @@ class TaxReturnListQuery
 
   # What each chip above the list would show. Every count is the total of the
   # list that chip opens: the other filters in params stay, and a stage chip
-  # narrows the chip already picked.
-  def chip_counts(params)
+  # narrows the chip already picked. open_only: the Board has no finished
+  # returns, so its "Owes us" counts only open ones.
+  def chip_counts(params, open_only: false)
     params = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
     params = params.with_indifferent_access
-    counts = count_each(filtered(params.except(*CHIP_KEYS)), CHIPS)
+    chips = open_only ? CHIPS.merge(unpaid: :open_unpaid) : CHIPS
+    counts = count_each(filtered(params.except(*CHIP_KEYS)), chips)
     by_stage = filtered(params.except(*STAGE_CHIP_KEYS)).group(:tax_workflow_stage_id).count
     counts.merge(by_stage: stage_rows(by_stage))
   end
@@ -166,6 +168,7 @@ class TaxReturnListQuery
       open = open_condition(stage_ids(:terminal))
       to_file = "#{open} AND #{TaxReturn::STILL_TO_FILE_SQL}"
       in_stage = ->(kind) { in_list("tax_returns.tax_workflow_stage_id", stage_ids(kind)) }
+      to_review = "#{in_stage.call(:review_queue)} AND tax_returns.reviewed_by_id = :user_id AND tax_returns.review_approval_event_id IS NULL"
       {
         all: "TRUE", open: open, finished: "NOT #{open}", unpaid: UNPAID_SQL,
         late: "#{to_file} AND tax_returns.due_on < :today",
@@ -175,8 +178,13 @@ class TaxReturnListQuery
         ready_for_pickup: "#{open} AND #{in_stage.call('ready_for_pickup')}",
         mine: "#{open} AND tax_returns.assigned_to_id = :user_id",
         nobody: "#{open} AND tax_returns.assigned_to_id IS NULL",
-        waiting_for_my_review: "#{open} AND #{in_stage.call(:review_queue)} AND tax_returns.reviewed_by_id = :user_id " \
-          "AND tax_returns.review_approval_event_id IS NULL"
+        waiting_for_my_review: "#{open} AND #{to_review}",
+        open_unpaid: "#{open} AND #{UNPAID_SQL}",
+        # Theirs to do: one they have, or are asked to review. One of theirs that is with a reviewer isn't,
+        # but a letter stays theirs to answer whoever checks it, as on Tax Home.
+        waiting_on_me: "#{open} AND ((tax_returns.assigned_to_id = :user_id " \
+          "AND (COALESCE(NOT #{in_stage.call(:review_queue)}, TRUE) " \
+          "OR tax_returns.return_type = 'notice')) OR (#{to_review}))"
       }.transform_values do |sql|
         ActiveRecord::Base.sanitize_sql_array([ "(#{sql})", { today: today, soon: today + DUE_SOON_DAYS,
           three_weeks: today + THREE_WEEKS_DAYS, user_id: user_id.to_i } ])

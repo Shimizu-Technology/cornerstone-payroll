@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearPriorProviderDrafts } from '@/services/api';
-import { clientListReturnKey, clientListReturnPath, newClientDraftKey } from './tax-practice';
+import { clientListReturnKey, clientListReturnPath, newClientDraftKey, readReturnsView, writeReturnsView } from './tax-practice';
 
 const mine = { user_id: 3, organization_id: 1 };
 const someoneElse = { user_id: 9, organization_id: 1 };
@@ -27,5 +27,26 @@ describe('Tax Practice browser storage', () => {
     expect(sessionStorage.getItem(clientListReturnKey(mine))).toBeNull();
     expect(sessionStorage.getItem(newClientDraftKey(mine))).toBeNull();
     expect(sessionStorage.getItem('unrelated-key')).toBe('kept');
+  });
+});
+
+describe('Returns as a List or a Board', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps each person’s own choice in each firm, and keeps it after signing out', () => {
+    expect(readReturnsView(mine)).toBeUndefined();
+    writeReturnsView(mine, 'board');
+    clearPriorProviderDrafts();
+    expect(readReturnsView(mine)).toBe('board');
+    expect(readReturnsView(someoneElse)).toBeUndefined();
+    expect(readReturnsView(otherOrganization)).toBeUndefined();
+  });
+
+  it('carries on without a choice when the browser keeps nothing', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    expect(() => writeReturnsView(mine, 'board')).not.toThrow();
+    expect(readReturnsView(mine)).toBeUndefined();
   });
 });

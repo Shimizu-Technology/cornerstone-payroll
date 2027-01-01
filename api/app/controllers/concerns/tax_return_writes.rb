@@ -21,17 +21,24 @@ module TaxReturnWrites
   private
 
   # The client status email for the move (TaxReturns::StageNotice), or
-  # nil. skip_client_email: true records it as skipped by staff. It runs
-  # in one savepoint, so a failure is reported and never undoes the move.
+  # nil. skip_client_email: true records it as skipped by staff.
+  # With real_skip_reason: true as well (the Returns list and board, which
+  # skip every email nobody agreed to), a reason the email couldn't have gone
+  # anyway is recorded before staff's choice. It runs in one savepoint, so a
+  # failure is reported and never undoes the move.
   def client_email_after_move(previous_stage_id)
     notice = TaxReturn.transaction(requires_new: true) do
       TaxReturns::StageNotice.enqueue_for(@tax_return, from: previous_stage_id, to: @tax_return.stage,
-        actor: current_user, skip: ActiveModel::Type::Boolean.new.cast(params[:skip_client_email]) == true)
+        actor: current_user, skip: true_param?(:skip_client_email), real_skip_reason: true_param?(:real_skip_reason))
     end
     notice && TaxReturns::StageNotice.payload(notice)
   rescue StandardError => error
     Rails.error.report(error, handled: true, context: { tax_return_id: @tax_return.id, area: "tax_stage_notice" })
     nil
+  end
+
+  def true_param?(key)
+    ActiveModel::Type::Boolean.new.cast(params[key]) == true
   end
 
   # Staff may say which day the taxpayer signed or the return was filed

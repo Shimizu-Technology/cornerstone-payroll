@@ -25,6 +25,8 @@ module Api
         MAX_PER_PAGE = 100
         MAX_EVENTS = 500
         SUMMARY_PREVIEW = 10
+        # As many stages as a firm can have, and returns with none.
+        MAX_LANES = 101
         # What can be saved with a move: the signed form, or the filing.
         MOVE_FACTS = %w[signature_status signed_at filing_status filed_at drt_confirmation irs_confirmation].freeze
 
@@ -49,6 +51,35 @@ module Api
           # What each chip above the list would show, read with the list itself.
           meta[:counts] = list_query.chip_counts(params) if ActiveModel::Type::Boolean.new.cast(params[:counts])
           render json: { returns: summaries(returns), meta: meta }
+        end
+
+        # GET /api/v1/tax_practice/returns/board
+        # The list's open returns in one lane per stage (TaxReturns::Board),
+        # with the list's filters. Each lane has its true total and its first
+        # returns. Finished returns are never here; the chips count them.
+        # show: "3:40,none:60", how many to send of a lane somebody asked more
+        # of (none: no stage yet). lane: only that lane. first: a return just
+        # moved, kept at the top of its lane. refresh: as on the list.
+        def board
+          show = lane_sizes
+          lane = board_lane
+          first = tax_record_id(params[:first]) if params[:first].present?
+          return if performed?
+          return refuse_filter(:first) if params[:first].present? && first.nil?
+
+          filters = params.to_unsafe_h.merge("state" => "open")
+          scope = filtered_scope(filters)
+          return unless scope
+
+          lanes = TaxReturns::Board.new(query: list_query, load_rows: method(:load_rows)).call(scope, show: show, lanes: lane, first: first)
+          cards = lanes.flat_map(&:cards)
+          steps = next_steps.for(cards.map(&:tax_return))
+          tax_audit("read", resource_type: "TaxReturn", metadata: { board: true, result_count: cards.size, total: lanes.sum(&:total),
+            lanes: lanes.size, one_lane: lane.present?, searched: params[:q].present?, filters: applied_filters - %w[state] }
+            .merge(page_refresh_metadata))
+          meta = { per_lane: TaxReturns::Board::PER_LANE, max_per_lane: TaxReturns::Board::MAX_PER_LANE, total: lanes.sum(&:total) }
+          meta[:counts] = list_query.chip_counts(filters, open_only: true) unless lane
+          render json: { lanes: lanes.map { |entry| lane_payload(entry, steps) }, meta: meta }
         end
 
         # GET /api/v1/tax_practice/returns/summary
@@ -380,6 +411,39 @@ module Api
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,
             document_count: tax_return.documents.for_organization(tax_organization).live.count, steps: next_steps).merge(review: review(tax_return).payload)
+        end
+
+        def lane_payload(lane, steps)
+          {
+            stage_id: lane.stage&.id, name: lane.stage&.name, color: lane.stage&.color, is_active: lane.stage.nil? || lane.stage.is_active,
+            total: lane.total, waiting_on_me: lane.own,
+            returns: lane.cards.map do |card|
+              TaxReturnPayload.summary(card.tax_return, next_step: steps.fetch(card.tax_return.id))
+                .merge(new_paper: card.new_paper, days_in_stage: card.days_in_stage)
+            end
+          }
+        end
+
+        # show as { stage ID or nil => how many }.
+        def lane_sizes
+          pairs = params[:show].to_s.split(",").map do |part|
+            id, size = part.split(":", 2)
+            [ id == "none" ? nil : tax_record_id(id) || :invalid, bounded_integer(size, 1, TaxReturns::Board::MAX_PER_LANE) ]
+          end
+          return pairs.to_h if pairs.size <= MAX_LANES && pairs.none? { |id, size| id == :invalid || size.nil? }
+
+          refuse_filter(:show)
+        end
+
+        # The one lane asked for, as a list of stage IDs, or nil for every lane.
+        def board_lane
+          return if performed? || params[:lane].blank?
+          return [ nil ] if params[:lane] == "none"
+
+          id = tax_record_id(params[:lane])
+          return [ id ] if id && list_query.stages.any? { |stage| stage.id == id && !stage.is_terminal }
+
+          refuse_filter(:lane)
         end
 
         def filtered_scope(filters = params)

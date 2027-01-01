@@ -455,6 +455,8 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/returns?state=all');
       const status = page.getByLabel('Status for Sample Taxpayer, 2026 1040').filter({ visible: true });
       await status.selectOption('5');
+      await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
+      await page.getByRole('button', { name: 'Move to Ready to Sign' }).click();
       await expect(page.getByText(/A reviewer needs to approve this first/)).toBeVisible();
       await expect(status).toHaveValue('4');
     });

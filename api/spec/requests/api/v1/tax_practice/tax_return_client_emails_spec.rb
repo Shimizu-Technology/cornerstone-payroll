@@ -100,6 +100,45 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
     expect(notices.sole).to have_attributes(status: "skipped", skip_reason: "staff_skipped")
   end
 
+  describe "a skip from the Returns list or board, for an email nobody agreed to (real_skip_reason)" do
+    def skipped(**params)
+      move(stages.fetch("documents_pending"), skip_client_email: true, **params).fetch("client_email")
+    end
+
+    it "records staff's choice when the email could have gone, and schedules nothing" do
+      email = nil
+      expect { email = skipped(real_skip_reason: true) }.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      expect(email).to include("status" => "skipped", "skip_reason" => "staff_skipped")
+    end
+
+    it "records the client's missing address before staff's choice, and only when asked to" do
+      as_tax_staff(organization) { client.update!(email: nil) }
+      expect(skipped(real_skip_reason: true)).to include("status" => "skipped", "skip_reason" => "no_email_on_file",
+        "skip_label" => "The client has no email address on file")
+      move(stages.fetch("in_preparation"))
+      # The return page sends no real_skip_reason, and records what it always did.
+      expect(skipped).to include("skip_reason" => "staff_skipped")
+    end
+
+    it "records the reasons only the preview and the delivery know" do
+      allow(TaxReturns::DocumentRequestNotice).to receive(:covers?).and_return(true)
+      expect(skipped(real_skip_reason: true)).to include("skip_reason" => "document_request_covers_it")
+    end
+
+    it "never turns an email on, or off, by itself" do
+      expect(move(stages.fetch("documents_pending"), real_skip_reason: true).fetch("client_email")).to include("status" => "pending")
+    end
+
+    context "when the practice's Tax email is still on hold" do
+      let(:released) { false }
+
+      it "records the hold before staff's choice, and audits it" do
+        expect(skipped(real_skip_reason: true)).to include("skip_reason" => "email_on_hold")
+        expect(tax_audit_entries.map(&:action)).to include("tax_stage_notice#held")
+      end
+    end
+  end
+
   it "sends only the latest email when the return moves again inside the hold, emailing stage or not" do
     move(stages.fetch("documents_pending"))
     move(stages.fetch("intake_received"))

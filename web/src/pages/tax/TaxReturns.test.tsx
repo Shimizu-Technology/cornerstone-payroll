@@ -12,7 +12,7 @@ import { TaxReturns } from './TaxReturns';
 const mocks = vi.hoisted(() => ({
   api: {
     listReturns: vi.fn(), listWorkflowStages: vi.fn(), getClient: vi.fn(), listClients: vi.fn(), createReturn: vi.fn(), startReturn: vi.fn(),
-    updateReturn: vi.fn(), transitionReturn: vi.fn(), listStaffMembers: vi.fn(), bulkUpdateReturns: vi.fn(), getBulkRun: vi.fn(),
+    updateReturn: vi.fn(), moveReturn: vi.fn(), previewClientEmail: vi.fn(), listStaffMembers: vi.fn(), bulkUpdateReturns: vi.fn(), getBulkRun: vi.fn(),
   },
 }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
@@ -73,6 +73,10 @@ beforeEach(() => {
   mocks.api.getClient.mockResolvedValue({ id: 5, display_name: 'Sample Taxpayer' });
 });
 afterEach(cleanup);
+
+// A move nobody was asked about tells the server not to email the client.
+const NO_EMAIL = { skipClientEmail: true, realSkipReason: true };
+const moved = (item: TaxReturnSummary) => ({ return: item, previous_stage_id: 1, client_email: null });
 
 // The list reloads from the server after an inline edit: make the server keep it.
 function serverNowHas(...items: TaxReturnSummary[]): void {
@@ -217,7 +221,7 @@ describe('Returns pipeline', () => {
 
   it('keeps the plain review refusal and links to the return', async () => {
     mocks.api.listReturns.mockResolvedValue({ items: [summary({ reviewed_by: { id: 4, name: 'Example Checker' } })], page: 1, perPage: 50, total: 1 });
-    mocks.api.transitionReturn.mockRejectedValue(new ApiError('A reviewer needs to approve this first.', 422, undefined, { code: 'tax_review_required' }));
+    mocks.api.moveReturn.mockRejectedValue(new ApiError('A reviewer needs to approve this first.', 422, undefined, { code: 'tax_review_required' }));
     renderList();
     const table = await screen.findByRole('table', { name: 'Returns' });
     const picker = within(table).getByLabelText('Status for Sample Taxpayer, 2026 1040') as HTMLSelectElement;
@@ -315,10 +319,10 @@ describe('Returns pipeline', () => {
 
   it('supports 1-click inline Stage and Preparer edits and reverts cleanly if signature gate refuses', async () => {
     const inReview = { id: 2, name: 'In Review', color: null, is_terminal: false };
-    mocks.api.transitionReturn
+    mocks.api.moveReturn
       .mockImplementationOnce(async () => {
         serverNowHas(summary({ stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } }));
-        return { ...summary(), stage: inReview };
+        return moved({ ...summary(), stage: inReview });
       })
       .mockRejectedValueOnce(new ApiError('Signature required', 422, undefined, { code: 'signature_required_before_filing' }));
     mocks.api.updateReturn.mockImplementation(async () => {
@@ -333,7 +337,7 @@ describe('Returns pipeline', () => {
     expect(stageSelect.value).toBe('1');
 
     await userEvent.selectOptions(stageSelect, '2');
-    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2));
+    await waitFor(() => expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 2, NO_EMAIL));
     expect(stageSelect.value).toBe('2');
 
     // Moving to Filing without signature is refused and select reverts cleanly to stage 2
@@ -596,9 +600,9 @@ describe('Returns pipeline', () => {
       items: [summary({ id: 71, client_display_name: 'First Taxpayer', reviewed_by: { id: 4, name: 'Example Checker' } }), summary({ id: 72, client_display_name: 'Second Taxpayer' })],
       page: 1, perPage: 50, total: 2,
     });
-    mocks.api.transitionReturn.mockImplementation(async () => {
+    mocks.api.moveReturn.mockImplementation(async () => {
       serverNowHas(summary({ id: 71, client_display_name: 'First Taxpayer', stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } }), summary({ id: 72, client_display_name: 'Second Taxpayer' }));
-      return { ...summary({ id: 71 }), stage: inReview };
+      return moved({ ...summary({ id: 71 }), stage: inReview });
     });
     renderList('/tax/returns');
     const table = await screen.findByRole('table', { name: 'Returns' });
@@ -606,7 +610,7 @@ describe('Returns pipeline', () => {
     await userEvent.click(within(table).getByLabelText(/^Select Second Taxpayer 2026/));
     await userEvent.selectOptions(within(table).getByLabelText('Status for First Taxpayer, 2026 1040'), '2');
 
-    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2));
+    await waitFor(() => expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 2, NO_EMAIL));
     await waitFor(() => expect((within(table).getByLabelText(/^Select First Taxpayer 2026/) as HTMLInputElement).checked).toBe(false));
     expect((within(table).getByLabelText(/^Select Second Taxpayer 2026/) as HTMLInputElement).checked).toBe(true);
     expect(within(screen.getByRole('region', { name: 'Change selected returns' })).getByText('Selected 1 of 2')).toBeTruthy();
@@ -688,7 +692,7 @@ describe('Returns pipeline', () => {
       perPage: 100,
       total: 2,
     });
-    mocks.api.transitionReturn.mockImplementation(() => new Promise((resolve) => { finishMove = resolve; }));
+    mocks.api.moveReturn.mockImplementation(() => new Promise((resolve) => { finishMove = resolve; }));
 
     renderList('/tax/returns?stage=1');
     const table = await screen.findByRole('table', { name: 'Returns' });
@@ -705,7 +709,7 @@ describe('Returns pipeline', () => {
 
     // The server's stage-1 list no longer has the moved return.
     serverNowHas(summary({ id: 72, client_display_name: 'Second Taxpayer', stage: { id: 1, name: 'In Preparation', color: null, is_terminal: false }, reviewed_by: { id: 4, name: 'Example Checker' } }));
-    finishMove({ ...summary({ id: 71, client_display_name: 'First Taxpayer' }), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
+    finishMove(moved({ ...summary({ id: 71, client_display_name: 'First Taxpayer' }), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } }));
     await movePromise;
 
     await waitFor(() => {
@@ -718,7 +722,7 @@ describe('Returns pipeline', () => {
   it('asks who should review when a return with no reviewer is moved to In Review from the list', async () => {
     mocks.api.listStaffMembers.mockResolvedValue([{ id: 3, name: 'Example Preparer' }, { id: 4, name: 'Example Checker' }]);
     const inReview = { id: 2, name: 'In Review', color: null, is_terminal: false };
-    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: inReview });
+    mocks.api.moveReturn.mockResolvedValue(moved({ ...summary(), stage: inReview }));
     mocks.api.updateReturn.mockImplementation(async () => {
       serverNowHas(summary({ stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } }));
       return { ...summary(), stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } };
@@ -730,13 +734,13 @@ describe('Returns pipeline', () => {
     await userEvent.selectOptions(stageSelect, '2');
 
     const dialog = await screen.findByRole('dialog', { name: 'Who should review this return?' });
-    expect(mocks.api.transitionReturn).not.toHaveBeenCalled();
+    expect(mocks.api.moveReturn).not.toHaveBeenCalled();
     expect(stageSelect.value).toBe('1');
     await waitFor(() => expect(within(dialog).getByRole('option', { name: 'Example Checker' })).toBeTruthy());
     await userEvent.selectOptions(within(dialog).getByLabelText('Reviewer (optional)'), '4');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send to In Review' }));
 
-    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2));
+    await waitFor(() => expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 2, NO_EMAIL));
     expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { reviewed_by_id: 4 });
     expect(await screen.findByText('Sent Sample Taxpayer to In Review for Example Checker.')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -744,7 +748,7 @@ describe('Returns pipeline', () => {
   });
 
   it('sends to In Review without a reviewer when none is chosen, and changes nothing on Cancel', async () => {
-    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
+    mocks.api.moveReturn.mockResolvedValue(moved({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } }));
 
     renderList();
     const table = await screen.findByRole('table', { name: 'Returns' });
@@ -753,12 +757,12 @@ describe('Returns pipeline', () => {
     await userEvent.selectOptions(stageSelect, '2');
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(mocks.api.transitionReturn).not.toHaveBeenCalled();
+    expect(mocks.api.moveReturn).not.toHaveBeenCalled();
     expect(stageSelect.value).toBe('1');
 
     await userEvent.selectOptions(stageSelect, '2');
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Send to In Review' }));
-    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2));
+    await waitFor(() => expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 2, NO_EMAIL));
     expect(mocks.api.updateReturn).not.toHaveBeenCalled();
     expect(await screen.findByText('Sample Taxpayer moved to In Review.')).toBeTruthy();
   });
@@ -779,9 +783,9 @@ describe('Returns pipeline', () => {
   it('keeps the move when the reviewer can’t be saved, and links to the return to pick one', async () => {
     mocks.api.listStaffMembers.mockResolvedValue([{ id: 4, name: 'Example Checker' }]);
     const inReview = { id: 2, name: 'In Review', color: null, is_terminal: false };
-    mocks.api.transitionReturn.mockImplementation(async () => {
+    mocks.api.moveReturn.mockImplementation(async () => {
       serverNowHas(summary({ stage: inReview }));
-      return { ...summary(), stage: inReview };
+      return moved({ ...summary(), stage: inReview });
     });
     mocks.api.updateReturn.mockRejectedValue(new ApiError('Reviewer is not on the Tax team', 422));
 
@@ -806,7 +810,7 @@ describe('Returns pipeline', () => {
       { id: 2, name: 'Partner QA', slug: 'partner_qa', description: null, color: null, position: 10, notify_client: false, is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: 'in_review' },
     ]);
     mocks.api.listStaffMembers.mockResolvedValue([{ id: 4, name: 'Example Checker' }]);
-    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'Partner QA', color: null, is_terminal: false } });
+    mocks.api.moveReturn.mockResolvedValue(moved({ ...summary(), stage: { id: 2, name: 'Partner QA', color: null, is_terminal: false } }));
     mocks.api.updateReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'Partner QA', color: null, is_terminal: false }, reviewed_by: { id: 4, name: 'Example Checker' } });
 
     renderList();
@@ -819,7 +823,7 @@ describe('Returns pipeline', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send to Partner QA' }));
 
     expect(await screen.findByText('Sent Sample Taxpayer to Partner QA for Example Checker.')).toBeTruthy();
-    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2);
+    expect(mocks.api.moveReturn).toHaveBeenCalledWith(71, 2, NO_EMAIL);
   });
 
   it('asks who reviews it for the stage the server says is the review, when the firm made its own', async () => {
@@ -833,12 +837,12 @@ describe('Returns pipeline', () => {
     const table = await screen.findByRole('table', { name: 'Returns' });
     await userEvent.selectOptions(within(table).getByLabelText('Status for Sample Taxpayer, 2026 1040'), '3');
     expect(await screen.findByRole('dialog', { name: 'Who should review this return?' })).toBeTruthy();
-    expect(mocks.api.transitionReturn).not.toHaveBeenCalled();
+    expect(mocks.api.moveReturn).not.toHaveBeenCalled();
   });
 
   it('sends a return to review once even when Send is tapped twice quickly', async () => {
     let finishMove: (value: unknown) => void = () => undefined;
-    mocks.api.transitionReturn.mockImplementation(() => new Promise((resolve) => { finishMove = resolve; }));
+    mocks.api.moveReturn.mockImplementation(() => new Promise((resolve) => { finishMove = resolve; }));
 
     renderList();
     const table = await screen.findByRole('table', { name: 'Returns' });
@@ -848,10 +852,10 @@ describe('Returns pipeline', () => {
       send.click();
       send.click();
     });
-    finishMove({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
+    finishMove(moved({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } }));
 
     expect(await screen.findByText('Sample Taxpayer moved to In Review.')).toBeTruthy();
-    expect(mocks.api.transitionReturn).toHaveBeenCalledTimes(1);
+    expect(mocks.api.moveReturn).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -903,6 +907,20 @@ describe('staying current', () => {
     expect(screen.queryByText('The list changed while you were using it.')).toBeNull();
   });
 
+  it('keeps a corrected name for when the picker in its row is let go', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    const picker = status('Sample Taxpayer');
+    act(() => picker.focus());
+    mocks.api.listReturns.mockResolvedValue(page(summary({ client_display_name: 'Sample-Reyes Taxpayer' }), ben));
+    await aMinute();
+    expect(names()).toEqual(['Sample Taxpayer', 'Cruz, Ben']);
+    expect(document.activeElement).toBe(picker);
+    act(() => picker.blur());
+    await aMinute(0);
+    expect(names()).toEqual(['Sample-Reyes Taxpayer', 'Cruz, Ben']);
+  });
+
   it('leaves chosen returns where they are until asked', async () => {
     renderList();
     await screen.findByRole('table', { name: 'Returns' });
@@ -952,12 +970,12 @@ describe('staying current', () => {
     renderList();
     await screen.findByRole('table', { name: 'Returns' });
     let finish: (value: unknown) => void = () => undefined;
-    mocks.api.transitionReturn.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    mocks.api.moveReturn.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     mocks.api.listReturns.mockClear();
     fireEvent.change(status('Cruz, Ben'), { target: { value: '4' } });
     await aMinute(150_000);
     expect(mocks.api.listReturns).not.toHaveBeenCalled();
-    await act(async () => { finish({ ...ben, stage: { id: 4, name: 'Complete', color: null, is_terminal: true } }); });
+    await act(async () => { finish(moved({ ...ben, stage: { id: 4, name: 'Complete', color: null, is_terminal: true } })); });
     expect(mocks.api.listReturns).toHaveBeenCalledTimes(1);
   });
 

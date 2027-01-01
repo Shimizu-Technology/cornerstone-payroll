@@ -16,7 +16,8 @@ export function ClientEmailNotice({ state, emailClient, onChange, disabled }: {
     return (
       <p className={`${box} border-neutral-200 bg-neutral-50 text-neutral-700`} data-testid="client-email-notice" role="status">
         <Mail aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-neutral-500" />
-        The client won’t be emailed: {preview.skip_label ?? 'email is off for this client'}.
+        {/* No reason from the server means the stage itself stopped emailing since this page loaded. */}
+        The client won’t be emailed: {preview.skip_label ?? 'this stage doesn’t email clients any more'}.
       </p>
     );
   }

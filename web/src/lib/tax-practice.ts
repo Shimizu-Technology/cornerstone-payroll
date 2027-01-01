@@ -85,6 +85,32 @@ export const newTransmittalDraftKey = (scope: TaxStorageScope) => storageKey(sco
 /** The returns this person put off on Tax Home, for this visit only. */
 export const skippedReturnsKey = (scope: TaxStorageScope) => storageKey(scope, 'home-skipped');
 
+/** Where the Board was when a return was opened from it. */
+export const boardPlaceKey = (scope: TaxStorageScope) => storageKey(scope, 'returns-board-place');
+
+export type ReturnsView = 'list' | 'board';
+
+// Kept on the computer, so it's still there next time; each person in each firm has their own.
+const returnsViewKey = (scope: TaxStorageScope) => storageKey(scope, 'returns-view');
+
+/** Whether this person last chose the List or the Board; undefined until they choose. */
+export function readReturnsView(scope: TaxStorageScope): ReturnsView | undefined {
+  try {
+    const view = globalThis.localStorage?.getItem(returnsViewKey(scope));
+    return view === 'list' || view === 'board' ? view : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeReturnsView(scope: TaxStorageScope, view: ReturnsView): void {
+  try {
+    globalThis.localStorage?.setItem(returnsViewKey(scope), view);
+  } catch {
+    // Storage can be unavailable (private mode); the address still says which view it is.
+  }
+}
+
 export function readTaxSession(key: string): string | null {
   try {
     return globalThis.sessionStorage?.getItem(key) ?? null;
@@ -380,6 +406,14 @@ export function isInReviewStage(
   if (stage.slug === 'in_review' || stage.platform_default_key === 'in_review') return true;
   return (stage.name ?? '').trim().toLowerCase() === 'in review';
 }
+
+/** What a move from the List or the Board asks first, if anything: who reviews it, and whether the client is emailed. */
+type MovingReturn = { return_type: string; reviewed_by?: { id: number | null } | null };
+/** A letter never needs a review, so it never asks who does it. */
+export const asksForReviewer = (item: MovingReturn, stage: WorkflowStageLike): boolean =>
+  isInReviewStage(stage) && item.return_type !== 'notice' && !item.reviewed_by?.id;
+export const asksBeforeMove = (item: MovingReturn, stage: WorkflowStageLike & { notify_client: boolean }): boolean =>
+  asksForReviewer(item, stage) || stage.notify_client;
 
 /** Whether a return is where it gets approved and nobody has yet. A letter never needs a review. */
 export function isWaitingForApproval(item: { return_type: string; review?: { in_review: boolean; approved_by: string | null } | null }): boolean {

@@ -165,6 +165,20 @@ describe('Who are you helping?', () => {
     await waitFor(() => expect(where()).toBe('/tax/clients/1'));
   });
 
+  it('doesn’t open anyone when the answer comes after they’ve gone on to something else', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    mocks.taxApi.listClients.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    renderHome();
+    await screen.findByText('9 things to do');
+    await userEvent.type(screen.getByRole('combobox'), 'toves{Enter}');
+    await waitFor(() => expect(mocks.taxApi.listClients).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole('button', { name: 'A letter came in' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await act(async () => { answer({ items: [client({})], page: 1, perPage: 5, total: 1 }); });
+    expect(where()).toBe('/tax');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
   it('finds a letter by its number', async () => {
     mocks.taxApi.listReturns.mockResolvedValue({ items: [FOUR[0].return], page: 1, perPage: 5, total: 1 });
     renderHome();
@@ -362,6 +376,18 @@ describe('today’s tasks', () => {
     expect(screen.getByRole('link', { name: 'Everyone’s' }).getAttribute('href')).toBe('/tax/daily-tasks');
   });
 
+  it('says how many there are when they don’t all fit, and where the rest are', async () => {
+    mocks.taxApi.getHome.mockResolvedValue(homeOf({ task_total: 31 }));
+    renderHome();
+    const note = await screen.findByText(/Showing 2 of your 31 tasks/);
+    expect(within(note).getByRole('link', { name: 'Daily tasks' }).getAttribute('href')).toBe('/tax/daily-tasks');
+    cleanup();
+    mocks.taxApi.getHome.mockResolvedValue(homeOf({ task_total: 2 }));
+    renderHome();
+    await screen.findByText('Scan the W-2');
+    expect(screen.queryByText(/Showing/)).toBeNull();
+  });
+
   it('saves a double press once', async () => {
     renderHome();
     const box = await screen.findByRole('checkbox', { name: 'Call about the extension' });
@@ -539,6 +565,41 @@ describe('a letter came in', () => {
     expect(mocks.taxApi.getHome).toHaveBeenCalledTimes(2);
   });
 
+  /** Opening the page is still waiting for its answer while a letter is logged from it. */
+  async function logWhileOpening() {
+    const reads: { done: (value: TaxHomeData) => void; fail: (error: Error) => void; signal: AbortSignal }[] = [];
+    mocks.taxApi.getHome.mockImplementation((_options: unknown, signal: AbortSignal) => new Promise((done, fail) => { reads.push({ done, fail, signal }); }));
+    renderHome();
+    await userEvent.click(screen.getByRole('button', { name: 'A letter came in' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Log a letter' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Someone new' }));
+    await userEvent.type(within(dialog).getByLabelText('First name'), 'Rosa');
+    await userEvent.type(within(dialog).getByLabelText('Last name'), 'Quan');
+    await userEvent.type(within(dialog).getByLabelText('What the letter is about'), 'Missing W-2');
+    await userEvent.click(within(dialog).getByLabelText('The letter has no date'));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Log the letter' }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    return reads;
+  }
+
+  it('keeps what the newer read brought when the one before it fails late', async () => {
+    const [first, second] = await logWhileOpening();
+    await act(async () => { second.done(homeOf()); });
+    expect(screen.getByText('9 things to do')).toBeTruthy();
+    await act(async () => { first.fail(new ApiError('Down', 503)); });
+    expect(screen.getByText('9 things to do')).toBeTruthy();
+    expect(screen.queryByText(/Your work couldn’t be loaded/)).toBeNull();
+  });
+
+  it('offers Try again when reading after a change fails and nothing is on the page yet', async () => {
+    const [, second] = await logWhileOpening();
+    await act(async () => { second.fail(new ApiError('Down', 503)); });
+    expect(screen.getByText(/Your work couldn’t be loaded/)).toBeTruthy();
+    mocks.taxApi.getHome.mockResolvedValue(homeOf());
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('9 things to do')).toBeTruthy();
+  });
+
   it('opens the letter when they choose Open letter', async () => {
     mocks.taxApi.uploadDocument.mockRejectedValue(new ApiError('Storage is down', 503));
     const dialog = await logLetter(scan());
@@ -579,6 +640,28 @@ describe('who’s in', () => {
     await screen.findByText('9 things to do');
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByText('Who’s in')).toBeNull();
+  });
+
+  it('asks again at the next refresh when the first answer was lost, and not when it was refused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.companies = [firm];
+    mocks.whosWorking.mockRejectedValueOnce(new ApiError('Down', 503)).mockRejectedValueOnce(new ApiError('Down', 503)).mockResolvedValue(board);
+    renderHome();
+    await screen.findByText('9 things to do');
+    expect(screen.queryByText('Who’s in')).toBeNull();
+    await aMinute(61_000);
+    expect(screen.queryByText('Who’s in')).toBeNull();
+    await aMinute(61_000);
+    expect(screen.getByRole('list', { name: 'Who’s in' })).toBeTruthy();
+    expect(mocks.whosWorking).toHaveBeenCalledTimes(3);
+    cleanup();
+
+    mocks.whosWorking.mockReset();
+    mocks.whosWorking.mockRejectedValue(new ApiError('Forbidden', 403));
+    renderHome();
+    await screen.findByText('9 things to do');
+    for (let minute = 0; minute < 4; minute += 1) await aMinute(61_000);
+    expect(mocks.whosWorking).toHaveBeenCalledTimes(1);
   });
 
   it('reads the page first every minute, and Who’s in beside it every third time', async () => {
