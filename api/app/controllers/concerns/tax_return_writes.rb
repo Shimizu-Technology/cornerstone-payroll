@@ -24,7 +24,8 @@ module TaxReturnWrites
   # nil. skip_client_email: true records it as skipped by staff.
   # With real_skip_reason: true as well (the Returns list and board, which
   # skip every email nobody agreed to), a reason the email couldn't have gone
-  # anyway is recorded before staff's choice. It runs in one savepoint, so a failure is reported and never undoes the move.
+  # anyway is recorded before staff's choice. It runs in one savepoint, so a
+  # failure is reported and never undoes the move.
   def client_email_after_move(previous_stage_id)
     notice = TaxReturn.transaction(requires_new: true) do
       TaxReturns::StageNotice.enqueue_for(@tax_return, from: previous_stage_id, to: @tax_return.stage,
