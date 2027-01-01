@@ -106,7 +106,7 @@ describe('Tax Practice shell access', () => {
     expect(links.map((link) => link.textContent)).toEqual([
       'Recurring work', 'Transmittals', 'Practice settings', 'Workflow stages', 'Service types', 'Import clients', 'Audit log',
     ]);
-    expect(screen.getByText('Demo')).toBeTruthy();
+    expect(screen.getAllByText('Demo').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: 'Go to payroll home' }).getAttribute('href')).toBe('/app');
   });
 

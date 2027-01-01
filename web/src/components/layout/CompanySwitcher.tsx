@@ -157,7 +157,7 @@ export function CompanySwitcher({ isClient = false, canAddClient = false, compac
         aria-controls={isOpen ? dropdownId : undefined}
         onClick={toggleOpen}
         onKeyDown={isClient && isOpen ? closeFromKeyboard : undefined}
-        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left shadow-xs transition-colors hover:bg-amber-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
+        className={`flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left shadow-xs transition-colors hover:bg-amber-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${compact ? 'min-h-11' : ''}`}
       >
         {compact ? compactLabel : <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">

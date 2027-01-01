@@ -242,15 +242,17 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
     };
   }, [activeCompanyId]);
 
+  const switchingPayrollCompany = isSwitchingCompany && !taxPage;
+
   return (
     <ReleaseNotesUnreadProvider>
     <div
       data-testid="app-shell"
-      className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'}`}
+      className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'} ${taxPage ? 'print:block print:h-auto print:min-h-0' : ''}`}
       style={{ '--sidebar-width': collapsed ? '4rem' : '18rem' } as CSSProperties}
     >
       <Sidebar
-        className="hidden lg:flex"
+        className={taxPage ? 'hidden lg:flex print:hidden' : 'hidden lg:flex'}
         collapsed={collapsed}
         taxContext={taxContext}
         onToggleCollapse={toggleCollapse}
@@ -260,8 +262,8 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
         remittanceQueueAvailable={remittanceQueueAvailable}
       />
 
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
-        <div data-app-top-bar className={`sticky z-40 flex items-center gap-2 border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
+      <div className={`relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden ${taxPage ? 'print:block print:overflow-visible' : ''}`}>
+        <div data-app-top-bar className={`sticky z-40 flex items-center gap-2 border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${taxPage ? 'print:hidden' : ''} ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
           <MobileNavTrigger
             expanded={mobileNavOpen}
             onOpen={() => setMobileNavOpen(true)}
@@ -315,7 +317,10 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
             <div data-testid="phone-header-scope" className="min-w-0 flex-1 px-2">
               {/* All clients is its own page name too; say it once. */}
               {staffScopeLabel !== routeLabel && (
-                <p className="truncate text-xs font-bold uppercase tracking-wide text-primary-700">{staffScopeLabel}</p>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <p className="truncate text-xs font-bold uppercase tracking-wide text-primary-700">{staffScopeLabel}</p>
+                  {taxContext?.demo && <DemoBadge />}
+                </div>
               )}
               <p className="truncate text-[15px] font-bold text-neutral-950">{routeLabel}</p>
             </div>
@@ -331,7 +336,7 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
           </button>
         </div>
 
-        <main id={taxPage ? 'main-content' : undefined} className="relative min-w-0 flex-1 overflow-x-clip bg-neutral-50 lg:overflow-x-hidden lg:overflow-y-auto pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pl-0 lg:pr-0">
+        <main id={taxPage ? 'main-content' : undefined} className={`relative min-w-0 flex-1 overflow-x-clip bg-neutral-50 lg:overflow-x-hidden lg:overflow-y-auto pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pl-0 lg:pr-0 ${taxPage ? 'print:overflow-visible' : ''}`}>
           {!taxPage && !financePage && activeCompany && (activeCompany.test_workspace ?? activeCompany.payroll_environment === 'migration_rehearsal') && (
             <div className="sticky top-(--app-sticky-top) z-20 border-b border-amber-300 bg-amber-50 px-4 py-2.5 text-amber-950 sm:px-6">
               <div className="mx-auto flex max-w-screen-2xl items-start gap-2.5 text-sm">
@@ -362,7 +367,7 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
           <MajorReleaseBanner />
           <div
             className={`min-h-full transition-opacity duration-200 ease-out ${
-              isSwitchingCompany && !taxPage ? 'opacity-55' : 'opacity-100'
+              switchingPayrollCompany ? 'opacity-55' : 'opacity-100'
             }`}
           >
             <div key={taxPage ? 'tax' : location.pathname === '/app/client-inbox' ? `client-inbox:${activeOrganizationId ?? 'no-organization'}` : financePage ? `finance:${activeOrganizationId ?? 'no-organization'}` : displayedCompanyId ?? 'no-company'} className="min-h-full">
@@ -374,9 +379,9 @@ export function Layout({ children, taxContext }: LayoutProps = {}) {
 
           <div
             className={`pointer-events-none fixed inset-x-0 bottom-0 top-(--app-sticky-top) z-[35] transition-opacity lg:absolute lg:inset-0 lg:z-10 duration-300 ${
-              isSwitchingCompany ? 'opacity-100' : 'opacity-0'
+              switchingPayrollCompany ? 'opacity-100' : 'opacity-0'
             }`}
-            aria-hidden={!isSwitchingCompany || taxPage}
+            aria-hidden={!switchingPayrollCompany}
           >
             <div className="absolute inset-0 bg-white/38 backdrop-blur-[1.5px]" />
             <div className="absolute left-1/2 top-8 -translate-x-1/2">
