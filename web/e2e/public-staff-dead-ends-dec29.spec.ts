@@ -13,7 +13,7 @@ const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 800 }];
 async function shot(page: Page, name: string, width: number, fullPage = false): Promise<void> {
   if (process.env.CAPTURE_EVIDENCE !== '1') return;
   if (CAPTURE_ONLY && !CAPTURE_ONLY.includes(`${width}-${name}`)) return;
-  await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png`, fullPage });
+  await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${width}-${name}.png`, fullPage, animations: 'disabled' });
 }
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
@@ -282,9 +282,65 @@ for (const viewport of VIEWPORTS) {
     if (width === 1280 && PREFIX !== 'before-') {
       const person = page.getByRole('rowgroup', { name: 'Riley Example' });
       await person.getByRole('button', { name: 'Edit', exact: true }).click();
-      await expect(person.getByText('Payroll clients for')).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Edit access for Riley Example' }).getByText('Payroll clients for')).toBeVisible();
+      await page.keyboard.press('Escape');
       await expect(person.getByRole('row').nth(1)).toHaveCSS('border-bottom-width', '0px');
     }
+  });
+}
+
+for (const viewport of VIEWPORTS) {
+  const { width, height } = viewport;
+  test(`access editor keeps Save in view through a long client list at ${width}px`, async ({ page }) => {
+    const companies = Array.from({ length: 16 }, (_, index) => ({
+      id: index + 1, organization_id: 1, name: `Demo client ${String(index + 1).padStart(2, '0')}`,
+      active: true, payroll_environment: 'live', pay_frequency: 'biweekly',
+    }));
+    const viewer = userRow(11, 'Demo Portal Viewer', { role: 'client', client_access_level: 'viewer' });
+    await page.setViewportSize(viewport);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await baseRoutes(page, (path, route) => {
+      if (path === '/companies') return json(route, { companies, current_company_id: 1 }).then(() => true);
+      if (path === '/admin/users') return json(route, { data: [viewer] }).then(() => true);
+      return false;
+    }, { role: 'org_admin', capabilities: ['payroll_operations', 'manage_users'] });
+    await page.goto('/settings/users');
+    const edit = page.getByRole('group', { name: 'Actions for Demo Portal Viewer' }).getByRole('button', { name: 'Edit', exact: true });
+    await edit.click();
+    await expect(page.getByRole('checkbox', { name: /Demo client 16/ })).toBeAttached();
+    await shot(page, 'users-edit', width);
+    if (PREFIX === 'before-') return;
+
+    const editor = page.getByRole('dialog', { name: 'Edit access for Demo Portal Viewer' });
+    const save = editor.getByRole('button', { name: 'Save' });
+    const cancel = editor.getByRole('button', { name: 'Cancel' });
+    await expect(editor.getByLabel('Name', { exact: true })).toBeFocused();
+    expect(await editor.evaluate(node => node.closest('table') === null)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
+    const initialSave = await save.boundingBox();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    expect(initialSave!.y + initialSave!.height).toBeLessThanOrEqual(height);
+
+    const first = editor.getByRole('checkbox', { name: /Demo client 01/ });
+    const last = editor.getByRole('checkbox', { name: /Demo client 16/ });
+    expect((await first.boundingBox())?.x).toBe((await last.boundingBox())?.x);
+    await last.scrollIntoViewIfNeeded();
+    await last.check();
+    await expect(last).toBeChecked();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    expect(await save.boundingBox()).toEqual(initialSave);
+
+    await page.mouse.click(2, 2);
+    await expect(last).toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect(edit).toBeFocused();
+    await edit.press('Enter');
+    await expect(last).not.toBeChecked();
+    await cancel.click();
+    await expect(edit).toBeFocused();
   });
 }
 

@@ -41,7 +41,7 @@ const LINK_STATE: Record<StatementLinkSummary['state'], { label: string; variant
   active: { label: 'Active', variant: 'success' },
   pending: { label: 'Sending', variant: 'info' },
   failed: { label: 'Not sent', variant: 'danger' },
-  revoked: { label: 'Revoked', variant: 'warning' },
+  revoked: { label: 'Turned off', variant: 'warning' },
   expired: { label: 'Expired', variant: 'default' },
   used_up: { label: 'Used up', variant: 'default' },
 };
@@ -174,7 +174,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
     setDialogue((current) => (current?.step === 'choose' ? { ...current, revoking } : current));
   };
 
-  // Turns off one active link. The row shows "Revoked" from the answer at
+  // Turns off one active link. The row shows "Turned off" from the answer at
   // once; nothing about the stub, the address or the link itself is shown.
   const revoke = async (link: StatementLinkSummary): Promise<void> => {
     if (dialogue?.step !== 'choose' || dialogue.revoking?.linkId !== link.id) return;
@@ -417,15 +417,15 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                               className="shrink-0"
                               disabled={busy !== null}
                               onClick={() => setRevoking({ linkId: link.id, reason: '', error: null })}
-                              aria-label={`Revoke the ${dateLabel(link.pay_date)} link`}
+                              aria-label={`Turn off this link for ${dateLabel(link.pay_date)}`}
                             >
-                              Revoke link
+                              Turn off this link
                             </Button>
                           )}
                         </div>
                         {confirming && (
                           <div className="mt-2 space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
-                            <p className="text-sm text-neutral-700">The link stops working right away. The worker can be sent a new one.</p>
+                            <p className="text-sm text-neutral-700">Turn off this link? It will stop working right away. You can send the worker a new one.</p>
                             <label className="block text-sm font-medium text-neutral-800" htmlFor={`statement-revoke-reason-${link.id}`}>
                               Why turn it off?
                             </label>
@@ -447,7 +447,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                                 disabled={busy !== null && busy !== `link-${link.id}`}
                                 onClick={() => { void revoke(link); }}
                               >
-                                Revoke link
+                                Turn off this link
                               </Button>
                             </div>
                           </div>

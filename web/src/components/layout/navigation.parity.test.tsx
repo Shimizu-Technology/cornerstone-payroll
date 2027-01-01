@@ -1564,9 +1564,9 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
         expect(screen.queryByRole('link', { name })).toBeNull();
       }
 
-      const input = screen.getByRole('textbox', { name: 'Find a page or client' });
+      const input = screen.getByRole('textbox', { name: role === 'client' ? 'Find a page' : 'Find a page or client' });
       await userEvent.setup().type(input, 'Employee app');
-      const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+      const dialog = screen.getByRole('dialog', { name: role === 'client' ? 'Find a page' : 'Find a page or client' });
       // The firm-wide legal text page isn't a client's employee app page, so it stays.
       expect(within(dialog).queryByRole('button', { name: /Employee app(?! legal text)/i })).toBeNull();
     },
@@ -1588,9 +1588,9 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
           expectedClientSections({ employeePortalEnabled: false, viewer: clientAccessLevel === 'viewer' }),
         );
 
-        const input = screen.getByRole('textbox', { name: 'Find a page or client' });
+        const input = screen.getByRole('textbox', { name: 'Find a page' });
         await userEvent.setup().type(input, 'Employee app');
-        const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+        const dialog = screen.getByRole('dialog', { name: 'Find a page' });
         expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
         view.unmount();
       }
@@ -1778,8 +1778,8 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
-    const input = screen.getByRole('textbox', { name: 'Find a page or client' });
+    const dialog = screen.getByRole('dialog', { name: 'Find a page' });
+    const input = screen.getByRole('textbox', { name: 'Find a page' });
 
     await user.type(input, 'portal');
     expect(readCommandTitles(dialog)).toContain('Documents');
@@ -1894,8 +1894,8 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
         </MemoryRouter>,
       );
 
-      const input = screen.getByRole('textbox', { name: 'Find a page or client' });
-      const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+      const input = screen.getByRole('textbox', { name: role === 'client' ? 'Find a page' : 'Find a page or client' });
+      const dialog = screen.getByRole('dialog', { name: role === 'client' ? 'Find a page' : 'Find a page or client' });
 
       for (const item of sidebarItems) {
         await user.clear(input);

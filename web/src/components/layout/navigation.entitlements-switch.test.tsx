@@ -159,8 +159,8 @@ describe('Limited entitlement summary tagging across client switches and failed 
     await waitFor(() => expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull());
     expect(screen.queryByRole('link', { name: 'App sign-ups' })).toBeNull();
 
-    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
-    const input = within(dialog).getByRole('textbox', { name: 'Find a page or client' });
+    const dialog = screen.getByRole('dialog', { name: 'Find a page' });
+    const input = within(dialog).getByRole('textbox', { name: 'Find a page' });
     await user.type(input, 'Employee app');
     expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
   });

@@ -150,31 +150,39 @@ describe('Users accessible account controls', () => {
     apiMocks.users.update.mockResolvedValue({ data: savedUser });
     render(<Users />);
 
-    await user.click(inPresentation(await screen.findAllByRole('button', { name: 'Edit' }), presentation));
-    const name = inPresentation(screen.getAllByRole('textbox', { name: 'Name' }), presentation);
-    const role = inPresentation(screen.getAllByRole('combobox', { name: 'Role' }), presentation);
+    const edit = inPresentation(await screen.findAllByRole('button', { name: 'Edit' }), presentation);
+    await user.click(edit);
+    const panel = screen.getByRole('dialog', { name: 'Edit access for Ari Ledger' });
+    expect(panel.closest('table')).toBeNull();
+    const dialog = within(panel);
+    const name = dialog.getByRole('textbox', { name: 'Name' });
+    const role = dialog.getByRole('combobox', { name: 'Role' });
+    await waitFor(() => expect(panel.contains(document.activeElement)).toBe(true));
     await user.clear(name);
     await user.type(name, 'Unsaved name');
     await user.selectOptions(role, 'client');
-    await user.click(inPresentation(screen.getAllByRole('button', { name: 'Cancel editing Ari Ledger (ari-ledger@example.invalid)' }), presentation));
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
     expect(apiMocks.users.update).not.toHaveBeenCalled();
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
+    expect(document.activeElement).toBe(edit);
 
-    await user.click(inPresentation(screen.getAllByRole('button', { name: 'Edit' }), presentation));
-    const restoredName = inPresentation(screen.getAllByRole('textbox', { name: 'Name' }), presentation) as HTMLInputElement;
-    const restoredRole = inPresentation(screen.getAllByRole('combobox', { name: 'Role' }), presentation) as HTMLSelectElement;
+    await user.click(edit);
+    const reopened = within(screen.getByRole('dialog', { name: 'Edit access for Ari Ledger' }));
+    const restoredName = reopened.getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
+    const restoredRole = reopened.getByRole('combobox', { name: 'Role' }) as HTMLSelectElement;
     expect(restoredName.value).toBe('Ari Ledger');
     expect(restoredRole.value).toBe('accountant');
     await user.clear(restoredName);
     await user.type(restoredName, 'Ari Verified');
     await user.selectOptions(restoredRole, 'manager');
-    await user.click(inPresentation(screen.getAllByRole('button', { name: 'Save' }), presentation));
+    await user.click(reopened.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledExactlyOnceWith(2, {
       name: 'Ari Verified', role: 'manager', company_ids: [1, 2],
     }));
     expect(apiMocks.assignments.updateClientManagement).not.toHaveBeenCalled();
     await screen.findAllByText('Ari Verified');
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
+    expect(document.activeElement).toBe(edit);
   }, 15000);
 
   it('lets an administrator choose the invitation role by name and cancel without creating a user', async () => {
@@ -207,7 +215,7 @@ describe('Users accessible account controls', () => {
     expect(screen.queryByRole('combobox', { name: 'Role' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Close' }));
     await user.click(inPresentation(screen.getAllByRole('button', { name: 'Edit' }), presentation));
-    await user.click(inPresentation(screen.getAllByRole('button', { name: 'Save' }), presentation));
+    await user.click(within(screen.getByRole('dialog', { name: 'Edit access for Ari Ledger' })).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledExactlyOnceWith(2, {
       name: 'Ari Ledger', role: 'accountant', company_ids: [1, 2],
     }));

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -115,8 +115,40 @@ describe('CompanySwitcher', () => {
 
     expect(screen.getByText('Production clients')).toBeTruthy();
     expect(screen.getByText('Test workspaces')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Payroll clients' })).toBeTruthy();
+    expect(screen.queryByText('Switch', { exact: true })).toBeNull();
     expect(screen.getByText('Training replay · ready')).toBeTruthy();
     expect(screen.queryByText('Demo')).toBeNull();
+  });
+
+  it.each([2, 7, 8])('shows a client their %i companies and only adds search when needed', async (count) => {
+    const user = userEvent.setup();
+    const context = companyContext();
+    const companies = Array.from({ length: count }, (_, index) => ({
+      ...context.companies[0], id: index + 1, name: `Sample Company ${index + 1}`,
+    }));
+    companyContext.mockReturnValue({ ...context, companies, activeCompany: companies[0] });
+    render(<MemoryRouter><CompanySwitcher isClient /></MemoryRouter>);
+
+    const trigger = screen.getByRole('button', { name: /Sample Company 1/ });
+    expect(within(trigger).getByText(`Your companies (${count})`)).toBeTruthy();
+    expect(within(trigger).getByText('Switch')).toBeTruthy();
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    const list = screen.getByRole('group', { name: 'Your companies' });
+    expect(within(list).queryByText('Production clients')).toBeNull();
+    expect(within(list).getAllByRole('button')).toHaveLength(count);
+    if (count >= 8) {
+      const search = within(list).getByRole('searchbox', { name: 'Search your companies' });
+      expect(search.getAttribute('placeholder')).toBe('Search your companies…');
+      expect(document.activeElement).toBe(search);
+    } else {
+      expect(within(list).queryByRole('searchbox')).toBeNull();
+      expect(document.activeElement).toBe(within(list).getByRole('button', { name: 'Sample Company 1' }));
+    }
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Your companies' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('shows a grey Demo chip only for demo companies in the switcher and single-company client header', () => {
