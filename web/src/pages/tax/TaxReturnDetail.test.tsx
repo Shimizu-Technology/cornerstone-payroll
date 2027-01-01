@@ -1217,10 +1217,14 @@ describe('What is read only when it is seen', () => {
   });
 
   it('waits while the page is being printed', async () => {
+    // Nothing is read before printing starts, however slow the page was to load.
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     watch(0);
     renderDetail();
     await section('Our fee');
     act(() => { window.dispatchEvent(new Event('beforeprint')); });
+    hidden.mockRestore();
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await pause();
     expect(mocks.api.listConsentsWithForms).not.toHaveBeenCalled();
     act(() => { window.dispatchEvent(new Event('afterprint')); });
