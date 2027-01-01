@@ -176,10 +176,10 @@ RSpec.describe "Tax return review", type: :request do
     expect(response.parsed_body.dig("return", "review")).to include("before_rule" => false, "approved_by" => nil)
 
     post "#{returns_path}/bulk", headers: tax_sign_in(preparer), as: :json,
-      params: { ids: [tax_return.id], bulk_action: "move_stage", value: stages.fetch("ready_to_sign").id }
+      params: { ids: [ tax_return.id ], bulk_action: "move_stage", value: stages.fetch("ready_to_sign").id }
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.fetch("run")).to include("failed" => 1, "changed" => 0,
-      "results" => [include("code" => "tax_review_required", "message" => "A reviewer needs to approve this first.")])
+      "results" => [ include("code" => "tax_review_required", "message" => "A reviewer needs to approve this first.") ])
   end
 
   it "refuses turning on the review rule while an unapproved return is in the stage" do
