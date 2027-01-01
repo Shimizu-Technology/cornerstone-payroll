@@ -251,7 +251,7 @@ RSpec.describe TaxMigration::Runner, :rls do
       expect(TaxReturnIncomeSource.for_organization(organization).find_by!(legacy_source_id: "1"))
         .to have_attributes(payer_name: "Employer Sample", source_type: "w2")
       expect(TaxReturn.find(returns.fetch(2))).to have_attributes(signature_status: "waived", filing_status: "filed_irs",
-        stage: stages.fetch("complete"))
+        stage: stages.fetch("complete"), review_rule_exempt: true)
       expect(TaxReturn.find(returns.fetch(3))).to have_attributes(signature_status: "requested",
         discount_reason: TaxMigration::TablesOneToTwelve::DISCOUNT_REASON,
         fee_line_items: [ { "label" => "Payroll filings", "amount_cents" => 12_345 } ])
@@ -327,7 +327,7 @@ RSpec.describe TaxMigration::Runner, :rls do
       tax_return_id = LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(1)
       # Legacy 2 (active, grant-linked) is bound; legacy 4 (terminated) is a name only.
       expect(TaxReturn.find(tax_return_id)).to have_attributes(assigned_to_id: employee, reviewed_by_id: nil,
-        legacy_assigned_actor_name: "Preparer Bravo", legacy_reviewed_actor_name: "Former Reviewer")
+        review_preparer_ids: [ employee ], legacy_assigned_actor_name: "Preparer Bravo", legacy_reviewed_actor_name: "Former Reviewer")
       events = TaxReturnWorkflowEvent.for_organization(organization).index_by(&:legacy_source_id)
       expect(events.fetch("3")).to have_attributes(actor_type: "legacy", actor_user_id: employee, legacy_actor_name: "Preparer Bravo")
       expect(events.fetch("4")).to have_attributes(actor_user_id: nil, legacy_actor_name: "Former Reviewer")

@@ -33,7 +33,7 @@ module Api
         SUMMARY_PREVIEW = 10
         SIGNATURE_REFUSAL = "signature_required_before_filing"
 
-        before_action :set_tax_return, only: %i[show update transition events]
+        before_action :set_tax_return, only: %i[show update transition approve send_back events]
 
         # GET /api/v1/tax_practice/returns
         # Every filter the Returns list offers runs here, in SQL (see
@@ -235,7 +235,44 @@ module Api
           render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id, client_email: client_email }
         end
 
+        def approve
+          client_email = nil
+          previous_stage_id = nil
+          after_record = lambda do
+            client_email = client_email_after_move(previous_stage_id) if @tax_return.tax_workflow_stage_id != previous_stage_id
+          end
+          save_return!(@tax_return, stage_change: true, after_record: after_record) do
+            @tax_return.lock!
+            lock_stage_for_share!(@tax_return)
+            previous_stage_id = @tax_return.tax_workflow_stage_id
+            move = ActiveModel::Type::Boolean.new.cast(params[:move_to_next_stage]) != false
+            expected_stage_id = params.key?(:expected_next_stage_id) ? tax_record_id(params[:expected_next_stage_id]) : :unspecified
+            review(@tax_return).approve!(version: params[:expected_updated_at], reason: params[:review_reason],
+              move_to_next_stage: move, expected_stage_id: expected_stage_id)
+          end
+          return if performed?
+
+          render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id, client_email: client_email }
+        end
+
+        def send_back
+          note = nil
+          after_record = lambda do
+            TaxReturnWorkflowEvent.record!(@tax_return, current_user, "sent_back", "Sent back: #{note}")
+          end
+          save_return!(@tax_return, stage_change: true, after_record: after_record) do
+            @tax_return.lock!
+            lock_stage_for_share!(@tax_return)
+            note = review(@tax_return).send_back!(version: params[:expected_updated_at], note: params[:send_back_note])
+          end
+          render json: { return: detail(@tax_return) } unless performed?
+        end
+
         private
+
+        def review(tax_return)
+          TaxReturns::Review.new(tax_return, actor: current_user, admin: current_tax_grant.admin?)
+        end
 
         # The client status email for the move (TaxReturns::StageNotice), or
         # nil. skip_client_email: true records it as skipped by staff. It runs
@@ -318,7 +355,7 @@ module Api
         # A refusal is logged and rendered as 422.
         def save_return!(tax_return, stage_change: false, after_record: nil)
           created = tax_return.new_record?
-          TaxReturn.transaction do
+          TaxReturn.transaction(requires_new: true) do
             yield
             next unless tax_return.saved_changes?
 
@@ -329,9 +366,13 @@ module Api
             }.compact)
             after_record&.call
           end
+        rescue TaxReturns::Review::Refusal => error
+          render_tax_refused(code: error.code, record: tax_return, error: error.message)
         rescue ActiveRecord::RecordInvalid
           if tax_return.signature_refused?
             render_signature_refused(tax_return)
+          elsif (code = tax_return.review_refusal)
+            render_review_refused(tax_return, code)
           else
             render_tax_refused(code: "tax_return_invalid", record: tax_return)
           end
@@ -339,6 +380,17 @@ module Api
           tax_return.errors.add(:tax_year, "already has a return of this type and form for the client")
           render_tax_refused(code: "tax_return_duplicate", record: tax_return)
         rescue ActiveRecord::StatementInvalid => error
+          message = error.message
+          if message.include?(TaxReturnReviewGuards::EDIT_ERROR)
+            return render_review_refused(tax_return, TaxReturn::REVIEW_EDIT_BLOCKED)
+          end
+          if message.include?(TaxReturnReviewGuards::REVIEW_ERROR) || message.include?(TaxReturnReviewGuards::FILING_CHECK)
+            return render_review_refused(tax_return, TaxReturn::REVIEW_REQUIRED)
+          end
+          if message.include?(TaxReturnReviewGuards::APPROVAL_ERROR)
+            return render_tax_refused(code: "tax_review_stale", record: tax_return,
+              error: "This approval couldn’t be saved. Reload the return and review it again.")
+          end
           raise unless signature_violation?(error)
 
           tax_return.errors.add(:signature_status, TaxReturn::SIGNATURE_REQUIRED, message: "must be signed or waived first")
@@ -373,6 +425,11 @@ module Api
           raise ActiveRecord::RecordInvalid, @tax_return
         end
 
+        def render_review_refused(tax_return, code)
+          render_tax_refused(code: code.to_s, record: tax_return, error: TaxReturn::REVIEW_MESSAGES.fetch(code),
+            metadata: { stage_id: tax_return.tax_workflow_stage_id })
+        end
+
         def render_signature_refused(tax_return)
           render_tax_refused(code: SIGNATURE_REFUSAL, record: tax_return,
             error: "The return needs a signed or waived signature before it can be filed or enter this stage",
@@ -385,9 +442,10 @@ module Api
         end
 
         def detail(tax_return)
+          tax_return.reload if tax_return.saved_changes?
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,
-            document_count: tax_return.documents.for_organization(tax_organization).live.count)
+            document_count: tax_return.documents.for_organization(tax_organization).live.count).merge(review: review(tax_return).payload)
         end
 
         def list_query

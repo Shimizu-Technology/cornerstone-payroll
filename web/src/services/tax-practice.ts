@@ -422,7 +422,22 @@ export interface TaxWorkflowEvent {
   occurred_at: string;
 }
 
+export interface TaxReturnReview {
+  expected_updated_at: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  before_rule: boolean;
+  in_review: boolean;
+  sent_back_note?: string | null;
+  can_approve?: boolean;
+  can_send_back: boolean;
+  requires_reason?: boolean;
+  is_own_work?: boolean;
+  next_stage: { id: number; name: string; notify_client: boolean } | null;
+}
+
 export interface TaxReturnDetail extends TaxReturnSummary {
+  review?: TaxReturnReview;
   drt_confirmation: string | null;
   irs_confirmation: string | null;
   signature_requested_at: string | null;
@@ -600,6 +615,7 @@ export interface TaxWorkflowStage {
   position: number;
   notify_client: boolean;
   is_active: boolean;
+  requires_review_before_entry?: boolean;
   requires_signature_before_entry: boolean;
   requests_signature_on_entry: boolean;
   is_terminal: boolean;
@@ -615,6 +631,7 @@ export interface TaxWorkflowStageInput {
   description?: string | null;
   color?: string | null;
   notify_client?: boolean;
+  requires_review_before_entry?: boolean;
   requires_signature_before_entry?: boolean;
   requests_signature_on_entry?: boolean;
   is_terminal?: boolean;
@@ -917,6 +934,11 @@ export const taxPracticeApi = {
       `${returnPath(id)}/transition`,
       { tax_workflow_stage_id: stageId, ...(options.skipClientEmail ? { skip_client_email: true } : {}) },
     ),
+  approveReturn: (id: number, input: {
+    expected_updated_at: string; expected_next_stage_id: number | null; review_reason?: string; skip_client_email: boolean;
+  }) => api.post<{ return: TaxReturnDetail }>(`${returnPath(id)}/approve`, input).then((response) => response.return),
+  sendReturnBack: (id: number, input: { expected_updated_at: string; send_back_note: string }) =>
+    api.post<{ return: TaxReturnDetail }>(`${returnPath(id)}/send_back`, input).then((response) => response.return),
   listClientEmails: (returnId: number, signal?: AbortSignal) =>
     api.get<TaxClientEmailState>(`${returnPath(returnId)}/client_emails`, undefined, { signal }),
   previewClientEmail: (returnId: number, stageId: number, signal?: AbortSignal) =>

@@ -1,0 +1,158 @@
+# frozen_string_literal: true
+
+module TaxReturns
+  # The caller holds the return lock and records its normal workflow changes
+  # and audit entry in the same transaction as the review action.
+  class Review
+    class Refusal < StandardError
+      attr_reader :code
+
+      def initialize(code, message)
+        @code = code
+        super(message)
+      end
+    end
+
+    def initialize(tax_return, actor:, admin:)
+      @tax_return = tax_return
+      @actor = actor
+      @admin = admin
+    end
+
+    def payload
+      event = tax_return.review_approval_event
+      permissions = approval_permissions
+      next_stage = next_review_stage if permissions[:can_approve]
+      {
+        expected_updated_at: tax_return.tax_review_version,
+        approved_by: event&.actor_name, approved_at: event&.occurred_at&.iso8601,
+        before_rule: tax_return.review_rule_exempt, in_review: in_review?, sent_back_note: sent_back_note,
+        can_send_back: reviewer? && (in_review? || tax_return.stage&.requires_review_before_entry == true),
+        next_stage: next_stage&.slice(:id, :name, :notify_client),
+        **permissions
+      }
+    end
+
+    def approve!(version:, reason:, move_to_next_stage:, expected_stage_id: :unspecified)
+      require_reviewer!
+      refuse("already_approved", "This return is already approved.") if tax_return.review_approval_event_id
+      require_current_version!(version)
+      refuse("stage", "Move this return to review before approving it.") unless in_review?
+
+      policy = TaxPracticeSetting.lock_for!(tax_return.organization_id).self_approval_policy
+      if own_work?
+        refuse("self_approval_denied", "Ask another reviewer to approve this return.") unless self_approval_allowed?(policy)
+
+        checked = checked_note(reason, field: "reason", message: "Enter a reason between 3 and 300 characters.")
+      end
+
+      target = next_review_stage(lock: true) if move_to_next_stage
+      if expected_stage_id != :unspecified && expected_stage_id != target&.id
+        refuse("stale", "The next stage changed. Reload the page and review it again.")
+      end
+      event = TaxReturnWorkflowEvent.record!(tax_return, actor, "approved",
+        checked ? "Approved their own work: #{checked}" : "Approved by #{actor.name.to_s.first(200)}",
+        metadata: { return_version: version })
+      tax_return.review_approval_event = event
+      tax_return.review_rule_exempt = false
+      tax_return.stage = target if target
+      tax_return.save!
+    end
+
+    def send_back!(version:, note:)
+      require_reviewer!
+      require_current_version!(version)
+      unless in_review? || tax_return.stage&.requires_review_before_entry
+        refuse("stage", "This return is already back with the preparer.")
+      end
+
+      checked = checked_note(note, field: "note", message: "Write what needs fixing in 480 characters or fewer.", length: 1..480)
+      review_stage = in_review? ? tax_return.stage : stages.find_by(platform_default_key: TaxWorkflowStage::REVIEW_STAGE_KEY)
+      target = stages.active.where(requires_review_before_entry: false)
+        .where("(position, id) < (?, ?)", review_stage&.position, review_stage&.id)
+        .order(position: :desc, id: :desc).lock("FOR SHARE").first
+      refuse("no_previous_stage", "Set an active stage before review to send this return back.") unless target
+
+      tax_return.stage = target
+      # A filed return going back for preparation has to be approved again.
+      # The filing change is also captured in the normal return history.
+      if tax_return.filed?
+        tax_return.filing_status = "not_filed"
+        tax_return.filed_at = nil
+      end
+      tax_return.save!
+      checked
+    end
+
+    private
+
+    attr_reader :tax_return, :actor, :admin
+
+    def sent_back_note
+      return if in_review? || tax_return.stage&.requires_review_before_entry
+
+      event = tax_return.workflow_events.where(event_type: %w[status_changed sent_back]).order(id: :desc).first
+      event.description if event&.event_type == "sent_back"
+    end
+
+    def reviewer?
+      admin || tax_return.reviewed_by_id == actor.id
+    end
+
+    def approval_permissions
+      return {} unless in_review? && !tax_return.review_approval_event_id
+      return { can_approve: false } unless reviewer?
+      return { can_approve: true } unless own_work?
+
+      allowed = self_approval_allowed?(TaxPracticeSetting.current_for(tax_return.organization).self_approval_policy)
+      { can_approve: allowed, requires_reason: allowed, is_own_work: true }
+    end
+
+    def own_work?
+      tax_return.own_work_for_review?(actor)
+    end
+
+    def self_approval_allowed?(policy)
+      policy == "anyone_with_reason" || (policy == "admins_with_reason" && admin)
+    end
+
+    def in_review?
+      tax_return.stage&.platform_default_key == TaxWorkflowStage::REVIEW_STAGE_KEY
+    end
+
+    def stages
+      TaxWorkflowStage.for_organization(tax_return.organization_id)
+    end
+
+    def next_review_stage(lock: false)
+      current = tax_return.stage
+      scope = stages.active.where(requires_review_before_entry: true)
+        .where("(position, id) > (?, ?)", current.position, current.id).ordered
+      scope = scope.lock("FOR SHARE") if lock
+      scope.first
+    end
+
+    def require_reviewer!
+      return if reviewer?
+
+      refuse("reviewer_required", "The assigned reviewer or a Tax admin can do this.")
+    end
+
+    def require_current_version!(version)
+      return if version == tax_return.tax_review_version
+
+      refuse("stale", "This return changed since you opened it. Reload the page and review it again.")
+    end
+
+    def checked_note(value, field:, message:, length: 3..300)
+      checked = value.is_a?(String) ? value.strip : ""
+      return checked if length.cover?(checked.length)
+
+      refuse("#{field}_required", message)
+    end
+
+    def refuse(code, message)
+      raise Refusal.new("tax_review_#{code}", message)
+    end
+  end
+end

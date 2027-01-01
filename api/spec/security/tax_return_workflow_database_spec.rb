@@ -80,6 +80,36 @@ RSpec.describe "Tax return workflow database guards", :rls do
       .to include("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM payroll_app;")
   end
 
+  it "refuses unapproved stage entry, filing, enabling a review flag and a forged historical exemption in SQL" do
+    enforce_as_runtime_role!
+    row = seed!(org_a, "Approval")
+    id = row.fetch(:tax_return).id
+    stages = row.fetch(:stages)
+    TenantScope.with_tax_staff(org_a.id) do
+      refused(/tax_return_review_required/) do
+        connection.execute("UPDATE tax_returns SET tax_workflow_stage_id = #{stages.fetch('ready_to_sign').id} WHERE id = #{id}")
+      end
+      refused(/tax_returns_review_before_filing/) do
+        connection.execute("UPDATE tax_returns SET signature_status = 'signed', filing_status = 'filed_irs' WHERE id = #{id}")
+      end
+      refused(/tax_stage_has_unapproved_returns/) do
+        connection.execute("UPDATE tax_workflow_stages SET requires_review_before_entry = true WHERE id = #{stages.fetch('in_preparation').id}")
+      end
+      refused(/tax_return_review_exemption/) do
+        connection.execute("UPDATE tax_returns SET review_rule_exempt = true WHERE id = #{id}")
+      end
+      refused(/tax_return_invalid_approval/) do
+        connection.execute("UPDATE tax_returns SET review_approval_event_id = 1 WHERE id = #{id}")
+      end
+      return_record = row.fetch(:tax_return)
+      forged = TaxReturnWorkflowEvent.record!(return_record, staff_a, "approved", "Fabricated approval",
+        metadata: { return_version: return_record.tax_review_version })
+      refused(/tax_return_invalid_approval/) do
+        connection.execute("UPDATE tax_returns SET review_approval_event_id = #{forged.id} WHERE id = #{id}")
+      end
+    end
+  end
+
   it "passes every runtime verifier as payroll_app and hides every row from Payroll scopes" do
     enforce_as_runtime_role!
     expect(RlsDatabase.verify_isolated_runtime!(connection)).to be(true)
@@ -186,6 +216,7 @@ RSpec.describe "Tax return workflow database guards", :rls do
     id = a[:tax_return].id
 
     TenantScope.with_tax_staff(org_a.id) do
+      connection.execute("UPDATE tax_returns SET return_type = 'notice' WHERE id = #{id}")
       connection.execute("UPDATE tax_workflow_stages SET slug = 'renamed_step', name = 'Anything', position = 0 " \
         "WHERE id = #{filing.id}")
       refused(/tax_return_signature_required/, error: PG::CheckViolation) do

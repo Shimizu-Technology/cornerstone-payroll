@@ -305,6 +305,9 @@ module TaxMigration
           requests_signature_on_entry: default&.dig(:requests_signature_on_entry) == true,
           is_terminal: default&.dig(:is_terminal) == true, portal_action_kind: default&.dig(:portal_action_kind) || "none"
         )
+        if stage.new_record?
+          stage.requires_review_before_entry = default&.dig(:requires_review_before_entry) == true
+        end
         write("workflow_stages", stage)
         @stage_ids[Integer(row["id"])] = stage
       end
@@ -356,11 +359,45 @@ module TaxMigration
     # the database checks and the signature-before-entry trigger still apply.
     def import_tax_returns
       existing = mapped_records(TaxReturn, "tax_return")
-      each_row("tax_returns") do |row|
-        tax_return = existing[mapped("tax_return", row["id"])] || adopted(TaxReturn, row) || new_record(TaxReturn)
-        assign("tax_returns", row, tax_return, return_attributes(row, tax_return))
-        write("tax_returns", tax_return, "tax_return", row, validate: false)
+      previous_preparers = previous_legacy_preparers
+      ApplicationRecord.transaction(requires_new: true) do
+        connection = ApplicationRecord.connection
+        connection.execute("SET LOCAL app.tax_return_history_import = 'on'")
+        each_row("tax_returns") do |row|
+          tax_return = existing[mapped("tax_return", row["id"])] || adopted(TaxReturn, row) || new_record(TaxReturn)
+          attributes = return_attributes(row, tax_return)
+          attributes[:review_preparer_ids] = (tax_return.review_preparer_ids + previous_preparers.fetch(Integer(row["id"]), [])).uniq.sort
+          if tax_return.new_record?
+            stage = @stage_ids[row["workflow_stage_id"] && Integer(row["workflow_stage_id"])]
+            attributes[:review_rule_exempt] = !!(stage&.requires_review_before_entry || attributes[:filed_at].present? ||
+              TaxReturn::FILED_STATUSES.include?(attributes[:filing_status]))
+          end
+          assign("tax_returns", row, tax_return, attributes)
+          write("tax_returns", tax_return, "tax_return", row, validate: false)
+        end
+        connection.execute("SET LOCAL app.tax_return_history_import = ''")
       end
+    end
+
+    # The old assignment events log display names, without a preparer ID.
+    # Match both sides against the legacy staff directory and keep all bound
+    # matches when two legacy staff share a name.
+    def previous_legacy_preparers
+      staff_by_name = Hash.new { |names, name| names[name] = [] }
+      @source.rows("users").each do |user|
+        id = @staff.user_id(user["id"])
+        name = @actors.name(user["id"])
+        staff_by_name[name.downcase] << id if id && name
+      end
+      by_return = Hash.new { |returns, id| returns[id] = [] }
+      @source.rows("workflow_events").each do |row|
+        next unless enum("workflow_events", "event_type", row) == "assigned"
+
+        [ row["old_value"], row["new_value"] ].each do |name|
+          by_return[Integer(row["tax_return_id"])].concat(staff_by_name.fetch(name.to_s.squish.downcase, []))
+        end
+      end
+      by_return
     end
 
     def return_attributes(row, tax_return)
