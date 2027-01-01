@@ -16,7 +16,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example,stranger@client-time.example"
+    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example,stranger@client-time.example,worker@client-time.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
   ensure
     ENV[DemoOutbound::ENV_KEY] = saved
@@ -127,7 +127,9 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   it "keeps the hours preview restricted to staff and authorized time managers" do
     other = create_live_demo_company(organization: organization, name: "Other Kitchen", fixture_key: "other-hours-preview")
-    employee_login = create(:user, role: :portal_employee, organization: organization, company: company)
+    employee_login = create(:user, role: :portal_employee, organization: organization, company: company,
+      email: "worker@client-time.example")
+    EmployeeAccountLink.create!(user: employee_login, company: company, employee: worker, status: "active")
     recorded_shift
 
     call_time(:get, "workforce_exports", range)
