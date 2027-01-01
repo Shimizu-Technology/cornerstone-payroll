@@ -60,7 +60,7 @@ type EditableSourceRow = MosaSourceRow;
 // The boxes staff tick before Apply. They sit in the bar that holds Apply, so it's clear what it waits for.
 const OVERWRITE_TICK = 'Replace existing hours, tips and direct loan deductions';
 const HAND_EDITED_TICK = 'Replace the hand-entered hours with the Revel hours above.';
-const MATCHES_TICK = 'I reviewed these suggestions and they point to the correct employees.';
+const MATCHES_TICK = 'I reviewed the suggested name matches above and they point to the correct employees.';
 const TICK_FOCUS = 'focus:outline-2 focus:outline-offset-4 focus:outline-primary-700';
 const SUPPORTED_REVIEWED_IMPORT_ROLES = new Set(['revel_hours', 'supplemental_workbook']);
 
@@ -125,6 +125,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   // Pay was saved but the review did not reload; offer a reload without saving again.
   const [reviewReloadNeeded, setReviewReloadNeeded] = useState(false);
   const reviewRef = useRef<HTMLDivElement>(null);
+  const ticksRef = useRef<HTMLFieldSetElement>(null);
   const nextAttentionRow = useRef(0);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
@@ -998,11 +999,18 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   // What still blocks Apply, in plain words, with a way to jump to each item. The boxes to
   // tick are in the bar beside Apply; the button for one goes to what it's about.
   const unresolvedRows = [...incompleteSourceRows, ...includedBlockingRows.filter((row) => !incompleteSourceRows.includes(row))];
-  const goTo = (target: HTMLElement | null | undefined, block: ScrollLogicalPosition = 'center') => {
+  // A box or button lands in the middle with its label; a section, which can be taller
+  // than the screen, starts at the top.
+  const goTo = (target: HTMLInputElement | HTMLElement | null | undefined, block: ScrollLogicalPosition = 'center') => {
     target?.scrollIntoView?.({ block });
+    if (target && 'labels' in target) target.labels?.[0]?.scrollIntoView?.({ block: 'nearest' });
     target?.focus({ preventScroll: true });
   };
-  const jumpToSection = (name: string, block?: ScrollLogicalPosition) => goTo(reviewRef.current?.querySelector<HTMLElement>(`[data-attention="${name}"]`), block);
+  // On a short screen the boxes scroll too, so the section's own box comes into view with it.
+  const jumpToSection = (name: string) => {
+    ticksRef.current?.querySelector<HTMLElement>(`[data-tick="${name}"]`)?.scrollIntoView?.({ block: 'nearest' });
+    goTo(reviewRef.current?.querySelector<HTMLElement>(`[data-attention="${name}"]`), 'start');
+  };
   // The box that is still empty on that change, or the first one staff can use.
   const jumpToClientChange = (changeIndex: number) => {
     const row = reviewRef.current?.querySelector<HTMLElement>(`[data-client-change="${changeIndex}"]`);
@@ -1018,9 +1026,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     nextAttentionRow.current += 1;
     const field = Array.from(reviewRef.current?.querySelectorAll<HTMLElement>('select[aria-label^="Outcome for "]') || [])
       .filter((candidate) => candidate.getAttribute('aria-label') === `Outcome for ${row.source_employee_name}`);
-    const target = field.find((candidate) => candidate.offsetParent !== null) || field[0];
-    target?.scrollIntoView?.({ block: 'center' });
-    target?.focus();
+    goTo(field.find((candidate) => candidate.offsetParent !== null) || field[0]);
   };
   const clientChangesTick = `${clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}${removals > 0 ? ' Remove these hours from this payroll.' : ''}${changedPaidLeave.length > 0 ? ' I’ll check the listed paychecks myself.' : ''}`;
   const overwriteTick = `${OVERWRITE_TICK} with the reviewed source values for ${overwriteRows.length > 3 ? `the ${overwriteRows.length} people listed above` : overwriteRows.map((row) => row.employee_name).join(', ')}.`;
@@ -1048,7 +1054,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       reason: unanswered
         ? `the client’s change for ${unanswered.employee_name || 'a missing employee'} still needs an answer`
         : undefined,
-      jump: () => (unanswered ? jumpToClientChange(unanswered.change_index) : jumpToSection('client-changes', 'start')),
+      jump: () => (unanswered ? jumpToClientChange(unanswered.change_index) : jumpToSection('client-changes')),
     });
   }
   if (missingPeriodPay.length > 0) {
@@ -1064,13 +1070,13 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     attention.push({ key: 'rows', label: `Next row needing attention (${count})`, reason: `${count} source row${count === 1 ? ' needs' : 's need'} an outcome`, jump: jumpToNextRow });
   }
   if (suggestedMatchCount > 0 && !reviewedSuggestedMatches) {
-    attention.push({ key: 'matches', label: `Confirm ${suggestedMatchCount} name match${suggestedMatchCount === 1 ? '' : 'es'}`, jump: () => jumpToSection('suggested-matches', 'start') });
+    attention.push({ key: 'matches', label: `Confirm ${suggestedMatchCount} name match${suggestedMatchCount === 1 ? '' : 'es'}`, jump: () => jumpToSection('suggested-matches') });
   }
   if (overwriteRows.length > 0 && !reviewedOverwrite) {
-    attention.push({ key: 'overwrite', label: 'Confirm replacing saved entries', jump: () => jumpToSection('overwrite', 'start') });
+    attention.push({ key: 'overwrite', label: 'Confirm replacing saved entries', jump: () => jumpToSection('overwrite') });
   }
   if (handEditedRows.length > 0 && !confirmHoursOverwrite) {
-    attention.push({ key: 'hand-edited', label: 'Confirm replacing hand-entered hours', jump: () => jumpToSection('hand-edited', 'start') });
+    attention.push({ key: 'hand-edited', label: 'Confirm replacing hand-entered hours', jump: () => jumpToSection('hand-edited') });
   }
   // Notices that do not block Apply are grouped and collapsed to one line each.
   const sourceNotices = (previewData?.preview.source_warnings || []).filter((warning) => !(warning.code === 'missing_workbook' && packageSources.length > 0));
@@ -1204,9 +1210,14 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const sourceFiles = importSourceFiles(previewData?.source_package.documents);
   const showSources = (step === 'preview' || step === 'applying') && Boolean(previewData) && Boolean(sourceFiles.pdf || sourceFiles.workbook);
 
+  // The review scrolls in its own area above the bar that holds Apply, so nothing in it can
+  // end up behind the bar: not by a jump, and not by Tab.
+  const reviewing = step === 'preview' || step === 'applying';
+
   return (<>
     <Dialog open={open} onOpenChange={handleClose} dismissOnEscape={!loading && step !== 'applying'}>
-      <DialogContent className={cn('dialog-top max-h-[calc(100dvh-8rem)] overflow-y-auto', showSources ? 'dialog-full' : 'dialog-wide max-w-6xl')}>
+      <DialogContent className={cn('dialog-top max-h-[calc(100dvh-8rem)]', reviewing ? 'flex flex-col overflow-hidden' : 'overflow-y-auto', showSources ? 'dialog-full' : 'dialog-wide max-w-6xl')}>
+        <div className={reviewing ? '-mx-4 -mt-4 min-h-0 flex-auto overflow-y-auto p-4 sm:-mx-6 sm:-mt-6 sm:p-6' : 'contents'}>
         <DialogHeader>
           <DialogTitle>Import Payroll Data</DialogTitle>
           <DialogDescription>
@@ -2002,7 +2013,9 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
           </div>
         )}
 
-        <div className={(step === 'preview' || step === 'applying') ? 'sticky -bottom-4 z-10 -mx-4 border-t border-neutral-200 bg-white px-4 pb-4 sm:-bottom-6 sm:-mx-6 sm:px-6 sm:pb-6' : undefined}>
+        </div>
+
+        <div className={reviewing ? '-mx-4 -mb-4 shrink-0 border-t border-neutral-200 bg-white px-4 pb-4 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6' : undefined}>
           {step === 'preview' && applyBlockedReason && (
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pt-3">
               <p id="apply-blocked-reason" role="status" className={cn('min-w-0 flex-1 text-sm font-medium text-amber-900', tickIsNext ? 'basis-40' : 'basis-64')}>{applyBlockedReason}</p>
@@ -2010,10 +2023,10 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             </div>
           )}
           <BusyStatus className={step === 'preview' && applyBlockedReason ? 'sr-only' : 'pt-3'} busy={step === 'applying'}>Importing payroll data and calculating taxes…</BusyStatus>
-          {(step === 'preview' || step === 'applying') && ticks.length > 0 && (
-            <fieldset disabled={step === 'applying'} aria-label="Confirm before you apply" className="max-h-[35dvh] overflow-y-auto px-1.5 pt-2">
+          {reviewing && ticks.length > 0 && (
+            <fieldset ref={ticksRef} disabled={step === 'applying'} aria-label="Confirm before you apply" className="max-h-[35dvh] overflow-y-auto px-1.5 pt-2 max-sm:max-h-[clamp(3.5rem,calc(100dvh-33.5rem),35dvh)] [@media(max-height:31rem)]:max-h-14">
               {ticks.map((tick) => (
-                <label key={tick.key} className="flex min-h-11 items-start gap-2 py-1.5 text-sm font-medium text-neutral-900">
+                <label key={tick.key} data-tick={tick.key} className="flex min-h-11 items-start gap-2 py-1.5 text-sm font-medium text-neutral-900">
                   <input type="checkbox" className={cn('mt-0.5 h-4 w-4 shrink-0', TICK_FOCUS)} disabled={tick.disabled} checked={tick.checked} onChange={(event) => tick.set(event.target.checked)} />
                   <span>{tick.words}</span>
                 </label>

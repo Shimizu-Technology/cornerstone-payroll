@@ -32,11 +32,26 @@ it('says a changed item is saved first, and only asks to recalculate a payroll t
   render(<MemoryRouter><EmployeePayItemsPanel employeeId={31} companyId={1} employeeName="Ana Example" companyName="Harbor Finch Kitchen" onPendingChange={vi.fn()} /></MemoryRouter>);
 
   await user.click(await screen.findByRole('button', { name: 'Stop' }));
-  expect(await screen.findByText(`Saved. Uniform deduction is stopped for Ana Example. ${next}`)).toBeTruthy();
+  expect(await screen.findByText(`Saved. Uniform deduction was stopped for Ana Example. ${next}`)).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Reactivate' }));
-  expect(await screen.findByText(`Saved. Uniform deduction is active again for Ana Example. ${next}`)).toBeTruthy();
+  expect(await screen.findByText(`Saved. Uniform deduction was reactivated for Ana Example. ${next}`)).toBeTruthy();
 
   await user.click(screen.getByRole('button', { name: 'Edit' }));
   await user.click(await screen.findByRole('button', { name: /^Save/ }));
-  expect(await screen.findByText(`Saved. Uniform deduction is set up for Ana Example. ${next}`)).toBeTruthy();
+  expect(await screen.findByText(`Saved. Uniform deduction was updated for Ana Example. ${next}`)).toBeTruthy();
+});
+
+it('says only what changed when a paused item is edited or an ended one is reactivated', async () => {
+  const user = userEvent.setup();
+  const paused = { ...row, active: false, end_date: '2020-01-31' };
+  mocks.list.mockResolvedValue({ employee_payroll_fields: [paused] });
+  mocks.update.mockResolvedValueOnce({ employee_payroll_field: paused, payroll_field: field }).mockResolvedValueOnce({ employee_payroll_field: { ...paused, active: true }, payroll_field: field });
+  render(<MemoryRouter><EmployeePayItemsPanel employeeId={31} companyId={1} employeeName="Ana Example" companyName="Harbor Finch Kitchen" onPendingChange={vi.fn()} /></MemoryRouter>);
+  await user.click(await screen.findByLabelText('Show stopped items (1)'));
+  await user.click(screen.getByRole('button', { name: 'Edit' }));
+  await user.click(await screen.findByRole('button', { name: /^Save/ }));
+  expect(await screen.findByText(`Saved. Uniform deduction was updated for Ana Example. ${next}`)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Reactivate' }));
+  expect(await screen.findByText(`Saved. Uniform deduction was reactivated for Ana Example. ${next}`)).toBeTruthy();
+  expect(screen.getByText(/^Ended /)).toBeTruthy();
 });

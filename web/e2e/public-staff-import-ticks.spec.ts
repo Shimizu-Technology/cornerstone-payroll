@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 // Staff import review at phone and computer widths, every API call mocked with
 // made-up people and pay: Apply is grey, the boxes it waits for sit right above
@@ -24,24 +24,38 @@ const preview = {
   },
 };
 
+async function openReview(page: Page, body: unknown = preview): Promise<Locator> {
+  const respond = (value: unknown) => ({ contentType: 'application/json', body: JSON.stringify(value) });
+  await page.route('**/admin/pay_periods/*/payroll_intake_imports', route => route.fulfill(respond({ imports: [], disposition_targets: [] })));
+  await page.route('**/admin/pay_periods/701/preview_import', route => route.fulfill(respond(body)));
+  await page.route('**/admin/pay_periods/701/apply_import', route => route.fulfill(respond({ results: { success: names.map((name, index) => ({ employee_id: index + 1, name })), errors: [] }, pay_period: {} })));
+  await page.goto('/');
+  await page.addScriptTag({ type: 'module', content: "import { mountImportModalHarness } from '/e2e/fixtures/import-dialog-harness.tsx'; mountImportModalHarness();" });
+  const dialog = page.getByRole('dialog', { name: 'Import Payroll Data' });
+  await dialog.locator('input[type="file"]').first().setInputFiles({ name: 'hours.pdf', mimeType: 'application/pdf', buffer: Buffer.from('fixture') });
+  await dialog.getByRole('button', { name: 'Preview Import' }).click();
+  return dialog;
+}
+
+// What a person would touch at the element's top, middle and bottom is the element, not the bar over it.
+const uncovered = (target: Locator): Promise<boolean> => target.evaluate(element => {
+  const box = element.getBoundingClientRect();
+  return [box.top + 2, box.top + box.height / 2, box.bottom - 2].every(y => {
+    const hit = document.elementFromPoint(box.left + Math.min(box.width / 2, 40), y);
+    return hit !== null && (element.contains(hit) || hit.contains(element) && hit.tagName === 'LABEL');
+  });
+});
+
 for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
   test(`staff find what keeps Apply grey, tick it and apply at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
-    const respond = (body: unknown) => ({ contentType: 'application/json', body: JSON.stringify(body) });
-    await page.route('**/admin/pay_periods/*/payroll_intake_imports', route => route.fulfill(respond({ imports: [], disposition_targets: [] })));
-    await page.route('**/admin/pay_periods/701/preview_import', route => route.fulfill(respond(preview)));
-    await page.route('**/admin/pay_periods/701/apply_import', route => route.fulfill(respond({ results: { success: names.map((name, index) => ({ employee_id: index + 1, name })), errors: [] }, pay_period: {} })));
-    await page.goto('/');
-    await page.addScriptTag({ type: 'module', content: "import { mountImportModalHarness } from '/e2e/fixtures/import-dialog-harness.tsx'; mountImportModalHarness();" });
-    const dialog = page.getByRole('dialog', { name: 'Import Payroll Data' });
+    const dialog = await openReview(page);
     const shot = async (name: string, target?: Locator): Promise<void> => {
       if (!process.env.EVIDENCE_DIR) return;
       await target?.evaluate(element => element.scrollIntoView({ block: 'center' }));
       await page.waitForTimeout(150);
       await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/${viewport.width}-${name}.png`, animations: 'disabled' });
     };
-    await dialog.locator('input[type="file"]').first().setInputFiles({ name: 'hours.pdf', mimeType: 'application/pdf', buffer: Buffer.from('fixture') });
-    await dialog.getByRole('button', { name: 'Preview Import' }).click();
 
     // Plain words for the client's files, and what was decided about each raise.
     const files = dialog.getByRole('region', { name: 'Portal change checklist' });
@@ -57,7 +71,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     if (process.env.BEFORE === '1') { await shot('apply-grey'); return; }
     for (const [index, [words, about]] of [
       ['I checked the pay, hours and vacation from the client’s changes, including any edits above.', 'From the client\'s changes'],
-      ['I reviewed these suggestions and they point to the correct employees.', 'Review 1 suggested name match'],
+      ['I reviewed the suggested name matches above and they point to the correct employees.', 'Review 1 suggested name match'],
       ['Replace existing hours, tips and direct loan deductions', 'Saved entries this import replaces (1)'],
     ].entries()) {
       await expect(apply).toBeDisabled();
@@ -69,6 +83,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await dialog.getByRole('button', { name: /^What to check/ }).click();
       const section = index === 1 ? dialog.getByText(about) : dialog.getByRole('region', { name: index ? 'Saved entries this import replaces' : about });
       await expect(section).toBeInViewport();
+      expect(await uncovered(dialog.getByText(index ? about : 'From the client’s changes', { exact: true }))).toBe(true);
       if (!index) await shot('what-to-check');
       const box = boxes.getByLabel(words);
       const at = (await box.boundingBox())!.y;
@@ -84,5 +99,67 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await apply.click();
     expect((await request).postDataJSON()).toMatchObject({ import_id: 904, force_overwrite: true, overwrite_employee_ids: [1] });
     await expect(dialog.getByText('Successfully imported 12 employees.')).toBeVisible();
+  });
+}
+
+// Four boxes make the bar as tall as it gets.
+const fullBar = { ...preview, preview: { ...preview.preview, matched: preview.preview.matched.map((row, index) => index ? row
+  : { ...row, hand_edited_hours: { employee_id: 1, employee_name: names[0], saved_regular_hours: '70', saved_overtime_hours: '0', source_regular_hours: '80', source_overtime_hours: '0' } }) } };
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 390, height: 667 }, { width: 844, height: 390 }, { width: 1280, height: 720 }]) {
+  test(`nothing staff are sent to is behind the bar with four boxes at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const dialog = await openReview(page, fullBar);
+    const boxes = dialog.getByRole('group', { name: 'Confirm before you apply' });
+    await expect(boxes.getByRole('checkbox')).toHaveCount(4);
+    const title = dialog.getByRole('heading', { name: 'Import Payroll Data' });
+    const jump = async (button: Locator): Promise<Locator> => {
+      await title.evaluate(element => element.scrollIntoView({ block: 'start' }));
+      await button.click();
+      return page.locator(':focus');
+    };
+
+    // Go to it, for a client's change with no amount: first the reason box, then the amount, each with its label.
+    await dialog.getByLabel('Pay for Morgan Owner this period').fill('');
+    let target = page.locator(':focus');
+    for (const field of ["Reason for changing Morgan Owner's entry", 'Pay for Morgan Owner this period']) {
+      target = await jump(dialog.getByRole('button', { name: /^Go to it/ }));
+      await expect(target).toHaveAccessibleName(field);
+      expect.soft(await uncovered(target), field).toBe(true);
+      expect.soft(await uncovered(dialog.getByText(field, { exact: true })), `label: ${field}`).toBe(true);
+      if (field.startsWith('Reason')) await target.fill('Client called');
+    }
+    if (process.env.EVIDENCE_DIR) await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/${viewport.width}x${viewport.height}-go-to-it.png`, animations: 'disabled' });
+    // The bar leaves enough of the review to read and scroll.
+    const reviewHeight = (await dialog.getByRole('button', { name: /^Go to it/ }).boundingBox())!.y - (await dialog.boundingBox())!.y;
+    expect(reviewHeight).toBeGreaterThan(viewport.height < 500 ? 60 : 180);
+    await target.fill('4000.00');
+
+    // The next row that needs an outcome, far down the list.
+    await dialog.getByLabel(`Outcome for ${names[8]}`).filter({ visible: true }).selectOption('excluded');
+    target = await jump(dialog.getByRole('button', { name: /^Next row needing attention/ }));
+    await expect(target).toHaveAccessibleName(`Outcome for ${names[8]}`);
+    expect.soft(await uncovered(target), 'the next row').toBe(true);
+    await target.selectOption('included');
+
+    // What to check, for each box in turn.
+    for (const [index, about] of ['From the client’s changes', 'Review 1 suggested name match', 'Saved entries this import replaces (1)', 'Revel hours will replace hours entered by hand (1)'].entries()) {
+      await jump(dialog.getByRole('button', { name: /^What to check/ }));
+      expect.soft(await uncovered(dialog.getByText(about, { exact: true })), about).toBe(true);
+      const box = boxes.getByRole('checkbox').nth(index);
+      expect.soft(await uncovered(box), `the box for: ${about}`).toBe(true);
+      await box.check();
+    }
+
+    // Tab never stops on something behind the bar.
+    await title.evaluate(element => element.scrollIntoView({ block: 'start' }));
+    await dialog.getByRole('link', { name: 'Open what the client sent' }).focus();
+    const hidden: string[] = [];
+    for (let step = 1; step <= 16; step += 1) {
+      await page.keyboard.press('Tab');
+      const focused = page.locator(':focus');
+      if (!await uncovered(focused)) hidden.push(`${step}: ${await focused.evaluate(element => element.getAttribute('aria-label') || element.outerHTML.slice(0, 60))}`);
+    }
+    expect(hidden).toEqual([]);
   });
 }

@@ -203,7 +203,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
         updateLocal(response.employee_payroll_field, response.payroll_field);
       }
       clearDraft();
-      setSuccess(`Saved. ${draft.name.trim()} is set up for ${employeeName}. ${RECALCULATE_IF_NEEDED}`);
+      setSuccess(`Saved. ${draft.name.trim()} was ${draft.assignmentId ? 'updated' : 'added'} for ${employeeName}. ${RECALCULATE_IF_NEEDED}`);
     } catch (failure) {
       if (mountedRef.current && scopeRef.current === scope) setError(failure instanceof Error ? failure.message : 'Could not save this item. Your entries are kept; try again.');
     } finally {
@@ -228,7 +228,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
         if (!mountedRef.current || scopeRef.current !== scope) return;
         updateLocal(response.employee_payroll_field, response.payroll_field);
       }
-      setSuccess(`Saved. ${field.name} is ${row.active ? 'stopped' : 'active again'} for ${employeeName}. ${RECALCULATE_IF_NEEDED}`);
+      setSuccess(`Saved. ${field.name} was ${row.active ? 'stopped' : 'reactivated'} for ${employeeName}. ${RECALCULATE_IF_NEEDED}`);
       if (row.active) { setShowStopped(true); setStoppedRow(row.id); }
     } catch (failure) {
       if (mountedRef.current && scopeRef.current === scope) setError(failure instanceof Error ? failure.message : 'Could not change this item.');

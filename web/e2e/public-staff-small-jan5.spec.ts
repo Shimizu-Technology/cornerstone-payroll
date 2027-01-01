@@ -85,7 +85,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await page.getByTestId('pay-item-70').getByRole('button', { name: 'Stop' }).click({ timeout: 15_000 });
     const stopped = page.getByText(/ecalculate/).filter({ visible: true }).first();
     await expect(stopped).toBeVisible();
-    if (!before) await expect(stopped).toHaveText('Saved. Uniform deduction is stopped for Ana Zabala. If an unfinished payroll was already calculated, recalculate it to include this change.');
+    if (!before) await expect(stopped).toHaveText('Saved. Uniform deduction was stopped for Ana Zabala. If an unfinished payroll was already calculated, recalculate it to include this change.');
     await shot(page, 'deduction-stopped', stopped);
   });
 }

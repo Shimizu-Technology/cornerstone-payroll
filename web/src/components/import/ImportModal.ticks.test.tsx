@@ -50,7 +50,7 @@ it('keeps the boxes Apply waits for right beside it, and shows what each one is 
   // The boxes share the bar that holds Apply, in the order they're asked for.
   expect(screen.getByRole('group', { name: 'Confirm before you apply' }).parentElement!.contains(apply())).toBe(true);
   expect(boxes.getAllByRole('checkbox').map((box) => box.closest('label')!.textContent)).toEqual([
-    'I reviewed these suggestions and they point to the correct employees.',
+    'I reviewed the suggested name matches above and they point to the correct employees.',
     'Replace existing hours, tips and direct loan deductions with the reviewed source values for Avery Server.',
     'Replace the hand-entered hours with the Revel hours above.',
   ]);
