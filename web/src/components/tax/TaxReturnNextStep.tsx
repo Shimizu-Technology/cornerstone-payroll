@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { ArrowRight, Banknote, Check, CornerUpLeft, FileInput, FileQuestion, PenLine, Send, UserRound } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { billOf, isInReviewStage, signatureComplete, validationMessage } from '@/lib/tax-practice';
+import { billOf, isInReviewStage, isWaitingForApproval, signatureComplete, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { taxPracticeApi, type TaxPersonReference, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
 import { PersonSelect } from './TaxPickers';
@@ -57,8 +57,30 @@ function stagesFor(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[]) {
   return { prepare, review, done: terminal.find((stage) => stage.platform_default_key === 'complete') ?? terminal[0], ahead };
 }
 
-/** The button or two for each step. A step this page doesn't know gets its words and no button. */
+/** Steps that already are about the review, so they name who has it, or can't until someone prepared it. */
+const REVIEW_STEPS = ['review', 'with_reviewer', 'set_preparer'];
+
+/**
+ * The step's buttons, and the review's. A firm without a review stage has its returns approved from the stage they
+ * are prepared in, where the step is still about preparing: what the server allows is offered there too.
+ */
 function actionsFor(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], move: ReturnMove, forms: StepForms): StepActions {
+  const actions = stepActions(taxReturn, stages, move, forms);
+  if (!isWaitingForApproval(taxReturn)) return actions;
+  const { review, next_step: step } = taxReturn;
+  const offered: Action[] = [
+    ...(review?.can_approve && step?.key !== 'review' ? [{ label: 'Approve', icon: Check, run: () => forms.review('approve') }] : []),
+    ...(review?.can_send_back ? [{ label: 'Send back', icon: CornerUpLeft, run: () => forms.review('send_back') }] : []),
+  ];
+  return {
+    ...actions,
+    reviewer: actions.reviewer ?? (REVIEW_STEPS.includes(step?.key ?? '') ? undefined : 'change'),
+    others: [...offered, ...actions.others],
+  };
+}
+
+/** The button or two for each step. A step this page doesn't know gets its words and no button. */
+function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], move: ReturnMove, forms: StepForms): StepActions {
   const to = stagesFor(taxReturn, stages);
   const isLetter = taxReturn.return_type === 'notice';
   const go = (label: string, stage: TaxWorkflowStage | undefined, icon?: typeof Check): Action[] =>
@@ -91,13 +113,10 @@ function actionsFor(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], move
     case 'review':
       return {
         main: { label: 'Approve', icon: Check, tone: 'success', run: () => forms.review('approve') },
-        others: [{ label: 'Send back', icon: CornerUpLeft, run: () => forms.review('send_back') }],
+        others: [],
       };
     case 'with_reviewer':
-      return {
-        reviewer: 'change',
-        others: taxReturn.review?.can_send_back ? [{ label: 'Send back', icon: CornerUpLeft, run: () => forms.review('send_back') }] : [],
-      };
+      return { reviewer: 'change', others: [] };
     case 'sign':
       return { main: { label: 'Add the signed form', icon: PenLine, run: forms.addSignedForm }, others: [{ label: 'Signature not needed', run: forms.waiveSignature }] };
     case 'file':

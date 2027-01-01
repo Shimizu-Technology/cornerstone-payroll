@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { ReturnDesk } from './helpers/tax-return-page-mock';
+import { ReturnDesk, STAGES } from './helpers/tax-return-page-mock';
 
 // The one page for a return (Tax slice 5), on a phone and on a laptop: a whole
 // return and a whole letter done from the next-step box alone, the review and
@@ -31,7 +31,10 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       if (fullPage) await page.evaluate(() => { window.scrollTo(0, 0); document.getElementById('main-content')?.scrollTo(0, 0); });
       await page.waitForTimeout(300);
       // On a laptop the page's own area scrolls, not the document, so a tall window shows all of it.
-      if (fullPage && !mobile) await page.setViewportSize({ width: viewport.width, height: 1500 });
+      if (fullPage && !mobile) {
+        await page.setViewportSize({ width: viewport.width, height: 1500 });
+        await page.waitForTimeout(700);
+      }
       await page.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/${title}-${viewport.width}.png`, fullPage, animations: 'disabled' });
       if (fullPage && !mobile) await page.setViewportSize(viewport);
     };
@@ -204,6 +207,79 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByRole('dialog', { name: /Edit/ })).toBeVisible();
       await desk.open(page, '/tax/returns/71?edit=due-date');
       await expect(page.getByRole('dialog', { name: /Edit/ })).toBeVisible();
+    });
+
+    test('a firm that turned off In Review can still approve, from the stage returns are prepared in', async ({ page }) => {
+      const desk = new ReturnDesk({
+        stageId: 3, approveAt: 3, me: 'tina', stages: STAGES.map((item) => (item.id === 4 ? { ...item, is_active: false, is_review_stage: false } : item)),
+      });
+      await desk.open(page);
+      await step(page, 'Prepare the return');
+      await expect(box(page).getByRole('button', { name: 'Send back' })).toBeVisible();
+      await expect(box(page).getByLabel('Who reviews it')).toBeVisible();
+      await noSideScroll(page);
+      await shot(page, 'no-review-stage');
+      await press(page, 'Approve');
+      await dialogButton(page, 'Approve and move to Ready to Sign');
+      await step(page, 'Tomas needs to sign');
+    });
+
+    test('a firm’s own review stage takes the place of In Review', async ({ page }) => {
+      const desk = new ReturnDesk({
+        stageId: 3, approveAt: 4,
+        stages: STAGES.map((item) => (item.id === 4 ? { ...item, name: 'Partner check', slug: 'partner_check', platform_default_key: null as unknown as string } : item)),
+      });
+      await desk.open(page);
+      await box(page).getByLabel('Who reviews it').selectOption({ label: 'Tina Flores' });
+      await press(page, 'Send for review');
+      await expect(page.getByText('Sent to Partner check for Tina Flores.')).toBeVisible();
+      await step(page, 'With Tina for review');
+    });
+
+    test('a late card never leaves the part it was opened at, and never takes the page back from the reader', async ({ page }) => {
+      const desk = new ReturnDesk({ stageId: 5, approvedBy: 'Tina Flores', paid: 20_000, slow: { '/tax_practice/returns/71/payments': 1500 } });
+      for (let index = 1; index <= 12; index += 1) desk.addFile(`paper-${index}.pdf`, 'w2');
+      for (let index = 1; index <= 8; index += 1) {
+        desk.payments.push({ id: 900 + index, amount_cents: 2500, received_on: '2027-02-01', payment_method: 'cash', reference: null, note: null, recorded_at: '2027-02-01T02:00:00Z', recorded_by: 'Joel Ada', removed_at: null, removed_by: null, removal_reason: null });
+      }
+      const top = () => page.getByRole('heading', { name: 'Signed permissions', exact: true }).evaluate((element) => Math.round(element.getBoundingClientRect().top));
+      const payments = page.getByRole('list', { name: 'Payments' });
+      await desk.open(page, '/tax/returns/71/consents');
+      await expect(page.getByRole('heading', { name: 'Signed permissions', exact: true })).toBeFocused();
+      await page.getByRole('button', { name: 'Show payments' }).evaluate((element: HTMLElement) => element.click()).catch(() => undefined);
+      await expect(payments).toBeAttached();
+      await page.waitForTimeout(300);
+      expect(await top()).toBeGreaterThanOrEqual(0);
+      expect(await top()).toBeLessThan(viewport.height / 2);
+
+      // The same, but the reader scrolls on before the payments are in.
+      await desk.open(page, '/tax/returns/71/consents');
+      await expect(page.getByRole('heading', { name: 'Signed permissions', exact: true })).toBeFocused();
+      await page.getByRole('button', { name: 'Show payments' }).evaluate((element: HTMLElement) => element.click()).catch(() => undefined);
+      const scroll = (to: number) => page.evaluate((place) => { const main = document.getElementById('main-content'); (main && getComputedStyle(main).overflowY === 'auto' ? main : document.scrollingElement)?.scrollTo(0, place); }, to);
+      await scroll(0);
+      await expect(payments).toBeAttached();
+      await page.waitForTimeout(300);
+      await expect(page.getByRole('heading', { level: 1 })).toBeInViewport();
+    });
+
+    test('what is just under the screen is not read until it is on it', async ({ page }) => {
+      const desk = new ReturnDesk({ stageId: 3 });
+      for (let index = 1; index <= 3; index += 1) desk.addFile(`paper-${index}.pdf`, 'w2');
+      await desk.open(page);
+      const waiting = page.getByRole('button', { name: 'Show client emails' });
+      await expect(waiting).toBeAttached();
+      await page.waitForTimeout(500);
+      // Its top 60 pixels under the edge of the screen: near, but nobody has seen it.
+      await waiting.evaluate((element) => {
+        const main = document.getElementById('main-content');
+        const scroller = main && getComputedStyle(main).overflowY === 'auto' ? main : document.scrollingElement;
+        scroller?.scrollBy(0, element.getBoundingClientRect().top - window.innerHeight - 60);
+      });
+      await page.waitForTimeout(800);
+      expect(desk.requests.filter((item) => item.includes('client_emails'))).toEqual([]);
+      await waiting.scrollIntoViewIfNeeded();
+      await expect.poll(() => desk.requests.some((item) => item.includes('client_emails'))).toBe(true);
     });
 
     test('Back goes to the page it was opened from', async ({ page }) => {

@@ -33,7 +33,7 @@ export function TaxReturnProgress({ taxReturn, stages, failed, onRetry }: {
   return (
     <section aria-label="Progress" className="@container min-h-9">
       {active.length > 0 && <>
-        <p className="mb-1.5 text-sm font-semibold text-neutral-800 @min-[54rem]:sr-only">
+        <p className={cn('mb-1.5 text-sm font-semibold text-neutral-800', at >= 0 && '@min-[54rem]:sr-only')}>
           {at >= 0 ? `Step ${at + 1} of ${active.length}: ${name}`
             : name ? `In ${name}, a stage your firm has turned off` : 'Not in a stage yet'}
         </p>

@@ -124,14 +124,17 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
             </>}
           </dl>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-            <div className="sm:w-64">
-              <PersonSelect
-                label="Reviewer"
-                value={taxReturn.reviewed_by?.id ? String(taxReturn.reviewed_by.id) : ''}
-                current={taxReturn.reviewed_by} people={people} userId={context.user_id} disabled={busy}
-                onChange={(value) => savePerson('reviewed_by_id', value)}
-              />
-            </div>
+            {/* A letter never needs a review. */}
+            {!isLetter && (
+              <div className="sm:w-64">
+                <PersonSelect
+                  label="Reviewer"
+                  value={taxReturn.reviewed_by?.id ? String(taxReturn.reviewed_by.id) : ''}
+                  current={taxReturn.reviewed_by} people={people} userId={context.user_id} disabled={busy}
+                  onChange={(value) => savePerson('reviewed_by_id', value)}
+                />
+              </div>
+            )}
             <Button type="button" variant="outline" onClick={onEdit}><Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details</Button>
           </div>
           <p className="text-xs text-neutral-600">All dates and times on this page are Guam time.</p>
@@ -157,7 +160,7 @@ function AnswerBy({ taxReturn, onSaved }: { taxReturn: TaxReturnDetail; onSaved:
       setFailure(undefined);
       try {
         const saved = await taxPracticeApi.updateReturn(taxReturn.id, { due_on: draft.dueOn || null });
-        settle();
+        settle(draft);
         onSaved(saved);
         setTold(saved.due_on ? `Answer by ${formatDate(saved.due_on)}. Saved.` : 'No answer-by date. Saved.');
       } catch (error) {

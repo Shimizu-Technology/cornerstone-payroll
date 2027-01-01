@@ -36,7 +36,7 @@ export function ReturnCard({ part, title, badge, actions, children }: ReturnCard
 export function FactRow({ label, children }: { label: string; children: ReactNode }): ReactElement {
   return (
     <div className="flex items-baseline justify-between gap-4 py-1 text-sm">
-      <dt className="shrink-0 text-neutral-600">{label}</dt>
+      <dt className="max-w-[65%] shrink-0 text-neutral-600 wrap-anywhere">{label}</dt>
       <dd className="min-w-0 text-right font-semibold text-neutral-950 wrap-anywhere">{children}</dd>
     </div>
   );
@@ -71,31 +71,40 @@ export function Fold({ label, openLabel = label, open, onOpenChange, children }:
   );
 }
 
+/** How long a part must stay on the screen before it counts as seen, so one that is only passing by, or about to be pushed down, doesn't. */
+const SEEN_MS = 300;
+
 /**
- * Holds back a part that needs its own request until it is close to the
- * screen, or until `now` says someone asked for it. The button is for a
- * keyboard or a screen reader that gets here without scrolling.
+ * Holds back a part that needs its own request until it is really on the
+ * screen, or until `now` says someone asked for it. Reading it is written
+ * down, so it is never loaded just in case. The button is for a keyboard or a
+ * screen reader that gets here without scrolling.
  */
-export function WhenNear({ now = false, label, onNear, children }: {
+export function WhenSeen({ now = false, label, onSeen, children }: {
   now?: boolean; label: string;
   /** Runs once, as the part is let in. */
-  onNear?: () => void;
+  onSeen?: () => void;
   children: ReactNode;
 }): ReactElement {
-  const [near, setNear] = useState(() => now || typeof IntersectionObserver === 'undefined');
+  const [seen, setSeen] = useState(() => now || typeof IntersectionObserver === 'undefined');
   const spot = useRef<HTMLDivElement>(null);
-  if (now && !near) setNear(true);
+  if (now && !seen) setSeen(true);
   useEffect(() => {
-    if (near || !spot.current) return undefined;
-    // scrollMargin reaches past the page's own scroller on a wide screen; browsers without it load on sight.
+    if (seen || !spot.current) return undefined;
+    let timer: number | undefined;
+    // The top margin is the phone's own bar: what is under it can't be seen.
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
-    }, { rootMargin: '200px 0px', scrollMargin: '200px 0px' } as IntersectionObserverInit);
+      window.clearTimeout(timer);
+      if ((entries.at(-1)?.intersectionRatio ?? 0) >= 0.75) timer = window.setTimeout(() => setSeen(true), SEEN_MS);
+    }, { rootMargin: '-72px 0px 0px', threshold: [0, 0.75] });
     observer.observe(spot.current);
-    return () => observer.disconnect();
-  }, [near]);
-  const tell = useRef(onNear);
-  useEffect(() => { if (near) tell.current?.(); }, [near]);
-  if (near) return <>{children}</>;
-  return <div ref={spot} className="py-1"><Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setNear(true)}>{label}</Button></div>;
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [seen]);
+  const tell = useRef(onSeen);
+  useEffect(() => { if (seen) tell.current?.(); }, [seen]);
+  if (seen) return <>{children}</>;
+  return <div ref={spot} className="py-1"><Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setSeen(true)}>{label}</Button></div>;
 }

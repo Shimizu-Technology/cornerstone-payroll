@@ -16,6 +16,13 @@ module TaxReturnPayload
     stage.slice(*STAGE_FIELDS).symbolize_keys
   end
 
+  # Every stage of one firm, each saying whether being in it means "waiting
+  # for review". The web sends returns there and never works it out again.
+  def stages(stages)
+    review_stage = TaxReturns::NextStep.review_queue_stage(stages)
+    stages.map { |item| stage(item).merge(is_review_stage: item == review_stage) }
+  end
+
   # next_step is TaxReturns::NextStep's answer for the person reading.
   def summary(tax_return, bill: nil, next_step: nil)
     bill ||= TaxReturns::Bill.for(tax_return) unless tax_return.has_attribute?(:bill_balance_cents)

@@ -299,6 +299,7 @@ export interface WorkflowStageLike {
   is_terminal?: boolean;
   portal_action_kind?: string | null;
   platform_default_key?: string | null;
+  is_review_stage?: boolean;
 }
 
 /**
@@ -320,13 +321,19 @@ export function resolveWorkflowStage<T extends WorkflowStageLike>(
   };
 }
 
-/** Whether a workflow stage is the practice's "In Review" stage. */
+/** Whether being in a stage means waiting for review. The server says so, as a firm may use a stage of its own for it. */
 export function isInReviewStage(
   stage?: WorkflowStageLike | null,
 ): boolean {
   if (!stage) return false;
+  if (stage.is_review_stage !== undefined) return stage.is_review_stage;
   if (stage.slug === 'in_review' || stage.platform_default_key === 'in_review') return true;
   return (stage.name ?? '').trim().toLowerCase() === 'in review';
+}
+
+/** Whether a return is where it gets approved and nobody has yet. A letter never needs a review. */
+export function isWaitingForApproval(item: { return_type: string; review?: { in_review: boolean; approved_by: string | null } | null }): boolean {
+  return item.return_type !== 'notice' && item.review?.in_review === true && !item.review.approved_by;
 }
 
 /** Whether a workflow stage is the practice's "Ready for Pickup" stage. */

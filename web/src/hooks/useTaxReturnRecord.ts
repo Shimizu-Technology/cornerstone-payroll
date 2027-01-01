@@ -35,10 +35,13 @@ export interface TaxReturnRecordState {
 export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnRecordState {
   const [loaded, setLoaded] = useState<TaxReturnDetail>();
   const taxReturn = loaded?.id === returnId ? loaded : undefined;
-  const [loadError, setLoadError] = useState<{ message: string; missing: boolean }>();
+  // Kept with the return it is about, so a failure on one never shows on the next.
+  const [failure, setFailure] = useState<{ returnId: number; message: string; missing: boolean }>();
+  const loadError = failure?.returnId === returnId ? failure : undefined;
   const [attempt, setAttempt] = useState(0);
-  // A quiet refresh may replace a load that hasn't answered; a failure is still worth saying then.
-  const quiet = useRef(false);
+  // The return being refreshed without a word. A refresh may replace a load that hasn't answered; a failure is still
+  // worth saying then.
+  const quietFor = useRef<number>(undefined);
   const shown = useRef<number>(undefined);
   useEffect(() => { shown.current = taxReturn?.id; }, [taxReturn?.id]);
   // Counts uploads and deletes made here, so a count read before one never puts the old number back.
@@ -48,13 +51,13 @@ export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnR
     if (!valid) return undefined;
     const controller = new AbortController();
     const started = countChanges.current;
-    if (!quiet.current) setLoadError(undefined);
+    if (quietFor.current !== returnId) setFailure(undefined);
     taxPracticeApi.getReturn(returnId, controller.signal)
       // A late answer for a return the user has left is dropped (the abort may not reach a finished request).
       .then((next) => {
         if (controller.signal.aborted) return;
-        quiet.current = false;
-        setLoadError(undefined);
+        quietFor.current = undefined;
+        setFailure(undefined);
         const countIsOld = countChanges.current !== started;
         setLoaded((current) => {
           if (current?.id !== next.id) return next;
@@ -62,18 +65,18 @@ export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnR
           return countIsOld ? { ...next, document_count: current.document_count } : next;
         });
         if (countIsOld) {
-          quiet.current = true;
+          quietFor.current = returnId;
           setAttempt((value) => value + 1);
         }
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        const silent = quiet.current && shown.current === returnId;
-        quiet.current = false;
+        const silent = quietFor.current === returnId && shown.current === returnId;
+        quietFor.current = undefined;
         if (silent) return;
         const missing = error instanceof ApiError && error.status === 404;
-        setLoadError({
-          missing,
+        setFailure({
+          returnId, missing,
           message: missing ? 'This return isn’t in your practice, or the link is out of date.' : 'This return couldn’t be loaded. Check your connection and try again.',
         });
       });
@@ -90,8 +93,8 @@ export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnR
       return { ...next, document_count: current.document_count ?? next.document_count };
     });
   }, []);
-  const reload = useCallback(() => { quiet.current = false; setAttempt((value) => value + 1); }, []);
-  const refresh = useCallback(() => { quiet.current = true; setAttempt((value) => value + 1); }, []);
+  const reload = useCallback(() => { quietFor.current = undefined; setAttempt((value) => value + 1); }, []);
+  const refresh = useCallback(() => { quietFor.current = returnId; setAttempt((value) => value + 1); }, [returnId]);
   const patch = useCallback((changes: Partial<TaxReturnDetail>) => {
     setLoaded((current) => (current?.id === returnId ? { ...current, ...changes } : current));
   }, [returnId]);

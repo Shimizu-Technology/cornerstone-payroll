@@ -92,6 +92,7 @@ function renderDetail(path = '/tax/returns/71') {
     <MemoryRouter initialEntries={[path]}>
       <TaxPracticeContextProvider value={context}>
         <GoTo path="/tax/returns/72" />
+        <GoTo path="/tax/returns/71/consents" />
         <Routes><Route path="/tax/returns/:returnId/:tab?" element={<TaxReturnDetail />} /></Routes>
       </TaxPracticeContextProvider>
     </MemoryRouter>,
@@ -126,7 +127,7 @@ beforeEach(() => {
     total: 1,
   });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Signature before filing', () => {
   it('says a refused stage move in the server’s words, with what puts it right, then moves', async () => {
@@ -960,5 +961,225 @@ describe('Asking from another page', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(screen.getByRole('heading', { name: 'Papers' })).toBeTruthy();
+  });
+});
+
+const WAITING = {
+  expected_updated_at: '2026-12-02T00:00:00.000001Z', approved_by: null, approved_at: null, before_rule: false, in_review: true, can_send_back: true, next_stage: null,
+};
+const PREPARE = { key: 'prepare', waiting_on: 'us' as const, text: 'Prepare the return', detail: 'It needs a review when it’s done.' };
+
+/** In Review turned off, and nothing in its place. */
+const NO_REVIEW_STAGE = [{ ...STAGES[0], is_review_stage: false }, { ...STAGES[2], is_active: false, is_review_stage: false }];
+
+describe('A firm that changed its review stage', () => {
+  it('offers Approve and Send back where the server allows them, with no review stage at all', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue(NO_REVIEW_STAGE);
+    mocks.api.getReturn.mockResolvedValue(record({ next_step: PREPARE, review: { ...WAITING, can_approve: true } }));
+    renderDetail();
+    const box = await nextStep();
+    expect(within(box).getByRole('button', { name: 'Send back' })).toBeTruthy();
+    await userEvent.click(within(box).getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByRole('dialog', { name: /Approve/ })).toBeTruthy();
+  });
+
+  it('lets the preparer there say who reviews it, without an Approve they can’t use', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue(NO_REVIEW_STAGE);
+    mocks.api.getReturn.mockResolvedValue(record({ next_step: PREPARE, review: { ...WAITING, can_approve: false, can_send_back: false, is_own_work: true } }));
+    mocks.api.updateReturn.mockResolvedValue(record({ next_step: PREPARE, reviewed_by: { id: 9, name: 'Sample Checker' } }));
+    renderDetail();
+    const box = await nextStep();
+    const reviewer = within(box).getByLabelText('Who reviews it');
+    await waitFor(() => expect(within(reviewer).getByRole('option', { name: 'Sample Checker' })).toBeTruthy());
+    expect(within(box).queryByRole('button', { name: 'Approve' })).toBeNull();
+    await userEvent.selectOptions(reviewer, '9');
+    expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { reviewed_by_id: 9 });
+  });
+
+  it('never offers a review on a letter', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({
+      return_type: 'notice', next_step: { key: 'letter', waiting_on: 'us', text: 'Answer the letter', detail: null }, review: { ...WAITING, can_approve: true },
+    }));
+    renderDetail();
+    expect(within(await nextStep()).getByRole('button', { name: 'Record the answer' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    await openDetails();
+    expect(screen.queryByLabelText('Reviewer')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+    expect(within(await screen.findByRole('dialog')).queryByLabelText('Reviewer')).toBeNull();
+  });
+
+  it('sends for review to the firm’s own stage, from the next step and from the status picker', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue([
+      ...NO_REVIEW_STAGE,
+      stage({ id: 8, name: 'Partner check', slug: 'partner_check', position: 7, platform_default_key: null, is_review_stage: true }),
+    ]);
+    mocks.api.getReturn.mockResolvedValue(record({ next_step: PREPARE }));
+    mocks.api.transitionReturn.mockRejectedValue(new ApiError('Not now', 422));
+    renderDetail();
+    await userEvent.click(await within(await nextStep()).findByRole('button', { name: 'Send for review' }));
+    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 8));
+    await screen.findByText('Not now. It stayed where it was.');
+    await pickStage('Partner check');
+    expect(within(await screen.findByRole('dialog', { name: 'Send for review' })).getByLabelText('Who should review it?')).toBeTruthy();
+  });
+
+  it('says on every width when the return is in a stage the firm turned off', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue([STAGES[1], { ...STAGES[0], is_active: false }]);
+    renderDetail();
+    expect((await screen.findByText('In In Preparation, a stage your firm has turned off')).className).not.toContain('sr-only');
+  });
+});
+
+describe('What our fee says', () => {
+  const noFee = { base_fee_cents: 0, gross_fee_cents: 0, final_fee_cents: 0, balance_due_cents: 0 };
+
+  it('takes a deposit before there is a fee, and shows it as paid ahead', async () => {
+    mocks.api.getReturn.mockResolvedValue(record(noFee));
+    renderDetail();
+    expect(within(await section('Our fee')).getByText('No fee yet')).toBeTruthy();
+    await userEvent.click(within(await section('Our fee')).getByRole('button', { name: 'Record a payment' }));
+    expect(await screen.findByRole('dialog', { name: 'Record a payment' })).toBeTruthy();
+    cleanup();
+
+    mocks.api.getReturn.mockResolvedValue(record({ ...noFee, amount_paid_cents: 5000, credit_cents: 5000, payment_status: 'paid', paid_at: '2026-12-05T02:00:00Z' }));
+    renderDetail();
+    const owed = within(await section('Our fee')).getByLabelText('What is owed');
+    expect(owed.textContent).toContain('Paid$50.00, Dec 5, 2026');
+    expect(owed.textContent).toContain('Paid ahead$50.00');
+  });
+
+  it('shows a fee that was discounted to nothing, with its reason', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ gross_fee_cents: 25000, final_fee_cents: 0, balance_due_cents: 0, discount_amount_cents: 25000, discount_reason: 'Family' }));
+    renderDetail();
+    const card = await section('Our fee');
+    expect(within(card).queryByText('No fee yet')).toBeNull();
+    expect(within(card).getByText('Nothing owed')).toBeTruthy();
+    expect(within(card).getByLabelText('What is owed').textContent).toContain('Discount$250.00, Family');
+    expect(within(card).getByRole('button', { name: 'Change the fee' })).toBeTruthy();
+  });
+
+  it('shows payment notes when they are all there is', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ ...noFee, payment_notes: 'Will pay in March' }));
+    renderDetail();
+    expect(within(await section('Our fee')).getByText('Will pay in March')).toBeTruthy();
+  });
+
+  it('lists what the fee is for without opening the form', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({
+      base_fee_cents: 20000, fee_line_items: [{ label: 'Schedule C', amount_cents: 5000 }], amount_paid_cents: 25000, balance_due_cents: 0, payment_status: 'paid', paid_at: '2026-12-05T02:00:00Z',
+    }));
+    renderDetail();
+    const card = await section('Our fee');
+    await userEvent.click(within(card).getByRole('button', { name: 'What the fee is for' }));
+    const lines = card.querySelector('dl[aria-label="What the fee is for"]');
+    expect(lines?.textContent).toBe('Base fee$200.00Schedule C$50.00');
+    expect(within(card).getByText(/Dec 5, 2026/)).toBeTruthy();
+  });
+});
+
+describe('What is read only when it is seen', () => {
+  // Watches what is asked for. `belowBy` is how far under the screen it is: 0 and less is on it.
+  function watch(belowBy: number): void {
+    vi.stubGlobal('IntersectionObserver', class {
+      private readonly margin: number;
+      constructor(private readonly tell: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void, options?: IntersectionObserverInit) {
+        const sides = (options?.rootMargin ?? '0px').split(' ');
+        this.margin = Number.parseFloat(sides[2] ?? sides[0]);
+      }
+      observe(): void {
+        const seen = belowBy <= 0 || belowBy < this.margin;
+        queueMicrotask(() => this.tell([{ isIntersecting: seen, intersectionRatio: seen ? 1 : 0 }]));
+      }
+      disconnect(): void { /* nothing to stop */ }
+    });
+  }
+  const pause = () => act(async () => { await new Promise((resolve) => { setTimeout(resolve, 400); }); });
+
+  it('leaves permissions, client emails, payments and other returns alone while they are just under the screen', async () => {
+    watch(100);
+    renderDetail();
+    await section('Our fee');
+    await pause();
+    for (const read of [mocks.api.listConsentsWithForms, mocks.api.listClientEmails, mocks.api.listClientReturns, mocks.api.listPayments]) expect(read).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Show signed permissions' }));
+    expect(mocks.api.listConsentsWithForms).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads them once they are on the screen', async () => {
+    watch(0);
+    renderDetail();
+    await section('Our fee');
+    await pause();
+    for (const read of [mocks.api.listConsentsWithForms, mocks.api.listClientEmails, mocks.api.listClientReturns, mocks.api.listPayments]) expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Going to a part of the page', () => {
+  const scrolled: Element[] = [];
+  const before = Element.prototype.scrollIntoView;
+  beforeEach(() => {
+    scrolled.length = 0;
+    Element.prototype.scrollIntoView = function remember(this: Element) { scrolled.push(this); };
+  });
+  afterEach(() => { Element.prototype.scrollIntoView = before; });
+  const landed = async () => {
+    const heading = await screen.findByRole('heading', { name: 'Signed permissions' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    return heading;
+  };
+
+  it('goes again when the link to the open part is followed, and not when a form opens or closes', async () => {
+    renderDetail('/tax/returns/71/consents');
+    const heading = await landed();
+    await openDetails();
+    scrolled.length = 0;
+    await userEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(scrolled).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: 'Go /tax/returns/71/consents' }));
+    expect(scrolled.length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(heading);
+  });
+
+  it('lines up again when one card above grows, until the reader types or moves on', async () => {
+    const watchers: { grow: () => void; watched: Element[] }[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly mine: { grow: () => void; watched: Element[] };
+      constructor(tell: () => void) { this.mine = { grow: tell, watched: [] }; watchers.push(this.mine); }
+      observe(element: Element): void { this.mine.watched.push(element); }
+      unobserve(): void { /* not used here */ }
+      disconnect(): void { this.mine.watched = []; }
+    });
+    const grow = (card: Element) => act(() => watchers.filter((item) => item.watched.includes(card)).forEach((item) => item.grow()));
+    renderDetail('/tax/returns/71/consents');
+    await landed();
+    const fee = (await section('Our fee')).parentElement as Element;
+    scrolled.length = 0;
+    grow(fee);
+    expect(scrolled.length).toBe(1);
+    await userEvent.type(await notes(), 'A');
+    scrolled.length = 0;
+    grow(fee);
+    expect(scrolled).toEqual([]);
+  });
+});
+
+describe('Between saves and returns', () => {
+  it('keeps what is typed in the notes while they are being saved', async () => {
+    let finish: (value: TaxReturnRecord) => void = () => undefined;
+    mocks.api.updateReturn.mockImplementationOnce(() => new Promise<TaxReturnRecord>((resolve) => { finish = resolve; }));
+    renderDetail();
+    await userEvent.type(await notes(), 'Call');
+    await userEvent.click(screen.getByRole('button', { name: 'Save notes' }));
+    await userEvent.type(await notes(), ' after five');
+    await act(async () => { finish(record({ notes: 'Call', updated_at: '2026-12-08T00:00:00Z' })); });
+    expect((await notes()).value).toBe('Call after five');
+    expect(screen.queryByText('Notes saved.')).toBeNull();
+    mocks.api.updateReturn.mockResolvedValueOnce(record({ notes: 'Call after five', updated_at: '2026-12-09T00:00:00Z' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save notes' }));
+    expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, { notes: 'Call after five' });
+    expect(await screen.findByText('Notes saved.')).toBeTruthy();
   });
 });

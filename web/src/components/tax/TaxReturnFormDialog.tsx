@@ -303,7 +303,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
         <FieldGroup title="Who’s working on it">
           <div className="grid gap-3 sm:grid-cols-2">
             <PersonSelect label="Preparer" value={draft.assigned_to_id} current={taxReturn?.assigned_to} people={people} userId={context.user_id} onChange={(value) => update({ assigned_to_id: value })} />
-            <PersonSelect label="Reviewer" value={draft.reviewed_by_id} current={taxReturn?.reviewed_by} people={people} userId={context.user_id} onChange={(value) => update({ reviewed_by_id: value })} />
+            {(creating || !notice) && <PersonSelect label="Reviewer" value={draft.reviewed_by_id} current={taxReturn?.reviewed_by} people={people} userId={context.user_id} onChange={(value) => update({ reviewed_by_id: value })} />}
           </div>
         </FieldGroup>
         <div className="space-y-1.5">

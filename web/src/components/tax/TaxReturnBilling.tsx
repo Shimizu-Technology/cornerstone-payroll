@@ -5,8 +5,9 @@ import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { useReturnPayments } from '@/hooks/useReturnPayments';
 import { billOf, formatCents, hasBillToShow } from '@/lib/tax-practice';
+import { formatGuamDate } from '@/lib/utils';
 import type { TaxReturnDetail } from '@/services/tax-practice';
-import { FactRow, Fold, ReturnCard, WhenNear } from './ReturnCard';
+import { FactRow, Fold, ReturnCard, WhenSeen } from './ReturnCard';
 import { ShareBillOffer, TaxBillSharing } from './TaxBillSharing';
 import { TaxInvoiceLinkPanel } from './TaxInvoiceLinkPanel';
 import { FeeDialog } from './TaxReturnFees';
@@ -36,13 +37,16 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
   const [editingFee, setEditingFee] = useState(false);
   const [saved, setSaved] = useState<{ share: boolean }>();
   const [billOpen, setBillOpen] = useState(billNow);
+  const [linesOpen, setLinesOpen] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(billNow || Boolean(taxReturn.linked_invoice_id));
   const hasInvoices = user?.organization_modules?.includes('org.firm_ops') === true;
   const bill = billOf(taxReturn);
   const issued = bill.source === 'invoice';
   const waived = taxReturn.payment_status === 'waived' && !issued;
-  const hasFee = bill.fee_cents > 0 || waived;
-  const hasMoney = hasFee || bill.paid_cents > 0;
+  // A fee discounted down to nothing was still set.
+  const hasFee = bill.fee_cents > 0 || waived || (taxReturn.gross_fee_cents ?? 0) > 0;
+  const hasMoney = hasFee || bill.paid_cents > 0 || bill.overpaid_cents > 0;
+  const lines = taxReturn.fee_line_items ?? [];
   const shown = taxReturn.bill_shared === true && taxReturn.portal_visible === true;
   const takesPayments = !taxReturn.linked_invoice_id && payments.data?.recorded_on !== 'invoice' && !waived;
 
@@ -66,26 +70,38 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
   const badge = waived ? <Badge variant="success">Fee waived</Badge>
     : !hasFee ? <span className="text-sm text-neutral-600">No fee yet</span>
       : bill.balance_cents > 0 ? <Badge variant="warning">Owes {formatCents(bill.balance_cents)}</Badge>
-        : <Badge variant="success">Paid</Badge>;
+        : <Badge variant="success">{bill.fee_cents > 0 ? 'Paid' : 'Nothing owed'}</Badge>;
 
   return (
     <ReturnCard part="fees" title="Our fee" badge={badge}
       actions={<Button type="button" variant="outline" size="sm" onClick={() => { setSaved(undefined); setEditingFee(true); }}>{hasFee ? 'Change the fee' : 'Add the fee'}</Button>}
     >
-      {hasMoney && (
+      {(hasMoney || taxReturn.payment_notes) && (
         <dl aria-label="What is owed" className="mt-1">
-          <FactRow label={issued ? 'Invoice total' : taxReturn.discount_amount_cents > 0 ? 'Fee after discount' : 'Fee'}>{formatCents(bill.fee_cents)}</FactRow>
-          {!issued && taxReturn.discount_amount_cents > 0 && (
-            <FactRow label="Discount">{formatCents(taxReturn.discount_amount_cents)}{taxReturn.discount_reason ? <span className="font-normal text-neutral-700">, {taxReturn.discount_reason}</span> : null}</FactRow>
-          )}
-          <FactRow label="Paid">{formatCents(bill.paid_cents)}</FactRow>
-          <FactRow label="Still owed">{formatCents(bill.balance_cents)}</FactRow>
-          {bill.credit_cents > 0 && <FactRow label="Credit">{formatCents(bill.credit_cents)}</FactRow>}
-          {bill.overpaid_cents > 0 && <FactRow label="Overpaid by">{formatCents(bill.overpaid_cents)}</FactRow>}
+          {hasMoney && <>
+            <FactRow label={issued ? 'Invoice total' : taxReturn.discount_amount_cents > 0 ? 'Fee after discount' : 'Fee'}>{formatCents(bill.fee_cents)}</FactRow>
+            {!issued && taxReturn.discount_amount_cents > 0 && (
+              <FactRow label="Discount">{formatCents(taxReturn.discount_amount_cents)}{taxReturn.discount_reason ? <span className="font-normal text-neutral-700">, {taxReturn.discount_reason}</span> : null}</FactRow>
+            )}
+            <FactRow label="Paid">
+              {formatCents(bill.paid_cents)}{taxReturn.paid_at && bill.paid_cents > 0 ? <span className="font-normal text-neutral-700">, {formatGuamDate(taxReturn.paid_at)}</span> : null}
+            </FactRow>
+            <FactRow label="Still owed">{formatCents(bill.balance_cents)}</FactRow>
+            {bill.credit_cents > 0 && <FactRow label="Credit">{formatCents(bill.credit_cents)}</FactRow>}
+            {bill.overpaid_cents > 0 && <FactRow label={hasFee ? 'Overpaid by' : 'Paid ahead'}>{formatCents(bill.overpaid_cents)}</FactRow>}
+          </>}
           {taxReturn.payment_notes && <FactRow label="Payment notes"><span className="whitespace-pre-line font-normal">{taxReturn.payment_notes}</span></FactRow>}
         </dl>
       )}
-      {takesPayments && hasFee && (
+      {lines.length > 0 && (
+        <Fold label="What the fee is for" open={linesOpen} onOpenChange={setLinesOpen}>
+          <dl aria-label="What the fee is for">
+            {(taxReturn.base_fee_cents ?? 0) > 0 && <FactRow label="Base fee">{formatCents(taxReturn.base_fee_cents)}</FactRow>}
+            {lines.map((line, index) => <FactRow key={`${index}-${line.label}`} label={line.label}>{formatCents(line.amount_cents)}</FactRow>)}
+          </dl>
+        </Fold>
+      )}
+      {takesPayments && (
         <Button type="button" variant="outline" size="sm" className="mt-1" onClick={() => onRecordingChange(true)}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Record a payment</Button>
       )}
       {saved && (
@@ -95,13 +111,13 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
         </div>
       )}
       <div className="mt-2">
-        <WhenNear now={recording} label="Show payments" onNear={() => setWanted(true)}>
+        <WhenSeen now={recording} label="Show payments" onSeen={() => setWanted(true)}>
           <TaxReturnPayments
             returnId={taxReturn.id} state={payments} onReturnChanged={onReload} recording={recording} onRecordingChange={onRecordingChange}
             balanceCents={bill.balance_cents}
             onRecorded={onRecorded} onGoToInvoice={onGoToInvoice}
           />
-        </WhenNear>
+        </WhenSeen>
       </div>
       {(hasBillToShow(taxReturn) || shown || bill.source === 'voided_invoice') && (
         <div className="border-t border-neutral-200 pt-1">

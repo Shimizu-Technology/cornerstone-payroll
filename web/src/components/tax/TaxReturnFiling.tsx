@@ -7,8 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import {
-  centsToDollarsInput, errorCode, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, OUTCOME_LABELS, parseDollarsToCents,
-  RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
+  centsToDollarsInput, errorCode, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, isWaitingForApproval, OUTCOME_LABELS,
+  parseDollarsToCents, RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import {
@@ -247,8 +247,8 @@ export function TaxReturnFiling({ taxReturn, onSaved, onEditFiling, onSendBack }
   const outcome = taxReturn.tax_outcome_status ?? 'unknown';
   const reviewed = review?.approved_by ? `${review.approved_by}${review.approved_at ? `, ${formatGuamDate(review.approved_at)}` : ''}`
     : review?.before_rule ? 'Before the review rule' : 'Not yet';
-  // While it waits for review, the next step has this button.
-  const canSendBack = !letter && review?.can_send_back && !['review', 'with_reviewer'].includes(taxReturn.next_step?.key ?? '');
+  // While it waits for approval, the next step has this button.
+  const canSendBack = !letter && review?.can_send_back && !isWaitingForApproval(taxReturn);
 
   return (
     <ReturnCard part="filing" title={letter ? 'Answer' : 'Review, signature, filing'}

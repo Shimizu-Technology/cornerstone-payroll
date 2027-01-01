@@ -13,10 +13,10 @@ type Person = keyof typeof PEOPLE;
 
 const stage = (id: number, name: string, key: string, color: string, extra: Json = {}) => ({
   id, name, slug: key, description: null, color, position: id * 10, notify_client: false, is_active: true, requires_review_before_entry: false,
-  requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: key, ...extra,
+  requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: key, is_review_stage: key === 'in_review', ...extra,
 });
 const GATED = { requires_review_before_entry: true, requires_signature_before_entry: true };
-const STAGES = [
+export const STAGES = [
   stage(1, 'Intake Received', 'intake_received', '#6B7280', { notify_client: true }),
   stage(2, 'Documents Pending', 'documents_pending', '#F59E0B', { notify_client: true, portal_action_kind: 'documents_needed' }),
   stage(3, 'In Preparation', 'in_preparation', '#3B82F6'), stage(4, 'In Review', 'in_review', '#8B5CF6'),
@@ -58,6 +58,11 @@ export class ReturnDesk {
   broken = new Set<string>();
   /** Every request the page made, without the app's own. */
   requests: string[] = [];
+  /** The firm's own stages. Where a return is approved is `approveAt`. */
+  stages = STAGES;
+  approveAt = 4;
+  /** Milliseconds a path takes to answer, for a part that comes in late. */
+  slow: Record<string, number> = {};
   private clock = 0;
 
   constructor(start: Partial<ReturnDesk> = {}) {
@@ -65,7 +70,7 @@ export class ReturnDesk {
     this.tell(`Moved to ${this.stage.name}`);
   }
 
-  get stage(): (typeof STAGES)[number] { return STAGES.find((item) => item.id === this.stageId) ?? STAGES[0]; }
+  get stage(): (typeof STAGES)[number] { return this.stages.find((item) => item.id === this.stageId) ?? this.stages[0]; }
   private get updatedAt(): string { return new Date(Date.parse(MADE) + this.clock * 1000).toISOString(); }
   private get filed(): boolean { return ['filed_drt', 'filed_irs', 'accepted'].includes(this.filing); }
   private get signed(): boolean { return ['signed', 'waived'].includes(this.signature); }
@@ -113,7 +118,7 @@ export class ReturnDesk {
       return this.signed ? step('file', 'us', 'File it, then record it here', 'File from your tax software first.')
         : step('sign', 'client', `${this.first} needs to sign`, `Approved by ${this.approvedBy}.`, 'It can’t be filed until it’s signed, or the signature is waived.');
     }
-    if (key === 'in_review') {
+    if (this.stage.is_review_stage) {
       if (!this.preparer) return step('set_preparer', 'us', 'Choose who prepared it, so it can be reviewed', 'Nobody is set as the preparer yet.');
       if (this.canApprove) return step('review', 'us', 'Ready for your review', `Prepared by ${PEOPLE[this.preparer].name}.`, 'Approve it, or send it back with a note.');
       return this.reviewer && this.reviewer !== this.me
@@ -127,7 +132,7 @@ export class ReturnDesk {
   }
 
   private get canApprove(): boolean {
-    return this.stageId === 4 && !this.approvedBy && this.me !== this.preparer && (this.reviewer === this.me || PEOPLE[this.me].tax_role === 'admin');
+    return this.stageId === this.approveAt && !this.approvedBy && this.me !== this.preparer && (this.reviewer === this.me || PEOPLE[this.me].tax_role === 'admin');
   }
 
   private money(): Json {
@@ -152,9 +157,9 @@ export class ReturnDesk {
       income_sources: this.letter ? [] : [{ id: 1, source_type: 'w2', payer_name: 'Example Hotel', notes: null }], events: this.events, document_count: this.files.length,
       client: { short_name: this.first, phone: '671-555-3264', email: 'tomas.watanabe@example.test', mailing_address: '63 Example Way, Dededo, GU' },
       review: {
-        expected_updated_at: this.updatedAt, approved_by: this.approvedBy, approved_at: this.approvedBy ? MADE : null, before_rule: false, in_review: this.stageId === 4,
+        expected_updated_at: this.updatedAt, approved_by: this.approvedBy, approved_at: this.approvedBy ? MADE : null, before_rule: false, in_review: this.stageId === this.approveAt,
         can_approve: this.canApprove, can_send_back: this.canApprove, requires_reason: false, signature_needed_to_move: false,
-        next_stage: this.stageId === 4 ? { id: next, name: STAGES[next - 1].name, notify_client: STAGES[next - 1].notify_client } : null,
+        next_stage: this.stageId === this.approveAt ? { id: next, name: STAGES[next - 1].name, notify_client: STAGES[next - 1].notify_client } : null,
       },
     };
   }
@@ -249,8 +254,9 @@ export class ReturnDesk {
     if (path === '/tax_practice/notifications') return json({ notifications: [], meta: { page: 1, per_page: 50, total: 0 } });
     if (path === '/tax_practice/returns/summary') return json({});
     if (path.startsWith('/tax_practice/')) this.requests.push(`${method} ${path.replace('/tax_practice', '')}`);
+    if (this.slow[path]) await new Promise((resolve) => { setTimeout(resolve, this.slow[path]); });
     if (this.broken.has(path)) return json({ error: 'Something went wrong' }, 500);
-    if (path === '/tax_practice/workflow_stages') return json({ workflow_stages: STAGES });
+    if (path === '/tax_practice/workflow_stages') return json({ workflow_stages: this.stages });
     if (path === '/tax_practice/staff_members') return json({ staff_members: Object.values(PEOPLE) });
     if (path === '/tax_practice/returns') return json({ returns: [this.record(), ...this.others], meta: { page: 1, per_page: 100, total: 1 + this.others.length } });
     if (path === '/tax_practice/clients/11/consents') return json({ consents: [], firm_forms: [] });
@@ -262,7 +268,7 @@ export class ReturnDesk {
     if (part === 'events') return json({ events: this.events });
     if (part === 'transition') {
       const body = input();
-      const target = STAGES.find((item) => item.id === body.tax_workflow_stage_id) ?? STAGES[0];
+      const target = this.stages.find((item) => item.id === body.tax_workflow_stage_id) ?? STAGES[0];
       const refused = this.refusal(target.requires_review_before_entry, target.requires_signature_before_entry, this.signature);
       if (refused) return json(refused, 422);
       this.sentBack = null;

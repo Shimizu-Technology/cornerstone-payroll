@@ -25,7 +25,7 @@ export function TaxReturnNotes({ taxReturn, onSaved }: { taxReturn: TaxReturnDet
       setTold(false);
       try {
         const saved = await taxPracticeApi.updateReturn(taxReturn.id, { notes: draft.notes.trim() || null });
-        settle();
+        settle(draft);
         onSaved(saved);
         setTold(true);
       } catch (error) {
@@ -48,7 +48,7 @@ export function TaxReturnNotes({ taxReturn, onSaved }: { taxReturn: TaxReturnDet
         {failure && <Alert tone="error">{failure}</Alert>}
         <div className="flex items-center gap-3">
           {(changed || busy) && <Button type="submit" variant="outline" size="sm" loading={busy}>Save notes</Button>}
-          <span role="status" className={told ? 'text-sm text-success-800' : 'sr-only'}>{told ? 'Notes saved.' : ''}</span>
+          <span role="status" className={told && !changed ? 'text-sm text-success-800' : 'sr-only'}>{told && !changed ? 'Notes saved.' : ''}</span>
         </div>
       </form>
     </ReturnCard>

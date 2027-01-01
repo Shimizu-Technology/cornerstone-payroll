@@ -667,6 +667,8 @@ export interface TaxWorkflowStage {
   is_terminal: boolean;
   portal_action_kind: TaxPortalActionKind;
   platform_default_key: string | null;
+  /** Being in it means waiting for review. Only in lists of all the firm's stages. */
+  is_review_stage?: boolean;
 }
 
 export interface TaxWorkflowStageInput {

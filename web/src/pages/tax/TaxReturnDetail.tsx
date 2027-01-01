@@ -126,7 +126,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
 
   const page = useRef<HTMLDivElement>(null);
   const wide = useHasRoom(page, TWO_COLUMNS, true);
-  useLandOnPart(page, taxReturn.id, part, true);
+  useLandOnPart(page, taxReturn.id, part);
 
   const changedElsewhere = useCallback(() => { setChanges((value) => value + 1); refresh(); }, [refresh]);
   const receivingDone = useCallback(() => setReceiving(false), []);
@@ -220,7 +220,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
       {/* One list in reading order for the width it has. Keyed, so a card that changes columns keeps what's typed in it. */}
       <div className="flow-root">
         {order.map((card) => (
-          <div key={card} className={cn('mb-4', wide && ((LEFT as readonly string[]).includes(card) ? 'float-left clear-left w-[calc(100%-21rem)]' : 'ml-[calc(100%-20rem)]'))}>
+          <div key={card} data-return-card={card} className={cn('mb-4', wide && ((LEFT as readonly string[]).includes(card) ? 'float-left clear-left w-[calc(100%-21rem)]' : 'ml-[calc(100%-20rem)]'))}>
             <TaxPanelErrorBoundary title={CARD_TROUBLE[card]} onRetry={reload}>{cards[card]}</TaxPanelErrorBoundary>
           </div>
         ))}

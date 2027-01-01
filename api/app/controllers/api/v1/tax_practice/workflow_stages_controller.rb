@@ -26,7 +26,7 @@ module Api
           scope = scope.active if params[:active].to_s == "true"
           stages = scope.limit(MAX_STAGES).to_a
           tax_audit("read", metadata: { result_count: stages.size, active_only: params[:active].to_s == "true" })
-          render json: { workflow_stages: stages.map { |stage| TaxReturnPayload.stage(stage) } }
+          render json: { workflow_stages: TaxReturnPayload.stages(stages) }
         end
 
         # POST /api/v1/tax_practice/workflow_stages
@@ -123,7 +123,7 @@ module Api
           end
           tax_audit("read", resource_type: "TaxWorkflowStage", metadata: { seeded_default_keys: [] }) if created.empty?
           stages = TaxWorkflowStage.for_organization(tax_organization).ordered.to_a
-          render json: { seeded_count: created.size, workflow_stages: stages.map { |stage| TaxReturnPayload.stage(stage) } },
+          render json: { seeded_count: created.size, workflow_stages: TaxReturnPayload.stages(stages) },
             status: created.any? ? :created : :ok
         rescue TaxWorkflowStage::LimitReached => error
           render_tax_refused(code: "workflow_stage_limit", resource_type: "TaxWorkflowStage", error: error.message)
@@ -155,7 +155,7 @@ module Api
               error: "stage_ids must list each of the organization's stages exactly once")
           end
 
-          render json: { workflow_stages: stages.map { |stage| TaxReturnPayload.stage(stage) } }
+          render json: { workflow_stages: TaxReturnPayload.stages(stages) }
         end
 
         private

@@ -2,7 +2,7 @@ import { useState, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { taxClientPath, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
-import { ReturnCard, WhenNear } from './ReturnCard';
+import { ReturnCard, WhenSeen } from './ReturnCard';
 import { TaxConsentManager } from './TaxConsentManager';
 import { CheckboxRow } from './TaxFormParts';
 import { TaxPanelErrorBoundary } from './TaxPanelErrorBoundary';
@@ -63,16 +63,16 @@ export function TaxReturnClientView({ taxReturn, name, consentsNow, emailsKey, o
       </div>
       <div className="mt-2 border-t border-neutral-200 pt-3">
         <TaxPanelErrorBoundary resetKey={emailsKey} title="Client emails couldn’t be shown. Nothing was lost.">
-          <WhenNear label="Show client emails">
+          <WhenSeen label="Show client emails">
             <TaxReturnClientEmails returnId={taxReturn.id} refreshKey={emailsKey} clientHref={taxClientPath(taxReturn.tax_client_id)} onChanged={onChanged} />
-          </WhenNear>
+          </WhenSeen>
         </TaxPanelErrorBoundary>
       </div>
       <div className="mt-3 border-t border-neutral-200 pt-3">
         <TaxPanelErrorBoundary title="Signed permissions couldn’t be shown. Nothing was lost.">
-          <WhenNear now={consentsNow} label="Show signed permissions">
+          <WhenSeen now={consentsNow} label="Show signed permissions">
             <TaxConsentManager clientId={taxReturn.tax_client_id} returnId={taxReturn.id} returnYear={taxReturn.tax_year} title="Signed permissions" embedded />
-          </WhenNear>
+          </WhenSeen>
         </TaxPanelErrorBoundary>
       </div>
     </ReturnCard>

@@ -6,7 +6,7 @@ import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { shortReturnTitle, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxReturnSummary } from '@/services/tax-practice';
 import { HandOverDocumentsLink } from './HandOverDocumentsLink';
-import { ReturnCard, WhenNear } from './ReturnCard';
+import { ReturnCard, WhenSeen } from './ReturnCard';
 
 const MOST = 6;
 
@@ -14,7 +14,7 @@ const MOST = 6;
 export function TaxReturnAlsoFor({ taxReturn, name }: { taxReturn: TaxReturnDetail; name: string }): ReactElement {
   return (
     <ReturnCard part="also" title={`Also for ${name}`}>
-      <WhenNear label="Show their other returns"><OtherReturns taxReturn={taxReturn} /></WhenNear>
+      <WhenSeen label="Show their other returns"><OtherReturns taxReturn={taxReturn} /></WhenSeen>
       <div className="mt-2"><HandOverDocumentsLink clientId={taxReturn.tax_client_id} returnId={taxReturn.id} /></div>
     </ReturnCard>
   );
