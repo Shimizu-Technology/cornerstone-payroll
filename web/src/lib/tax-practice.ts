@@ -135,6 +135,23 @@ export const RETURN_TYPE_LABELS: Record<TaxReturnType | string, string> = {
   extension: 'Extension', notice: 'Notice response', other: 'Other',
 };
 
+interface ReturnNameParts { tax_year: number; return_type: string; form_type: string | null }
+
+/** The full name of a return, for dialogs, checkboxes and messages. */
+export function returnTitle(item: ReturnNameParts): string {
+  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}`;
+}
+
+/** The short name that fits one line of the list, such as "2026 1040". */
+export function shortReturnTitle(item: ReturnNameParts): string {
+  if (item.return_type === 'notice') return `${item.tax_year} Letter`;
+  const form = item.form_type && item.form_type !== 'general' ? item.form_type : RETURN_TYPE_LABELS[item.return_type] ?? 'Return';
+  return `${item.tax_year} ${form}`;
+}
+
+/** A stage's own color, or gray for a return with no stage or a stage with no color. */
+export const stageColor = (color?: string | null): string => color ?? '#64748B';
+
 export const JURISDICTION_LABELS: Record<TaxJurisdiction | string, string> = {
   guam: 'Guam (DRT)', federal: 'Federal (IRS)', both: 'Guam and federal', other: 'Other agency',
 };
@@ -254,23 +271,6 @@ export const COPY_DELIVERY_LABELS: Record<TaxCopyDeliveryChannel, string> = {
 export function guamDueLabel(day?: string | null): string {
   const label = formatDate(day);
   return label || 'No due date';
-}
-
-/** Whether an open (non-terminal) return is past its due date in Guam time. */
-export function isReturnLate(
-  item: { due_on?: string | null; stage?: { is_terminal?: boolean } | null },
-  today = guamToday(),
-): boolean {
-  return Boolean(item.due_on && !item.stage?.is_terminal && item.due_on < today);
-}
-
-/** Whether an open (non-terminal) return is due from today through the next `days` days in Guam time. */
-export function isReturnDueWithinDays(
-  item: { due_on?: string | null; stage?: { is_terminal?: boolean } | null },
-  days = 7,
-  today = guamToday(),
-): boolean {
-  return Boolean(item.due_on && !item.stage?.is_terminal && item.due_on >= today && item.due_on <= addDays(today, days));
 }
 
 export interface WorkflowStageLike {

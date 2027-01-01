@@ -25,7 +25,7 @@ import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnStagePanel } from '@/components/tax/TaxReturnOverview';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
-  guamDueLabel, isReturnLate, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
+  guamDueLabel, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
   returnListReturnPath, signatureComplete, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
@@ -175,7 +175,7 @@ export function TaxReturnDetail(): ReactElement {
             <span className="break-words">{title}</span>
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {isReturnLate(taxReturn) && <Badge variant="danger">Late</Badge>}
+            {taxReturn.late && <Badge variant="danger">Late</Badge>}
             <Badge variant={taxReturn.stage?.is_terminal ? 'success' : 'info'}>{taxReturn.stage?.name ?? 'No stage yet'}</Badge>
             <Badge variant="outline">{JURISDICTION_LABELS[taxReturn.jurisdiction] ?? 'Agency'}</Badge>
             {isNotice && taxReturn.notice_category && <Badge variant="outline">{NOTICE_CATEGORY_LABELS[taxReturn.notice_category]} notice</Badge>}

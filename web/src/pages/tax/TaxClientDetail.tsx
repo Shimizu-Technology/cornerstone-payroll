@@ -19,7 +19,7 @@ import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
 import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import {
-  CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, isReturnLate, JURISDICTION_LABELS,
+  CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, JURISDICTION_LABELS,
   RETURN_TYPE_LABELS, TAX_LETTERS_PATH, askForDocumentPath, errorCode, taxClientPath, taxReturnPath, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
@@ -91,7 +91,7 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
                     </span>
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5">
-                    {isReturnLate(item) && <Badge variant="danger">Late</Badge>}
+                    {item.late && <Badge variant="danger">Late</Badge>}
                     <Badge variant={item.stage?.is_terminal ? 'success' : 'info'}>{item.stage?.name ?? 'No stage yet'}</Badge>
                   </span>
                 </Link>
@@ -147,7 +147,7 @@ function LatestReturnCard({ clientId }: { clientId: number }): ReactElement | nu
                   {latest.tax_year} {RETURN_TYPE_LABELS[latest.return_type] ?? 'Return'}{latest.form_type && latest.form_type !== 'general' ? ` · Form ${latest.form_type}` : ''}
                 </span>
                 <Badge variant={latest.stage?.is_terminal ? 'success' : 'info'}>{latest.stage?.name ?? 'No stage yet'}</Badge>
-                {isReturnLate(latest) && <Badge variant="danger">Late</Badge>}
+                {latest.late && <Badge variant="danger">Late</Badge>}
               </div>
               <p className="text-sm text-neutral-600">
                 {latest.due_on ? `Due ${guamDueLabel(latest.due_on)}` : 'No due date'}

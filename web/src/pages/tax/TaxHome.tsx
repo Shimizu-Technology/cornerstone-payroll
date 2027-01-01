@@ -11,7 +11,7 @@ import { TaxNewReturnDialog } from '@/components/tax/TaxNewReturnDialog';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   boardDateLabel, DAILY_PRIORITY_LABELS, DAILY_STATUS_LABELS, featureUnavailable, formatCents, guamDueLabel, guamToday,
-  isReturnLate, RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
+  RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
   taxReturnPath,
 } from '@/lib/tax-practice';
 import { cn, formatGuamDate } from '@/lib/utils';
@@ -280,7 +280,7 @@ export function TaxHome(): ReactElement {
               ) : (
                 <ul aria-label="Returns waiting for my review" className="mt-3 divide-y divide-neutral-200">
                   {metrics.waitingList.slice(0, 6).map((item) => {
-                    const late = isReturnLate(item, today);
+                    const late = item.late;
                     return (
                       <li key={item.id} className="flex flex-col gap-2 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">

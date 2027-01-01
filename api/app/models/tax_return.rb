@@ -136,6 +136,23 @@ class TaxReturn < ApplicationRecord
     FILED_STATUSES.include?(filing_status) || filed_at.present?
   end
 
+  # Whether it still has to be filed. A rejected filing has to be filed again.
+  # STILL_TO_FILE_SQL is the same rule for a whole list.
+  def still_to_file?
+    filing_status == "rejected" || !filed?
+  end
+
+  STILL_TO_FILE_SQL = <<~SQL.squish.freeze
+    (tax_returns.filing_status = 'rejected'
+      OR (tax_returns.filed_at IS NULL AND tax_returns.filing_status NOT IN (#{TaxReturnReviewGuards.filed_statuses_sql})))
+  SQL
+
+  # The one meaning of "late" (TaxReturnListQuery#condition is its SQL): open,
+  # still to be filed, and due before today in Guam.
+  def late?(today = TaxReturnListQuery.guam_today)
+    due_on.present? && due_on < today && !stage&.is_terminal && still_to_file?
+  end
+
   def signature_refused?
     errors.of_kind?(:signature_status, SIGNATURE_REQUIRED)
   end

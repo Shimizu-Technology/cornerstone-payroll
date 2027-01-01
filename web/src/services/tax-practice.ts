@@ -368,6 +368,16 @@ export interface TaxNoticeRouting {
   cross_reference_fields: string[];
 }
 
+/** One plain answer to "what happens next", worked out from the return's facts. */
+export interface TaxReturnNextStep {
+  key: string;
+  waiting_on: 'us' | 'client' | 'done';
+  /** Short, for a row in a list. */
+  text: string;
+  /** Longer, for the return's own page, when there is more to say. */
+  detail: string | null;
+}
+
 export interface TaxReturnSummary {
   id: number;
   tax_client_id: number;
@@ -380,6 +390,10 @@ export interface TaxReturnSummary {
   priority?: TaxPriority;
   /** A calendar date (YYYY-MM-DD), due in Guam (ChST). */
   due_on: string | null;
+  /** Past its due date and still to be filed. Worked out on the server, in Guam time. */
+  late?: boolean;
+  /** What this return needs next, for the signed-in person. */
+  next_step?: TaxReturnNextStep;
   stage: TaxStageReference | null;
   assigned_to?: TaxPersonReference | null;
   reviewed_by?: TaxPersonReference | null;
@@ -631,13 +645,30 @@ export interface TaxReturnFilters {
   payment_status?: string;
   tax_client_id?: number;
   state?: TaxReturnState;
-  due?: 'late' | 'week';
+  due?: 'late' | 'week' | 'three_weeks';
   balance?: 'unpaid';
   quick?: 'in_review' | 'ready_for_pickup';
   review?: 'me';
   page?: number;
   per_page?: number;
+  /** Also count what each chip above the list would open. */
+  counts?: boolean;
 }
+
+/** How many returns each chip above the Returns list opens. */
+export interface TaxReturnChipCounts {
+  open: number;
+  late: number;
+  due_three_weeks: number;
+  mine: number;
+  to_review: number;
+  nobody: number;
+  unpaid: number;
+  finished: number;
+  by_stage: { stage_id: number | null; count: number }[];
+}
+
+export interface TaxReturnPage extends Paged<TaxReturnSummary> { counts?: TaxReturnChipCounts }
 
 export interface TaxReturnsSummaryCounts {
   total: number;
@@ -995,10 +1026,10 @@ export const taxPracticeApi = {
   listLetters: (filters: { tab: TaxLetterTab; q?: string; client?: string; after?: string }, signal?: AbortSignal) =>
     api.get<TaxLetterPage>(`${base}/letters`, filters, { signal }),
 
-  listReturns: async (filters: TaxReturnFilters, signal?: AbortSignal): Promise<Paged<TaxReturnSummary>> => {
-    const response = await api.get<{ returns: TaxReturnSummary[]; meta: { page: number; per_page: number; total: number } }>(
+  listReturns: async (filters: TaxReturnFilters, signal?: AbortSignal): Promise<TaxReturnPage> => {
+    const response = await api.get<{ returns: TaxReturnSummary[]; meta: { page: number; per_page: number; total: number; counts?: TaxReturnChipCounts } }>(
       `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
-    return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
+    return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total, counts: response.meta.counts };
   },
   /** Tax Home's counts for the whole practice, with the first late returns and the first waiting for my review. */
   getReturnsSummary: (signal?: AbortSignal) =>
