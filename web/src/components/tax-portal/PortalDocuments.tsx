@@ -1,56 +1,71 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { Download, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Check, Clock, TriangleAlert } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
-import { formatBytes, PORTAL_CATEGORY_LABELS, PORTAL_SCAN_LABELS, portalApiCode } from '@/lib/tax-portal';
+import { PORTAL_CATEGORY_LABELS, PORTAL_FILE_STATUS, plainMoment, portalApiCode } from '@/lib/tax-portal';
 import { safeExternalUrl } from '@/lib/safe-url';
-import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  isViewOnlyLink, taxPortalApi, type TaxPortalDocument, type TaxPortalLink, type TaxPortalReturn, type TaxPortalUploadResult,
+  taxPortalApi, type TaxPortalDocument, type TaxPortalDocumentRequest, type TaxPortalLink, type TaxPortalReturn, type TaxPortalUploadResult,
 } from '@/services/tax-portal';
-import { PortalUploadForm } from './PortalUploadForm';
 
 /** How often a file still being checked for viruses is asked about, and for how long. */
 export const SCAN_POLL_MS = 5_000;
 export const SCAN_POLL_LIMIT = 36;
 
 const WAITING = new Set(['pending', 'not_scanned']);
+const isRefused = (document: TaxPortalDocument) => document.scan_status === 'infected' || document.scan_status === 'error';
 
-function DocumentRow({ document, onOpen, opening }: { document: TaxPortalDocument; onOpen: (document: TaxPortalDocument) => void; opening: boolean }): ReactElement {
-  const scan = PORTAL_SCAN_LABELS[document.scan_status] ?? PORTAL_SCAN_LABELS.pending;
-  const Icon = document.scan_status === 'clean' ? ShieldCheck : ShieldAlert;
+const ROW = 'flex items-start gap-3 py-3 [overflow-wrap:anywhere]';
+
+function DocumentRow({ document, request, firmName, canSend, opening, onOpen }: {
+  document: TaxPortalDocument;
+  /** What we asked for that this file answered. */
+  request?: TaxPortalDocumentRequest;
+  firmName: string;
+  canSend: boolean;
+  opening: boolean;
+  onOpen: (document: TaxPortalDocument) => void;
+}): ReactElement {
+  const status = document.scan_status === 'clean' ? undefined : PORTAL_FILE_STATUS[document.scan_status];
+  const blocked = isRefused(document);
+  const Icon = blocked ? TriangleAlert : status ? Clock : Check;
+  const kind = request?.label ?? (document.category === 'other' ? undefined : PORTAL_CATEGORY_LABELS[document.category]);
+  const from = document.uploaded_by_you ? 'Sent by you' : document.upload_source === 'portal' ? 'Sent' : `From ${firmName},`;
   return (
-    <li className="flex flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0">
-        <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{document.filename}</p>
-        <p className="mt-0.5 text-sm text-neutral-600">
-          {PORTAL_CATEGORY_LABELS[document.category] ?? 'Document'} · {formatBytes(document.byte_size)} · {formatGuamDate(document.created_at)}
-          {document.uploaded_by_you ? ' · Sent by you' : ''}
-        </p>
-        <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-neutral-700">
-          <Badge variant={scan.variant}><Icon aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{scan.label}</Badge>
-          {document.scan_status !== 'clean' && <span>{scan.detail}</span>}
-        </p>
+    <li className={ROW}>
+      <Icon aria-hidden="true" className={`mt-0.5 h-5 w-5 shrink-0 ${blocked ? 'text-danger-700' : status ? 'text-neutral-500' : 'text-success-700'}`} />
+      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-[1_1_10rem]">
+          <p className="font-semibold text-neutral-950">{document.filename}</p>
+          <p className="text-sm leading-6 text-neutral-600">{kind ? `${kind} · ` : ''}{from} {plainMoment(document.created_at)}</p>
+          {status && <p className={`text-sm leading-6 ${blocked ? 'font-medium text-danger-800' : 'text-neutral-700'}`}>{status.what}{canSend && status.next ? ` ${status.next}` : ''}</p>}
+        </div>
+        {document.downloadable && !status && (
+          <Button type="button" variant="outline" aria-label={`Download ${document.filename}`} loading={opening} onClick={() => onOpen(document)}>
+            Download
+          </Button>
+        )}
       </div>
-      {document.downloadable && document.scan_status === 'clean' && (
-        <Button type="button" variant="outline" className="w-full sm:w-auto" loading={opening} onClick={() => onOpen(document)}>
-          <Download aria-hidden="true" className="mr-2 h-4 w-4" />Download
-        </Button>
-      )}
     </li>
   );
 }
 
-/** The return's documents the client may see, and (when allowed) a way to send more. */
-export function PortalDocuments({ link, taxReturn, sent, onDocumentsChanged }: {
+/** What the client sent and what the office shared, with a way to send more under it (`children`). */
+export function PortalDocuments({ link, taxReturn, firmName, canSend, sent, waitingOn, onRefused, onDocumentsChanged, children }: {
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
-  /** The last file sent from a request above, to show here at once. */
+  firmName: string;
+  canSend: boolean;
+  /** The last file sent from this page, to show here at once. */
   sent?: TaxPortalUploadResult;
+  /** The file the page is still saying thank you for. */
+  waitingOn?: number;
+  /** Told when the virus check refuses the file in `waitingOn`. */
+  onRefused: () => void;
   onDocumentsChanged: () => void;
+  children?: ReactNode;
 }): ReactElement {
   const [documents, setDocuments] = useState<TaxPortalDocument[]>();
   const [failed, setFailed] = useState(false);
@@ -59,7 +74,6 @@ export function PortalDocuments({ link, taxReturn, sent, onDocumentsChanged }: {
   const [openProblem, setOpenProblem] = useState<string>();
   const [announcement, setAnnouncement] = useState('');
   const polls = useRef(0);
-  const viewOnly = isViewOnlyLink(link);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     const response = await taxPortalApi.documents(link.id, taxReturn.id, signal);
@@ -98,7 +112,7 @@ export function PortalDocuments({ link, taxReturn, sent, onDocumentsChanged }: {
           && documents?.some((before) => before.id === document.id && WAITING.has(before.scan_status)));
         setDocuments(next);
         if (finished.length > 0) {
-          setAnnouncement(finished.map((document) => `${document.filename}: ${PORTAL_SCAN_LABELS[document.scan_status]?.label ?? 'checked'}`).join('. '));
+          setAnnouncement(finished.map((document) => `${document.filename}: ${document.scan_status === 'clean' ? 'ready to open.' : PORTAL_FILE_STATUS[document.scan_status as 'infected' | 'error'].what}`).join(' '));
           onDocumentsChanged();
         }
       }).catch(() => undefined);
@@ -123,7 +137,7 @@ export function PortalDocuments({ link, taxReturn, sent, onDocumentsChanged }: {
         if (status.scan_status) {
           setDocuments((current) => current?.map((item) => (item.id === document.id ? { ...item, scan_status: status.scan_status!, downloadable: false } : item)));
         }
-        setOpenProblem('This file can’t be opened until the virus check finds it clean.');
+        setOpenProblem('This file can’t be opened right now. We’re still checking it, or it has a virus.');
       } else {
         setOpenProblem('The file couldn’t be opened. Try again.');
       }
@@ -132,44 +146,45 @@ export function PortalDocuments({ link, taxReturn, sent, onDocumentsChanged }: {
     }
   };
 
-  const uploadAllowed = !viewOnly && taxReturn.documents_enabled;
+  const refused = documents?.some((document) => document.id === waitingOn && isRefused(document)) ?? false;
+  useEffect(() => { if (refused) onRefused(); }, [refused, onRefused]);
+
+  const answered = new Map(taxReturn.document_requests.filter((request) => request.status === 'received' && request.document_id).map((request) => [request.document_id, request]));
+  // On paper, or a file the client can't open here: still theirs, and still in.
+  const withoutFile = documents
+    ? taxReturn.document_requests.filter((request) => request.status === 'received' && !documents.some((document) => document.id === request.document_id)) : [];
 
   return (
-    <section aria-labelledby="portal-documents-title" className="space-y-3">
-      <h2 id="portal-documents-title" className="text-lg font-bold text-neutral-950">Documents</h2>
+    <section aria-labelledby="portal-documents-title" className="space-y-2 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+      <h2 id="portal-documents-title" className="font-display text-lg font-bold text-neutral-950">Your papers</h2>
       <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
       {failed ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>Your documents couldn’t be loaded.</span>
+          <span>Your papers couldn’t be loaded.</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
       ) : !documents ? (
-        <LoadingRegion label="Loading documents"><Skeleton className="h-16 w-full" /></LoadingRegion>
-      ) : documents.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-sm text-neutral-600">No documents on this return yet.</p>
+        <LoadingRegion label="Loading your papers"><Skeleton className="h-16 w-full" /></LoadingRegion>
+      ) : documents.length + withoutFile.length === 0 ? (
+        <p className="text-base text-neutral-600">None yet.</p>
       ) : (
-        <ul className="space-y-2">
-          {documents.map((document) => <DocumentRow key={document.id} document={document} opening={opening === document.id} onOpen={(item) => { void open(item); }} />)}
+        <ul aria-label="Your papers" className="divide-y divide-neutral-200">
+          {documents.map((document) => (
+            <DocumentRow key={document.id} document={document} request={answered.get(document.id)} firmName={firmName} canSend={canSend} opening={opening === document.id} onOpen={(item) => { void open(item); }} />
+          ))}
+          {withoutFile.map((request) => (
+            <li key={`request-${request.id}`} className={ROW}>
+              <Check aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-success-700" />
+              <div className="min-w-0">
+                <p className="font-semibold text-neutral-950">{request.label}</p>
+                <p className="text-sm leading-6 text-neutral-600">We got it{request.on_paper ? ' on paper' : ''}{request.received_at ? ` ${plainMoment(request.received_at)}` : ''}</p>
+              </div>
+            </li>
+          ))}
         </ul>
       )}
       {openProblem && <Alert tone="error">{openProblem}</Alert>}
-
-      {viewOnly ? (
-        <Alert tone="info">Your access is view and download only, so you can’t send documents here. The taxpayer can, or contact the tax preparer.</Alert>
-      ) : !taxReturn.documents_enabled ? (
-        <Alert tone="info">This return isn’t taking documents right now. If your tax preparer asked you for something, contact them.</Alert>
-      ) : null}
-      {uploadAllowed && (
-        <PortalUploadForm
-          link={link}
-          taxReturn={taxReturn}
-          requests={(taxReturn.document_requests ?? []).filter((request) => request.status === 'needed')}
-          onUploaded={(result) => {
-            add(result.document);
-            onDocumentsChanged();
-          }}
-        />
-      )}
+      <div className="flex flex-col gap-3 pt-1 empty:hidden">{children}</div>
     </section>
   );
 }

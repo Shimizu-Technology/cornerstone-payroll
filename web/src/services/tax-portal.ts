@@ -10,7 +10,6 @@ export type TaxPortalRelationship = 'self' | 'spouse' | 'parent' | 'authorized_r
 export type TaxPortalAuthorizationBasis =
   | 'self' | 'joint_return_spouse' | 'form_2848_poa' | 'form_8821' | 'entity_officer' | 'sec_7216_disclosure_consent';
 export type TaxPortalScanStatus = 'pending' | 'not_scanned' | 'clean' | 'infected' | 'error';
-export type TaxPortalActionKind = 'none' | 'documents_needed' | 'ready_to_sign' | 'ready_for_pickup';
 /** action_needed: only when there's something to do or the return is ready. */
 export type TaxPortalNotificationPreference = 'email' | 'action_needed' | 'none';
 
@@ -46,19 +45,11 @@ export interface TaxPortalBranding {
   portal_host_label: string;
 }
 
+/** Where a return is, in four plain steps (TaxPortal::ReturnProgress). */
 export interface TaxPortalStep {
-  id: number;
-  name: string;
-  color: string | null;
-  state: 'complete' | 'current' | 'upcoming';
-}
-
-export interface TaxPortalActionItem {
-  kind: Exclude<TaxPortalActionKind, 'none'> | 'documents_received' | 'document_requests' | 'all_documents_received' | 'nothing_needed' | 'signature_needed' | 'bill_due';
-  message: string;
-  /** document_requests only: how many are still to send. */
-  count?: number;
-  upload_allowed?: boolean;
+  key: 'papers' | 'preparing' | 'signing' | 'done';
+  /** not_needed: a signature nobody had to give. */
+  state: 'complete' | 'current' | 'upcoming' | 'not_needed';
 }
 
 /** What the client owes, once the firm shares it. Null on a return means the firm hasn't. */
@@ -87,12 +78,13 @@ export interface TaxPortalDocumentRequest {
   status: 'needed' | 'received';
   /** Sent back with the file, so one started before staff asked again can't answer the new ask. */
   ask_round: number;
-  asked_at: string;
   ask_again_reason: string | null;
   /** The last file sent for it couldn't be used. */
   file_problem: 'infected' | 'error' | null;
   received_at: string | null;
   on_paper: boolean;
+  /** The file the client sent for it from here. */
+  document_id: number | null;
 }
 
 /** What a sent file did for the request it named. */
@@ -104,28 +96,33 @@ export interface TaxPortalUploadResult {
   document_request?: { outcome: TaxPortalRequestOutcome; request: TaxPortalDocumentRequest | null };
 }
 
+/** A return, or a letter being answered, in the words its client reads (TaxPortal::ReturnPresenter). */
 export interface TaxPortalReturn {
   id: number;
-  tax_year: number;
-  return_type: string;
-  form_type: string | null;
-  jurisdiction: string;
-  agency_name?: string | null;
-  letter_printed_on?: string | null;
-  filing_status: string;
-  signature_status: string;
+  /** "2026 tax return" */
+  title: string;
+  /** A letter from a tax agency, which has no return steps. */
+  letter: boolean;
+  headline: string;
+  line: string;
+  /** What the firm itself wrote about where the return is. */
+  office_words: string | null;
+  /** Something is needed from the client: a paper, a signature, a pickup or a payment. */
+  action_needed: boolean;
+  /** Closed, with nothing left for the client. */
+  finished: boolean;
+  steps: TaxPortalStep[] | null;
   documents_enabled: boolean;
-  received_at: string | null;
-  completed_at: string | null;
-  current_stage: {
-    id: number; name: string; description: string | null; color: string | null; portal_action_kind: TaxPortalActionKind; is_terminal: boolean;
-  } | null;
-  progress: TaxPortalStep[];
-  action_items: TaxPortalActionItem[];
-  document_requests?: TaxPortalDocumentRequest[];
-  documents_waiting_count?: number;
-  documents: { available_count: number; processing_count: number; blocked_count: number };
-  bill?: TaxPortalBill | null;
+  /** named: the papers are in document_requests. any: we need papers, but none by name. */
+  papers_needed: 'named' | 'any' | null;
+  document_requests: TaxPortalDocumentRequest[];
+  bill: TaxPortalBill | null;
+  /** What the bill is for, to follow "our fee for": "preparing your return". Null without a bill. */
+  fee_for: string | null;
+  /** On a letter's own page only: what it's about, who sent it and its date, as far as staff wrote them down. */
+  letter_about?: string | null;
+  /** On a return's own page only: how many others this person can open. */
+  other_returns_count?: number;
 }
 
 export interface TaxPortalDocument {
@@ -135,7 +132,6 @@ export interface TaxPortalDocument {
   filename: string;
   content_type: string;
   byte_size: number;
-  description: string | null;
   scan_status: TaxPortalScanStatus;
   downloadable: boolean;
   upload_source: string;
@@ -252,6 +248,18 @@ export const TAX_PORTAL_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 /** Categories a client may choose (the server refuses draft and final returns from the portal). */
 export const TAX_PORTAL_UPLOAD_CATEGORIES = ['w2', '1099_int', '1099_div', '1099', 'id', 'prior_return', 'tax_notice', 'organizer', 'supporting_statement', 'other'] as const;
 
+/**
+ * The return, once its answer is one these pages can show. While a new version
+ * goes out, an older server can still answer with the words it used to send;
+ * the pages then say it couldn't be loaded and offer to try again.
+ */
+function readable(value: TaxPortalReturn): TaxPortalReturn {
+  if (typeof value?.headline !== 'string' || typeof value.line !== 'string' || !Array.isArray(value.document_requests)) {
+    throw new Error('This return came back in a form this page can’t show.');
+  }
+  return value;
+}
+
 const link = (linkId: number | null | undefined) => (linkId ? { link_id: linkId } : undefined);
 
 export const taxPortalApi = {
@@ -260,9 +268,9 @@ export const taxPortalApi = {
   context: (linkId: number | null, signal?: AbortSignal) =>
     api.get<TaxPortalContext>('/tax_portal/context', link(linkId), { signal, notifyMfa: false }),
   returns: (linkId: number, signal?: AbortSignal) =>
-    api.get<{ returns: TaxPortalReturn[] }>('/tax_portal/returns', link(linkId), { signal }).then((response) => response.returns),
+    api.get<{ returns: TaxPortalReturn[] }>('/tax_portal/returns', link(linkId), { signal }).then((response) => response.returns.map(readable)),
   getReturn: (linkId: number, id: number, signal?: AbortSignal) =>
-    api.get<{ return: TaxPortalReturn }>(`/tax_portal/returns/${id}`, link(linkId), { signal }).then((response) => response.return),
+    api.get<{ return: TaxPortalReturn }>(`/tax_portal/returns/${id}`, link(linkId), { signal }).then((response) => readable(response.return)),
   documents: (linkId: number, returnId: number, signal?: AbortSignal) =>
     api.get<{ documents: TaxPortalDocument[]; meta: { truncated: boolean } }>(`/tax_portal/returns/${returnId}/documents`, link(linkId), { signal }),
   upload: (linkId: number, returnId: number, input: {

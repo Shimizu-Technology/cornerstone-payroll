@@ -230,9 +230,9 @@ RSpec.describe "Tax return review", type: :request do
         .to have_attributes(status: "skipped", skip_reason: "replaced_by_later_move")
       record.reload
       expect(record).to have_attributes(signature_status: "not_needed", signature_requested_at: nil)
-      presenter = TaxPortal::ReturnPresenter.new(organization_id: organization.id, returns: [ record ], can_upload: false,
+      presenter = TaxPortal::ReturnPresenter.new(organization_id: organization.id, returns: [ record ], can_upload: true,
         bills: instance_double(TaxPortal::BillPresenter, bill: nil))
-      expect(presenter.summaries.sole.fetch(:action_items).pluck(:kind)).not_to include("signature_needed", "ready_to_sign")
+      expect(presenter.summaries.sole).to include(headline: "We’re preparing your return", action_needed: false)
     end
   end
 

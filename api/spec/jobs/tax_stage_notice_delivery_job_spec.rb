@@ -154,6 +154,8 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
       email, notice = sent_email
       expect(email[:subject]).to eq("Your tax return is ready for your review and signature")
       expect(email[:text]).to include("Form 8879", "Open my client portal: https://harbor-example.portal.test")
+      # Returns aren't signed online, so the email never says they are.
+      expect(email[:text]).to include("Sign in to your client portal to look it over. Then come by our office to sign, or call us to set a time.")
       expect(email[:text]).not_to include("671-555-0100")
       expect(notice.metadata).to include("portal_link" => true)
     end
