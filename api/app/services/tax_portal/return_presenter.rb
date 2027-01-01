@@ -280,6 +280,6 @@ module TaxPortal
       filed: "We sent the answer to your letter", accepted: "The answer to your letter was accepted",
       rejected: "We sent the answer to your letter and it wasn’t accepted.", finished: "We’re finished with your letter",
       fee_for: "answering your letter")
-    private_constant :Words, :Said
+    private_constant :Said
   end
 end

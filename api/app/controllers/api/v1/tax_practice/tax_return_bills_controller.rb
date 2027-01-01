@@ -12,7 +12,8 @@ module Api
           return refuse(*archived_refusal) if @tax_return.tax_client.archived?
 
           tax_audit("read", resource: @tax_return, metadata: { bill_preview: true })
-          render json: { preview: preview }
+          instructions = TaxPracticeSetting.current_for(tax_organization).payment_instructions.present?
+          render json: { preview: preview.merge(payment_instructions_set: instructions) }
         end
 
         def create

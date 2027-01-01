@@ -125,7 +125,8 @@ RSpec.describe "Tax return bill delivery", type: :request do
       attachment = payload.fetch(:attachments).sole
       text = pdf_text(attachment.fetch(:content).pack("C*"))
       expect(text).to include("Sample Office", "671-555-0100", "Sample Filer", "2026 tax return",
-        "Fee: $150.00", "Paid: $0.00", "Still owed: $150.00", "January 23, 2027", "Pay by check at the office.")
+        "Fee: $150.00", "Paid: $0.00", "Still owed: $150.00", "January 23, 2027", "Pay by check at the office.",
+        "This is our fee for preparing your return. It isn’t your tax.")
       expect(text).not_to include("Private", "1040")
     end
     audit = tax_audit_entries.map { |entry| [ entry.reason, entry.metadata ] }.to_json
@@ -234,7 +235,7 @@ RSpec.describe "Tax return bill delivery", type: :request do
     send_bill
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("bill_delivery", "last", "status")).to eq("printed")
-    expect(pdf_text(Base64.strict_decode64(response.parsed_body.fetch("pdf_base64")))).to include("Tax bill")
+    expect(pdf_text(Base64.strict_decode64(response.parsed_body.fetch("pdf_base64")))).to include("Your bill")
     expect(TaxReturns::StageNotice).not_to have_received(:schedule_deliveries)
     expect(notices.sole.channel).to eq("manual")
     get "#{path}/pdf", headers: tax_sign_in(preparer)
@@ -369,7 +370,7 @@ RSpec.describe "Tax return bill delivery", type: :request do
     retry_at = notices.sole.next_attempt_at + 1.second
     expect(TaxReturns::StageNoticeDelivery.run!(organization_id: organization.id, notice_id: notice.id, now: retry_at)).to eq(:sent)
     expect(PortalNotifications::Transport).to have_received(:deliver).with(
-      hash_including(attachments: [ hash_including(filename: "tax-bill.pdf") ]), idempotency_key: "tax-stage-notice-#{notice.id}"
+      hash_including(attachments: [ hash_including(filename: "your-bill.pdf") ]), idempotency_key: "tax-stage-notice-#{notice.id}"
     ).twice
   end
 
@@ -439,7 +440,8 @@ RSpec.describe "Tax return bill delivery", type: :request do
     pages = PDF::Reader.new(StringIO.new(response.body)).pages
     expect(pages.size).to eq(2)
     text = pages.map(&:text).join("\n")
-    expect(text).to include("美咲", "Wiśniewska", "Hagåtña", "Monday to Friday", "Income tax letter", "お支払い", "Payment step 53.")
+    expect(text).to include("美咲", "Wiśniewska", "Hagåtña", "Monday to Friday", "Income tax letter", "お支払い", "Payment step 53.",
+      "This is our fee for answering your letter. It isn’t your tax.")
     expect(text).not_to include("Earlier subject", "Pay by", "e" * 32)
   end
 
@@ -452,7 +454,13 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(response).to have_http_status(:ok)
     text = pdf_text(response.body)
     expect(text).to include("Sample Office", "Sample Filer", "Fee waived")
-    expect(text).not_to include("Pay by", "How to pay", "$150.00")
+    expect(text).not_to include("Pay by", "How to pay", "$150.00", "our fee")
+  end
+
+  it "says whether the bill can tell the client how to pay" do
+    expect(preview).to include("payment_instructions_set" => true)
+    as_tax_staff(organization) { TaxPracticeSetting.current_for(organization).update!(payment_instructions: nil) }
+    expect(preview).to include("payment_instructions_set" => false)
   end
 
   it "gives a plain response to a PDF failure and rolls back a print confirmation" do

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import { printBlob } from '@/lib/print-blob';
-import { addDays, billClientName, billOf, billResult, errorCode, formatCents, guamToday, readTaxSession, requestKey, taxClientPath, validationMessage, writeTaxSession } from '@/lib/tax-practice';
+import { addDays, billClientName, billOf, billResult, errorCode, formatCents, guamToday, readTaxSession, requestKey, TAX_SETTINGS_PATH, taxClientPath, validationMessage, writeTaxSession } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxBillConfirmation, type TaxBillPreview, type TaxReturnDetail } from '@/services/tax-practice';
 import { FactRow } from './ReturnCard';
@@ -45,7 +45,7 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
   onSaved: (saved: Partial<TaxReturnDetail>) => void;
   onClose: () => void;
 }): ReactElement {
-  const { organization_id: organizationId, user_id: userId } = useTaxPractice();
+  const { organization_id: organizationId, user_id: userId, tax_role: taxRole } = useTaxPractice();
   const keySlot = `tax-practice:bill-request:${organizationId}:${userId}:${taxReturn.id}`;
   const [pending, setPending] = useState(() => pendingBillRequest(keySlot));
   const [dueOn, setDueOn] = useState(pending?.dueOn ?? taxReturn.bill_due_on ?? addDays(guamToday(), 21));
@@ -148,6 +148,15 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
               )}
             </Alert>
             : <p role="status" className="text-sm text-neutral-700">{previewFailure?.message ?? 'Checking how the client will get the bill…'}</p>}
+        {preview?.payment_instructions_set === false && !pending && (
+          <Alert tone="warning">
+            The bill doesn’t say how to pay yet.{' '}
+            {taxRole === 'admin'
+              ? <Link to={TAX_SETTINGS_PATH} className="font-semibold underline underline-offset-4">Write it once in Tax settings</Link>
+              : 'A Tax admin can write it once in Tax settings'}
+            {' '}and it shows on every bill.
+          </Alert>
+        )}
         {failure && <Alert tone="error">{failure}</Alert>}
       </form>
     </TaxDialog>

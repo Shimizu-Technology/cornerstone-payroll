@@ -8,7 +8,7 @@ module TaxReturns
   class BillPdf
     class RenderError < StandardError; end
 
-    FILENAME = "tax-bill.pdf"
+    FILENAME = "your-bill.pdf"
 
     def initialize(tax_return, organization:, bill: Bill.for(tax_return), created_at: Time.current)
       @tax_return = tax_return
@@ -19,8 +19,8 @@ module TaxReturns
     end
 
     def render
-      pdf = PdfUnicodeFont.document(page_size: "LETTER", margin: 48, info: { Title: "Tax bill", CreationDate: @created_at })
-      pdf.text "Tax bill", size: 25, style: :bold
+      pdf = PdfUnicodeFont.document(page_size: "LETTER", margin: 48, info: { Title: "Your bill", CreationDate: @created_at })
+      pdf.text "Your bill", size: 25, style: :bold
       pdf.move_down 16
       pdf.text(@settings.firm_display_name.presence || @organization.name, size: 15, style: :bold)
       if firm_contact.present?
@@ -39,6 +39,8 @@ module TaxReturns
       end
 
       if @bill.balance_cents.positive?
+        # The same words as the portal, so nobody takes the fee for what they owe the tax office.
+        pdf.text "This is our fee for #{TaxPortal::ReturnPresenter::Words.for(@tax_return).fee_for}. It isn’t your tax.", size: 11
         pdf.start_new_page if pdf.cursor < 52
         pdf.move_down 10
         pdf.text "How to pay", size: 13, style: :bold

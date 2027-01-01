@@ -557,9 +557,11 @@ export interface TaxBillPreview {
   test_capture: boolean;
   recipient_email: string | null;
   confirmation_digest: string;
+  /** Whether Tax settings say how clients pay. */
+  payment_instructions_set?: boolean;
 }
 
-export type TaxBillConfirmation = Omit<TaxBillPreview, 'recipient_email' | 'skip_label'>;
+export type TaxBillConfirmation = Omit<TaxBillPreview, 'recipient_email' | 'skip_label' | 'payment_instructions_set'>;
 
 export interface TaxBillDelivery {
   portal_shown: boolean;

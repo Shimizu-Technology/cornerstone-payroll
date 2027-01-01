@@ -254,8 +254,7 @@ describe('Notice Responses', () => {
     renderDetail('/tax/returns/71?edit=1');
     const dialog = await screen.findByRole('dialog');
     const subject = within(dialog).getByRole('textbox', { name: 'What the letter is about' });
-    await userEvent.clear(subject);
-    await userEvent.type(subject, 'My correction');
+    fireEvent.change(subject, { target: { value: 'My correction' } });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     expect(await within(dialog).findByText(/Someone changed what the letter is about/)).toBeTruthy();
     expect((subject as HTMLInputElement).value).toBe('My correction');
@@ -553,6 +552,18 @@ describe('Return page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Stop showing the bill' }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, { bill_shared: false }));
     expect(await screen.findByText('The client can’t see this bill online.')).toBeTruthy();
+  });
+
+  it('says when a bill can’t tell the client how to pay yet', async () => {
+    const plan = { method: 'pdf', show_return: false, skip_reason: null, skip_label: null, balance_cents: 25000, test_capture: false, recipient_email: 'taxpayer@example.test', confirmation_digest: 'bill-preview' };
+    mocks.api.previewBill.mockResolvedValueOnce({ ...plan, payment_instructions_set: true }).mockResolvedValue({ ...plan, payment_instructions_set: false });
+    renderDetail('/tax/returns/71/fees');
+    await userEvent.click(await screen.findByRole('button', { name: 'Send the bill' }));
+    expect(await within(screen.getByRole('dialog')).findByText(/by email as a PDF/)).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).queryByText(/how to pay yet/)).toBeNull();
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Send the bill' }));
+    expect(await within(screen.getByRole('dialog')).findByText(/The bill doesn’t say how to pay yet\./)).toBeTruthy();
   });
 
   it('offers to mark the return signed when the signed Form 8879 is added, and never does it alone', async () => {
