@@ -2101,6 +2101,17 @@ describe('TimekeepingShiftReview', () => {
     expect(screen.getByText('41 hours this week, 1 overtime')).toBeTruthy();
   });
 
+  it('counts daily overtime in the week total', async () => {
+    const base = buildShift();
+    const week = { worked_seconds: 144_000, overtime_seconds: 28_800, weekly_overtime_seconds: 0 };
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([
+      buildShift({ compensable_time: { ...base.compensable_time, weekly_overtime_seconds: 28_800, workweek_breakdown: { '2026-11-29': week } } }),
+    ]));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText('40 hours this week, 8 overtime')).toBeTruthy();
+  });
+
   it('surfaces stale concurrent revision conflict (409), rehydrates form, blocks unreviewed resubmit, and requires explicit draft reapply', async () => {
     const stale = buildShift();
     const newer = buildShift({

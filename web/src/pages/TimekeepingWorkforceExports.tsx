@@ -411,7 +411,7 @@ function WorkforceExportsPage({
                   <TableBody role="rowgroup" className="block space-y-3 px-3 md:table-row-group md:space-y-0 md:px-0">
                     {preview.workers.map((worker) => (
                       <TableRow key={worker.clock_subject_id} role="row" className="grid grid-cols-2 rounded-lg border bg-white md:table-row">
-                        <TableCell stickyLeft role="cell" className="col-span-2 whitespace-normal font-medium [overflow-wrap:anywhere]">
+                        <TableCell stickyLeft role="cell" className="col-span-2 whitespace-normal! font-medium [overflow-wrap:anywhere]">
                           {worker.name}
                           {worker.open_shift_count > 0 && (
                             <span className="block text-xs font-normal text-neutral-600">
@@ -425,7 +425,7 @@ function WorkforceExportsPage({
                           ))}
                         </TableCell>
                         {figureCells(worker.totals).map((value, index) => (
-                          <TableCell key={index} role="cell" className="flex min-w-0 justify-between gap-1 whitespace-normal text-right tabular-nums md:table-cell">
+                          <TableCell key={index} role="cell" className="flex min-w-0 justify-between gap-1 whitespace-normal! text-right tabular-nums md:table-cell">
                             <span className="text-xs text-neutral-600 md:hidden">{WORKER_COLUMNS[index]}</span>
                             {value}
                           </TableCell>
@@ -435,12 +435,12 @@ function WorkforceExportsPage({
                   </TableBody>
                   <TableFooter role="rowgroup" className="block border-t-0 px-3 pb-3 md:table-footer-group md:px-0 md:pb-0">
                     <TableRow role="row" className="grid grid-cols-2 rounded-lg border bg-neutral-50 md:table-row">
-                      <TableCell stickyLeft role="cell" className="col-span-2 whitespace-normal font-semibold">
+                      <TableCell stickyLeft role="cell" className="col-span-2 whitespace-normal! font-semibold">
                         Total
                         {estimatedSeconds > 0 && <p className="text-xs font-medium text-warning-800">Includes unconfirmed time</p>}
                       </TableCell>
                       {figureCells(totals).map((value, index) => (
-                        <TableCell key={index} role="cell" className="flex min-w-0 justify-between gap-1 whitespace-normal text-right font-semibold tabular-nums md:table-cell">
+                        <TableCell key={index} role="cell" className="flex min-w-0 justify-between gap-1 whitespace-normal! text-right font-semibold tabular-nums md:table-cell">
                           <span className="text-xs font-normal text-neutral-600 md:hidden">{WORKER_COLUMNS[index]}</span>
                           {value}
                         </TableCell>

@@ -302,6 +302,7 @@ for (const viewport of VIEWPORTS) {
       await byWorker.evaluate((node) => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
       await captureTimePages(page, 'team-hours-workers', viewport.width);
       await expect(byWorker.getByText(/Clock-out missing · 12.00 h estimated/)).toBeVisible();
+      expect(await byWorker.getByRole('cell').first().evaluate((cell) => getComputedStyle(cell).whiteSpace)).toBe('normal');
       await expect(figures.getByText('Includes 12.00 h of unconfirmed time')).toBeVisible();
       expect(await byWorker.evaluate((node) => node.parentElement!.scrollWidth - node.parentElement!.clientWidth)).toBe(0);
       await expectNoSidewaysScroll(page);

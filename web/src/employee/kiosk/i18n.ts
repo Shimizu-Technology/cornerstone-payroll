@@ -62,8 +62,8 @@ export function secondsWords(seconds: number): string {
 }
 
 /** "3 h 12 min" or "34 min". Durations past an hour are never written in minutes alone. */
-export function durationShort(totalSeconds: number, running = false): string {
-  const { hours: h, minutes: m } = workDurationParts(Math.max(0, totalSeconds), running);
+export function durationShort(totalSeconds: number, roundDown = false): string {
+  const { hours: h, minutes: m } = workDurationParts(Math.max(0, totalSeconds), roundDown);
   return h ? t('dur.hm', { h, m }) : t('dur.m', { m });
 }
 

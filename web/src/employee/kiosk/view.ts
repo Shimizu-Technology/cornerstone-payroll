@@ -296,7 +296,8 @@ function breakPay(brk: KioskBreakSummary): string {
 function breakLine(result: Extract<ActionResult, { action: 'break_end' | 'break_end_clock_out' }>, pending: PendingAction | null): string {
   const brk = result.break;
   const type = breakName(brk);
-  const dur = durationShort(brk.duration_seconds ?? 0);
+  // A finished break rounds down here as it does on the phone.
+  const dur = durationShort(brk.duration_seconds ?? 0, true);
   if (pending?.body.breakCheck === 'forgot_break_end') return t('success.forgotBreak', { type });
   const long = pending?.body.breakCheck === 'still_on_break'
     || (result.review_exceptions ?? []).some((e) => e.exception_type === 'long_break_review');

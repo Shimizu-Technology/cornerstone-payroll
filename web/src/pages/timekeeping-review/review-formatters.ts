@@ -42,11 +42,12 @@ export function weeklyOvertimeSummaries(shifts: readonly TimekeepingShiftReviewI
     const weeks = time.workweek_breakdown ?? {
       [shift.pay_policy.workweek.workweek_started_on]: {
         worked_seconds: time.weekly_worked_seconds,
-        weekly_overtime_seconds: time.weekly_overtime_seconds,
+        overtime_seconds: time.weekly_overtime_seconds,
       },
     };
     for (const [startsOn, week] of Object.entries(weeks)) {
-      const overtime = week.weekly_overtime_seconds ?? 0;
+      // All overtime that week, daily overtime included.
+      const overtime = week.overtime_seconds ?? 0;
       const key = `${shift.clock_subject_id}:${startsOn}`;
       if (overtime <= 0 || summaries.has(key)) continue;
       summaries.set(key, {
