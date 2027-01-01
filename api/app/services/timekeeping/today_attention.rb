@@ -928,7 +928,7 @@ module Timekeeping
       pending_rows = requests.select(:id, :start_date, :end_date).to_a
       pending_count = pending_rows.size
       upcoming_soon = pending_rows.count { |row| row.start_date.between?(today, today + 7.days) }
-      past = pending_rows.count { |row| row.end_date < today }
+      past = pending_rows.select { |row| row.end_date < today }
 
       review_path = staff?(scope) ? "/companies/#{company.id}/timekeeping-leave" : "/supervisor/leave"
 
@@ -937,9 +937,9 @@ module Timekeeping
       else
         waiting = "#{pluralize(pending_count, 'leave request')} waiting for a decision"
         waiting += " (#{upcoming_soon} starting within 7 days)" if upcoming_soon.positive?
-        if past.positive?
-          past_note = past == 1 ? "This day has passed." : "#{past} requests cover days that have passed."
-          waiting += ". #{past_note}"
+        if past.any?
+          past_days = past.map(&:start_date).min == past.map(&:end_date).max ? "a day that has passed" : "days that have passed"
+          waiting += ". #{past.size} #{past.one? ? 'is' : 'are'} for #{past_days}."
         end
         waiting
       end

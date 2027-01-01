@@ -18,6 +18,10 @@ module Timekeeping
       TEXT_DARK = "1A1A2E"
       TEXT_MUTED = "666666"
       CELL = { size: 8, padding: [ 4, 4 ], border_color: BORDER, text_color: TEXT_DARK }.freeze
+      ESTIMATE_CELL_LABEL = MISSING_CLOCK_OUT_LABEL.sub(", ", ",\n").freeze
+      # The Letter page has 540 points between the margins. Keep the status
+      # note from squeezing the dates, times and hours into narrower columns.
+      TIMESHEET_COLUMN_WIDTHS = [ 76, 42, 42, 53, 60, 42, 44, 45, 49, 87 ].freeze
 
       def initialize(payload, kind:)
         @payload = payload
@@ -81,8 +85,10 @@ module Timekeeping
         pdf.move_down 10
       end
 
-      def styled_table(pdf, rows, header: true, numeric_from: nil, total_row: false)
-        pdf.table(rows, header: header, width: pdf.bounds.width, cell_style: CELL) do |table|
+      def styled_table(pdf, rows, header: true, numeric_from: nil, total_row: false, column_widths: nil)
+        options = { header: header, width: pdf.bounds.width, cell_style: CELL }
+        options[:column_widths] = column_widths if column_widths
+        pdf.table(rows, options) do |table|
           table.row(0).background_color = HEADER_BG
           table.row(0).text_color = "FFFFFF"
           table.row(0).font_style = :bold
@@ -97,13 +103,24 @@ module Timekeeping
       def render_summary(pdf)
         render_title(pdf, "Hours summary")
         totals = @payload.fetch("totals")
+        shifts = @payload.fetch("rows")
+        shifts_by_worker = shifts.group_by { |row| row["clock_subject_id"] }
         rows = [ [ "Worker", "Shifts", "Regular", "Overtime", "Worked", "Paid break", "Unpaid break", "Approved", "Waiting", "Needs correction" ] ]
-        @payload.fetch("workers").each { |worker| rows << [ worker["name"], *summary_figures(worker["totals"]) ] }
-        rows << [ "Total", *summary_figures(totals) ]
+        @payload.fetch("workers").each do |worker|
+          worker_label = worker["name"]
+          if WorkforceHoursExport.clock_out_total_note(shifts_by_worker.fetch(worker["clock_subject_id"], []))
+            worker_label = "#{worker_label}\n#{ESTIMATE_CELL_LABEL}"
+          end
+          rows << [ worker_label, *summary_figures(worker["totals"]) ]
+        end
+        total_label = WorkforceHoursExport.clock_out_total_note(shifts) ? "Total\n#{ESTIMATE_CELL_LABEL}" : "Total"
+        rows << [ total_label, *summary_figures(totals) ]
         styled_table(pdf, rows, numeric_from: 1, total_row: true)
         pdf.move_down 8
         if totals["denied_shift_count"].positive?
-          pdf.text "Denied shifts, not counted: #{totals['denied_shift_count']} (#{totals['denied_hours']} hours)", size: 8
+          denied = "Denied shifts, not counted: #{totals['denied_shift_count']} (#{totals['denied_hours']} hours)"
+          denied += " · #{MISSING_CLOCK_OUT_LABEL}" if shifts.any? { |row| !row["counted"] && row["clock_out_missing"] }
+          pdf.text denied, size: 8
         end
         render_open_shifts(pdf, @payload.fetch("open_shifts"))
         render_notes(pdf)
@@ -131,37 +148,43 @@ module Timekeeping
           pdf.start_new_page if index.positive?
           render_title(pdf, "Timesheet", worker: worker["name"])
           totals = worker["totals"]
-          if worker["shift_ids"].empty?
+          shifts = worker["shift_ids"].map { |id| rows_by_id.fetch(id) }
+          total_note = WorkforceHoursExport.clock_out_total_note(shifts)
+          if shifts.empty?
             # A worker whose only shifts are still open: nothing is counted,
             # and the open shifts below say why.
             pdf.text "No completed shifts in this scope. Time worked is counted once the worker clocks out.", size: 9
           else
             table = [ [ "Date", "In", "Out", "Paid break", "Unpaid break", "Regular", "Overtime", "Worked", "Category", "Review status" ] ]
-            worker["shift_ids"].each do |shift_id|
-              row = rows_by_id.fetch(shift_id)
+            shifts.each do |row|
+              review_status = WorkforceHoursExport::STATUS_LABELS.fetch(row["review_status"])
+              review_status += "\n#{ESTIMATE_CELL_LABEL}" if row["clock_out_missing"]
               table << [
                 date_label(row["work_date"]), time_label(row["clocked_in_at"]), time_label(row["clocked_out_at"]),
                 hours(row["paid_break_seconds"]), hours(row["unpaid_break_seconds"]), hours(row["regular_seconds"]),
                 hours(row["overtime_seconds"]), hours(row["worked_seconds"]), row["work_category"].to_s,
-                WorkforceHoursExport::STATUS_LABELS.fetch(row["review_status"])
+                review_status
               ]
             end
+            total_status = "#{totals['shift_count']} counted"
+            total_status += "\n#{ESTIMATE_CELL_LABEL}" if total_note
             table << [ "Total", "", "", totals["paid_break_hours"], totals["unpaid_break_hours"], totals["regular_hours"],
-                       totals["overtime_hours"], totals["worked_hours"], "", "#{totals['shift_count']} counted" ]
-            styled_table(pdf, table, total_row: true)
+                       totals["overtime_hours"], totals["worked_hours"], "", total_status ]
+            styled_table(pdf, table, total_row: true, column_widths: TIMESHEET_COLUMN_WIDTHS)
             pdf.move_down 6
             pdf.text "Approved #{totals['approved_hours']} · Waiting for review #{totals['pending_hours']} · " \
                      "Needs correction #{totals['needs_correction_hours']} · Denied, not counted #{totals['denied_hours']}", size: 8
           end
           render_open_shifts(pdf, @payload.fetch("open_shifts").select { |row| row["clock_subject_id"] == worker["clock_subject_id"] })
-          render_signatures(pdf)
+          render_signatures(pdf, total_note: total_note)
         end
         render_notes(pdf)
       end
 
-      def render_signatures(pdf)
+      def render_signatures(pdf, total_note:)
         pdf.move_down 14
-        pdf.start_new_page if pdf.cursor < 110
+        pdf.start_new_page if pdf.cursor < (total_note ? 125 : 110)
+        pdf.text "#{total_note}. Check the actual time before signing.", size: 9, style: :bold if total_note
         pdf.text "I confirm these hours are a true record of the time worked.", size: 9
         pdf.move_down 26
         width = pdf.bounds.width

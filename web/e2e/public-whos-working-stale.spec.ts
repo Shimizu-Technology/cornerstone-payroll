@@ -113,6 +113,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await clockOut.focus();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Clock out Demo Worker 02' });
+    await expect(dialog).toContainText('In since yesterday 1:00 PM.');
     await expect(dialog.getByLabel('Stopped (Guam time)')).toBeVisible();
     await expect(dialog.getByLabel('Reason')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -131,6 +132,7 @@ test('Today uses the same Guam days and clock-out warning wording', async ({ pag
   await mockTeam(page);
   await page.goto('/companies/1/timekeeping-today');
   const today = page.getByTestId('whos-working-board');
+  await expect(today.getByText('Late or not in only counts people whose time you review.')).toBeVisible();
   await expect(today.getByText('In since yesterday 1:00 PM')).toBeVisible();
   await expect(today.getByText('Automatic clock-out due soon')).toBeVisible();
   await expect(today.getByText('No set schedule')).toBeVisible();
