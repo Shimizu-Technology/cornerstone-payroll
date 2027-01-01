@@ -546,7 +546,7 @@ export function CommandPalette({
               </div>
               <button
                 type="button"
-                className="rounded-full p-2 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700"
+                className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700"
                 onClick={() => onOpenChange(false)}
                 aria-label="Close search"
               >

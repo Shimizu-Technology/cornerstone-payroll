@@ -377,13 +377,14 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const taxTimeUrl = taxContext && (safeTaxTimeUrl(user?.time_entry_url) ?? safeTaxTimeUrl(user?.employee_app_url));
   // Empty in a support view (AuthContext), so View-As never offers the switch.
   const taxPortals = user?.tax_portal_workspaces ?? [];
-  const { activeCompany, activeCompanyId, activeOrganizationId, activeOrganizationName, canViewClientManagement, companies } = useCompany();
+  const { activeCompany, activeCompanyId, activeOrganizationId, activeOrganizationName, canViewClientManagement, companies, organizations = [] } = useCompany();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isClient = user?.role === 'client';
   const taxOnly = user?.role === 'tax_only';
   const taxPage = taxContext !== undefined;
+  const canSwitchOrganization = user?.role === 'super_admin' && organizations.length > 1;
   const taxRole = taxContext ? (taxContext.tax_role === 'admin' ? 'Tax admin' : 'Tax staff') : null;
   const findLabel = isClient || taxOnly && !taxContext ? 'Find a page' : 'Find a page or client';
   const showWhatsNew = canViewReleaseNotes(user?.role);
@@ -540,7 +541,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
       </div>
 
       {/* Organization — hide when collapsed */}
-      {!collapsed && !taxOnly && <OrganizationSwitcher onNavigate={onNavigate} />}
+      {!collapsed && !taxOnly && (!taxPage || canSwitchOrganization) && <OrganizationSwitcher onNavigate={onNavigate} />}
 
       {/* Show menu (icon rail) and Find a page or client */}
       <div className={cn('shrink-0 space-y-2 border-b border-neutral-200/70', collapsed ? 'px-2 py-2.5' : 'px-3 py-3')}>
