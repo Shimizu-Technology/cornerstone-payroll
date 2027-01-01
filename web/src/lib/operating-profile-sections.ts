@@ -68,8 +68,8 @@ const SECTION_COPY: Record<string, ProfileSectionCopy> = {
   },
   year_end: {
     title: 'Year-end contact',
-    about: 'Who to call about this client’s year-end forms. These are notes: the name, phone, email and kind of employer printed on the forms come from Edit Client.',
-    impact: 'note',
+    about: 'Who to call about this client’s year-end forms. The contact and kind of employer are notes: the forms print the ones in Edit Client.',
+    impact: 'access',
   },
 };
 
@@ -133,8 +133,12 @@ const said = (words: Record<string, string>, value: SettingValue | undefined): s
   typeof value === 'string' ? words[value] : undefined;
 const sentence = (parts: (string | false | undefined)[]): string => parts.filter(Boolean).join(' ');
 
-/** What's set now, in a sentence or two, for a section that's closed. Null when there's no plain sentence for it. */
-export function sectionSummary(id: string, values: Settings, formatLabel: string | null): string | null {
+/**
+ * What's set now, in a sentence or two, for a section that's closed. Null when there's no plain sentence for it.
+ * clientManagesPeople is whether the client's own changes are really on: saving the setting alone doesn't start
+ * them, and until they start the firm still approves (CompanyFeatures#employee_lifecycle_mode).
+ */
+export function sectionSummary(id: string, values: Settings, formatLabel: string | null, clientManagesPeople: boolean): string | null {
   switch (id) {
     case 'intake':
       return sentence([
@@ -150,7 +154,8 @@ export function sectionSummary(id: string, values: Settings, formatLabel: string
       if (typeof values.client_portal_enabled !== 'boolean') return null;
       if (!values.client_portal_enabled) return 'Off. Nobody at this client can sign in.';
       const mode = values['client_portal.employee_lifecycle_mode'];
-      return sentence(['On.', mode === 'client_managed' ? 'The client changes people and pay, and you check after.' : mode === 'approval_first' && 'Changes to people and pay wait for your approval.']);
+      return sentence(['On.', mode === 'client_managed' && clientManagesPeople ? 'The client changes people and pay, and you check after.'
+        : typeof mode === 'string' && 'Changes to people and pay wait for your approval.']);
     }
     case 'employee_portal': {
       if (typeof values.employee_portal_enabled !== 'boolean') return null;

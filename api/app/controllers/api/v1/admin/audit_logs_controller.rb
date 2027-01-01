@@ -218,7 +218,7 @@ module Api
         # Words typed with spaces find actions kept as "pay_periods#approve",
         # and names find the entries about them.
         def search_scope(scope, text)
-          typed = AuditLog.sanitize_sql_like(text.to_s.squish)
+          typed = AuditLog.sanitize_sql_like(text.to_s.squish.first(200))
           scope.where("action ILIKE :action OR subject_name ILIKE :name", action: "%#{typed.tr(' ', '_')}%", name: "%#{typed}%")
         end
 

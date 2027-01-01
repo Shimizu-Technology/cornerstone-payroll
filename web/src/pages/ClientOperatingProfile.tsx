@@ -807,7 +807,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     </>;
     return (
       <ProfileSection key={id} {...row(id)} title={copy.title} impact={copy.impact} unsaved={Object.keys(sectionChanges).length > 0}
-        summary={sectionSummary(section, inEffect, typeof format === 'string' ? settingLabel(format, 'intake_adapter') : null)}>
+        summary={sectionSummary(section, inEffect, typeof format === 'string' ? settingLabel(format, 'intake_adapter') : null,
+          preflight?.lifecycle_mode_activation_status === 'active')}>
         {noticeFor(id)}
         <div className="space-y-4">
           <p className="max-w-3xl text-sm text-neutral-700">{copy.about}{section === 'year_end' && canEditClient && <>{' '}<Link className={INLINE_LINK} to={editClientPath}>Open Edit Client</Link></>}</p>
@@ -850,7 +851,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                       ? <LockedValue field={field} value={inEffect[field.id]} companyId={companyId} />
                       : settingText(asDropdown(field), valueIn(field, inEffect))}
                     {layeredToday.has(field.id) && <span className="mt-1 block"><ProvenanceBadge provenance={layeredToday.get(field.id)!.provenance_key} label={provenanceLabel(layeredToday.get(field.id)!)} /></span>}
-                    {section !== 'year_end' && settingNote(field.id) && <span className="mt-1 block font-normal text-neutral-600">{settingNote(field.id)}</span>}
+                    {/* The year-end part says once, above, that its contact is only notes. */}
+                    {!(section === 'year_end' && isNoteOnly(field.id)) && settingNote(field.id) && <span className="mt-1 block font-normal text-neutral-600">{settingNote(field.id)}</span>}
                     {withField(field)}
                   </dd>
                 </div>

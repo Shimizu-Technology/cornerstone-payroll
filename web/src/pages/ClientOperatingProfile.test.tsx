@@ -772,10 +772,18 @@ describe('Parts of How this client runs', () => {
     expect(within(files).getByText(/Tips are paid on the check\./)).toBeTruthy();
     expect(within(files).getByText('Changes payroll')).toBeTruthy();
     expect(within(toggle('Employee app')).getByText('Doesn’t change pay')).toBeTruthy();
-    // Nothing reads these: the forms take the contact from Edit Client.
-    expect(within(toggle('Year-end contact')).getByText('Notes only')).toBeTruthy();
+    expect(within(toggle('Year-end contact')).queryByText('Notes only')).toBeNull();
     const yearEnd = await part('Year-end contact');
     expect(within(yearEnd).getAllByText('A note only. W-2GU and W-3SS forms use the one in Edit Client.').length).toBeGreaterThan(0);
+  });
+
+  it('doesn’t call the year-end part notes only while one of its settings changes the year-end review', async () => {
+    const proposals = { ...contact, id: 'year_end.native_box12_proposals', label: 'Draft tips and overtime proposals', type: 'boolean' as const };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...profile, catalog: [...profile.catalog, proposals] });
+    open();
+    const yearEnd = await part('Year-end contact');
+    expect(within(toggle('Year-end contact')).queryByText('Notes only')).toBeNull();
+    expect(within(yearEnd).getByText(/Shows suggested amounts in year-end review/)).toBeTruthy();
   });
 
   it.each([
@@ -838,6 +846,20 @@ describe('Employee lifecycle controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry activation' }));
     await screen.findByText('Client-managed mode is active.');
     expect(lifecycleMocks.retry).toHaveBeenCalledWith(34);
+  });
+
+  it.each([
+    ['blocked', 'Changes to people and pay wait for your approval.'],
+    ['scheduled', 'Changes to people and pay wait for your approval.'],
+    ['active', 'The client changes people and pay, and you check after.'],
+  ] as const)('says who changes people now, not what was chosen, when the switch is %s', async (status, words) => {
+    const portal: CatalogEntry = { ...baseEntry, requires: [], id: 'client_portal_enabled', label: 'Client portal enabled', section: 'client_portal',
+      type: 'boolean', default: false, allowed: [true, false] };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, locked_keys: [], catalog: [...catalog, portal],
+      effective: { ...version, client_portal_enabled: true, options: { ...version.options, client_portal: { employee_lifecycle_mode: 'client_managed' } } },
+      employee_lifecycle_preflight: { ...pendingChecks, lifecycle_mode_activation_status: status } });
+    open();
+    expect((await screen.findByRole('button', { name: 'Client portal' })).textContent).toContain(words);
   });
 
   it('shows a blocked switch but no retry or revert during Sign in as', async () => {

@@ -4600,10 +4600,10 @@ function ReportsContent() {
               {query && <Button variant="ghost" className="min-h-11" onClick={() => setQuery('')}>Clear search</Button>}
             </div>
             {recentReportDefinitions.length > 0 && (
-              <div role="group" aria-label="Opened lately" className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-neutral-600">Opened lately:</span>
+              <div role="group" aria-label="Opened lately" className="-mx-1 flex items-center gap-2 overflow-x-auto p-1 text-sm">
+                <span className="shrink-0 text-neutral-600">Opened lately:</span>
                 {recentReportDefinitions.map((report) => (
-                  <button key={report.id} type="button" onClick={() => openReport(report.id)} className="min-h-11 rounded-full border border-neutral-200 bg-white px-4 font-semibold text-neutral-700 transition-colors hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                  <button key={report.id} type="button" onClick={() => openReport(report.id)} className="min-h-11 shrink-0 whitespace-nowrap rounded-full border border-neutral-200 bg-white px-4 font-semibold text-neutral-700 transition-colors hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                     {report.title}
                   </button>
                 ))}
