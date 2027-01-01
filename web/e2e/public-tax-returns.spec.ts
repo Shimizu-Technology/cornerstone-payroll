@@ -450,13 +450,11 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Move return' }).click();
       await expect(page.getByRole('alert').filter({ hasText: 'A reviewer needs to approve this first.' })).toBeVisible();
       await reviewEvidence(page, 'refused-move', viewport.width);
-      if (!phone) {
-        await page.goto('/tax/returns?state=all');
-        const stage = page.getByLabel('Stage for Sample Taxpayer 2026');
-        await stage.selectOption('5');
-        await expect(page.getByText(/A reviewer needs to approve this first/)).toBeVisible();
-        await expect(stage).toHaveValue('4');
-      }
+      await page.goto('/tax/returns?state=all');
+      const status = page.getByLabel('Status for Sample Taxpayer, 2026 1040').filter({ visible: true });
+      await status.selectOption('5');
+      await expect(page.getByText(/A reviewer needs to approve this first/)).toBeVisible();
+      await expect(status).toHaveValue('4');
     });
 
     test('an allowed self-approval asks for a reason', async ({ page }) => {
@@ -532,7 +530,7 @@ for (const viewport of VIEWPORTS) {
       expect(state.requests).toContain('POST /tax_practice/returns/bulk');
     });
 
-    test('J1: the returns list keeps its filters, a sticky table and Guam due dates', async ({ page }) => {
+    test('J1: the returns list keeps its filters, a header that stays in view and Guam due dates', async ({ page }) => {
       await mockApi(page);
       await page.goto('/tax/returns');
       await expect(page.getByRole('heading', { name: 'Returns', exact: true })).toBeVisible();
@@ -547,16 +545,15 @@ for (const viewport of VIEWPORTS) {
       }
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) {
-        await expect(page.getByRole('list', { name: 'Returns' }).getByText('Due Apr 15, 2027').first()).toBeVisible();
+        await expect(page.getByRole('list', { name: 'Returns' }).getByText('Apr 15, 2027').first()).toBeVisible();
         expect(await smallTargets(page)).toEqual([]);
       } else {
         const table = page.getByRole('table', { name: 'Returns' });
         await expect(table.getByRole('columnheader', { name: 'Due', exact: true })).toBeVisible();
         const sticky = await table.evaluate((element) => ({
           head: getComputedStyle(element.querySelector('thead th') as Element).position,
-          first: getComputedStyle(element.querySelector('tbody td') as Element).position,
         }));
-        expect(sticky).toEqual({ head: 'sticky', first: 'sticky' });
+        expect(sticky).toEqual({ head: 'sticky' });
       }
 
       await page.getByRole('button', { name: /More filters/ }).click();

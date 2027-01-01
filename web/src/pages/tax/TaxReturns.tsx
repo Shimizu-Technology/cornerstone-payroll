@@ -165,6 +165,13 @@ export function TaxReturns(): ReactElement {
   const [reviewPrompt, setReviewPrompt] = useState<{ item: TaxReturnSummary; stage: TaxWorkflowStage; open: boolean }>();
   const [promptReviewerId, setPromptReviewerId] = useState('');
 
+  // A message that something worked has done its job after a few seconds.
+  useEffect(() => {
+    if (!inlineNotice) return;
+    const timer = globalThis.setTimeout(() => setInlineNotice(undefined), 8000);
+    return () => globalThis.clearTimeout(timer);
+  }, [inlineNotice]);
+
   // Filters live in the URL, so back, reload and a shared link land on the same list (UX-05).
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
     setParams((current) => {
@@ -292,8 +299,9 @@ export function TaxReturns(): ReactElement {
     setParam({ stage: id === stageId ? null : String(id), quick: null, state: unpaidOnly ? 'all' : null, page: null });
   }
 
-  // Bring the picked chip into view when a link or the back button picked one off screen.
-  const pickedKey = `${exactChip?.label ?? pickedChip?.label ?? ''}:${stageId ?? ''}:${stageChips.length}`;
+  // Bring the picked chip into view when a link or the back button picked one off screen. Counts make
+  // the chips wider when they arrive, so look again then.
+  const pickedKey = `${exactChip?.label ?? pickedChip?.label ?? ''}:${stageId ?? ''}:${stageChips.length}:${Boolean(counts)}`;
   useEffect(() => {
     const row = chipsRef.current?.querySelector<HTMLElement>('[data-scroll-row]');
     const picked = Array.from(row?.querySelectorAll<HTMLElement>('[aria-pressed="true"]') ?? []).pop();
@@ -663,6 +671,7 @@ export function TaxReturns(): ReactElement {
   const finishedCount = counts?.finished ?? 0;
   const offerFinished = allOpen && finishedCount > 0;
   const showFinished = () => setParam({ ...NO_CHIPS, state: 'finished' });
+  const hasMessage = Boolean(inlineError || inlineNotice || selectionHint || bulkReport);
   const narrowed = query !== '' || Boolean(clientId || year || reviewerParam || returnType || jurisdiction || payment);
 
   return (
@@ -670,7 +679,7 @@ export function TaxReturns(): ReactElement {
       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
         <h1 className="mr-auto font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950">Returns</h1>
         {/* Search and filters stay put while a change runs, so its result matches the list on screen. */}
-        <fieldset disabled={bulkBusy} className="order-last m-0 flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto">
+        <fieldset disabled={bulkBusy} className="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto">
           <legend className="sr-only">Search and filter returns</legend>
           <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-neutral-500" />
@@ -702,7 +711,7 @@ export function TaxReturns(): ReactElement {
 
       {returnType === 'notice' && <p className="text-sm text-neutral-700">Letters about your clients’ tax returns. <PayrollAgencyLettersLink /></p>}
 
-      <fieldset ref={chipsRef} disabled={bulkBusy} aria-label="Filter returns" className="m-0 min-w-0 space-y-3 disabled:opacity-80">
+      <fieldset ref={chipsRef} disabled={bulkBusy} aria-label="Filter returns" className="min-w-0 space-y-3 disabled:opacity-80">
         {moreOpen && (
           <div id="returns-more-filters" className="grid min-w-0 grid-cols-2 gap-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex sm:flex-wrap sm:items-end sm:p-4">
             <div className="min-w-0 sm:w-32">
@@ -793,56 +802,6 @@ export function TaxReturns(): ReactElement {
           ))}
         </FilterChipRow>
       </fieldset>
-
-      <div aria-live="polite" className="space-y-2">
-        {inlineError && (
-          <Alert tone="error" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <span>{inlineError.message}</span>
-            <span className="flex items-center gap-2">
-              {inlineError.returnId && (
-                <Link to={taxReturnPath(inlineError.returnId)} className="inline-flex min-h-10 items-center rounded-full border border-danger-300 bg-white px-3.5 text-sm font-semibold text-danger-800 hover:bg-danger-50">
-                  Open return
-                </Link>
-              )}
-              <Button type="button" variant="ghost" onClick={() => setInlineError(undefined)}>Dismiss</Button>
-            </span>
-          </Alert>
-        )}
-        {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
-        {selectionHint && <Alert tone="info" role="status">{selectionHint}</Alert>}
-        {bulkReport && (
-          <Alert tone={bulkReport.tone} className="space-y-2">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-              <span>{bulkReport.message}</span>
-              <span className="flex flex-col gap-2 sm:flex-row">
-                {bulkReport.retryIds && (
-                  <Button type="button" variant="outline" disabled={selectionLocked} onClick={() => selectForRetry(bulkReport.retryIds ?? [])}>
-                    Select the {bulkReport.retryIds.length} that didn’t change
-                  </Button>
-                )}
-                {bulkReport.pendingToken && (
-                  <Button type="button" variant="outline" disabled={bulkBusy} onClick={() => { void checkPendingRun(bulkReport.pendingToken ?? '', bulkReport.label ?? 'Change'); }}>
-                    Check again
-                  </Button>
-                )}
-                {!bulkReport.pendingToken && (
-                  <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
-                )}
-              </span>
-            </div>
-            {bulkReport.failures.length > 0 && (
-              <ul aria-label="Returns that couldn’t change" className="space-y-1 text-sm">
-                {bulkReport.failures.slice(0, 20).map((failure) => (
-                  <li key={failure.id}>
-                    <Link to={taxReturnPath(failure.id)} className="font-semibold underline underline-offset-4">{failure.name}</Link>: {failure.message}
-                  </li>
-                ))}
-                {bulkReport.failures.length > 20 && <li>…and {bulkReport.failures.length - 20} more.</li>}
-              </ul>
-            )}
-          </Alert>
-        )}
-      </div>
 
       <div aria-live="polite" className="sr-only">{!loading && result ? `${result.total} returns` : ''}</div>
 
@@ -942,28 +901,80 @@ export function TaxReturns(): ReactElement {
               </span>
             )}
           </nav>
-          {(selectedCount > 0 || bulkBusy) && (
-            <div className="sticky bottom-0 z-30 mt-3">
-              <TaxReturnsBulkBar
-                selectedCount={selectedCount}
-                totalMatching={totalMatching}
-                pageFullySelected={pageFullySelected}
-                allMatching={allMatching}
-                busy={bulkBusy}
-                disabled={loading || Boolean(unfinishedRun)}
-                notice={unfinishedRun ? 'Check on your earlier change before starting another.' : undefined}
-                progress={bulkProgress}
-                stages={stages}
-                people={staffPeople}
-                userId={context.user_id}
-                onSelectAllMatching={() => setAllMatching(true)}
-                onClear={clearSelection}
-                onApply={requestBulk}
-              />
-            </div>
-          )}
         </div>
       ) : null}
+
+      {/* Messages and the bar for chosen returns sit at the bottom of the screen, in
+          view wherever the change was made, so no row moves when one appears. */}
+      <div className="sticky bottom-0 z-30 space-y-2">
+        <div aria-live="polite" className={cn('space-y-2 *:shadow-lg', hasMessage && 'pb-3')}>
+          {inlineError && (
+            <Alert tone="error" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>{inlineError.message}</span>
+              <span className="flex items-center gap-2">
+                {inlineError.returnId && (
+                  <Link to={taxReturnPath(inlineError.returnId)} className="inline-flex min-h-11 items-center rounded-full border border-danger-300 bg-white px-3.5 text-sm font-semibold text-danger-800 hover:bg-danger-50">
+                    Open return
+                  </Link>
+                )}
+                <Button type="button" variant="ghost" onClick={() => setInlineError(undefined)}>Dismiss</Button>
+              </span>
+            </Alert>
+          )}
+          {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
+          {selectionHint && <Alert tone="info" role="status">{selectionHint}</Alert>}
+          {bulkReport && (
+            <Alert tone={bulkReport.tone} className="space-y-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                <span>{bulkReport.message}</span>
+                <span className="flex flex-col gap-2 sm:flex-row">
+                  {bulkReport.retryIds && (
+                    <Button type="button" variant="outline" disabled={selectionLocked} onClick={() => selectForRetry(bulkReport.retryIds ?? [])}>
+                      Select the {bulkReport.retryIds.length} that didn’t change
+                    </Button>
+                  )}
+                  {bulkReport.pendingToken && (
+                    <Button type="button" variant="outline" disabled={bulkBusy} onClick={() => { void checkPendingRun(bulkReport.pendingToken ?? '', bulkReport.label ?? 'Change'); }}>
+                      Check again
+                    </Button>
+                  )}
+                  {!bulkReport.pendingToken && (
+                    <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
+                  )}
+                </span>
+              </div>
+              {bulkReport.failures.length > 0 && (
+                <ul aria-label="Returns that couldn’t change" className="max-h-[40dvh] space-y-1 overflow-y-auto text-sm">
+                  {bulkReport.failures.slice(0, 20).map((failure) => (
+                    <li key={failure.id}>
+                      <Link to={taxReturnPath(failure.id)} className="font-semibold underline underline-offset-4">{failure.name}</Link>: {failure.message}
+                    </li>
+                  ))}
+                  {bulkReport.failures.length > 20 && <li>…and {bulkReport.failures.length - 20} more.</li>}
+                </ul>
+              )}
+            </Alert>
+          )}
+        </div>
+        {(selectedCount > 0 || bulkBusy) && !loadError && displayedItems.length > 0 && (
+          <TaxReturnsBulkBar
+            selectedCount={selectedCount}
+            totalMatching={totalMatching}
+            pageFullySelected={pageFullySelected}
+            allMatching={allMatching}
+            busy={bulkBusy}
+            disabled={loading || Boolean(unfinishedRun)}
+            notice={unfinishedRun ? 'Check on your earlier change before starting another.' : undefined}
+            progress={bulkProgress}
+            stages={stages}
+            people={staffPeople}
+            userId={context.user_id}
+            onSelectAllMatching={() => setAllMatching(true)}
+            onClear={clearSelection}
+            onApply={requestBulk}
+          />
+        )}
+      </div>
 
       <TaxDialog
         open={Boolean(bulkConfirm?.open)}

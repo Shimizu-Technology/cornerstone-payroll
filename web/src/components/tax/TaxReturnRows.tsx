@@ -73,7 +73,7 @@ function StatusPicker({ item, stages, busy, onStage }: Pick<TaxReturnRowsProps, 
     <select
       aria-label={`Status for ${nameOf(item)}, ${shortReturnTitle(item)}`}
       data-return-picker={`status-${item.id}`}
-      className="min-h-11 w-full min-w-0 cursor-pointer appearance-none truncate rounded-full border bg-size-[12px] bg-position-[right_0.6rem_center] bg-no-repeat py-0 pl-3 pr-7 text-base font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[1.875rem] sm:text-[0.8125rem] sm:pointer-coarse:min-h-11"
+      className="min-h-11 w-full min-w-0 cursor-pointer appearance-none truncate rounded-full border bg-size-[12px] bg-position-[right_0.5rem_center] bg-no-repeat py-0 pl-2.5 pr-6 text-base font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[1.875rem] sm:text-[0.8125rem] sm:pointer-coarse:min-h-11"
       style={{ ...stageStyle(item.stage?.color), backgroundImage: ARROW }}
       value={item.stage ? String(item.stage.id) : ''}
       disabled={busy}
@@ -95,7 +95,7 @@ function PersonPicker({ item, people, userId, busy, onPerson }: Pick<TaxReturnRo
       aria-label={`Person assigned to ${nameOf(item)}, ${shortReturnTitle(item)}`}
       data-return-picker={`person-${item.id}`}
       className={cn(
-        'min-h-11 w-full min-w-0 cursor-pointer appearance-none truncate rounded-lg border border-neutral-300 bg-white bg-size-[12px] bg-position-[right_0.5rem_center] bg-no-repeat py-0 pl-2.5 pr-7 text-base hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[1.875rem] sm:border-transparent sm:bg-transparent sm:text-sm sm:pointer-coarse:min-h-11',
+        'min-h-11 w-full min-w-0 cursor-pointer appearance-none truncate rounded-lg border border-neutral-300 bg-white bg-size-[12px] bg-position-[right_0.4rem_center] bg-no-repeat py-0 pl-2 pr-5 text-base hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[1.875rem] sm:border-transparent sm:bg-transparent sm:text-sm sm:pointer-coarse:min-h-11',
         item.assigned_to?.id ? 'text-neutral-900' : 'text-neutral-600',
       )}
       style={{ backgroundImage: ARROW }}
@@ -139,7 +139,7 @@ export function TaxReturnRows(props: TaxReturnRowsProps): ReactElement {
                   <span className="min-w-0 wrap-anywhere text-neutral-900">{item.next_step?.text}</span>
                   <span className="max-w-[45%] shrink-0 truncate text-neutral-600">{shortReturnTitle(item)}</span>
                 </p>
-                <div className="mt-2 grid grid-cols-2 gap-2">
+                <div className="mt-2 grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-2">
                   <StatusPicker item={item} {...props} />
                   <PersonPicker item={item} {...props} />
                 </div>
@@ -151,17 +151,17 @@ export function TaxReturnRows(props: TaxReturnRowsProps): ReactElement {
       <div className="hidden overflow-clip rounded-2xl border border-neutral-200 bg-white @min-[54rem]:block">
         <table aria-label="Returns" className="w-full table-fixed border-separate border-spacing-0 text-left text-sm">
           <colgroup>
-            <col className="w-11" /><col className="w-[21%]" /><col className="w-[6.25rem]" /><col /><col className="w-[10.5rem]" /><col className="w-[9rem]" /><col className="w-[9.25rem]" />
+            <col className="w-10" /><col className="w-[17.5%]" /><col className="w-20" /><col /><col className="w-[10.25rem]" /><col className="w-[7.75rem]" /><col className="w-[7.75rem]" />
           </colgroup>
           <thead>
-            <tr className="[&>th]:sticky [&>th]:top-0 [&>th]:z-10 [&>th]:h-8 [&>th]:border-b [&>th]:border-neutral-200 [&>th]:bg-neutral-50 [&>th]:px-2 [&>th]:text-[0.8125rem] [&>th]:font-semibold [&>th]:text-neutral-700">
+            <tr className="[&>th]:sticky [&>th]:top-(--app-sticky-top,0px) [&>th]:z-10 [&>th]:h-8 [&>th]:border-b [&>th]:border-neutral-200 [&>th]:bg-neutral-50 [&>th]:px-1.5 [&>th]:text-[0.8125rem] [&>th]:font-semibold [&>th]:text-neutral-700">
               <th scope="col" className="!px-0 text-center">{selectPage}</th>
-              <th scope="col">Client</th><th scope="col">Return</th><th scope="col">Next step</th><th scope="col">Status</th><th scope="col" className="!pl-[1.125rem]">Assigned to</th><th scope="col">Due</th>
+              <th scope="col">Client</th><th scope="col">Return</th><th scope="col">Next step</th><th scope="col">Status</th><th scope="col" className="!pl-[0.9375rem]">Assigned to</th><th scope="col">Due</th>
             </tr>
           </thead>
           <tbody className="[&>tr:last-child>td]:border-b-0">
             {items.map((item) => (
-              <tr key={item.id} className={cn('[&>td]:h-[2.6875rem] [&>td]:border-b [&>td]:border-neutral-200 [&>td]:px-2 [&>td]:py-0.5', isSelected(item.id) ? 'bg-primary-50' : 'hover:bg-neutral-50')}>
+              <tr key={item.id} className={cn('[&>td]:h-[2.6875rem] [&>td]:border-b [&>td]:border-neutral-200 [&>td]:px-1.5 [&>td]:py-0.5', isSelected(item.id) ? 'bg-primary-50' : 'hover:bg-neutral-50')}>
                 <td className="!px-0 text-center">
                   <SelectBox checked={isSelected(item.id)} label={`Select ${nameOf(item)} ${returnTitle(item)}`} disabled={selectionLocked} onChange={() => onToggle(item.id)} />
                 </td>
