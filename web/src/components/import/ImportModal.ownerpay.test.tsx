@@ -81,7 +81,7 @@ it('saves one person’s pay on their own paycheck row, stays in the review, and
   await waitFor(() => expect(screen.queryByRole('alert', { name: 'Pay needed' })).toBeNull());
   // Saved pay sits on an existing non-import row, so replacing it must be confirmed.
   expect(applyButton().disabled).toBe(true);
-  expect(screen.getByText('Apply is off until you tick the box below.')).toBeTruthy();
+  expect(screen.getByText('Apply is off: “Replace existing hours, tips and direct loan deductions” isn’t ticked.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions/));
   await waitFor(() => expect(applyButton().disabled).toBe(false));
   expect(screen.queryByText(/^Apply is off/)).toBeNull();
@@ -390,7 +390,7 @@ it('asks before the client’s owner pay replaces saved pay even when the owner�
   fireEvent.change(screen.getByLabelText('Pay choice for Morgan Owner'), { target: { value: 'client' } });
   fireEvent.click(screen.getByLabelText(/I checked the pay, hours and vacation/));
   expect(applyButton().disabled).toBe(true);
-  expect(screen.getByText('Apply is off until you tick the box below.')).toBeTruthy();
+  expect(screen.getByText('Apply is off: “Replace existing hours, tips and direct loan deductions” isn’t ticked.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Morgan Owner\./));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
@@ -1007,7 +1007,7 @@ it('asks before replacing a row another import saved and sends only the people i
   mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
   open(data);
   expect(applyButton().disabled).toBe(true);
-  expect(screen.getByText('Apply is off until you tick the box below.')).toBeTruthy();
+  expect(screen.getByText('Apply is off: “Replace existing hours, tips and direct loan deductions” isn’t ticked.')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Avery Server/));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());

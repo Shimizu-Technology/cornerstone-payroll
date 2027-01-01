@@ -158,7 +158,7 @@ test('eleven raises, hours sent later and the rest of a busy payday reach the ch
   // Blake's two jobs pay differently, so staff say which one the report's hours are for.
   const job = review.getByLabel(`Job and rate for ${raised[1].name}`).filter({ visible: true });
   await job.selectOption({ label: (await job.locator('option', { hasText: 'Server' }).textContent())! });
-  await review.getByLabel(/I checked the pay, hours and vacation/).check();
+  await changes.getByLabel(/I checked the pay, hours and vacation/).check();
   const apply = review.getByRole('button', { name: /Apply Import/ });
   await expect(apply).toBeEnabled();
   await apply.click();

@@ -1380,7 +1380,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await safeDialog.getByRole('button', { name: 'Preview Import' }).click();
     applySafeImport = safeDialog.getByRole('button', { name: /Apply Import/ });
     await expect(applySafeImport).toBeDisabled();
-    await safeDialog.getByLabel(/I reviewed the suggested name matches/).check();
+    await safeDialog.getByLabel(/I reviewed these suggestions/).check();
     await expect(applySafeImport).toBeEnabled();
     await applySafeImport.click();
     await expect(safeDialog.getByText('Successfully imported 2 employees.')).toBeVisible();

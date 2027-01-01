@@ -99,8 +99,8 @@ test('hours for someone not in Revel and vacation reach both checks without staf
   const apply = review.getByRole('button', { name: /Apply Import/ });
   await expect(apply).toBeDisabled();
   await review.getByRole('button', { name: 'Hide', exact: true }).click();
-  await atBothWidths(staff, 'staff-review', review.getByRole('checkbox', { name: /^I checked the/ }), [1500, 1200]);
-  await review.getByLabel(/I checked the pay, hours and vacation/).check();
+  await atBothWidths(staff, 'staff-review', changes.getByRole('checkbox', { name: /^I checked the/ }), [1500, 1200]);
+  await changes.getByLabel(/I checked the pay, hours and vacation/).check();
   await expect(apply).toBeEnabled();
   await apply.click();
   await expect(review.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
