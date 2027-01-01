@@ -1158,6 +1158,32 @@ describe('What is read only when it is seen', () => {
     await pause();
     for (const read of [mocks.api.listConsentsWithForms, mocks.api.listClientEmails, mocks.api.listClientReturns, mocks.api.listPayments]) expect(read).toHaveBeenCalledTimes(1);
   });
+
+  it('waits while the tab is in the background', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    watch(0);
+    renderDetail();
+    await section('Our fee');
+    await pause();
+    for (const read of [mocks.api.listConsentsWithForms, mocks.api.listClientEmails, mocks.api.listClientReturns, mocks.api.listPayments]) expect(read).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await pause();
+    expect(mocks.api.listConsentsWithForms).toHaveBeenCalledTimes(1);
+    hidden.mockRestore();
+  });
+
+  it('waits while the page is being printed', async () => {
+    watch(0);
+    renderDetail();
+    await section('Our fee');
+    act(() => { window.dispatchEvent(new Event('beforeprint')); });
+    await pause();
+    expect(mocks.api.listConsentsWithForms).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new Event('afterprint')); });
+    await pause();
+    expect(mocks.api.listConsentsWithForms).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Going to a part of the page', () => {

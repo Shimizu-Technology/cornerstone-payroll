@@ -92,15 +92,30 @@ export function WhenSeen({ now = false, label, onSeen, children }: {
   useEffect(() => {
     if (seen || !spot.current) return undefined;
     let timer: number | undefined;
+    let onScreen = false;
+    let printing = false;
+    // A tab opened in the background, or a page laid out for the printer, has parts "on the screen" that nobody is looking at.
+    const look = (): void => {
+      window.clearTimeout(timer);
+      if (onScreen && !printing && !document.hidden) timer = window.setTimeout(() => setSeen(true), SEEN_MS);
+    };
+    const beforePrint = (): void => { printing = true; look(); };
+    const afterPrint = (): void => { printing = false; look(); };
     // The top margin is the phone's own bar: what is under it can't be seen.
     const observer = new IntersectionObserver((entries) => {
-      window.clearTimeout(timer);
-      if ((entries.at(-1)?.intersectionRatio ?? 0) >= 0.75) timer = window.setTimeout(() => setSeen(true), SEEN_MS);
+      onScreen = (entries.at(-1)?.intersectionRatio ?? 0) >= 0.75;
+      look();
     }, { rootMargin: '-72px 0px 0px', threshold: [0, 0.75] });
     observer.observe(spot.current);
+    document.addEventListener('visibilitychange', look);
+    window.addEventListener('beforeprint', beforePrint);
+    window.addEventListener('afterprint', afterPrint);
     return () => {
       window.clearTimeout(timer);
       observer.disconnect();
+      document.removeEventListener('visibilitychange', look);
+      window.removeEventListener('beforeprint', beforePrint);
+      window.removeEventListener('afterprint', afterPrint);
     };
   }, [seen]);
   const tell = useRef(onSeen);
