@@ -109,13 +109,16 @@ async function openPrimary(page: Page) {
   await page.getByRole('button', { name: new RegExp(paydayLabel) }).click();
 }
 
-async function confirmSign(page: Page, doublePress = false) {
+async function confirmSign(page: Page, captureWidth?: number) {
   await page.getByRole('button', { name: 'Sign entry', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Sign this entry?' });
   await expect(dialog.getByText(new RegExp(`Signing as ${recorded.actor_name}`))).toBeVisible();
   const button = dialog.getByRole('button', { name: 'Confirm and sign' });
   await expect.poll(() => button.evaluate((element: HTMLButtonElement) => element.offsetHeight)).toBeGreaterThanOrEqual(44);
-  if (doublePress) await button.evaluate((element: HTMLButtonElement) => { element.click(); element.click(); });
+  if (captureWidth) {
+    await capture(page, 'sign-confirmation', captureWidth);
+    await button.evaluate((element: HTMLButtonElement) => { element.click(); element.click(); });
+  }
   else await button.click();
 }
 
@@ -154,7 +157,7 @@ for (const viewport of sizes) {
       await expect(page.getByRole('heading', { name: 'Next step' })).toBeFocused();
       expect(actions.saves()).toBe(2);
       await capture(page, 'ready-to-sign', viewport.width);
-      await confirmSign(page, true);
+      await confirmSign(page, viewport.width);
       await expect(page.getByText(`Signed by ${recorded.actor_name} on`, { exact: false }).first()).toBeVisible();
       expect(actions.signatures()).toBe(1);
       await capture(page, 'signed', viewport.width);

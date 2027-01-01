@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatDate } from '@/lib/display-date';
+import { ApiError } from '@/services/api';
 import type { BooksApi, BooksEntry, EntrySummary, Payday, PaydayDetail, SetupItem } from '@/services/books';
 import { AccountSetup } from './AccountSetup';
 import { EntryChecks, EntryTable, SignedRecord } from './EntryRecord';
@@ -48,7 +49,7 @@ export function PaydayReview({ api, selection, signer, support, onBack }: {
       {!data.entries.length && !data.refused_reason && <p className={panel}>There’s no entry for this payday. Go back and choose another payday.</p>}
       {data.entries.map((entry, index) => <EntryReview key={entryKey(entry)} entry={entry} summary={data.summaries[index]}
         items={data.account_setup[index].items} data={data} api={api} signer={signer} canSign={canSign}
-        refreshing={loading || Boolean(error)} reload={reload} />)}
+        paydayDate={payday.pay_date} refreshing={loading || Boolean(error)} reload={reload} />)}
       {data.withdrawn.length > 0 && <section className={panel}>
         <h3 className="mb-2 text-lg font-semibold">Earlier versions</h3>
         {data.withdrawn.map((copy) => <SignedRecord key={copy.id} copy={copy} />)}
@@ -57,7 +58,7 @@ export function PaydayReview({ api, selection, signer, support, onBack }: {
   </div>;
 }
 
-function EntryReview({ entry, summary, items, data, api, signer, canSign, refreshing, reload }: {
+function EntryReview({ entry, summary, items, data, api, signer, canSign, paydayDate, refreshing, reload }: {
   entry: BooksEntry;
   summary: EntrySummary;
   items: SetupItem[];
@@ -65,6 +66,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, refres
   api: BooksApi;
   signer: string;
   canSign: boolean;
+  paydayDate: string;
   refreshing: boolean;
   reload: () => Promise<void>;
 }) {
@@ -90,7 +92,10 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, refres
         else if (signed) await api.withdraw(signed.id, reason.trim());
         setNotice({ text: action === 'sign' ? 'Entry signed.' : 'Signature withdrawn. The signed copy is in Earlier versions.' });
       } catch (error) {
-        setNotice({ text: errorMessage(error, 'Could not save the entry. Check it again before trying.'), error: true });
+        const body = error instanceof ApiError ? error.data : null;
+        const text = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
+          ? body.error : errorMessage(error, 'Could not save the entry. Check it again before trying.');
+        setNotice({ text, error: true });
       }
       setDialog(null);
       await reload();
@@ -134,7 +139,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, refres
         <DialogHeader>
           <DialogTitle>{dialog === 'withdraw' ? 'Withdraw this signature?' : 'Sign this entry?'}</DialogTitle>
           <DialogDescription>{dialog === 'withdraw' ? 'The signed copy will stay under Earlier versions.'
-            : `${entryName(entry)} for ${formatDate(entry.date)} · ${money(entry.debit_cents ?? 0)} · Signing as ${signer}`}</DialogDescription>
+            : `${formatDate(paydayDate)} payday · ${!payday ? `Void on ${formatDate(entry.date)} · ` : ''}${money(entry.debit_cents ?? 0)} · Signing as ${signer}`}</DialogDescription>
         </DialogHeader>
         <form className="mt-4" onSubmit={confirm}>
           {dialog === 'withdraw' && <label className="grid gap-1 text-sm font-medium">Reason for withdrawing

@@ -34,10 +34,7 @@ module Api
               raise ::Books::Write::Invalid, "Choose at least one account before saving."
             end
 
-            rows = input.map do |row|
-              row.permit(:key, :treatment, :account_id, :expense_account_id, :expected_id,
-                new_account: %i[name number account_type], new_expense_account: %i[name number account_type])
-            end
+            rows = input.map { |row| bulk_row(row) }
             choices = ::Books::BulkAccountChoices.save!(user: current_user, company: current_company, choices: rows)
             render json: { choices: choices.map { |choice| choice_json(choice) } }, status: :created
           rescue ::Books::BulkAccountChoices::RowError => error
@@ -45,6 +42,13 @@ module Api
           end
 
           private
+
+          def bulk_row(row)
+            row.permit(:key, :treatment, :expected_id, new_account: %i[name number account_type],
+              new_expense_account: %i[name number account_type]).to_h.merge(
+                account_id: Integer(row[:account_id].to_s, exception: false),
+                expense_account_id: Integer(row[:expense_account_id].to_s, exception: false))
+          end
 
           def list(choices)
             choices.includes(:account, :expense_account, :chosen_by).map { |choice| choice_json(choice) }
