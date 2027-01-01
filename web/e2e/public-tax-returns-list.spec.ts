@@ -354,7 +354,7 @@ for (const viewport of VIEWPORTS) {
 
     test('pictures', async ({ page }) => {
       test.skip(!process.env.E2E_EVIDENCE_DIR, 'Only when making pictures for a pull request');
-      const shot = (name: string) => page.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/${name}-${viewport.width}.png`, animations: 'disabled' });
+      const shot = (name: string) => page.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/list-${name}-${viewport.width}.png`, animations: 'disabled' });
       await mockApi(page);
       await page.goto('/tax/returns');
       await expect(rowFor(page, 'Bea Naputi')).toBeVisible();
