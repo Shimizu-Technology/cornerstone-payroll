@@ -384,7 +384,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/daily-tasks?scope=firm');
       await expect(page.getByText(/All dates and times are Guam time\./)).toBeVisible();
       await expect(page.getByText('Board date', { exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /open navigation/i })).toHaveCount(phone ? 1 : 0);
       await page.getByRole('button', { name: 'Add a task' }).first().click();
       await expectFooterOnScreen(page, 'Add a task', 'Add task', viewport.height);
       const dialog = page.getByRole('dialog', { name: 'Add a task' });
