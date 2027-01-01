@@ -399,6 +399,16 @@ RSpec.describe "Employee W-4 signing", type: :request do
         get "/api/v1/employee/w4/draft", headers: headers
         expect(response.parsed_body.fetch("suggested_entries")).to include("filing_status" => "married",
           "w4_dependent_credit" => "500.00", "additional_withholding" => "3.50", "w4_step4b_deductions" => nil)
+        expect(response.parsed_body.fetch("suggested_entries")).not_to have_key("nonresident_alien")
+
+        save_step("identity", identity.except(:nonresident_alien), ssn: "900-43-1010")
+        assert_error(:unprocessable_content, "w4_invalid_entries")
+        expect(EmployeeW4Draft.where(employee: employee)).to be_empty
+
+        save_step("identity", identity, ssn: "900-43-1010")
+        expect(response).to have_http_status(:ok)
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body.dig("draft", "entries", "nonresident_alien")).to be(false)
       end
 
       it "omits identifier-shaped profile text from identity prefill and keeps valid ZIP+4" do
@@ -434,6 +444,24 @@ RSpec.describe "Employee W-4 signing", type: :request do
         get "/api/v1/employee/w4/draft", headers: headers
         expect(response.parsed_body.fetch("suggested_entries")).to include("withholding_exempt" => true, "exempt_intent" => true,
           **W4EmployeeEntries::ADJUSTABLE.index_with(nil))
+        expect(response.parsed_body.fetch("suggested_entries")).not_to have_key("nonresident_alien")
+      end
+
+      it "limits draft reads and saves to the linked employee" do
+        ceremony
+        client_viewer = create(:user, :with_client_assignment, role: :client, company: company,
+          organization: company.organization, clerk_id: "user_w4_viewer", client_access_level: "viewer")
+        other_company = create(:company)
+        other_worker = create(:user, role: :portal_employee, company: other_company,
+          organization: other_company.organization, clerk_id: "user_w4_cross_company")
+
+        [ client_viewer, other_worker ].each do |actor|
+          get "/api/v1/employee/w4/draft", headers: headers(actor: actor)
+          expect(response).to have_http_status(:not_found)
+          patch "/api/v1/employee/w4/draft", params: { year: year, step: "identity", w4_entries: identity },
+            headers: headers(actor: actor), as: :json
+          expect(response).to have_http_status(:not_found)
+        end
       end
 
       it "refuses first-factor-only authentication and requires a fresh second factor" do

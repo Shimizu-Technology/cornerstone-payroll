@@ -185,7 +185,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const [draft, setDraft] = useState(initial.draft);
   const [screen, setScreen] = useState<Screen>(() => nextPage(initial.draft));
   const [year, setYear] = useState(initial.draft?.year ?? initial.editions[0]?.year);
-  const [entries, setEntries] = useState(initial.draft?.entries ?? initial.suggested_entries);
+  const [entries, setEntries] = useState(initial.draft?.entries ?? { ...initial.suggested_entries, nonresident_alien: null });
   const [typedName, setTypedName] = useState('');
   const [confirmation, setConfirmation] = useState<W4Confirmation | null>(null);
   const [receipt, setReceipt] = useState<W4Receipt | null>(null);

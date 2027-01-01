@@ -16,14 +16,22 @@ const scanBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC
 const realElection = { filing_status: 'married', w4_step2_multiple_jobs: false, additional_withholding: '15.50', withholding_exempt: false };
 const cleared = ['filing_status', 'w4_step2_multiple_jobs', 'nra_notation', 'step3_children_credit', 'step3_other_dependents_credit',
   'w4_dependent_credit', 'w4_step4a_other_income', 'w4_step4b_deductions', 'additional_withholding'];
+const personPagesBefore = process.env.PERSON_PAGES_BEFORE === '1';
+
+async function personPagesShot(page: Page, name: string) {
+  const evidence = process.env.PERSON_PAGES_EVIDENCE;
+  if (!evidence) return;
+  await page.screenshot({ path: `${evidence}/${personPagesBefore ? 'before' : 'after'}-${page.viewportSize()?.width}-${name}.png`, animations: 'disabled' });
+}
 
 async function mockWithholding(page: Page, update: boolean, {
-  ssnOnFile = true, nonresident = false, history = [], signingOpen = true,
-}: { ssnOnFile?: boolean; nonresident?: boolean; history?: W4SignatureHistory[]; signingOpen?: boolean } = {}) {
+  ssnOnFile = true, nonresident = false, history = [], signingOpen = true, suggestedNonresident,
+}: { ssnOnFile?: boolean; nonresident?: boolean; history?: W4SignatureHistory[]; signingOpen?: boolean; suggestedNonresident?: boolean } = {}) {
   let draft: W4Draft | null = null;
   let signatures = history;
   const submissions: W4Entries[] = [];
-  const suggestedEntries = { ...identity, ...(update ? realElection : {}) };
+  const suggestedEntries = { ...identity, ...(update ? realElection : {}),
+    ...(suggestedNonresident === undefined ? {} : { nonresident_alien: suggestedNonresident }) };
   await mockEmployeeApi(page, { context: { ...jurisdiction, features: { ...jurisdiction.features, w4_drafts: signingOpen } } });
   await page.route('**/api/v1/employee/w4**', async (route) => {
     const request = route.request();
@@ -109,6 +117,44 @@ async function expectFormNamesInline(page: Page): Promise<void> {
 for (const width of [390, 1280]) {
   test.describe(`W-4 entry at ${width} px`, () => {
     test.use({ viewport: { width, height: 844 }, isMobile: width === 390, hasTouch: width === 390 });
+
+    test('reveals the amounts on the current W-4', async ({ page }) => {
+      await signIn(page);
+      await mockWithholding(page, true);
+      await page.goto(`/taxes/withholding?${tenantQuery}`);
+      const current = page.getByRole('region', { name: 'Current withholding' });
+      await expect(current.getByText('$•••', { exact: true })).toBeVisible();
+      await personPagesShot(page, 'worker-withholding');
+      if (personPagesBefore) return;
+      await current.getByRole('button', { name: 'Show amounts' }).press('Enter');
+      await expect(current.getByText('$15.50', { exact: true })).toBeVisible();
+      await personPagesShot(page, 'worker-withholding-shown');
+      await current.getByRole('button', { name: 'Hide amounts' }).press('Enter');
+      await expect(current.getByText('$15.50', { exact: true })).toHaveCount(0);
+    });
+
+    test('requires a fresh answer about nonresident status and keeps the saved answer', async ({ page }) => {
+      await signIn(page);
+      await mockWithholding(page, true, { suggestedNonresident: false });
+      await page.goto(`/taxes/withholding/form?${tenantQuery}`);
+      const answer = page.getByRole('group', { name: 'Are you a nonresident alien for tax purposes?' });
+      await answer.scrollIntoViewIfNeeded();
+      await personPagesShot(page, 'worker-w4');
+      if (personPagesBefore) return;
+      const no = answer.getByRole('radio', { name: 'No', exact: true });
+      await expect(no).not.toBeChecked();
+      await expect(answer.getByRole('radio', { name: 'Yes', exact: true })).not.toBeChecked();
+      await page.getByLabel('Social Security number', { exact: true }).fill('900431010');
+      await page.getByRole('button', { name: 'Continue', exact: true }).click();
+      await expect(answer).toBeVisible();
+      await expect(answer.locator('input:invalid')).toHaveCount(2);
+      await no.check();
+      await page.getByRole('button', { name: 'Continue', exact: true }).click();
+      await expect(page.getByRole('heading', { level: 1, name: /Filing status/ })).toBeVisible();
+      await page.reload();
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(no).toBeChecked();
+    });
 
     for (const open of [false, true]) {
       test(`signing ${open ? 'appears when ready' : 'stays closed when a gate fails'}`, async ({ page }) => {

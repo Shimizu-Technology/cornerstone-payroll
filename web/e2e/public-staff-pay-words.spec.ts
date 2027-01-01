@@ -73,7 +73,12 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       // Choosing one or the other never moves Save.
       await method.getByRole('button', { name: 'Change how they’re paid from now on' }).click();
       const save = method.getByRole('button', { name: 'Save payment method' });
-      const at = async (): Promise<number> => (await save.boundingBox())!.y - (await method.boundingBox())!.y;
+      const at = (): Promise<number> => save.evaluate(async (button) => {
+        await document.fonts.ready;
+        // Read both positions in one frame so page scroll cannot skew their difference.
+        const panel = button.closest('#payment-method')!;
+        return button.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+      });
       const withDeposit = await at();
       await method.getByLabel('How they’re paid from now on').selectOption('paper_check');
       await expect(method.getByRole('note')).toHaveCount(0);

@@ -990,7 +990,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     });
 
     await page.goto(`/companies/${fixture.company_id}/employees/${fixture.employee_id}/edit`);
-    await expect(page.getByRole('heading', { name: 'Edit Employee' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: /^Edit / })).toBeVisible();
     const addEmployeeItemButton = page.getByRole('button', { name: 'Add addition', exact: true });
     await expect(addEmployeeItemButton).toBeVisible();
     await waitForUiCommit(page);
@@ -1006,7 +1006,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       window.history.pushState({}, '', path);
       window.dispatchEvent(new PopStateEvent('popstate'));
     }, `/companies/${fixture.other_company_id}/employees/${fixture.other_employee_id}/edit`);
-    await expect(page.getByRole('heading', { name: 'Edit Employee' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: /^Edit / })).toBeVisible();
     await expect(page.locator('input[name="first_name"]')).toHaveValue('Jordan');
 
     const quickFieldDelivered = page.waitForResponse((response): boolean => (

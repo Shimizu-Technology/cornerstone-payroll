@@ -156,7 +156,7 @@ for (const width of [390, 1280]) {
       await expect(chips.getByRole('tab', { name: /Done\s*1/ })).toBeVisible();
 
       const blake = list.getByTestId('forms-row').filter({ hasText: 'Blake Synthetic' });
-      await expect(blake.getByText('Signed, ready to review')).toHaveCount(1);
+      await expect(blake.getByText('Signed, needs your review')).toHaveCount(1);
       await expect(blake.getByText('On file elsewhere — find or upload the paper')).toHaveCount(0);
       await expect(blake.getByRole('button', { name: 'Searched, not found' })).toHaveCount(0);
       await expect(blake.getByRole('link', { name: 'Upload paper' })).toHaveCount(0);
