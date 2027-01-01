@@ -14,7 +14,7 @@ const TYPING_MS = 60_000;
 /** How often a page in use looks whether it is free again. */
 const LOOK_MS = 500;
 /** How long cards that read their lists again may still be growing. */
-const SETTLE_MS = 4_000;
+const SETTLE_MS = 8_000;
 const ACTIVITY = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchmove', 'input'] as const;
 const TYPED_IN = 'textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="button"])';
 
@@ -67,14 +67,18 @@ function useFree(page: RefObject<HTMLElement | null>): () => boolean {
 
 interface Place { element: HTMLElement; top: number }
 
-/** Where what the person is looking at is: what has the focus, or else the topmost things in view. */
+/**
+ * Where what the person is looking at is: what has the focus, or else the
+ * topmost things in view. At the top of the page with nothing in focus, that
+ * is the next step, which stays where it is by itself.
+ */
 function whereItIs(page: HTMLElement): Place[] {
-  if (appScroller(page).scrollTop <= 0) return [];
   const inView = (element: HTMLElement) => {
     const { top, height } = element.getBoundingClientRect();
     return height > 0 && top >= 0 && top < window.innerHeight ? [{ element, top }] : [];
   };
   const focused = document.activeElement instanceof HTMLElement && page.contains(document.activeElement) ? inView(document.activeElement) : [];
+  if (appScroller(page).scrollTop <= 0) return focused;
   const rest = Array.from(page.querySelectorAll<HTMLElement>('[data-return-card], [data-return-card] :is(h2, h3, li, dt)')).flatMap(inView);
   return [...focused, ...rest.sort((a, b) => a.top - b.top)];
 }

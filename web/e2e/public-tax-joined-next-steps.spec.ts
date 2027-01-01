@@ -39,6 +39,13 @@ async function settled(page: Page, desk: ReturnDesk): Promise<void> {
     await page.waitForTimeout(400);
   }
 }
+/** A minute that passes second by second, so answers arrive while it does, as they would. */
+async function aMinutePasses(page: Page): Promise<void> {
+  for (let second = 0; second < MINUTE; second += 1_000) {
+    await page.clock.runFor(1_000);
+    await page.waitForTimeout(20);
+  }
+}
 const reads = (desk: ReturnDesk) => desk.requests.filter((item) => item.startsWith('GET'));
 
 for (const { name, viewport, mobile } of VIEWPORTS) {
@@ -475,9 +482,28 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         const before = await top();
         for (let index = 1; index <= 6; index += 1) desk.addFile(`added-by-ray-${index}.pdf`, 'w2');
         desk.meanwhile('ray', () => undefined);
-        await page.clock.runFor(MINUTE);
+        await aMinutePasses(page);
         await expect(page.getByText('added-by-ray-6.pdf')).toBeAttached();
-        await page.clock.runFor(1_000);
+        await expect(history).toBeFocused();
+        expect(Math.abs(await top() - before)).toBeLessThanOrEqual(2);
+      });
+
+      test('at the top of the page, what has the focus stays put too', async ({ page }) => {
+        test.skip(mobile, 'A phone’s first screen has only the next step.');
+        await page.setViewportSize({ width: viewport.width, height: 1_000 });
+        const desk = new ReturnDesk({ stageId: 3, notes: 'Prefers a call in the morning.' });
+        desk.addFile('w2.pdf', 'w2');
+        await desk.open(page, undefined, { ticking: true });
+        const history = page.getByRole('heading', { name: 'History', exact: true });
+        await expect(history).toBeInViewport();
+        await settled(page, desk);
+        await history.evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+        const top = () => history.evaluate((element) => Math.round(element.getBoundingClientRect().top));
+        const before = await top();
+        desk.addFile('added-by-ray.pdf', 'w2');
+        desk.meanwhile('ray', () => undefined);
+        await aMinutePasses(page);
+        await expect(page.getByText('added-by-ray.pdf')).toBeAttached();
         await expect(history).toBeFocused();
         expect(Math.abs(await top() - before)).toBeLessThanOrEqual(2);
       });
