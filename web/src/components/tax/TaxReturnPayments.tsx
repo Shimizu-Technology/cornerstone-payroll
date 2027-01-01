@@ -272,6 +272,7 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
       open={open}
       onOpenChange={(next) => { if (!next) onClose(unsure); }}
       busy={busy}
+      wide={stage !== undefined}
       title="Record a payment"
       description={owedNow > 0 ? `${formatCents(owedNow)} is still owed on this return.` : 'Nothing is owed on this return right now. A payment will show as a credit.'}
       footer={<>

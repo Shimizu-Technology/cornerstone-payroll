@@ -131,6 +131,7 @@ export function RecordFilingDialog({ taxReturn, stage: wanted, onSaved, onLatest
 
   return (
     <TaxDialog
+      wide={stage !== undefined}
       open
       busy={busy}
       onOpenChange={(open) => { if (!open) onClose(); }}

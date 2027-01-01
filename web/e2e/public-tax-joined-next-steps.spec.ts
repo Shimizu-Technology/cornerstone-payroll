@@ -57,6 +57,17 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.waitForTimeout(300);
       await page.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/${title}-${viewport.width}.png`, animations: 'disabled' });
     };
+    const buttonsFit = async (page: Page) => {
+      const sticksOut = await dialog(page).evaluate((element) => {
+        const edge = element.getBoundingClientRect();
+        return Array.from(element.querySelectorAll('button')).filter((item) => {
+          const { left, right } = item.getBoundingClientRect();
+          return left < edge.left + 16 || right > edge.right - 16 || item.scrollWidth > item.clientWidth + 1;
+        }).map((item) => item.textContent);
+      });
+      // The dialog's own close button sits in its corner.
+      expect(sticksOut.filter((text) => text && text !== 'Close')).toEqual([]);
+    };
     const fits = async (page: Page) => {
       const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
       expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
@@ -197,6 +208,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(dialog(page).getByLabel('Where it was filed')).toHaveValue('filed_drt');
         await expect(dialog(page).getByLabel('Filed on')).toHaveValue('2027-02-15');
         await dialog(page).getByLabel(/^Guam DRT confirmation number/).fill('DRT-SAMPLE-1');
+        await buttonsFit(page);
         await shot(page, 'filing');
         await fits(page);
         await button(page, 'Save and mark ready for pickup').click();
@@ -229,6 +241,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await desk.open(page);
         await press(page, 'Record the filing');
         await expect(dialog(page).getByTestId('client-email-notice')).toHaveCount(0);
+        await buttonsFit(page);
         await button(page, 'Save and move to At the front desk').click();
         await expect(page.getByText('Filing recorded. Moved to At the front desk.')).toBeVisible();
       });
@@ -274,6 +287,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await desk.open(page);
         await press(page, 'Take payment and close');
         await expect(dialog(page).getByLabel('Amount received ($)')).toHaveValue('225.00');
+        await buttonsFit(page);
         await shot(page, 'payment');
         await fits(page);
         await button(page, 'Take payment and close').click();
