@@ -5,48 +5,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import { printBlob } from '@/lib/print-blob';
-import { addDays, billOf, errorCode, formatCents, guamToday, readTaxSession, requestKey, taxClientPath, validationMessage, writeTaxSession } from '@/lib/tax-practice';
-import { formatGuamDate } from '@/lib/utils';
+import { addDays, billClientName, billOf, billResult, errorCode, formatCents, guamToday, readTaxSession, requestKey, taxClientPath, validationMessage, writeTaxSession } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxBillPreview, type TaxReturnDetail } from '@/services/tax-practice';
 import { FactRow } from './ReturnCard';
 import { TaxDialog } from './TaxFormParts';
 import { useTaxPractice } from './TaxPracticeContext';
 import { useSingleFlight } from './useSingleFlight';
-
-const monthDay = { month: 'short', day: 'numeric' } as const;
-
-export function billAction(taxReturn: TaxReturnDetail): 'Send the bill' | 'Send it again' | undefined {
-  const bill = billOf(taxReturn);
-  if (bill.balance_cents <= 0 || bill.source === 'voided_invoice' || taxReturn.bill_delivery?.blocked_by_invoice) return undefined;
-  if (taxReturn.linked_invoice_id) return 'Send the bill';
-  const last = taxReturn.bill_delivery?.last;
-  if (last?.status === 'pending' && !last.changed) return undefined;
-  return last ? 'Send it again' : 'Send the bill';
-}
-
-export const billClientName = (taxReturn: TaxReturnDetail): string =>
-  taxReturn.client?.short_name ?? taxReturn.client_display_name ?? 'the client';
-
-export function billResult(taxReturn: TaxReturnDetail): string | undefined {
-  const delivery = taxReturn.bill_delivery;
-  const last = delivery?.last;
-  if (!last) return undefined;
-  const name = billClientName(taxReturn);
-  const date = formatGuamDate(last.at, monthDay);
-  const shown = last.method === 'portal' && delivery.portal_shown;
-  switch (last.status) {
-    case 'sent': return `Bill sent to ${name} on ${date}.`;
-    case 'printed': return `Printed on ${date}.`;
-    case 'pending': return shown ? `Shown to ${name}. Email queued.` : `Bill email to ${name} queued.`;
-    case 'captured': return shown ? `Shown to ${name}, no email sent. Test email captured.` : 'Test email captured. No email sent to the client.';
-    default: {
-      const result = shown ? `Shown to ${name}, no email sent.` : 'No bill email sent.';
-      const reason = last.skip_label ?? (last.status === 'failed' ? 'The email couldn’t be delivered' : undefined);
-      return reason ? `${result} ${reason}.` : result;
-    }
-  }
-}
 
 function billPlan(preview: TaxBillPreview, name: string): string {
   if (preview.method === 'print') return `There’s no email address for ${name}. Print a copy to give them.`;

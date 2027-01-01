@@ -2,10 +2,9 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { ArrowRight, Banknote, Check, CornerUpLeft, FileInput, FileQuestion, PenLine, Send, UserRound } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { billOf, isInReviewStage, isWaitingForApproval, signatureComplete, validationMessage } from '@/lib/tax-practice';
+import { billAction, billOf, isInReviewStage, isWaitingForApproval, signatureComplete, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { taxPracticeApi, type TaxPersonReference, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
-import { billAction } from './TaxBillSharing';
 import { PersonSelect } from './TaxPickers';
 import { useTaxPractice } from './TaxPracticeContext';
 import type { ReturnMove } from './useReturnMove';

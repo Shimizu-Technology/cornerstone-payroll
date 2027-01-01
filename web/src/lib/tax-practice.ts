@@ -1,8 +1,9 @@
 import { ApiError } from '@/services/api';
 import { formatDate } from '@/lib/display-date';
+import { formatGuamDate } from '@/lib/utils';
 import type {
   TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
-  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnFilingStatus, TaxReturnType,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnDetail, TaxReturnFilingStatus, TaxReturnType,
   TaxScanStatus, TaxSignatureStatus,
 } from '@/services/tax-practice';
 
@@ -432,6 +433,38 @@ export function billOf(source: {
     source: 'return', fee_cents: source.final_fee_cents ?? 0, paid_cents: source.amount_paid_cents ?? 0, credit_cents: 0,
     overpaid_cents: source.credit_cents ?? 0, balance_cents: source.balance_due_cents ?? 0, due_on: source.bill_due_on ?? null,
   };
+}
+
+export function billAction(taxReturn: TaxReturnDetail): 'Send the bill' | 'Send it again' | undefined {
+  const bill = billOf(taxReturn);
+  if (bill.balance_cents <= 0 || bill.source === 'voided_invoice' || taxReturn.bill_delivery?.blocked_by_invoice) return undefined;
+  if (taxReturn.linked_invoice_id) return 'Send the bill';
+  const last = taxReturn.bill_delivery?.last;
+  if (last?.status === 'pending' && !last.changed) return undefined;
+  return last ? 'Send it again' : 'Send the bill';
+}
+
+export const billClientName = (taxReturn: TaxReturnDetail): string =>
+  taxReturn.client?.short_name ?? taxReturn.client_display_name ?? 'the client';
+
+export function billResult(taxReturn: TaxReturnDetail): string | undefined {
+  const delivery = taxReturn.bill_delivery;
+  const last = delivery?.last;
+  if (!last) return undefined;
+  const name = billClientName(taxReturn);
+  const date = formatGuamDate(last.at, { month: 'short', day: 'numeric' });
+  const shown = last.method === 'portal' && delivery.portal_shown;
+  switch (last.status) {
+    case 'sent': return `Bill sent to ${name} on ${date}.`;
+    case 'printed': return `Printed on ${date}.`;
+    case 'pending': return shown ? `Shown to ${name}. Email queued.` : `Bill email to ${name} queued.`;
+    case 'captured': return shown ? `Shown to ${name}, no email sent. Test email captured.` : 'Test email captured. No email sent to the client.';
+    default: {
+      const result = shown ? `Shown to ${name}, no email sent.` : 'No bill email sent.';
+      const reason = last.skip_label ?? (last.status === 'failed' ? 'The email couldn’t be delivered' : undefined);
+      return reason ? `${result} ${reason}.` : result;
+    }
+  }
 }
 
 export const INVOICE_VOIDED = 'This invoice was voided. Unlink it or make a new one.';

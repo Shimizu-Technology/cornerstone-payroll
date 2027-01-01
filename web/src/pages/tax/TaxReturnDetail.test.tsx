@@ -622,13 +622,14 @@ describe('Return page', () => {
     mocks.user.organization_modules = ['org.tax_practice', 'org.firm_ops'];
     mocks.user.capabilities = ['manage_organization'];
     const linked = { tax_return_id: 71, linked: true, invoice_id: 401, invoice_number: 'INV-0042', status: 'sent', total: '250.0', amount_paid: '250.0', balance_due: '0.0', paid: true, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9 };
+    mocks.api.getReturn.mockResolvedValue(record({ linked_invoice_id: 401 }));
     mocks.api.getInvoiceLink.mockResolvedValue(linked);
     mocks.api.syncInvoicePayment.mockResolvedValue({ return: { id: 71, amount_paid_cents: 25000, paid_at: null }, invoice_link: linked });
     renderDetail('/tax/returns/71/fees');
     expect((await screen.findByRole('link', { name: 'Open the bill' })).getAttribute('href')).toBe('/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
     const note = await notes();
     await userEvent.type(note, 'Half a note');
-    mocks.api.getReturn.mockResolvedValue(record({ amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-08T00:00:00Z' }));
+    mocks.api.getReturn.mockResolvedValue(record({ linked_invoice_id: 401, amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-08T00:00:00Z' }));
     await userEvent.click(await screen.findByRole('button', { name: /Update paid amount/ }));
     await waitFor(() => expect(mocks.api.getReturn).toHaveBeenCalledTimes(2));
     // The payments are read again.
@@ -639,7 +640,7 @@ describe('Return page', () => {
     await userEvent.clear(base);
     await userEvent.type(base, '300');
 
-    mocks.api.updateReturn.mockResolvedValue(record({ base_fee_cents: 30000, amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-09T00:00:00Z' }));
+    mocks.api.updateReturn.mockResolvedValue(record({ linked_invoice_id: 401, base_fee_cents: 30000, amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-09T00:00:00Z' }));
     await userEvent.click(screen.getByRole('button', { name: 'Save fees' }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, expect.objectContaining({ base_fee_cents: 30000 })));
     // The save never sends a stale copy of the synced payment.

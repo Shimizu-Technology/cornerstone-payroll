@@ -3,7 +3,7 @@ import { Navigate, useNavigate, useOutletContext, useParams, useSearchParams } f
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
-import { billResult, TaxSendBillDialog } from '@/components/tax/TaxBillSharing';
+import { TaxSendBillDialog } from '@/components/tax/TaxBillSharing';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
@@ -27,7 +27,7 @@ import { useReturnMove } from '@/components/tax/useReturnMove';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { useTaxReturnRecord, type TaxReturnRecordState } from '@/hooks/useTaxReturnRecord';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
-import { isInReviewStage, taxInvoicePath, validationMessage } from '@/lib/tax-practice';
+import { billResult, isInReviewStage, taxInvoicePath, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxReturnReview, type TaxWorkflowStage } from '@/services/tax-practice';
 

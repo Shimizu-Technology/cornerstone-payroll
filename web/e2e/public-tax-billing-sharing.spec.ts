@@ -67,7 +67,7 @@ async function mockStaff(page: Page) {
     record, invoice: null as Json | null, payments: [] as Json[], consents: [] as Json[], requests: [] as Json[], invitations: [] as Json[], documents: [] as Json[],
     billMode: 'portal' as TaxBillPreview['method'], billSkip: null as string | null, billSkipLabel: null as string | null,
     billSends: new Map<string, NonNullable<TaxBillDelivery['last']>>(), billRequests: [] as string[],
-    confirmedBill: null as { fee: number; due: unknown } | null, loseNextBillAnswer: false, billPdfRequests: 0,
+    confirmedBill: null as { fee: number; due: unknown } | null, loseNextBillAnswer: false, paymentReads: 0,
     settings: { transmittal_prefix: 'T', number_format: 'T-{year}-{number}', saved: true, payment_instructions: null } as Json,
   };
   const pay = (cents: number) => {
@@ -208,7 +208,6 @@ async function mockStaff(page: Page) {
         ...(state.billMode === 'print' ? { pdf_base64: Buffer.from('%PDF-1.4').toString('base64') } : {}) });
     }
     if (path === '/tax_practice/returns/71/bill/pdf') {
-      state.billPdfRequests++;
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4' });
     }
     if (path === '/tax_practice/returns/71/transition') {
@@ -223,6 +222,7 @@ async function mockStaff(page: Page) {
         pay(Number(record.amount_paid_cents) + Number(input.amount_cents));
         return json({ ...paymentsPayload(), payment: state.payments.at(-1) }, 201);
       }
+      state.paymentReads++;
       return json(paymentsPayload());
     }
     if (path === '/tax_practice/returns/71/documents') {
@@ -354,6 +354,10 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       else await expect(card.getByRole('button', { name: /Bill: the client can’t see it/ })).toBeVisible();
       await expect(card.getByText('Owes $150.00')).toBeVisible();
       await card.getByRole('heading', { name: 'Our fee' }).evaluate((heading) => heading.scrollIntoView({ block: 'start' }));
+      if (!before) {
+        await expect.poll(() => state.paymentReads).toBeGreaterThan(0);
+        await expect(card.getByText('Loading payments', { exact: true })).toHaveCount(0);
+      }
       await page.screenshot({ path: `${screenshotDir}/send-bill-${before ? 'before' : 'after'}-${width}.png`, animations: 'disabled' });
       if (!before) {
         await card.getByRole('button', { name: 'Send the bill' }).click();
