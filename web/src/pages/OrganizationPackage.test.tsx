@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import type { ContextType } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import {
   organizationModuleSwitchesApi,
@@ -274,6 +274,9 @@ describe('Organization package overview', () => {
 
   it('keeps search and filter in the URL, and shows an empty state that says how to recover', async () => {
     const user = userEvent.setup();
+    // The filters read the address bar, which a memory router doesn't move.
+    window.history.replaceState(null, '', '/settings/organization-package?tab=package');
+    onTestFinished(() => window.history.replaceState(null, '', '/'));
     renderPage('/settings/organization-package?tab=package&show=live');
     const table = await screen.findByRole('table');
     // Live payroll counts only active, live, non-demo, non-practice companies.
@@ -281,7 +284,7 @@ describe('Organization package overview', () => {
     expect(screen.getByRole('button', { name: /Your clients/ }).getAttribute('aria-pressed')).toBe('true');
 
     await user.click(screen.getByRole('button', { name: /No plan yet/ }));
-    expect(location()).toBe('/settings/organization-package?show=no_plan&tab=package');
+    expect(location()).toBe('/settings/organization-package?tab=package&show=no_plan');
     expect(within(screen.getByRole('table')).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(['Harbor Bakery']);
 
     await user.click(screen.getByRole('button', { name: /^All\d/ }));
