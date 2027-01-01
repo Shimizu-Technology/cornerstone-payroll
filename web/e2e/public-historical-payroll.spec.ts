@@ -466,7 +466,6 @@ function migratedEmployee(reviewStatus: 'needs_review' | 'complete' = 'needs_rev
     middle_name: '',
     last_name: 'Employee',
     email: 'migrated@example.test',
-    ssn: '000-00-0001',
     ssn_last_four: '0001',
     date_of_birth: '1990-01-02',
     hire_date: '2024-01-01',
@@ -541,7 +540,7 @@ test('preserves decimal employer matches and explains every migrated setup revie
   await mockApplicationShell(page);
   await mockEmployeeFormDependencies(page);
   let submittedEmployee: Record<string, unknown> | undefined;
-  await page.route('**/api/v1/admin/employees/900', async (route) => {
+  await page.route('**/api/v1/admin/employees/900*', async (route) => {
     if (route.request().method() === 'PATCH') {
       submittedEmployee = (await route.request().postDataJSON()).employee;
       await fulfillJson(route, { data: migratedEmployee() });
@@ -576,7 +575,7 @@ test('preserves decimal employer matches and explains every migrated setup revie
 test('hides QuickBooks setup review outside a migrated employee needing review', async ({ page }) => {
   await mockApplicationShell(page);
   await mockEmployeeFormDependencies(page);
-  await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, { data: migratedEmployee('complete') }));
+  await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: migratedEmployee('complete') }));
 
   await page.goto(seededEmployeeEditPath);
   await expect(page.getByRole('heading', { name: 'Edit Migrated Employee' })).toBeVisible();
@@ -611,7 +610,7 @@ test('lets Cornerstone document imported employee setup review from the employee
       },
     });
   });
-  await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, {
+  await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, {
     data: { ...migratedEmployee(), configuration_review_items: [{ code: 'verify_hire_date', message: 'Confirm the effective hire date.', fields: ['hire_date'] }] },
   }));
   await page.route('**/api/v1/admin/reports/employee_pay_history**', (route) => fulfillJson(route, {
@@ -722,7 +721,7 @@ test('blocks an out-of-range imported employer match before employee submission'
   await mockApplicationShell(page);
   await mockEmployeeFormDependencies(page);
   let submitted = false;
-  await page.route('**/api/v1/admin/employees/900', async (route) => {
+  await page.route('**/api/v1/admin/employees/900*', async (route) => {
     if (route.request().method() === 'PATCH') {
       submitted = true;
       await fulfillJson(route, { data: migratedEmployee() });
@@ -754,7 +753,7 @@ test('does not validate hidden employer-match fields for a contractor', async ({
     employer_retirement_match_rate: 1.25,
     employer_roth_match_rate: 1.25,
   };
-  await page.route('**/api/v1/admin/employees/900', async (route) => {
+  await page.route('**/api/v1/admin/employees/900*', async (route) => {
     if (route.request().method() === 'PATCH') {
       submittedEmployee = (await route.request().postDataJSON()).employee;
     }
@@ -778,7 +777,7 @@ test('uses today without an invented minimum when terminating a migrated employe
   await mockEmployeeFormDependencies(page);
   const employee = { ...migratedEmployee('complete'), hire_date: null };
   let submittedTermination: Record<string, unknown> | undefined;
-  await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, { data: employee }));
+  await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: employee }));
   await page.route('**/api/v1/admin/employees/900/terminate', async (route) => {
     submittedTermination = (await route.request().postDataJSON()).termination;
     await fulfillJson(route, { data: { ...employee, status: 'terminated' } });
@@ -818,7 +817,7 @@ test('keeps the page inert until the final overlapping dialog closes', async ({ 
     hire_date: null,
     current_work_profile: null,
   };
-  await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, { data: employee }));
+  await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: employee }));
 
   await page.goto(seededEmployeeEditPath);
   const terminationTrigger = page.getByRole('button', { name: 'Terminate Employee' });
@@ -851,7 +850,7 @@ test('returns focus to a lower dialog when its child dialog closes', async ({ pa
     hire_date: null,
     current_work_profile: null,
   };
-  await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, { data: employee }));
+  await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: employee }));
 
   await page.goto(seededEmployeeEditPath);
   await page.getByRole('button', { name: 'Terminate Employee' }).click();
@@ -890,7 +889,7 @@ test('uses today without an invented minimum when reactivating a migrated employ
     termination_date: null,
   };
   let submittedReactivation: Record<string, unknown> | undefined;
-  await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, { data: employee }));
+  await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: employee }));
   await page.route('**/api/v1/admin/employees/900/reactivate', async (route) => {
     submittedReactivation = (await route.request().postDataJSON()).reactivation;
     await fulfillJson(route, { data: { ...employee, status: 'active' } });
@@ -917,7 +916,7 @@ async function expectMigratedSalaryProfileStartsToday(page: Page, expectedToday?
     current_work_profile: null,
   };
   let submittedProfile: Record<string, unknown> | undefined;
-  await page.route('**/api/v1/admin/employees/900', (route) => fulfillJson(route, { data: employee }));
+  await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: employee }));
   await page.route('**/api/v1/admin/employees/900/work_profiles', async (route) => {
     submittedProfile = (await route.request().postDataJSON()).work_profile;
     await fulfillJson(route, { data: { id: 77, ...submittedProfile } });

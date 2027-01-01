@@ -1273,6 +1273,7 @@ Rails.application.routes.draw do
             post :reactivate
             post :transition_tax_classification
             post :resolve_configuration_review_item
+            post :reveal_tax_id
           end
           resource :hours_evidence, only: :show, controller: :employee_hours_evidence
           resource :separation_preview, only: :show, controller: :employee_separation_previews
@@ -1343,6 +1344,17 @@ Rails.application.routes.draw do
           post :versions, action: :publish_version, on: :member
         end
         resources :credential_types, only: [ :index, :create, :update ], controller: :company_credential_types
+        # Payroll accounting entries (Books step 1, part B1); every endpoint answers 403 module_off while the switch is off.
+        namespace :books do
+          resources :accounts, only: [ :index, :create, :update ]
+          resources :choices, only: [ :index, :create ] do
+            get :history, on: :collection
+          end
+          resources :entries, only: [ :show ] do
+            post :sign, on: :member
+          end
+          post "signed_entries/:id/withdraw", to: "signed_entries#withdraw", as: :withdraw_signed_entry
+        end
         # Certified payroll setup (CP-0.3); every endpoint but hours recovery answers 403 module_off while the switch is off.
         namespace :certified_payroll do
           resources :projects, only: [ :index, :show, :create, :update ] do

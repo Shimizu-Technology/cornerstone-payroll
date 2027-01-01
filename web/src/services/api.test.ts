@@ -450,6 +450,24 @@ describe('ApiClient company identity', (): void => {
     expect(neutralHeaders.has('X-Company-Id')).toBe(false);
   });
 
+  it('asks for a full tax ID by itself, for the worker\'s own company, and never with the rest of the employee', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (): Promise<Response> => (
+      new Response(JSON.stringify({ data: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    await employeesApi.revealTaxId(10, 'ssn', 12);
+    await employeesApi.get(10, 12);
+    await employeesApi.update(10, { first_name: 'Synthetic' }, 12);
+
+    const [reveal, get, update] = fetchMock.mock.calls;
+    expect(String(reveal[0])).toMatch(/\/admin\/employees\/10\/reveal_tax_id$/);
+    expect(reveal[1]).toMatchObject({ method: 'POST', body: JSON.stringify({ field: 'ssn' }) });
+    expect(new Headers(reveal[1]?.headers).get('X-Company-Id')).toBe('12');
+    // The API running while this page deploys still sends the full number unless asked not to.
+    expect(String(get[0])).toContain('mask_tax_ids=true');
+    expect(JSON.parse(String(update[1]?.body))).toMatchObject({ mask_tax_ids: true });
+  });
+
   it('scopes employee and payroll-item detail wrappers to an explicit or active company', async (): Promise<void> => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (): Promise<Response> => (
       new Response(JSON.stringify({ data: {}, payroll_item: {} }), {

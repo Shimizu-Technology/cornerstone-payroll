@@ -8,10 +8,14 @@ module Api
         include RecurringPayItemSetupMutation
         include EmployeeContactLoginRejectionGuard
         include EmployeeLastPaidList
+
+        # What POST reveal_tax_id may return, and what to call it.
+        REVEALABLE_TAX_IDS = { "ssn" => "Social Security number", "contractor_ein" => "EIN" }.freeze
+
         audit_actions :terminate, :reactivate, :deactivate
         before_action :set_employee, only: [
           :show, :update, :cancel_scheduled_compensation, :destroy, :terminate, :reactivate, :deactivate, :transition_tax_classification,
-          :resolve_configuration_review_item, :review_intake_exception
+          :resolve_configuration_review_item, :review_intake_exception, :reveal_tax_id
         ]
         before_action :validate_department_scope!, only: [ :create, :update ]
         before_action :validate_employee_company_context!, only: [ :create, :update ]
@@ -71,8 +75,6 @@ module Api
           employee = serialize_employee(
             @employee,
             include_department: true,
-            include_sensitive: true,
-            mask_tax_ids: mask_tax_ids?,
             include_classification_history: true,
             include_lifecycle: true,
             include_w4_history: true,
@@ -84,6 +86,26 @@ module Api
             contact_context: contact_context
           )
           render json: { data: employee }
+        end
+
+        # POST /api/v1/admin/employees/:id/reveal_tax_id
+        # The only employee answer with a full Social Security number or EIN,
+        # for anyone who can open the person. Who looked is saved first; if it
+        # can't be, the number isn't sent (503).
+        def reveal_tax_id
+          response.headers["Cache-Control"] = "no-store"
+          field = params[:field].to_s
+          label = REVEALABLE_TAX_IDS[field]
+          return render json: { error: "Choose which number to show" }, status: :unprocessable_entity unless label
+
+          tax_id = field == "ssn" ? @employee.ssn_encrypted : @employee.contractor_ein
+          return render json: { error: "No #{label} is saved for this person" }, status: :not_found if tax_id.blank?
+          if Current.clerk_sign_in_as && !Current.clerk_sign_in_as.names_person_for?(current_company.organization_id)
+            return render json: { error: "Sign in as yourself to see this number, so the record shows who looked." }, status: :forbidden
+          end
+          return unless record_tax_id_reveal(field)
+
+          render json: { data: { field: field, tax_id: tax_id } }
         end
 
         # POST /api/v1/admin/employees
@@ -174,7 +196,7 @@ module Api
               reason: compensation[:compensation_change_reason], expected_revision: compensation[:compensation_revision]
             ).call!
           end
-          render json: { data: serialize_employee(@employee, include_sensitive: true, include_compensation_history: true) }
+          render json: { data: serialize_employee(@employee, include_compensation_history: true) }
         rescue EmployeeCompensationChangeService::Error => e
           render_compensation_change_error(e)
         end
@@ -190,6 +212,11 @@ module Api
 
           w4_intake = W4IntakeCoordinator.new(company: current_company, actor: current_user, attributes: employee_params.to_h)
           attributes = w4_intake.employee_attributes
+          # Said here because a contractor still waiting on a W-9 skips the model's own check.
+          if attributes.key?(:contractor_ein) && attributes[:contractor_ein].nil? && (attributes[:contractor_type] || @employee.contractor_type) == "business"
+            return render json: { error: "Validation failed", details: { contractor_ein: [ "can't be removed from a business. Enter the right one instead." ] } },
+              status: :unprocessable_entity
+          end
           compensation = compensation_change_params
           validate_legacy_recurring_components!(@employee, attributes)
           require_ssn_confirmation!(@employee) if params.dig(:employee, :ssn).present? && params.dig(:employee, :ssn).to_s.gsub(/\D/, "") != @employee.ssn_digits
@@ -246,13 +273,11 @@ module Api
           end
 
           contact_context = EmployeeContactValidator.contact_details_context(company: current_company)
-          # The Contact details grid asks for a contact-only record so the full
-          # SSN never reaches its state. The full edit form keeps the full record.
+          # The Contact details grid asks for a contact-only record.
           data = if EmployeeContactProjection.requested?(params)
             EmployeeContactProjection.call(@employee, context: contact_context)
           else
-            serialize_employee(@employee, include_sensitive: true, mask_tax_ids: mask_tax_ids?,
-              include_w4_history: true, include_compensation_history: true, contact_context: contact_context)
+            serialize_employee(@employee, include_w4_history: true, include_compensation_history: true, contact_context: contact_context)
           end
           render json: {
             data: data,
@@ -269,11 +294,10 @@ module Api
             conflicting_fields: e.conflicting_fields,
             contact_revision: e.employee.contact_revision,
             current_values: e.current_values,
-            # Conflict recovery needs contact values and the revision, never the full SSN.
             data: if EmployeeContactProjection.requested?(params)
                     EmployeeContactProjection.call(e.employee, context: contact_context)
                   else
-                    serialize_employee(e.employee, mask_tax_ids: mask_tax_ids?, contact_context: contact_context)
+                    serialize_employee(e.employee, contact_context: contact_context)
                   end
           }, status: :conflict
         rescue EmployeeContactValidator::ValidationError => e
@@ -337,7 +361,6 @@ module Api
           render json: {
             data: serialize_employee(
               result.new_employee,
-              include_sensitive: true,
               include_classification_history: true
             ),
             previous_employee: employee_link_summary(result.previous_employee),
@@ -385,7 +408,6 @@ module Api
             data: serialize_employee(
               @employee.reload,
               include_department: true,
-              include_sensitive: true,
               include_classification_history: true,
               include_lifecycle: true,
               include_w4_history: true,
@@ -401,6 +423,26 @@ module Api
         end
 
         private
+
+        def record_tax_id_reveal(field)
+          AuditLog.record!(
+            user: current_user,
+            company_id: @employee.company_id,
+            action: "employees#reveal_tax_id",
+            record_type: "employees",
+            record_id: @employee.id,
+            subject_name: @employee.full_name,
+            metadata: { revealed_field: field },
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            request_id: request.request_id,
+            event_category: "security"
+          )
+        rescue StandardError => error
+          AuditLogFailure.report(error, doing: "Recording who viewed a tax ID", action: "employees#reveal_tax_id")
+          render json: { error: "The number can't be shown because the view couldn't be recorded. Try again." }, status: :service_unavailable
+          nil
+        end
 
         def audit_record
           @employee
@@ -540,6 +582,7 @@ module Api
             :employer_roth_match_rate,
             :business_name,
             :contractor_ein,
+            :remove_contractor_ein,
             :contractor_type,
             :contractor_pay_type,
             :w9_on_file,
@@ -566,6 +609,12 @@ module Api
               permitted[:ssn_encrypted] = permitted.delete(:ssn)
             else
               permitted.delete(:ssn)
+            end
+            # Answers carry only the last four, so a blank EIN box means "not
+            # touched". Only remove_contractor_ein clears the saved number.
+            remove_ein = ActiveModel::Type::Boolean.new.cast(permitted.delete(:remove_contractor_ein))
+            if permitted[:contractor_ein].blank?
+              remove_ein ? permitted[:contractor_ein] = nil : permitted.delete(:contractor_ein)
             end
           end
         end
@@ -798,15 +847,9 @@ module Api
           nil
         end
 
-        def mask_tax_ids?
-          params[:mask_tax_ids].to_s == "true"
-        end
-
         def serialize_employee(
           employee,
           include_department: false,
-          include_sensitive: false,
-          mask_tax_ids: false,
           include_classification_history: false,
           include_lifecycle: false,
           include_w4_history: false,
@@ -818,7 +861,7 @@ module Api
           contact_context: nil
         )
           data = employee.as_json(
-            except: [ :intake_exception, :ssn_encrypted, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
+            except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
           )
           data["new_hire_approval_state"] = @new_hire_states ? @new_hire_states[employee.id] : NewHireApprovalState.of(employee)
           # One person's page (show, and every action that returns the person); not lists.
@@ -827,9 +870,9 @@ module Api
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: can_review_employee_intake?)
-          data["ssn_last_four"] = employee.ssn_encrypted&.last(4)
-          data["ssn"] = employee.ssn_encrypted if include_sensitive && !mask_tax_ids
-          data["contractor_ein_last_four"] = data.delete("contractor_ein")&.last(4) if mask_tax_ids
+          # Last four only, whatever the request asks. reveal_tax_id sends the rest.
+          data["ssn_last_four"] = employee.ssn_last_four
+          data["contractor_ein_last_four"] = employee.contractor_ein.to_s.gsub(/\D/, "").last(4).presence
           data["tax_classification"] = employee.tax_classification
           current_profile = if employee.association(:employee_work_profiles).loaded?
             employee.employee_work_profiles.find { |profile| profile.ends_on.nil? }

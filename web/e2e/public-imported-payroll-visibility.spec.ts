@@ -97,7 +97,7 @@ test('client reviews imported payroll beside Cornerstone payroll without staff-o
 
 test('employee workspace presents native and imported pay as one locked-aware timeline', async ({ page }) => {
   await mockShell(page, 'admin');
-  await page.route('**/api/v1/admin/employees/10', (route) => fulfillJson(route, {
+  await page.route('**/api/v1/admin/employees/10*', (route) => fulfillJson(route, {
     data: {
       id: 10, company_id: 1, first_name: 'Avery', last_name: 'Example', status: 'active',
       employment_type: 'hourly', tax_classification: 'w2', pay_rate: 20, pay_frequency: 'biweekly',
