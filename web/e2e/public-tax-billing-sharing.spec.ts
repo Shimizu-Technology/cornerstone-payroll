@@ -298,6 +298,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const panel = page.getByRole('region', { name: 'Invoice', exact: true });
       await panel.getByRole('button', { name: 'Make the draft invoice' }).click();
       await expect(panel.getByText(/The draft invoice is made. Nothing has been sent yet/)).toBeVisible();
+      await page.getByRole('heading', { name: 'Our fee' }).evaluate((heading) => heading.scrollIntoView({ block: 'center' }));
       await expect(page.getByText(/its payments are recorded on the invoice, in one place/)).toBeVisible();
       await expect(page.getByRole('button', { name: 'Record a payment' })).toHaveCount(0);
       await shot(page, 'draft-made', width, panel);
@@ -551,13 +552,13 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await mockStaff(page);
       await page.goto('/app/agency-notices');
       await expect(page.getByRole('heading', { name: 'Tax agency letters' })).toBeVisible();
-      const pointer = page.getByText(/Letters about a client’s tax return are under/);
-      await expect(pointer.getByRole('link', { name: 'Tax Practice' })).toHaveAttribute('href', '/tax/returns?type=notice');
+      const pointer = page.getByText(/See tax and payroll letters together in/);
+      await expect(pointer.getByRole('link', { name: 'Letters' })).toHaveAttribute('href', '/tax/letters');
       await shot(page, 'tax-agency-letters', width);
       if (mobile) await page.getByRole('button', { name: 'Open navigation' }).or(page.getByRole('button', { name: 'Open menu' })).first().click();
       const menu = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Inbox' }) }).first();
       const tax = menu.getByRole('group', { name: 'Tax', exact: true });
-      await expect(tax.getByRole('link', { name: 'Letters' })).toHaveAttribute('href', '/tax/returns?type=notice');
+      await expect(tax.getByRole('link', { name: 'Letters' })).toHaveAttribute('href', '/tax/letters');
       await expect(menu.getByRole('link', { name: 'Year-end filing' })).toBeVisible();
       await shot(page, 'menu', width);
     });

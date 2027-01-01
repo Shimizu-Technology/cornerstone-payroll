@@ -530,7 +530,7 @@ module TaxReturns
         [ "Client", client_names ],
         [ "Tax year", @tax_return.tax_year.to_s ],
         [ "Return", return_label ],
-        [ "Filing with", JURISDICTION_LABELS.fetch(@tax_return.jurisdiction, "Not set") ],
+        [ @tax_return.notice? ? "Agency" : "Filing with", @tax_return.display_agency || JURISDICTION_LABELS.fetch(@tax_return.jurisdiction, "Not set") ],
         [ "Filing status", FILING_STATUS_LABELS.fetch(@client.filing_status.to_s) { @client.filing_status.to_s.humanize.presence || "Not on file" } ],
         [ "Status", status_label ],
         [ "Preparer", @preparer ],
@@ -636,7 +636,9 @@ module TaxReturns
 
     def return_label
       type = RETURN_TYPE_LABELS.fetch(@tax_return.return_type, "Return")
-      form = @tax_return.form_type
+      form = @tax_return.display_form_type
+      return [ type, form, @tax_return.display_agency ].compact_blank.join(" · ") if @tax_return.notice?
+
       form.present? && form != "general" ? "#{type} · Form #{form}" : type
     end
 

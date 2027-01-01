@@ -279,7 +279,7 @@ describe('Client sections', () => {
     // Two-way links (UX-04): each return opens its page, and new returns start for this client.
     expect(screen.getByRole('link', { name: /2026 Individual · Form 1040/ }).getAttribute('href')).toBe('/tax/returns/71');
     expect(screen.getByRole('link', { name: /New return/ }).getAttribute('href')).toBe('/tax/returns?client=5&new=return');
-    expect(screen.getByRole('link', { name: /New notice response/ }).getAttribute('href')).toBe('/tax/returns?client=5&new=notice');
+    expect(screen.getByRole('link', { name: /Log a letter/ }).getAttribute('href')).toBe('/tax/letters?client=5&new=1');
     expect(screen.getByRole('link', { name: 'Open these in the returns list' }).getAttribute('href')).toBe('/tax/returns?client=5');
   });
 

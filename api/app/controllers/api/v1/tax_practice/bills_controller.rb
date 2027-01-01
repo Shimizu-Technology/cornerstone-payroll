@@ -63,7 +63,7 @@ module Api
         def return_row(tax_return)
           {
             id: tax_return.id, tax_client_id: tax_return.tax_client_id, client_name: tax_return.tax_client.display_name,
-            tax_year: tax_return.tax_year, return_type: tax_return.return_type, form_type: tax_return.form_type,
+            tax_year: tax_return.tax_year, return_type: tax_return.return_type, form_type: tax_return.display_form_type, agency_name: tax_return.display_agency,
             bill_shared: tax_return.bill_shared, portal_visible: tax_return.portal_visible
           }
         end

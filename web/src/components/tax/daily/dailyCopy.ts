@@ -1,6 +1,6 @@
 import { ApiError } from '@/services/api';
-import { errorCode, RETURN_TYPE_LABELS, validationMessage } from '@/lib/tax-practice';
-import type { TaxReturnSummary } from '@/services/tax-practice';
+import { errorCode, validationMessage } from '@/lib/tax-practice';
+export { returnTitle as returnLabel } from '@/lib/tax-practice';
 
 /** CSV and XLSX size limits (PracticeDailyTaskImport::MAX_CSV_BYTES and MAX_XLSX_BYTES) and its row limit. */
 export const DAILY_IMPORT_LIMITS = { csvBytes: 1024 * 1024, xlsxBytes: 2 * 1024 * 1024, rows: 500 };
@@ -73,9 +73,4 @@ export function dailyImportTemplateCsv(): string {
     'Call example client about missing W-2,Ask for the second employer’s copy,high,not_started,',
     'Review sample return,,normal,in_review,',
   ].join('\n') + '\n';
-}
-
-/** "2026 Individual · Form 1040". */
-export function returnLabel(item: Pick<TaxReturnSummary, 'tax_year' | 'return_type' | 'form_type'>): string {
-  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}`;
 }

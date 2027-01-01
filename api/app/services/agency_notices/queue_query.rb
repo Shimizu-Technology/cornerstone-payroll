@@ -107,6 +107,22 @@ module AgencyNotices
       validate_filters!
     end
 
+    def self.access_denial(user, organization_id:, capability: :payroll_operations, deactivate_closed_practice: true)
+      if Current.view_as_grant || !user || !StaffRolePolicy.allowed?(user, :staff_workspace)
+        return "Staff access required"
+      end
+
+      unless user.payroll_access_allowed?(deactivate_closed_practice: deactivate_closed_practice) && StaffRolePolicy.allowed?(user, capability)
+        return StaffRolePolicy.error_message(capability)
+      end
+
+      if organization_id.present? && organization_id.to_s != user.organization_id.to_s
+        return "You do not have access to this organization"
+      end
+
+      nil
+    end
+
     def accessible_companies
       self.class.accessible_companies_relation(@user, organization_id: @organization_id)
     end
@@ -115,15 +131,23 @@ module AgencyNotices
       today = PayrollBusinessClock.today
       per_page = parsed_per_page
       page_num = parsed_page
+      with_authorized_snapshot do |company_scope, companies, enabled_ids|
+        build_snapshot_payload(company_scope, companies, enabled_ids, today:, page_num:, per_page:)
+      end || empty_payload(today:, page_num:, per_page:)
+    end
+
+    # Readers share the same company and module visibility, including read-only
+    # history. Recheck grants after leaving the snapshot before returning rows.
+    def with_authorized_snapshot
       actor = @user
 
       2.times do |attempt|
-        snapshot_company_ids, payload = build_snapshot_payload(
-          actor: actor,
-          today: today,
-          page_num: page_num,
-          per_page: per_page
-        )
+        snapshot_company_ids, payload = self.class.with_consistent_read_snapshot do
+          scope = self.class.accessible_companies_relation(actor, organization_id: @organization_id)
+          companies = scope.order(:name, :id).to_a
+          enabled_ids = ModuleSwitch.enabled_company_ids(companies, AgencyNotice::SWITCH_KEY).to_set
+          [ companies.map(&:id), yield(scope, companies, enabled_ids) ]
+        end
 
         fresh_actor = verify_live_actor!
         fresh_company_ids = ApplicationRecord.uncached do
@@ -133,65 +157,57 @@ module AgencyNotices
         return payload unless (snapshot_company_ids - fresh_company_ids.to_a).any?
 
         actor = fresh_actor
-        return empty_payload(today: today, page_num: page_num, per_page: per_page) if attempt == 1
+        return nil if attempt == 1
       end
     end
 
     private
 
-    def build_snapshot_payload(actor:, today:, page_num:, per_page:)
-      self.class.with_consistent_read_snapshot do
-        company_scope = self.class.accessible_companies_relation(actor, organization_id: @organization_id)
-        company_ids_relation = company_scope.select(:id)
-        companies_list = company_scope.order(:name, :id).to_a
-        snapshot_company_ids = companies_list.map(&:id).sort
-        enabled_ids = ModuleSwitch.enabled_company_ids(companies_list, AgencyNotice::SWITCH_KEY).to_set
+    def build_snapshot_payload(company_scope, companies_list, enabled_ids, today:, page_num:, per_page:)
+      company_ids_relation = company_scope.select(:id)
 
-        payload = if companies_list.empty?
-          empty_payload(today: today, page_num: page_num, per_page: per_page)
-        else
-          summary_counts = compute_summary(company_ids_relation, today)
-          companies_with_notices = AgencyNotice.where(company_id: company_ids_relation).distinct.pluck(:company_id).to_set
+      if companies_list.empty?
+        empty_payload(today: today, page_num: page_num, per_page: per_page)
+      else
+        summary_counts = compute_summary(company_ids_relation, today)
+        companies_with_notices = AgencyNotice.where(company_id: company_ids_relation).distinct.pluck(:company_id).to_set
 
-          filtered = apply_filters(AgencyNotice.joins(:company).where(company_id: company_ids_relation), today)
-          total_count = filtered.count
-          total_pages = (total_count.to_f / per_page).ceil
-          ordered = order_by_urgency(filtered, today)
-            .includes(:company, :assigned_to, :created_by, :resolved_by, { linked_w2c_batch: %i[ssa_filing_record drt_filing_record] }, :linked_form_941x, :notice_documents, :events)
-            .offset((page_num - 1) * per_page)
-            .limit(per_page)
-            .to_a
+        filtered = apply_filters(AgencyNotice.joins(:company).where(company_id: company_ids_relation), today)
+        total_count = filtered.count
+        total_pages = (total_count.to_f / per_page).ceil
+        ordered = order_by_urgency(filtered, today)
+          .includes(:company, :assigned_to, :created_by, :resolved_by, { linked_w2c_batch: %i[ssa_filing_record drt_filing_record] }, :linked_form_941x, :notice_documents, :events)
+          .offset((page_num - 1) * per_page)
+          .limit(per_page)
+          .to_a
 
-          {
-            data: ordered.map do |notice|
-              Serializer.summary(
-                notice,
-                today: today,
-                module_enabled: enabled_ids.include?(notice.company_id)
-              )
+        {
+          data: ordered.map do |notice|
+            Serializer.summary(
+              notice,
+              today: today,
+              module_enabled: enabled_ids.include?(notice.company_id)
+            )
+          end,
+          summary: summary_counts,
+          meta: {
+            total_count: total_count,
+            page: page_num,
+            per_page: per_page,
+            total_pages: total_pages,
+            as_of_chst: today.iso8601,
+            timezone: PayrollBusinessClock::TIME_ZONE,
+            scope_cue: RoutingCue::SCOPE_CUE,
+            eastern_time_cutoff_message: RoutingCue::EASTERN_TIME_CUTOFF_MESSAGE,
+            eligible_companies: companies_list.select { |c| enabled_ids.include?(c.id) }.map do |c|
+              { id: c.id, name: c.name, is_demo: c.demo? }
             end,
-            summary: summary_counts,
-            meta: {
-              total_count: total_count,
-              page: page_num,
-              per_page: per_page,
-              total_pages: total_pages,
-              as_of_chst: today.iso8601,
-              timezone: PayrollBusinessClock::TIME_ZONE,
-              scope_cue: RoutingCue::SCOPE_CUE,
-              eastern_time_cutoff_message: RoutingCue::EASTERN_TIME_CUTOFF_MESSAGE,
-              eligible_companies: companies_list.select { |c| enabled_ids.include?(c.id) }.map do |c|
-                { id: c.id, name: c.name, is_demo: c.demo? }
-              end,
-              filter_companies: companies_list.select { |c| enabled_ids.include?(c.id) || companies_with_notices.include?(c.id) }.map do |c|
-                { id: c.id, name: c.name, is_demo: c.demo?, module_enabled: enabled_ids.include?(c.id) }
-              end,
-              filter_assignees: build_filter_assignees(company_ids_relation)
-            }
+            filter_companies: companies_list.select { |c| enabled_ids.include?(c.id) || companies_with_notices.include?(c.id) }.map do |c|
+              { id: c.id, name: c.name, is_demo: c.demo?, module_enabled: enabled_ids.include?(c.id) }
+            end,
+            filter_assignees: build_filter_assignees(company_ids_relation)
           }
-        end
-
-        [ snapshot_company_ids, payload ]
+        }
       end
     end
 

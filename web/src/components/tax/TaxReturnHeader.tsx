@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import {
-  JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, returnOrigin, returnTitle, taxClientPath, validationMessage,
+  NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, returnAgency, returnOrigin, returnTitle, TAX_DATE_ERROR, taxClientPath, validTaxDate, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxPersonReference, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
@@ -76,6 +76,7 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
           </h1>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.9375rem] text-neutral-700">
             <span className="wrap-anywhere">{returnTitle(taxReturn)}{isLetter && taxReturn.notice_number && ` · ${taxReturn.notice_number}`}{!isLetter && ` · ${taxReturn.due_on ? `Due ${formatDate(taxReturn.due_on)}` : 'No due date'}`}</span>
+            {isLetter && <Badge variant="outline">{returnAgency(taxReturn)}</Badge>}
             {late}
             {taxReturn.priority && taxReturn.priority !== 'normal' && <Badge variant="warning">{PRIORITY_LABELS[taxReturn.priority]} priority</Badge>}
           </p>
@@ -111,13 +112,14 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
       {details && (
         <div className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4">
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-            <DetailItem label="Agency" value={JURISDICTION_LABELS[taxReturn.jurisdiction] ?? 'Agency'} />
-            <DetailItem label="Form" value={taxReturn.form_type && taxReturn.form_type !== 'general' ? taxReturn.form_type : 'Not set'} />
+            <DetailItem label="Agency" value={returnAgency(taxReturn)} />
+            <DetailItem label={isLetter ? "What the letter is about" : "Form"} value={taxReturn.form_type && taxReturn.form_type !== 'general' ? taxReturn.form_type : 'Not set'} />
             <DetailItem label="Priority" value={PRIORITY_LABELS[taxReturn.priority ?? 'normal']} />
-            <DetailItem label="Received" value={taxReturn.received_at ? formatGuamDate(taxReturn.received_at) : 'Not recorded'} />
+            {!isLetter && <DetailItem label="Received" value={taxReturn.received_at ? formatGuamDate(taxReturn.received_at) : 'Not recorded'} />}
             {taxReturn.completed_at && <DetailItem label="Finished" value={formatGuamDate(taxReturn.completed_at)} />}
             {isLetter && <>
               {taxReturn.notice_category && <DetailItem label="Kind of letter" value={NOTICE_CATEGORY_LABELS[taxReturn.notice_category]} />}
+              {taxReturn.notice_routing?.letter?.printed_on && <DetailItem label="Date on the letter" value={formatDate(taxReturn.notice_routing.letter.printed_on)} />}
               {taxReturn.notice_received_on && <DetailItem label="Letter came in" value={formatDate(taxReturn.notice_received_on)} />}
               {taxReturn.notice_number && <DetailItem label="Notice number" value={taxReturn.notice_number} />}
               {taxReturn.payroll_notice_reference && <DetailItem label="Payroll notice reference" value={taxReturn.payroll_notice_reference} />}
@@ -156,6 +158,7 @@ function AnswerBy({ taxReturn, onSaved }: { taxReturn: TaxReturnDetail; onSaved:
 
   function submit(event: FormEvent): void {
     event.preventDefault();
+    if (draft.dueOn && !validTaxDate(draft.dueOn)) { setFailure(TAX_DATE_ERROR); return; }
     void run(async () => {
       setFailure(undefined);
       try {

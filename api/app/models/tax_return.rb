@@ -88,6 +88,8 @@ class TaxReturn < ApplicationRecord
   validates :signature_status, inclusion: { in: SIGNATURE_STATUSES }
   validates :tax_outcome_status, inclusion: { in: TAX_OUTCOME_STATUSES }
   validates :payment_status, inclusion: { in: PAYMENT_STATUSES }
+  validates :letter_subject, length: { in: 1..200 }, allow_nil: true
+  validates :letter_agency, inclusion: { in: TaxReturns::LetterDetails::AGENCIES.keys }, allow_nil: true
   validates :notice_category, inclusion: { in: NOTICE_CATEGORIES }, allow_nil: true
   validates :tax_outcome_amount_cents, :base_fee_cents, :discount_amount_cents, :amount_paid_cents,
     numericality: { only_integer: true, in: 0..MAX_CENTS }
@@ -108,6 +110,7 @@ class TaxReturn < ApplicationRecord
   validate :staff_hold_tax_grants
   validate :fee_line_items_valid
   validate :discount_within_fee
+  validate :letter_dates_in_range
   validate :notice_fields_only_on_notices
   validate :related_return_is_another
 
@@ -120,8 +123,27 @@ class TaxReturn < ApplicationRecord
 
     like = "%#{sanitize_sql_like(term)}%"
     scope = joins(:tax_client)
-    scope.where("tax_returns.form_type ILIKE :like OR tax_returns.notice_number ILIKE :like", like: like)
-      .or(scope.merge(TaxClient.matching_name_or_phone(term)))
+    matching = scope.where(<<~SQL.squish, like: like)
+      tax_returns.notice_number ILIKE :like OR (
+        CASE WHEN tax_returns.return_type = 'notice' THEN #{LETTER_SUBJECT_SQL}
+        ELSE tax_returns.form_type END
+      ) ILIKE :like
+    SQL
+    matching.or(scope.merge(TaxClient.matching_name_or_phone(term)))
+  end
+
+  LETTER_SUBJECT_SQL = <<~SQL.squish.freeze
+    COALESCE(tax_returns.letter_subject, NULLIF(regexp_replace(tax_returns.form_type, ' · [0-9a-f]{32}$', ''), 'general'), 'Letter to read')
+  SQL
+
+  def display_form_type
+    return form_type unless notice?
+
+    letter_subject || form_type&.sub(/ · [0-9a-f]{32}\z/, "")&.then { |name| name unless name == "general" } || "Letter to read"
+  end
+
+  def display_agency
+    TaxReturns::LetterDetails::LABELS[letter_agency] if notice?
   end
 
   def notice?
@@ -196,6 +218,11 @@ class TaxReturn < ApplicationRecord
   private
 
   def normalize_fields
+    if !notice? && return_type_in_database == "notice"
+      self.letter_subject = self.letter_printed_on = self.letter_agency = nil
+      self.form_type = form_type&.sub(/ · [0-9a-f]{32}\z/, "")
+    end
+    self.letter_subject = letter_subject.squish if will_save_change_to_letter_subject? && letter_subject
     # Keep imported form names intact when staff change other fields.
     if new_record? || will_save_change_to_form_type?
       self.form_type = form_type.to_s.squish.presence || "general"
@@ -345,6 +372,15 @@ class TaxReturn < ApplicationRecord
     return unless discount_amount_cents.to_i > gross_fee_cents
 
     errors.add(:discount_amount_cents, "can't be more than the base fee plus fee lines")
+  end
+
+  def letter_dates_in_range
+    %i[due_on notice_received_on letter_printed_on].each do |field|
+      raw = read_attribute_before_type_cast(field)
+      next if raw.blank? || (!will_save_change_to_attribute?(field) && self[field].present?)
+
+      errors.add(field, TaxReturns::LetterDetails::DATE_MESSAGE) unless TaxReturns::LetterDetails.date?(raw)
+    end
   end
 
   def notice_fields_only_on_notices

@@ -75,7 +75,7 @@ class TaxTransmittalPdfGenerator
 
   def return_label
     tax_return = transmittal.tax_return
-    [ tax_return.tax_year, tax_return.form_type, tax_return.return_type.humanize ].compact_blank.join(" · ")
+    [ tax_return.tax_year, tax_return.display_form_type, tax_return.return_type.humanize, tax_return.display_agency ].compact_blank.join(" · ")
   end
 
   def groups

@@ -38,7 +38,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { companyModulesPath } from '@/lib/routes';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
-import { TAX_RETURNS_PATH } from '@/lib/tax-practice';
+import { TAX_LETTERS_PATH } from '@/lib/tax-practice';
 import { supportToken } from '@/support/grant';
 import { moduleSwitchesApi } from '@/services/module-switches';
 import {
@@ -299,7 +299,13 @@ function AgencyNoticesView() {
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
 
-  const [createOpen, setCreateOpen] = useState(false);
+  const createOpen = searchParams.get('new') === '1';
+  const setCreateOpen = (open: boolean) => setSearchParams((current) => {
+    const next = new URLSearchParams(current);
+    if (open) next.set('new', '1');
+    else next.delete('new');
+    return next;
+  }, { replace: true });
 
   const handleCompanyFilterChange = useCallback(
     (nextCompanyId: string) => {
@@ -347,6 +353,7 @@ function AgencyNoticesView() {
         prev => {
           const next = new URLSearchParams(prev);
           next.set('notice', String(noticeId));
+          next.delete('new');
           next.delete('notice_id');
           return next;
         },
@@ -431,7 +438,7 @@ function AgencyNoticesView() {
           <>
             Letters from tax agencies about payroll taxes, for every client you can see.
             {canOpenTaxNotices && (
-              <> Letters about a client’s tax return are under <Link to={`${TAX_RETURNS_PATH}?type=notice`} className="font-semibold text-primary-800 underline underline-offset-4">Tax Practice</Link>.</>
+              <> See tax and payroll letters together in <Link to={TAX_LETTERS_PATH} className="font-semibold text-primary-800 underline underline-offset-4">Letters</Link>.</>
             )}
           </>
         }
@@ -693,13 +700,12 @@ function AgencyNoticesView() {
         )}
       </div>
 
-      {createOpen && (
+      {createOpen && eligibleCompanies.length > 0 && (
         <LogAgencyNoticeDialog
           open={createOpen}
           onClose={() => setCreateOpen(false)}
           eligibleCompanies={eligibleCompanies}
           onCreated={created => {
-            setCreateOpen(false);
             refreshQueue();
             handleSelectNotice(created.id);
           }}

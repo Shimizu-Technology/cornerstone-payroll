@@ -2,6 +2,7 @@ import { useState, type ReactElement, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Signpost } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { canOpenPayrollLetters } from '@/lib/tax-practice';
 import { Fold } from './ReturnCard';
 import type { TaxNoticeRouting } from '@/services/tax-practice';
 
@@ -28,21 +29,11 @@ interface TaxNoticeRoutingCueProps {
 
 function useCanOpenPayrollLetters(): boolean {
   const { user } = useAuth();
-  return user?.role !== 'tax_only' && user?.role !== 'client' && user?.capabilities.includes('payroll_operations') === true;
+  return canOpenPayrollLetters(user);
 }
 
 function AgencyLettersAnchor({ newTab = false }: { newTab?: boolean }): ReactElement {
   return <Link to="/app/agency-notices" target={newTab ? '_blank' : undefined} rel={newTab ? 'noopener noreferrer' : undefined} className="font-semibold underline underline-offset-4">Tax agency letters</Link>;
-}
-
-export function PayrollAgencyLettersLink(): ReactElement | null {
-  if (!useCanOpenPayrollLetters()) return null;
-  return (
-    <>
-      For employer payroll notices, open{' '}
-      <AgencyLettersAnchor />.
-    </>
-  );
 }
 
 /** On the letter's own page the rest is one press away, so the letter itself comes first. */

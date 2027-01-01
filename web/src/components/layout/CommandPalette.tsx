@@ -201,7 +201,7 @@ export function CommandPalette({
           id: `tax-return-${item.id}`,
           label: item.client_display_name ?? 'Tax client',
           group: item.return_type === 'notice' ? 'Tax letter' : 'Tax return',
-          description: [item.tax_year, (item.return_type === 'notice' && item.notice_number?.trim()) || item.form_type].filter(Boolean).join(' · '),
+          description: [item.tax_year, item.form_type, item.agency_name, item.return_type === 'notice' ? item.notice_number?.trim() : null].filter(Boolean).join(' · '),
           icon: item.return_type === 'notice' ? <Mail className="h-4 w-4" /> : <FileStack className="h-4 w-4" />,
           keywords: [],
           kind: 'navigation',

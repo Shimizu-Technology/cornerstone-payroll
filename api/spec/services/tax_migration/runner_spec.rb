@@ -126,6 +126,26 @@ RSpec.describe TaxMigration::Runner, :rls do
     end
   end
 
+  it "clears letter details when a refreshed legacy notice becomes a return" do
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false), tax_returns: ->(row) {
+      row["id"] == 1 ? row.merge("return_type" => "notice") : row
+    })
+    enforce_as_runtime_role!
+    expect(runner(snapshot, enqueue_scans: false).run!).to be_ok
+    native_id = tax_system { LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(1) }
+    tax_system do
+      TaxReturn.find(native_id).update!(letter_subject: "Benefit statement", letter_printed_on: Date.new(2026, 12, 1), letter_agency: "ssa")
+    end
+
+    refreshed = changed(snapshot, tax_returns: ->(row) {
+      row["id"] == 1 ? row.merge("return_type" => "individual") : row
+    })
+    expect(runner(refreshed, enqueue_scans: false).run!).to be_ok
+    expect(tax_system { TaxReturn.find(native_id) }).to have_attributes(
+      return_type: "individual", letter_subject: nil, letter_printed_on: nil, letter_agency: nil
+    )
+  end
+
   it "reconciles a refreshed snapshot, including adopted returns, and preserves Payroll review actions" do
     staff = bound_staff
     snapshot = changed(TaxMigrationFixture.build(large_documents: false, **staff), tax_returns: ->(row) {

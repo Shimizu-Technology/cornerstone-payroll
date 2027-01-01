@@ -150,6 +150,19 @@ describe('TaxNewReturnDialog', () => {
     expect(sent().tax_return.tax_workflow_stage_id).toBe(1);
   });
 
+  it('loads the saved stage before starting a restored draft', async () => {
+    const selectedStage = stages[1];
+    sessionStorage.setItem(DRAFT, JSON.stringify({
+      first_name: 'Mina', last_name: 'Demo', stage_id: String(selectedStage.id),
+    }));
+    mocks.api.listWorkflowStages.mockResolvedValue(stages);
+    const { dialog } = open({ stages: [] });
+    await userEvent.click(dialog.getByRole('button', { name: 'Add Mina and start' }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalled());
+    expect(mocks.api.listWorkflowStages).toHaveBeenCalled();
+    expect(sent().tax_return.tax_workflow_stage_id).toBe(selectedStage.id);
+  });
+
   it('starts nothing when they leave while the stages are still loading', async () => {
     let answer: (result: typeof stages) => void = () => undefined;
     mocks.api.listWorkflowStages.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
@@ -259,7 +272,7 @@ describe('TaxNewReturnDialog', () => {
     const first = open();
     await typePerson();
     await userEvent.type(screen.getByLabelText('Birth date (optional)'), '1990-01-02');
-    expect(sessionStorage.getItem(DRAFT)).not.toContain('1990');
+    expect(JSON.parse(sessionStorage.getItem(DRAFT) ?? '{}')).not.toHaveProperty('date_of_birth');
     first.unmount();
     const { dialog } = open();
     expect(dialog.getByText(/We kept the return you were starting/)).toBeTruthy();

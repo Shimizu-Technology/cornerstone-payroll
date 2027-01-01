@@ -49,7 +49,7 @@ module TaxTransmittalPayload
   end
 
   def return_reference(tax_return)
-    tax_return&.slice(:id, :tax_year, :return_type, :form_type)&.symbolize_keys
+    tax_return&.slice(:id, :tax_year, :return_type)&.symbolize_keys&.merge(form_type: tax_return.display_form_type, agency_name: tax_return.display_agency)
   end
 
   def creator(transmittal)

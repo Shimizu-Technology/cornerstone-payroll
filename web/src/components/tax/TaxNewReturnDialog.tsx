@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Link } from 'react-router';
 import { Check, Plus } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -9,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import {
   CLIENT_TYPE_LABELS, DOCUMENT_ASK_SUGGESTIONS, errorCode, guamToday, JURISDICTION_LABELS, PRIORITY_LABELS, readTaxSession,
-  RETURN_TYPE_LABELS, startReturnDraftKey, taxClientPath, validationMessage, writeTaxSession,
+  RETURN_TYPE_LABELS, startReturnDraftKey, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import {
   checkStartDraft, emptyStartDraft, MAX_PAPERS, newClientName, OTHER_FORM, OTHER_RETURN_TYPES, readStartDraft, START_FORMS, startDueDate,
@@ -23,7 +22,7 @@ import {
   type TaxReturnSummary, type TaxReturnType, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 import { Segmented, TaxDialog } from './TaxFormParts';
-import { ClientPicker, PersonSelect } from './TaxPickers';
+import { ClientPicker, KnownClients, PersonSelect } from './TaxPickers';
 import { useTaxPractice } from './TaxPracticeContext';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -52,37 +51,6 @@ interface TaxNewReturnDialogProps {
 function refusal(error: unknown): { matches: TaxClientMatch[]; saved?: TaxReturnSummary } {
   const data = (error instanceof ApiError ? error.data : undefined) as { matches?: unknown; return?: TaxReturnSummary } | undefined;
   return { matches: Array.isArray(data?.matches) ? data.matches as TaxClientMatch[] : [], saved: data?.return };
-}
-
-/** The firm already has someone by this name, phone or business: use them, or say it's someone else. */
-function KnownClients({ message, matches, name, busy, onUse, onAddAnother }: {
-  message: string; matches: TaxClientMatch[]; name: string; busy: boolean; onUse: (match: TaxClientMatch) => void; onAddAnother: () => void;
-}): ReactElement {
-  return (
-    <Alert role="alert" className="space-y-3">
-      <p><span className="font-semibold">{message}</span> Nothing was saved yet.</p>
-      <ul aria-label="Clients we have" className="space-y-2">
-        {matches.map((match) => (
-          <li key={match.id} className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
-            <span className="min-w-0">
-              <span className="block break-words font-semibold text-neutral-950">{match.name}</span>
-              <span className="block break-words text-xs text-neutral-600">
-                {[match.business_name !== match.name && match.business_name, match.phone, match.archived && 'Archived'].filter(Boolean).join(' · ') || 'No phone saved'}
-              </span>
-            </span>
-            {match.archived ? (
-              <Link to={taxClientPath(match.id)} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-4">
-                Open to make active
-              </Link>
-            ) : (
-              <Button type="button" variant="outline" disabled={busy} onClick={() => onUse(match)}>Use this client</Button>
-            )}
-          </li>
-        ))}
-      </ul>
-      <Button type="button" variant="outline" wrap disabled={busy} onClick={onAddAnother}>It’s someone else. Add another {name}</Button>
-    </Alert>
-  );
 }
 
 /** Papers to ask for: the common ones on one scrolling line, and a box for anything else. */
@@ -269,7 +237,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
       // The key outlives a reload, even when nothing was typed.
       writeTaxSession(draftKey, storedStartDraft(sending));
       let known = stages;
-      if (known.length === 0 && sending.stage_id === null) {
+      if (known.length === 0 && sending.stage_id !== '') {
         // The page's list hasn't loaded, or couldn't. Without it the return would start in no stage.
         const leaving = new AbortController();
         stageLoad.current = leaving;
@@ -281,6 +249,9 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
         }
         // They went back before anything was sent, so nothing is started.
         if (leaving.signal.aborted) return;
+      }
+      if (sending.stage_id && !startStage(sending, known)) {
+        return refuse({}, 'That stage is no longer available. Choose another stage or No stage yet.');
       }
       try {
         const started = await taxPracticeApi.startReturn(startInput(sending, known, today));
@@ -415,7 +386,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
               </Select>
               <Input label="Form name (optional)" placeholder="For example 1040-X" autoComplete="off" value={draft.other_form} onChange={(event) => update({ other_form: event.target.value })} />
             </>}
-            <Input label="Due date" type="date" value={startDueDate(draft, today)} onChange={(event) => update({ due_on: event.target.value })} />
+            <Input label="Due date" type="date" value={startDueDate(draft, today)} error={errors.due_on} onChange={(event) => update({ due_on: event.target.value })} />
             <Input label="Our fee (optional)" inputMode="decimal" placeholder="0.00" autoComplete="off" value={draft.fee} error={errors.fee} onChange={(event) => update({ fee: event.target.value })} />
             <div className="col-span-2">
               <PersonSelect label="Assigned to" value={draft.assigned_to_id} people={people} userId={userId} onChange={(value) => update({ assigned_to_id: value })} />

@@ -48,7 +48,7 @@ export function TaxReturnHistory({ taxReturn, showAll, onShowAll }: {
           {shown.map((event) => (
             <li key={event.id} className="py-2">
               <span className="block text-sm text-neutral-950 wrap-anywhere">{eventLabel(event)}</span>
-              {(event.old_value || event.new_value) && !event.description && (
+              {(event.old_value || event.new_value) && (!event.description || (event.event_type === 'notice_updated' && event.old_value != null)) && (
                 <span className="block text-sm text-neutral-700 wrap-anywhere">{event.old_value ?? 'blank'} → {event.new_value ?? 'blank'}</span>
               )}
               <span className="block text-xs text-neutral-600">

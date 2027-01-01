@@ -241,6 +241,11 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
         Object.assign(record, { amount_paid_cents: paid, balance_due_cents: balance, payment_status: balance === 0 ? 'paid' : 'partially_paid' });
         return json({ ...state.paymentsFor(record), payment: state.payments.at(-1) }, 201);
       }
+      if (rest === '/document_requests' && method === 'GET') return json({
+        document_requests: [],
+        email: { will_email: false, subject: null, skip_reason: null, skip_label: null, hold_minutes: 5 },
+        portal: { portal_on: true, return_shown: false, uploads_on: true, client_has_login: true },
+      });
       if (rest === '/events') return json({ events: record.events });
       if (rest === '/documents' && method === 'GET') {
         return json({
@@ -571,26 +576,25 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByLabel('Type', { exact: true })).toHaveValue('individual');
     });
 
-    test('J1: a Notice Response shows the Payroll-notice routing cue, and the create form keeps its footer on screen', async ({ page }) => {
-      await mockApi(page);
-      await page.goto('/tax/returns');
-      await page.getByRole('button', { name: 'New notice response' }).click();
-      await expectFooterOnScreen(page, 'New notice response', 'Create notice response', viewport.height);
-      const dialog = page.getByRole('dialog', { name: 'New notice response' });
-      await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters');
-      await expect(dialog.getByLabel('Due date')).toHaveCount(0);
-      if (phone) expect(await smallTargets(page, '[role="dialog"] button')).toEqual([]);
-      await dialog.getByRole('button', { name: 'Sample Taxpayer' }).click();
-      await dialog.getByLabel('Tax year').fill('2026');
-      await dialog.getByLabel('Notice number (optional)').fill('CP2000');
-      await dialog.getByRole('button', { name: 'Create notice response' }).click();
-      await expect(page.getByText('2026 Notice response')).toBeVisible();
-      await expect(page).toHaveURL(/\/tax\/returns\/\d+\/documents$/);
-      await expect(page.getByRole('button', { name: 'Add a paper' })).toBeVisible();
+    test('a saved letter keeps its subject, agency, routing cue, and due date link', async ({ page }) => {
+      const state = await mockApi(page);
+      const letter = { agency: 'ssa', subject: 'Review benefit statement', printed_on: '2026-12-01',
+        received_on: '2026-12-02', number: 'EXAMPLE-2026', answer_by: null };
+      Object.assign(state.returns[0], {
+        return_type: 'notice', form_type: letter.subject, agency_name: 'Social Security', jurisdiction: 'federal',
+        due_on: null, notice_received_on: letter.received_on, notice_number: letter.number,
+        notice_routing: { ...NOTICE_ROUTING, letter },
+      });
+      await page.goto('/tax/returns/71/documents');
+      await expect(page.getByText('2026 Notice response · Review benefit statement · EXAMPLE-2026')).toBeVisible();
+      await expect(page.getByText('Social Security', { exact: true })).toBeVisible();
+      await expect(page.getByText('Federal (IRS)', { exact: true })).toHaveCount(0);
       await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
-      // Its date is right at the top; the address other pages use still opens the whole form at it.
       await expect(page.getByLabel('Answer by')).toBeVisible();
-      await page.goto(`${new URL(page.url()).pathname.replace('/documents', '')}?edit=due-date`);
+      await page.getByRole('button', { name: 'Details', exact: true }).click();
+      await expect(page.getByText('Date on the letter', { exact: true })).toBeVisible();
+      await reviewEvidence(page, 'letter-details', viewport.width);
+      await page.goto('/tax/returns/71?edit=due-date');
       const dueDate = page.getByRole('dialog').getByLabel('Due date');
       await expect(dueDate).toBeFocused();
       await expect(dueDate).toBeInViewport({ ratio: 1 });

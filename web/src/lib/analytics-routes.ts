@@ -190,6 +190,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/tax/clients/:clientId/:tab?' },
   { path: '/tax/import' },
   { path: '/tax/service-types' },
+  { path: '/tax/letters' },
   { path: '/tax/returns' },
   { path: '/tax/returns/:returnId/:tab?' },
   { path: '/tax/stages' },
@@ -197,6 +198,8 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/tax/daily-tasks' },
   { path: '/tax/transmittals' },
   { path: '/tax/transmittals/:transmittalId' },
+  { path: '/tax/intake' },
+  { path: '/tax/intake/:submissionId' },
   { path: '/tax/settings' },
   { path: '/tax/audit-logs' },
 ];

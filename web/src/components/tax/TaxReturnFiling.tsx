@@ -27,6 +27,7 @@ interface FilingDraft { signature: TaxSignatureStatus; filing: TaxReturnFilingSt
 
 /** Opened to record a filing that isn't recorded yet, it starts on the one agency the return goes to, if there is one. */
 function suggestedFiling(taxReturn: TaxReturnDetail): TaxReturnFilingStatus | undefined {
+  if (taxReturn.notice_routing?.letter?.agency === 'ssa') return undefined;
   return taxReturn.jurisdiction === 'guam' ? 'filed_drt' : taxReturn.jurisdiction === 'federal' ? 'filed_irs' : undefined;
 }
 

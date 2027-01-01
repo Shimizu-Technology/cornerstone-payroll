@@ -11,17 +11,13 @@ import { TaxNewReturnDialog } from '@/components/tax/TaxNewReturnDialog';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   boardDateLabel, DAILY_PRIORITY_LABELS, DAILY_STATUS_LABELS, featureUnavailable, formatCents, guamDueLabel, guamToday,
-  RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
+  returnTitle, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
   taxReturnPath,
 } from '@/lib/tax-practice';
 import { cn, formatGuamDate } from '@/lib/utils';
-import { taxPracticeApi, type TaxReturnsSummary, type TaxReturnSummary, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxReturnsSummary, type TaxWorkflowStage } from '@/services/tax-practice';
 import { taxPortalAccessApi, type TaxPortalShareRequest } from '@/services/tax-portal-access';
 import { taxWorkApi, type DailyTask } from '@/services/tax-practice-work';
-
-function returnLabel(item: TaxReturnSummary): string {
-  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}`;
-}
 
 interface SummaryTileProps {
   label: string;
@@ -288,7 +284,7 @@ export function TaxHome(): ReactElement {
                             <span className="truncate font-semibold text-neutral-950">{item.client_display_name ?? 'Tax client'}</span>
                             {late && <Badge variant="danger">Late</Badge>}
                           </div>
-                          <p className="truncate text-sm text-neutral-700">{returnLabel(item)}</p>
+                          <p className="truncate text-sm text-neutral-700">{returnTitle(item)}</p>
                           <p className="text-xs text-neutral-600">
                             {item.due_on ? `Due ${guamDueLabel(item.due_on)}` : 'No due date'}
                             {item.assigned_to?.name ? ` · Preparer: ${item.assigned_to.name}` : ''}
@@ -394,7 +390,7 @@ export function TaxHome(): ReactElement {
                         <Badge variant="info">{item.stage?.name ?? 'No stage yet'}</Badge>
                       </div>
                       <p className="truncate text-sm text-neutral-700">
-                        {returnLabel(item)} · <span className="font-semibold text-danger-700">Due {guamDueLabel(item.due_on)}</span>
+                        {returnTitle(item)} · <span className="font-semibold text-danger-700">Due {guamDueLabel(item.due_on)}</span>
                         {(item.balance_due_cents ?? 0) > 0 ? ` · Balance ${formatCents(item.balance_due_cents)}` : ''}
                       </p>
                       <p className="text-xs text-neutral-600">
