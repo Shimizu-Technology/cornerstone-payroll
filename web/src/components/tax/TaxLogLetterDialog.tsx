@@ -119,7 +119,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
     changeWho({ who: 'have', tax_client_id: picked?.id ?? null, client_name: picked?.display_name ?? '' });
   }
 
-  function refuse(found: Errors, message: string) {
+  function refuse(found: Errors, message?: string) {
     setErrors(found);
     setFailure(message);
     setFocusRequest((current) => current + 1);
@@ -159,7 +159,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
         if (date && (year < 1990 || year > 2100)) found[key] = 'Enter a date with a year from 1990 to 2100.';
       }
       if (Object.keys(found).length) {
-        refuse(found, 'Check the highlighted fields.');
+        refuse(found);
         return;
       }
       let letter: TaxReturnSummary;
@@ -200,7 +200,8 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
         }
         const message = validationMessage(error, 'The letter couldn’t be saved. Check your connection and try again.');
         const field = SERVER_FIELDS[code] ?? (error instanceof ApiError && error.status === 404 ? 'client' : undefined);
-        refuse(field ? { [field]: message } : {}, message);
+        if (field) refuse({ [field]: message });
+        else refuse({}, message);
         return;
       }
       setSaved(letter);
@@ -251,7 +252,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
           <>
             {(failure || known) && (
               <div ref={formProblem} tabIndex={-1} className="space-y-2">
-                {failure && !Object.values(errors).some(Boolean) && <Alert tone="error" role="alert">{failure}</Alert>}
+                {failure && <Alert tone="error" role="alert">{failure}</Alert>}
                 {known && <KnownClients
                   message={known.message} matches={known.matches} name={newClientName(who)} busy={busy}
                   onUse={(match) => {
@@ -273,7 +274,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
                 <div className="min-w-0 flex-1">
                   {changedClient ? <p className={FIELD_LABEL}>New client</p> : <ClientPicker
                     value={who.tax_client_id} name={who.client_name} error={errors.client}
-                    onPick={chooseClient} showDetails emptyHint="No active client matches."
+                    onPick={chooseClient} showDetails wrapName emptyHint="No active client matches."
                   />}
                 </div>
                 {(changedClient || !who.tax_client_id) && <Button type="button" variant="outline" className={changedClient ? '' : 'mt-6'}

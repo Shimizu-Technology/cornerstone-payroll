@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { taxClientPath } from '@/lib/tax-practice';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -45,7 +46,7 @@ function ClientDetails({ client }: { client: TaxClientSummary }): ReactElement |
 }
 
 /** Searches active Tax clients; once one is chosen it shows with a way to change it. */
-export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible, showDetails = false }: {
+export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible, showDetails = false, wrapName = false }: {
   value: number | null; name: string; onPick: (client: TaxClientSummary | null) => void; error?: string; label?: string; emptyHint?: string;
   /** Only this kind of client. */
   clientType?: TaxClientType;
@@ -53,6 +54,7 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
   eligible?: (client: TaxClientSummary) => boolean;
   /** Adds each client's business and phone, to tell two people with one name apart. */
   showDetails?: boolean;
+  wrapName?: boolean;
 }): ReactElement {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TaxClientSummary[]>();
@@ -75,7 +77,7 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
       <div className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2">
         <span className="min-w-0">
           <span className="block text-xs font-semibold text-neutral-600">{label}</span>
-          <span className="block truncate text-sm font-semibold text-neutral-950">{name || 'Chosen client'}</span>
+          <span className={cn('block text-sm font-semibold text-neutral-950', wrapName ? '[overflow-wrap:anywhere]' : 'truncate')}>{name || 'Chosen client'}</span>
         </span>
         <Button type="button" variant="ghost" onClick={() => onPick(null)}>Change</Button>
       </div>
