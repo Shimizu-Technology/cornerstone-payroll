@@ -1,4 +1,4 @@
-import { askCategory, defaultTaxYear, guamToday, parseDollarsToCents, requestKey } from '@/lib/tax-practice';
+import { askCategory, defaultTaxYear, guamToday, parseDollarsToCents, requestKey, TAX_DATE_ERROR, validTaxDate } from '@/lib/tax-practice';
 import type {
   TaxClientInput, TaxClientType, TaxJurisdiction, TaxPriority, TaxReturnStartInput, TaxReturnType, TaxWorkflowStage,
 } from '@/services/tax-practice';
@@ -107,6 +107,7 @@ const USUAL_DUE: Record<string, string> = { '1040': '04-15', '1120': '04-15', '1
 export function usualDueDate(form: string, taxYear: string, today: string = guamToday()): string {
   if (!USUAL_DUE[form] || !/^\d{4}$/.test(taxYear)) return '';
   const day = `${Number(taxYear) + 1}-${USUAL_DUE[form]}`;
+  if (!validTaxDate(day)) return '';
   const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
   const moves = weekday === 0 || weekday === 6 || (weekday === 5 && USUAL_DUE[form] === '04-15');
   return moves || day < today ? '' : day;
@@ -147,7 +148,7 @@ export function startLabel(draft: StartDraft): string {
 }
 
 export type StartField =
-  | 'client' | 'first_name' | 'last_name' | 'business_name' | 'email' | 'date_of_birth' | 'tax_year' | 'form' | 'fee' | 'paper';
+  | 'client' | 'first_name' | 'last_name' | 'business_name' | 'email' | 'date_of_birth' | 'tax_year' | 'due_on' | 'form' | 'fee' | 'paper';
 export type StartErrors = Partial<Record<StartField, string>>;
 
 export function checkStartDraft(draft: StartDraft, today: string = guamToday()): StartErrors {
@@ -166,6 +167,7 @@ export function checkStartDraft(draft: StartDraft, today: string = guamToday()):
   }
   const year = Number(draft.tax_year);
   if (!Number.isInteger(year) || year < 1990 || year > 2100) errors.tax_year = 'Enter a four-digit tax year.';
+  if (draft.due_on && !validTaxDate(draft.due_on)) errors.due_on = TAX_DATE_ERROR;
   if (!startForm(draft) && !errors.client) errors.form = 'Choose the form.';
   if (parseDollarsToCents(draft.fee) === null) errors.fee = 'Enter an amount like 175 or 175.00.';
   if (startPapers(draft).length > MAX_PAPERS) errors.paper = `You can ask for up to ${MAX_PAPERS} papers here. Ask for the rest on the return.`;

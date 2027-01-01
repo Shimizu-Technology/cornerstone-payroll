@@ -33,6 +33,13 @@ describe('the New return form', () => {
     expect(startDueDate(draft({ due_on: '' }), TODAY)).toBe('');
   });
 
+  it('refuses a typed due date outside the supported years and never suggests one', () => {
+    expect(checkStartDraft(draft({ due_on: '0207-01-01' }), TODAY)).toEqual({
+      due_on: 'Enter a date with a year from 1990 to 2100.',
+    });
+    expect(usualDueDate('1040', '2100', TODAY)).toBe('');
+  });
+
   it('asks which form a business files instead of guessing', () => {
     expect(startForm(draft())).toBe('1040');
     const business = draft({ client_type: 'business', business_name: 'Example Trading LLC' });

@@ -386,7 +386,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
               </Select>
               <Input label="Form name (optional)" placeholder="For example 1040-X" autoComplete="off" value={draft.other_form} onChange={(event) => update({ other_form: event.target.value })} />
             </>}
-            <Input label="Due date" type="date" value={startDueDate(draft, today)} onChange={(event) => update({ due_on: event.target.value })} />
+            <Input label="Due date" type="date" value={startDueDate(draft, today)} error={errors.due_on} onChange={(event) => update({ due_on: event.target.value })} />
             <Input label="Our fee (optional)" inputMode="decimal" placeholder="0.00" autoComplete="off" value={draft.fee} error={errors.fee} onChange={(event) => update({ fee: event.target.value })} />
             <div className="col-span-2">
               <PersonSelect label="Assigned to" value={draft.assigned_to_id} people={people} userId={userId} onChange={(value) => update({ assigned_to_id: value })} />

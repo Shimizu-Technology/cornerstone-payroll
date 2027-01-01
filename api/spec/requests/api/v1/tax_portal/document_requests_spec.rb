@@ -473,7 +473,8 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
           letter_subject: "Benefit statement question", letter_agency: "ssa", letter_printed_on: Date.new(2026, 12, 1))
       end
       enforce_as_runtime_role!
-      expect(portal_return).to include("form_type" => "Benefit statement question", "agency_name" => "Social Security")
+      expect(portal_return).to include("form_type" => "Benefit statement question", "agency_name" => "Social Security",
+        "letter_printed_on" => "2026-12-01")
       get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)
       expect(response.parsed_body.fetch("returns")).to include(
         include("id" => published.id, "form_type" => "Benefit statement question", "agency_name" => "Social Security")

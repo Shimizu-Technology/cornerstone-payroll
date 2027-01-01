@@ -9,6 +9,7 @@ import { PortalDocumentRequests } from '@/components/tax-portal/PortalDocumentRe
 import { PortalDocuments } from '@/components/tax-portal/PortalDocuments';
 import { PortalReturnStepper } from '@/components/tax-portal/PortalReturnStepper';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
+import { formatDate } from '@/lib/display-date';
 import { isDoneItem, JURISDICTION_LABELS, PORTAL_RETURNS_PATH, parseProfileId, portalPath, returnTitle } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
 import { taxPortalApi, type TaxPortalActionItem, type TaxPortalReturn, type TaxPortalUploadResult } from '@/services/tax-portal';
@@ -103,6 +104,7 @@ export function TaxPortalReturnDetail(): ReactElement {
           {taxReturn.agency_name ?? JURISDICTION_LABELS[taxReturn.jurisdiction] ?? taxReturn.jurisdiction}
           {taxReturn.current_stage ? ` · ${taxReturn.current_stage.name}` : ''}
         </p>
+        {taxReturn.letter_printed_on && <p className="mt-1 text-sm text-neutral-600">Date on the letter: {formatDate(taxReturn.letter_printed_on)}</p>}
         {taxReturn.current_stage?.description && <p className="mt-2 text-sm leading-6 text-neutral-700">{taxReturn.current_stage.description}</p>}
       </div>
 
