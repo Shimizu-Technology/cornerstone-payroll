@@ -61,13 +61,13 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
   const statusId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
-  // Only on first show: a later re-render never pulls the cursor back here.
+  // Once, when it's asked for: that can come after the box is already showing,
+  // if a link's conversation loaded first. Other re-renders never pull the cursor here.
   useEffect(() => {
     if (!autoFocus) return;
     noteRef.current?.scrollIntoView?.({ block: 'center' });
     noteRef.current?.focus({ preventScroll: true });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [autoFocus]);
   const [savedDraft, setDraft] = useState<MessageDraft>(() => readDraft(draftKey));
   const draft = textOnly ? withoutFiles(savedDraft) : savedDraft;
   const keyRef = useRef(draftKey);
