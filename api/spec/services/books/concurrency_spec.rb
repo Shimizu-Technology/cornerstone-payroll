@@ -101,6 +101,47 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     end
   end
 
+  # Runs the job in a thread and waits until it is stuck behind a lock.
+  def start_blocked(&job)
+    thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection { TenantScope.with_company(@company.id) { job.call } }
+    rescue StandardError => error
+      error
+    end
+    waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    Timeout.timeout(10) { sleep 0.05 until ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(waiting) }.to_i.positive? }
+    thread
+  end
+
+  it "says payroll changed when a correction commits while the sign-off waits" do
+    period = simple_books_run
+    entry = books_entries(period).sole
+    signing = nil
+    ActiveRecord::Base.transaction do
+      ActiveRecord::Base.connection.execute("SELECT pg_advisory_xact_lock(hashtextextended('books:#{@company.id}', 0))")
+      signing = start_blocked do
+        Books::SignOff.sign!(user: @actor, company: @company, pay_period_id: period.id, kind: entry.kind, source_id: entry.source_id, fingerprint: entry.fingerprint)
+      end
+      period.payroll_items.sole.payroll_item_earnings.sole.update_columns(category: "overtime")
+    end
+    result = Timeout.timeout(20) { signing.value }
+    expect(result).to have_attributes(status: "payroll_changed", signed: BooksSignedEntry.sole)
+    expect(Books::PaydayEntries.entry_json(result)[:message]).to eq("Payroll changed after this was signed")
+  end
+
+  # Stopping demo access locks the firm, then the client. A books change that
+  # held the client while waiting for the firm would deadlock with it.
+  it "takes the firm before the client, as an admin override does" do
+    adding = nil
+    ActiveRecord::Base.transaction do
+      OrganizationLock.acquire!(@company.organization_id, mode: "FOR UPDATE")
+      adding = start_blocked { Books::Accounts.create!(user: @actor, company: @company, attrs: { name: "Savings", account_type: "asset" }) }
+      ActiveRecord::Base.connection.execute("SET LOCAL lock_timeout = '5s'")
+      expect { Company.lock.find(@company.id) }.not_to raise_error
+    end
+    expect(Timeout.timeout(20) { adding.value }).to be_a(BooksAccount)
+  end
+
   # A sign-off must not wait for, or block, payroll work on the same client.
   it "does not wait for a pay period that payroll has locked" do
     period = simple_books_run

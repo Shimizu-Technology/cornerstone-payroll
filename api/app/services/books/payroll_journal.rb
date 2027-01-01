@@ -8,6 +8,7 @@ module Books
     Choice = Data.define(:key, :question)
     Line = Data.define(:category, :label, :side, :amount_cents, :date, :source_ids, :choice)
     Journal = Data.define(:kind, :date, :source_id, :lines, :debit_cents, :credit_cents)
+    LoanPayment = Data.define(:payroll_item_id, :loan_id, :amount, :deduction_type_id)
     Result = Data.define(:status, :pay_period_id, :journals, :choices, :reason)
     UNAVAILABLE = "Payroll was not found or is outside your access."
     STATUSES = %i[ready needs_choices refused].freeze
@@ -90,11 +91,14 @@ module Books
         .pluck(:payroll_item_id).to_set
       pending_periods = TimeTrackingManualAllocation.pending_payment_resolution.where(company_id: company_id, pay_period_id: ids)
         .pluck(:pay_period_id).to_set
+      loan_payments = LoanTransaction.payments.joins(:employee_loan).where(company_id: company_id, payroll_item_id: item_ids, source: "payroll")
+        .order(:id).pluck(:payroll_item_id, :employee_loan_id, :amount, "employee_loans.deduction_type_id")
+        .map { |row| LoanPayment.new(*row) }.group_by(&:payroll_item_id)
 
       PayrollLegacyEmployerComponents.with_postings_for(ids) do
         periods.map do |period|
           validate_period!(period, imported:, changed_dates:, legacy_items:, pending_items:, pending_periods:, original_items:, repaired_items:)
-          journals = Events.new(period).journals
+          journals = Events.new(period, loan_payments).journals
           choices = journals.flat_map { |journal| journal.lines.filter_map(&:choice) }.uniq
           Result.new(status: choices.empty? ? :ready : :needs_choices, pay_period_id: period.id,
             journals: journals, choices: choices, reason: nil)

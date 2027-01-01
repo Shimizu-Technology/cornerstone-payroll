@@ -8,13 +8,21 @@ module Books
     module_function
 
     # fingerprint: the one shown with the entry the person checked.
+    #
+    # Payroll is read before the lock and its pay period is never locked, so a
+    # correction can commit while this waits. Reading payroll again after the
+    # save finds it, and the entry returned says payroll changed. A correction
+    # after that shows the next time the entry is opened.
+    #
+    # Part C must check the same way: never export an entry whose payroll
+    # changed (Entry#payroll_changed?), even though it was signed.
     def sign!(user:, company:, pay_period_id:, kind:, source_id:, fingerprint:)
       entries = PaydayEntries.new(user: user, company: company)
       payroll = entries.payroll(pay_period_id)
       raise ActiveRecord::RecordNotFound unless payroll.result.pay_period_id
       raise Write::Invalid, payroll.result.reason if payroll.result.status == :refused
 
-      Write.call(user: user, company: company) do |actor, locked, switch|
+      signed = Write.call(user: user, company: company) do |actor, locked, switch|
         entry = entries.resolve(payroll).find { |row| row.kind == kind.to_s && row.source_id.to_s == source_id.to_s }
         raise Write::Conflict, CHANGED unless entry
         raise Write::Conflict, signed_message(entry) if entry.signed
@@ -29,6 +37,7 @@ module Books
         audit!(actor, locked, switch, "books_signed_entry#sign", copy)
         copy
       end
+      PaydayEntries.new(user: user, company: company).current(signed)
     end
 
     def withdraw!(user:, company:, id:, reason:)

@@ -4,12 +4,15 @@ module Books
   # Every books change runs here, one at a time per client, with the switch
   # open and the person's access read fresh.
   #
-  # Payroll locks the client (FOR UPDATE), then the person. This takes the
-  # client first too, and only FOR KEY SHARE (what any insert about the client
-  # takes), so the two can't deadlock. Never lock the person or a pay period
-  # here, and read payroll before entering, not inside.
+  # Anything that locks them takes the firm, then the client, then the person.
+  # This takes the firm and the client in that order too, and only FOR KEY
+  # SHARE (what any insert about them takes), so they can't deadlock. The
+  # firm's lock can't wait: the activity log entry would take it after the
+  # client's. Never lock the person or a pay period here, and read payroll
+  # before entering, not inside.
   module Write
     KEY = ModuleSwitch::ACCOUNTING_ENTRIES_KEY
+    MOVED = "This client moved to another firm. Reload and try again."
 
     class Invalid < StandardError; end
     class Conflict < StandardError; end
@@ -22,7 +25,10 @@ module Books
       ApplicationRecord.transaction do
         connection = ApplicationRecord.connection
         connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{connection.quote("books:#{company.id}")}, 0))")
+        OrganizationLock.lock_all!([ company.organization_id ], mode: "FOR KEY SHARE", return_records: false)
         locked = Company.lock("FOR KEY SHARE").find(company.id)
+        raise Conflict, MOVED unless locked.organization_id == company.organization_id
+
         ModuleSwitch.with_open!(locked, KEY) do |switch|
           PlatformEntitlements.require_switch!(locked, KEY)
           actor, = Access.find(user: user, company_id: locked.id)

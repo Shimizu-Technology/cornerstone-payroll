@@ -71,7 +71,7 @@ module BooksPayrollHelpers
 
   def sign_books_entry!(period, entry: books_entries(period).first, user: actor, **overrides)
     Books::SignOff.sign!(user: user, company: company, pay_period_id: period.id, kind: entry.kind, source_id: entry.source_id,
-      fingerprint: entry.fingerprint, **overrides)
+      fingerprint: entry.fingerprint, **overrides).signed
   end
 
   # A client login or an employee of the client. Saved without the check that

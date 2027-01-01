@@ -13,8 +13,8 @@ module Books
       Write.call(user: user, company: company) do |actor, locked, switch|
         account = BooksAccount.new(attrs.to_h.symbolize_keys.slice(*ATTRIBUTES).merge(company: locked, created_by: actor))
         save!(account)
-        Write.audit!(actor, locked, switch, "books_account#create", account, subject: account.name,
-          after_values: account.slice(*ATTRIBUTES))
+        Write.audit!(actor, locked, switch, "books_account#create", account, subject: audit_name(account),
+          after_values: account.slice(:number, :account_type))
         account
       end
     end
@@ -34,9 +34,9 @@ module Books
         next account unless account.changed?
 
         save!(account)
-        changes = account.saved_changes.slice("name", "number", "account_type", "retired_at")
-        Write.audit!(actor, locked, switch, "books_account#update", account, subject: account.name,
-          changed_fields: changes.keys, before_values: changes.transform_values(&:first), after_values: changes.transform_values(&:last))
+        changes = account.saved_changes.slice("number", "account_type", "retired_at")
+        Write.audit!(actor, locked, switch, "books_account#update", account, subject: audit_name(account),
+          changed_fields: account.saved_changes.keys & %w[name number account_type retired_at], before_values: changes.transform_values(&:first), after_values: changes.transform_values(&:last))
         account
       end
     end
@@ -47,6 +47,12 @@ module Books
       raise Write::Invalid, error.record.errors.full_messages.to_sentence
     rescue ActiveRecord::RecordNotUnique
       raise Write::Conflict, TAKEN
+    end
+
+    # An account can be named after a person ("Employee advances:..."), so the
+    # activity log never gets a name, only that it changed.
+    def audit_name(account)
+      [ "Account ID #{account.id}", ("number #{account.number}" if account.number) ].compact.join(", ")
     end
 
     def json(account)

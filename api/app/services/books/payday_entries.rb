@@ -9,6 +9,8 @@ module Books
   # reads the saved payroll once, #resolve applies accounts to it.
   class PaydayEntries
     PAYROLL_CHANGED = "Payroll changed after this was signed"
+    # What makes a void's line the same as one in the payday.
+    LINE_KEY = %w[category label side amount_cents source_ids choice_key].freeze
 
     Payroll = Data.define(:result, :tie_outs)
     Entry = Data.define(:kind, :source_id, :date, :lines, :missing, :debit_cents, :credit_cents, :payroll_fingerprint, :loans, :signed) do
@@ -55,6 +57,11 @@ module Books
       entries + signed.values.map { |copy| gone(copy) }
     end
 
+    # A signed copy's entry, as payroll stands now.
+    def current(copy)
+      resolve(payroll(copy.pay_period_id)).find { |entry| entry.signed&.id == copy.id } || gone(copy)
+    end
+
     # Closed copies, newest first, for the payroll's history.
     def withdrawn(pay_period_id)
       BooksSignedEntry.where(company_id: @company.id, pay_period_id: pay_period_id).joins(:event).includes(:event).order(id: :desc)
@@ -93,7 +100,7 @@ module Books
       problem = reversal_problem(payday_lines, journal) if reversal
       missing = []
       lines = journal.lines.map do |line|
-        mirrored = payday_lines[line_key(line)] if reversal && payday_lines
+        mirrored = payday_lines[line_key(line)]&.first if reversal && payday_lines
         account = mirrored ? mirrored.slice("treatment", "account") : current_account(payroll, line, reversal, missing)
         { "category" => line.category, "description" => line.label || ChoiceRules.label(line.category), "label" => line.label,
           "side" => line.side.to_s, "amount_cents" => line.amount_cents, "source_ids" => line.source_ids.as_json,
@@ -118,17 +125,23 @@ module Books
       return if payday.signed.nil?
       return {} if payday.payroll_changed?
 
-      payday.signed.lines.index_by { |line| line.values_at("category", "label", "side", "amount_cents", "source_ids") }
+      payday.signed.lines.group_by { |line| line.values_at(*LINE_KEY) }
     end
 
     def line_key(line)
-      [ line.category, line.label, flip(line.side).to_s, line.amount_cents, line.source_ids.except(:reversal_posting_id).as_json ]
+      [ line.category, line.label, flip(line.side).to_s, line.amount_cents, line.source_ids.except(:reversal_posting_id).as_json, line.choice&.key ]
     end
 
     def reversal_problem(payday_lines, journal)
       return "Sign the payday entry first, so this reverses the same accounts." if payday_lines.nil?
 
-      "Withdraw the payday entry and sign it again first. #{PAYROLL_CHANGED}." unless journal.lines.all? { |line| payday_lines.key?(line_key(line)) }
+      signed = journal.lines.map { |line| payday_lines[line_key(line)] }
+      return "Withdraw the payday entry and sign it again first. #{PAYROLL_CHANGED}." unless signed.all?
+
+      if signed.any? { |same| same.map { |line| line.values_at("treatment", "account") }.uniq.many? }
+        "Withdraw the payday entry and sign it again first. Two of its lines look the same but use different accounts, " \
+          "so this can't tell which one to reverse."
+      end
     end
 
     def current_account(payroll, line, reversal, missing)
@@ -139,7 +152,8 @@ module Books
                        treatments: ChoiceRules.treatments_for(line.choice.key) }
           return { "treatment" => nil, "account" => nil }
         end
-        account = choice.expense_account && line.category.end_with?("_expense") ? choice.expense_account : choice.account
+        expense = choice.expense_account && line.category.end_with?("_expense")
+        account = expense ? choice.expense_account : choice.account
         key = line.choice.key
       else
         side = reversal ? flip(line.side) : line.side
@@ -152,8 +166,15 @@ module Books
         key = choice.choice_key
         account = choice.account
       end
-      if account.retired?
-        missing << { key: key, message: "#{account.name} is retired. Choose another account for #{line.label || ChoiceRules.label(line.category)}.",
+      # An account can be retired or given another type after it was chosen.
+      types = expense ? ChoiceRules::EXPENSE : ChoiceRules::TREATMENTS.fetch(choice.treatment)
+      problem = if account.retired?
+        "#{account.name} is retired."
+      elsif types&.exclude?(account.account_type)
+        "#{account.name} is now of type #{account.account_type}, and this needs #{types.join(" or ")}."
+      end
+      if problem
+        missing << { key: key, message: "#{problem} Choose another account for #{line.label || ChoiceRules.label(line.category)}.",
                      treatments: ChoiceRules.treatments_for(key) }
       end
       { "treatment" => choice.treatment,
@@ -172,7 +193,10 @@ module Books
 
     def tie_problems(checks, loans)
       checks.reject(&:ties?).map { |check| note("#{check.label} in this entry doesn't match the payroll record.") } +
-        loans.reject(&:ties?).map { |check| note("#{check.label}: the amount in this entry doesn't match the loan record.") }
+        loans.reject(&:ties?).map do |check|
+          note(check.entry_cents.zero? ? "#{check.label}: payroll recorded a loan payment that isn't in this entry." :
+            "#{check.label}: the amount in this entry doesn't match the loan record.")
+        end
     end
 
     def note(message)

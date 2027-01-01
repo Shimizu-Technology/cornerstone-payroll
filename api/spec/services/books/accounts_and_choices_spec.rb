@@ -32,8 +32,24 @@ RSpec.describe "Books accounts and choices" do
 
       logs = AuditLog.where(company: company, record_type: "BooksAccount", record_id: account.id).order(:id)
       expect(logs.pluck(:action)).to eq(%w[books_account#create books_account#update books_account#update])
-      expect(logs.second.metadata).to include("before_values" => { "name" => "Expenses:Payroll:Wages", "number" => "6000" },
-        "after_values" => { "name" => "Expenses:Wages", "number" => nil })
+      expect(logs.second.metadata).to include("changed_fields" => %w[name number], "before_values" => { "number" => "6000" }, "after_values" => { "number" => nil })
+    end
+
+    # The books keep the name. The log says which account by ID and number.
+    it "keeps an account's name out of the activity log, since it can be a person's" do
+      account = add(name: "Employee advances:Sample Person", number: "1300", account_type: "asset")
+      update(account, name: "Employee advances:Other Sample")
+      choice = Books::AccountChoices.save!(user: actor, company: company, key: "category:net_pay", treatment: "use_account", account_id: account.id)
+      logs = AuditLog.where(company: company).where("action LIKE 'books%'").order(:id)
+      expect(logs.pluck(:subject_name)).to eq([ "Account ID #{account.id}, number 1300" ] * 3)
+      expect(logs.second.metadata).to include("changed_fields" => [ "name" ])
+      expect(logs.last.metadata["after_values"]).to eq("treatment" => "use_account", "account_id" => account.id, "account_number" => "1300")
+      expect(logs.to_json).not_to match(/Sample|Employee advances/)
+      expect(Books::AccountChoices.json(choice)[:account]).to include(name: "Employee advances:Other Sample")
+
+      changes = AuditChanges.new
+      changes.track(account.reload.tap { |row| row.update!(name: "Employee advances:Third Sample") }, "updated")
+      expect(changes.take(company_id: company.id, organization_id: company.organization_id).to_json).not_to include("Sample")
     end
 
     it "refuses a taken name or number, a wrong type, an empty name and a stale edit" do
@@ -67,14 +83,14 @@ RSpec.describe "Books accounts and choices" do
       expect(second).to have_attributes(replaces_choice: first, chosen_by: actor)
       expect(first.reload.account).to eq(expense)
       expect(AuditLog.where(action: "books_account_choice#create").order(:id).last.metadata).to include("choice" => "category:wages_regular",
-        "before_values" => { "treatment" => "use_account", "account" => "Wages" }, "after_values" => { "treatment" => "use_account", "account" => "Owed" })
+        "before_values" => { "treatment" => "use_account", "account_id" => expense.id }, "after_values" => { "treatment" => "use_account", "account_id" => liability.id })
     end
 
     it "keeps a person and a typed label out of the activity log" do
-      save("custom_deductions:12:Court order", liability)
+      save("custom_deductions:987654:Court order", liability)
       log = AuditLog.where(action: "books_account_choice#create").sole
       expect(log.metadata).to include("choice" => "custom_deductions")
-      expect(log.to_json).not_to match(/Court order|:12/)
+      expect(log.to_json).not_to match(/Court order|987654/)
     end
 
     it "checks the key, the treatment, the account's type and its owner" do
@@ -88,7 +104,7 @@ RSpec.describe "Books accounts and choices" do
       expect { save("category:net_pay", asset, treatment: "new_expense") }.to raise_error(Books::Write::Invalid, /how to treat/)
       expect { save("loan:1", liability, treatment: "company_advance") }
         .to raise_error(Books::Write::Invalid, "This needs an account of type asset. Owed is liability.")
-      expect { save("employer_contribution:deduction_type:1:benefit", liability, treatment: "employer_contribution") }
+      expect { save("employer_contribution:deduction_type:1:benefit:benefit plan", liability, treatment: "employer_contribution") }
         .to raise_error(Books::Write::Invalid, /active accounts/)
       [ foreign, retired ].each do |account|
         expect { save("category:net_pay", account) }.to raise_error(Books::Write::Invalid, "Choose one of this client's active accounts.")

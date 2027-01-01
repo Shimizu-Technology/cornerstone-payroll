@@ -40,7 +40,8 @@ class AuditTrackedModels
       classification_id basic_hourly_rate fringe_hourly_rate is_conformance conformance_sf1444_status
       conformance_retroactive_from
     ].freeze,
-    "BooksAccount" => %w[name number account_type retired_at].freeze,
+    # Not its name: an account can be named after a person.
+    "BooksAccount" => %w[number account_type retired_at].freeze,
     "CheckCatchUp" => %w[original_date assumed_date reversed_at].freeze,
     "CheckNonClearingProof" => %w[
       operation_kind original_amount_cents proof_kind pending_presentment_disposition confirmed_on

@@ -87,6 +87,7 @@ RSpec.describe "Books accounting entries", type: :request do
     call(:post, "entries/#{period.id}/sign", **entry.slice("kind", "source_id", "fingerprint").symbolize_keys)
     expect(response).to have_http_status(:created)
     signed = response.parsed_body["signed"]
+    expect(response.parsed_body).to include("status" => "signed", "message" => nil)
     expect(signed).to include("signed_by" => "Sample Signer", "fingerprint" => entry["fingerprint"], "lines" => entry["lines"], "event" => nil)
     call(:post, "entries/#{period.id}/sign", **entry.slice("kind", "source_id", "fingerprint").symbolize_keys)
     expect([ response.status, response.parsed_body["error"] ]).to eq([ 409, "Sample Signer already signed this entry." ])

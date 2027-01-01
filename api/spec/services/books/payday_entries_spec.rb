@@ -129,6 +129,62 @@ RSpec.describe Books::PaydayEntries do
     expect(entry.status).to eq("ready")
   end
 
+  # Payroll can find the loan only when it finalizes, after the deduction was calculated.
+  it "uses the loan a recorded payment names, and stops for a payment with no line" do
+    period = books_run
+    item = books_paycheck(period, loan_payment: 30, total_deductions: 30, net_pay: 70)
+    row = books_deduction(item, "loan", 30)
+    loan = lambda do |name, type|
+      EmployeeLoan.create!(company: company, employee: item.employee, name: name, tracking_mode: "recurring_no_balance", payment_amount: 30,
+        first_deduction_date: period.pay_date, deduction_type: type)
+    end
+    first = loan.call("First advance", row.deduction_type)
+    pay = ->(to) { LoanTransaction.create!(employee_loan: to, transaction_type: "payment", amount: 30, transaction_date: period.pay_date, pay_period: period, payroll_item: item) }
+    payment = pay.call(first)
+    post_books_run!(period)
+    match_simple_accounts!
+
+    entry = books_entries(period).sole
+    expect(entry.missing.pluck(:key)).to eq([ "loan:#{first.id}" ])
+    choose_books_account("loan:#{first.id}", books_account("Advances", "asset"), treatment: "company_advance")
+    entry = books_entries(period).sole
+    expect(entry.status).to eq("ready")
+    expect(line(entry, "loan")["source_ids"]).to include("employee_loan_id" => first.id)
+    expect(entry.loans.sole).to have_attributes(payroll_cents: 3_000, entry_cents: 3_000)
+
+    other = loan.call("Second advance", nil)
+    pay.call(other)
+    entry = books_entries(period).sole
+    expect(entry.status).to eq("not_ready")
+    expect(entry.missing.pluck(:message)).to eq([ "Second advance: payroll recorded a loan payment that isn't in this entry." ])
+
+    payment.destroy!
+    expect(books_entries(period).sole.missing.pluck(:key)).to eq([ "loan:#{other.id}" ])
+  end
+
+  it "asks again when the account an answer uses changes to a type it can't use" do
+    period = books_run
+    item = books_paycheck(period, loan_deduction: 30, loan_payment: 30, total_deductions: 30, net_pay: 70)
+    books_deduction(item, "benefit", 12, category: "employer_contribution")
+    post_books_run!(period)
+    match_simple_accounts!
+    advances = books_account("Advances", "asset")
+    benefits = books_account("Benefits")
+    choose_books_account("loan:loan_deduction:#{item.id}", advances, treatment: "company_advance")
+    choose_books_account(books_entries(period).sole.missing.sole[:key], books_account("Benefits owed", "liability"), treatment: "employer_contribution", expense: benefits)
+    expect(books_entries(period).sole.status).to eq("ready")
+
+    { advances => "liability", benefits => "income" }.each do |account, type|
+      Books::Accounts.update!(user: actor, company: company, id: account.id, attrs: { account_type: type }, expected_lock_version: account.lock_version)
+    end
+    entry = books_entries(period).sole
+    expect(entry.status).to eq("not_ready")
+    expect(entry.missing.pluck(:message)).to contain_exactly(
+      "Advances is now of type liability, and this needs asset. Choose another account for Loan deduction.",
+      "Benefits is now of type income, and this needs expense. Choose another account for Benefit."
+    )
+  end
+
   it "has nothing to sign for a payroll with no amounts" do
     period = books_run
     books_paycheck(period, earnings: {}, gross_pay: 0, net_pay: 0)
@@ -151,6 +207,44 @@ RSpec.describe Books::PaydayEntries do
     expect(payday.status).to eq("signed")
     expect(reversal.status).to eq("ready")
     expect(line(reversal, "net_pay")).to include("side" => "debit", "amount_cents" => 8_000, "account" => include("id" => accounts[:cash].id))
+  end
+
+  # A pre-tax and a post-tax "Dues" of the same amount, each with its own account.
+  def dues_run(*treatments)
+    books_run.tap do |period|
+      books_paycheck(period, total_deductions: 30, net_pay: 70, payroll_adjustments: treatments.map { |treatment| { label: "Dues", treatment: treatment, amount: 15 } })
+      post_books_run!(period)
+      match_simple_accounts!
+    end
+  end
+
+  it "reverses each of two lines alike in label and amount to the account it was signed with" do
+    period = dues_run("pre_tax_deduction", "post_tax_deduction")
+    books_entries(period).sole.missing.pluck(:key).each_with_index { |key, index| choose_books_account(key, books_account("Dues #{index}", "liability")) }
+    payday = sign_books_entry!(period)
+    void_books_run!(period)
+
+    accounts = ->(lines) { lines.select { |row| row["label"] == "Dues" }.to_h { |row| [ row["choice_key"], row["account"]["name"] ] } }
+    reversal = books_entries(period).last
+    expect(reversal.status).to eq("ready")
+    expect(accounts.call(reversal.lines)).to eq(accounts.call(payday.lines))
+    expect(accounts.call(reversal.lines).values).to contain_exactly("Dues 0", "Dues 1")
+  end
+
+  it "refuses to reverse when two signed lines are the same but for their account" do
+    period = dues_run("post_tax_deduction", "post_tax_deduction")
+    choose_books_account(books_entries(period).sole.missing.sole[:key], books_account("Dues", "liability"))
+    entry = books_entries(period).sole
+    lines = entry.lines.map(&:deep_dup)
+    lines.reverse.find { |row| row["label"] == "Dues" }["account"]["name"] = "Somewhere else"
+    BooksSignedEntry.create!(company: company, pay_period_id: period.id, kind: "payday", source_id: period.id, revision: 1, entry_date: entry.date,
+      lines: lines, debit_cents: entry.debit_cents, credit_cents: entry.credit_cents, fingerprint: entry.fingerprint,
+      payroll_fingerprint: entry.payroll_fingerprint, signed_by: actor, signed_by_name: actor.name)
+    void_books_run!(period)
+
+    reversal = books_entries(period).last
+    expect(reversal.status).to eq("not_ready")
+    expect(reversal.missing.pluck(:message).sole).to include("look the same but use different accounts")
   end
 
   it "keeps a fixed number of queries for a 60-person payroll and writes nothing" do

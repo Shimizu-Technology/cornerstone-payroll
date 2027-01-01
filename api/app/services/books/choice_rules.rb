@@ -8,7 +8,8 @@ module Books
   # - the stable keys PayrollJournal puts on a line it can't classify alone.
   #
   # A key names its fixed parts first and a saved label last, so a label can
-  # never be read as another key's treatment or category.
+  # never be read as another key's treatment or category. A payee comes before
+  # the label, as letters, digits and spaces only.
   module ChoiceRules
     # treatment => account types it may use (nil: any).
     TREATMENTS = {
@@ -19,6 +20,8 @@ module Books
       "new_expense" => %w[expense],
       "employer_contribution" => %w[liability]
     }.freeze
+    # An employer contribution's second account.
+    EXPENSE = %w[expense].freeze
     LOAN = %w[company_advance owed_to_lender].freeze
     ACCOUNT = %w[use_account].freeze
 
@@ -71,10 +74,10 @@ module Books
         ACCOUNT
       when /\Auntaxed_earning:\d+\z/ then %w[reimbursement_claim new_expense]
       when /\Aloan:(?:loan_deduction:|loan_payment:)?\d+\z/ then LOAN
-      when /\A(?:payroll_field|deduction_type):\d+:[a-z_]+:([a-z_]+)\z/, /\Apayroll_field:snapshot:\d+:[a-z_]+:([a-z_]+):.+\z/m
+      when /\A(?:payroll_field|deduction_type):\d+:[a-z_]+:([a-z_]+)(?::[[:alnum:] ]+)?\z/, /\Apayroll_field:snapshot:\d+:[a-z_]+:([a-z_]+):.+\z/m
         $1 == "loan" ? LOAN : ACCOUNT
-      when /\Aemployer_contribution:(?:payroll_field|deduction_type):\d+:[a-z_]+\z/,
-          /\Aemployer_contribution:payroll_field:snapshot:[a-z_]+:.+\z/m
+      when /\Aemployer_contribution:(?:payroll_field|deduction_type):\d+:[a-z_]+:[[:alnum:] ]+\z/,
+          /\Aemployer_contribution:payroll_field:snapshot:[a-z_]+:[[:alnum:] ]+:.+\z/m
         %w[employer_contribution]
       end
     end

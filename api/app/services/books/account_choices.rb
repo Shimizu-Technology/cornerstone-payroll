@@ -21,10 +21,10 @@ module Books
         raise Write::Conflict, STALE unless before&.id.to_s == expected_id.to_s
 
         account = find_account!(locked, account_id, ChoiceRules::TREATMENTS.fetch(treatment))
-        expense = find_account!(locked, expense_account_id, %w[expense]) if treatment == "employer_contribution"
+        expense = find_account!(locked, expense_account_id, ChoiceRules::EXPENSE) if treatment == "employer_contribution"
         choice = add!(company: locked, choice_key: key, treatment: treatment, account: account, expense_account: expense,
           replaces_choice: before, chosen_by: actor)
-        Write.audit!(actor, locked, switch, "books_account_choice#create", choice, subject: account.name,
+        Write.audit!(actor, locked, switch, "books_account_choice#create", choice, subject: Accounts.audit_name(account),
           choice: audit_key(key), before_values: (audit_values(before) if before), after_values: audit_values(choice))
         choice
       end
@@ -45,13 +45,15 @@ module Books
     end
 
     # An open question's key can hold a person's ID and a typed label, such as a
-    # court order's. The activity log names only its kind; the choice has the rest.
+    # court order's. The activity log gets only its kind, and the accounts'
+    # IDs and numbers; the choice has the rest.
     def audit_key(key)
       key.start_with?("category:") ? key : key.delete_prefix("contractor:")[/\A[a-z_]+/]
     end
 
     def audit_values(choice)
-      { treatment: choice.treatment, account: choice.account.name, expense_account: choice.expense_account&.name }.compact
+      { treatment: choice.treatment, account_id: choice.account_id, account_number: choice.account.number,
+        expense_account_id: choice.expense_account_id, expense_account_number: choice.expense_account&.number }.compact
     end
 
     def json(choice)

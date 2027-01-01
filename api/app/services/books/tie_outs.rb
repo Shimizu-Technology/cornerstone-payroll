@@ -57,27 +57,27 @@ module Books
       end
     end
 
-    # A payday's tracked loan lines against the payments on the loan records;
-    # a void's against the reversals of those payments.
+    # Loan lines against the loan records, from both sides: every line that
+    # names a loan, and every payment payroll recorded (for a void, every
+    # reversal of one), even one with no line.
     def loans(journal)
+      payday = journal.kind == :payday
       lines = journal.lines.select { |line| line.source_ids[:employee_loan_id] }
-      lines.group_by { |line| line.source_ids.values_at(:employee_loan_id, :payroll_item_id) }.map do |(loan_id, item_id), rows|
-        recorded = loan_records.fetch([ loan_id, item_id ], [])
-          .select { |record| journal.kind == :payday ? record.transaction_type == "payment" : record.reverses_transaction_id }
-        Check.new("loan:#{loan_id}:#{item_id}", rows.first.label, recorded.sum { |record| cents(record.amount) }, debits(rows).abs)
+        .group_by { |line| line.source_ids.values_at(:employee_loan_id, :payroll_item_id) }
+      item_ids = payday ? @items.map(&:id) : journal.lines.map { |line| line.source_ids[:payroll_item_id] }.uniq
+      records = loan_records.select { |record| payday ? record.transaction_type == "payment" : record.reverses_transaction_id }
+        .select { |record| item_ids.include?(record.payroll_item_id) }
+        .group_by { |record| [ record.employee_loan_id, record.payroll_item_id ] }
+      (lines.keys | records.keys).map do |key|
+        rows = lines.fetch(key, [])
+        recorded = records.fetch(key, [])
+        Check.new("loan:#{key.join(":")}", rows.first&.label || recorded.first.loan_name, recorded.sum { |record| cents(record.amount) }, debits(rows).abs)
       end
     end
 
     def loan_records
-      @loan_records ||= begin
-        loan_ids = @lines.filter_map { |line| line.source_ids[:employee_loan_id] }.uniq
-        if loan_ids.empty?
-          {}
-        else
-          LoanTransaction.where(employee_loan_id: loan_ids, payroll_item_id: @items.map(&:id), source: "payroll")
-            .group_by { |record| [ record.employee_loan_id, record.payroll_item_id ] }
-        end
-      end
+      @loan_records ||= LoanTransaction.joins(:employee_loan).where(payroll_item_id: @items.map(&:id), source: "payroll").order(:id)
+        .select("loan_transactions.*", "employee_loans.name AS loan_name").to_a
     end
 
     def earning?(line)
