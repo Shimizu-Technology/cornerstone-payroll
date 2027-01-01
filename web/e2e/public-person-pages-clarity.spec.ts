@@ -181,6 +181,28 @@ for (const width of [390, 1280]) {
       expect(writes[1]).toMatchObject({ kind: 'employee', payload: { employee: { pay_rate: 18, compensation_effective_on: '2027-01-04' } } });
     });
 
+    test('a Social Security number being changed stays in view until it is the saved one again', async ({ page }) => {
+      test.skip(before, 'The before run only captures evidence');
+      const writes = await mockStaff(page);
+      await page.goto(`${employeePath}/edit`);
+      const taxId = page.locator('#employee-field-4');
+      const hide = page.getByRole('button', { name: 'Hide Social Security number' });
+      await page.getByRole('button', { name: 'Show Social Security number' }).click();
+      for (const typed of ['900-70', '', '900-70-0155']) {
+        await taxId.fill(typed);
+        await expect(hide).toHaveCount(0);
+        await expect(taxId).toHaveValue(typed);
+        await expect(taxId).toBeEditable();
+      }
+      await taxId.fill(ssn);
+      await hide.click();
+      await expect(taxId).toHaveValue('•••-••-0144');
+      await expect(taxId).not.toBeEditable();
+      const sections = page.getByRole('navigation', { name: 'Employee form sections' }).getByRole('link');
+      await expect(sections).toHaveText(['Personal', 'Employment', 'W-4', 'Address', 'Pay items', 'Documents']);
+      expect(writes).toEqual([]);
+    });
+
     test('a new person needs a rate and sees the rule for a missing W-4', async ({ page }) => {
       const writes = await mockStaff(page);
       await page.goto(`/companies/${companyId}/employees/new`);

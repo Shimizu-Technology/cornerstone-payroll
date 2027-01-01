@@ -1905,7 +1905,9 @@ export function EmployeeForm() {
   const employeeDisplayName = [form.first_name, form.last_name].filter(Boolean).join(' ') || 'this employee';
   const savedEmployeeName = loadedEmployee && [loadedEmployee.first_name, loadedEmployee.middle_name, loadedEmployee.last_name, loadedEmployee.name_suffix].filter(Boolean).join(' ');
   const staffEdit = !isClient && isEditing;
-  const canShowSavedSsn = staffEdit && !maskTaxIds && Boolean(initialSsn);
+  const staffSeesSavedSsn = staffEdit && !maskTaxIds && Boolean(initialSsn);
+  // Once the number is being changed it stays in view: the saved last four would hide what gets saved.
+  const canShowSavedSsn = staffSeesSavedSsn && canonicalSsn(form.ssn) === canonicalSsn(initialSsn);
   const savedSsnMasked = canShowSavedSsn && !showSavedSsn && Boolean(storedSsnLastFour);
   const isW2Employee = form.employment_type !== 'contractor';
   const dateOfBirthError = getFieldError('date_of_birth');
@@ -1930,7 +1932,7 @@ export function EmployeeForm() {
   const documentsNeeded = documentReadiness && !documentReadiness.ready_for_payroll ? documentReadiness.required - documentReadiness.satisfied : 0;
 
   const loadingAnotherEmployee = isEditing && loadedEmployee && (
-    loadedEmployee.id !== Number(id) || (loadedEmployee.company_id != null && loadedEmployee.company_id !== companyId)
+    loadedEmployee.id !== parseInt(id || '', 10) || (loadedEmployee.company_id != null && loadedEmployee.company_id !== companyId)
   );
   if (isLoading || loadingAnotherEmployee) {
     return (
@@ -1999,9 +2001,10 @@ export function EmployeeForm() {
         <div className={`flex gap-2 text-xs font-semibold ${clientManaged ? 'flex-wrap' : 'w-max'}`}>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-personal">Personal</a>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-employment">Employment</a>
-          {!isClient && <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-pay-items">Pay items</a>}
+          {!isClient && !isEditing && <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-pay-items">Pay items</a>}
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-tax">{form.employment_type === 'contractor' ? 'Contractor tax' : 'W-4'}</a>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-address">Address</a>
+          {staffEdit && <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-pay-items">Pay items</a>}
           {isEditing && <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-documents">Documents</a>}
         </div>
       </nav>
@@ -2143,7 +2146,7 @@ export function EmployeeForm() {
                     <div className="flex items-start gap-2 [&>div]:min-w-0 [&>div]:flex-1">
                       <Input id="employee-field-4"
                         name="ssn"
-                        type={canShowSavedSsn ? 'text' : taxIdInputType}
+                        type={staffSeesSavedSsn ? 'text' : taxIdInputType}
                         required={!allowsUnverifiedBlank('ssn') && !(maskTaxIds && storedSsnLastFour && !form.ssn)}
                         placeholder={maskTaxIds && storedSsnLastFour ? `Saved ending in ${storedSsnLastFour} — enter replacement` : 'XXX-XX-XXXX'}
                         value={savedSsnMasked ? `•••-••-${storedSsnLastFour}` : form.ssn || ''}
