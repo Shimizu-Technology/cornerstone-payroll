@@ -7,12 +7,12 @@ import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
 import { isViewOnlyLink, taxPortalApi, type TaxPortalNotificationPreference, type TaxPortalPreferences } from '@/services/tax-portal';
 
 const OPTIONS: Record<TaxPortalNotificationPreference, { label: string; detail: string }> = {
-  email: { label: 'Email me', detail: 'Get an email when your return moves forward or your tax preparer needs something.' },
+  email: { label: 'Email me', detail: 'Get an email when your return moves forward or we need something from you.' },
   action_needed: {
     label: 'Only when I need to do something',
-    detail: 'Get an email when your tax preparer needs something from you, or your return is ready to sign or pick up.',
+    detail: 'Get an email when we need something from you, or your return is ready to sign or pick up.',
   },
-  none: { label: 'Don’t email me', detail: 'Check this portal yourself. Your tax preparer may still contact you directly.' },
+  none: { label: 'Don’t email me', detail: 'Look here yourself. Our office may still contact you directly.' },
 };
 
 /** Your own email updates for this profile. They're yours alone: a spouse or representative sets their own. */

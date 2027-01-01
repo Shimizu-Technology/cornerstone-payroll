@@ -31,7 +31,7 @@ export function TaxPortalSignIn({ firmName, invited = false }: { firmName: strin
   const [creating, setCreating] = useState(false);
   const returnTo = `${pathname}${search}`;
 
-  if (!clerkPubKey) return <Alert tone="warning">Sign-in isn’t set up for this portal yet. Contact your tax preparer.</Alert>;
+  if (!clerkPubKey) return <Alert tone="warning">Sign-in isn’t set up here yet. Call our office.</Alert>;
 
   const formProps = { routing: 'hash' as const, forceRedirectUrl: returnTo, fallbackRedirectUrl: returnTo, appearance };
   return (
@@ -135,7 +135,7 @@ export function TaxPortalTwoStep({ enrollment, onVerified }: { enrollment: boole
         {enrollment ? 'Add your phone to protect your tax information' : 'One more step to protect your tax information'}
       </h1>
       {!clerkPubKey
-        ? <Alert tone="warning">Two-step sign-in isn’t set up for this portal yet. Contact your tax preparer.</Alert>
+        ? <Alert tone="warning">Two-step sign-in isn’t set up here yet. Call our office.</Alert>
         : enrollment ? <EnrollStep onDone={onVerified} /> : <VerifyStep requireEnrollment={false} onDone={onVerified} />}
       <button
         type="button"
