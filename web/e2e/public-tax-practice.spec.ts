@@ -53,6 +53,7 @@ const taxSwitch = (key: string, label: string, ready: boolean) => ({
 /** Counts Tax Practice API calls, so a merge-dark screen can prove it sent none. */
 async function mockApi(page: Page, scenario: Scenario): Promise<{ taxRequests: string[] }> {
   const seen = { taxRequests: [] as string[] };
+  let selfApprovalPolicy = 'admins_with_reason';
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -130,7 +131,9 @@ async function mockApi(page: Page, scenario: Scenario): Promise<{ taxRequests: s
       return json({ data: [{ id: 81, organization_id: 1, user_id: 8, user_email: 'staff@example.test', user_name: 'Sample Staff', user_role: 'manager', user_active: true, tax_role: 'employee', tax_user_id: null, status: 'active', granted_by_id: 3, granted_at: '2026-12-01T00:00:00Z', revoked_by_id: null, revoked_at: null, revocation_reason: null, metadata: {}, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }], organization_id: 1 });
     }
     if (path === '/tax_practice/settings') {
+      if (request.method() === 'PATCH') selfApprovalPolicy = request.postDataJSON().settings.self_approval_policy ?? selfApprovalPolicy;
       return json({ settings: {
+        self_approval_policy: selfApprovalPolicy,
         transmittal_prefix: 'TR', firm_name: 'Example Firm', firm_address: null, firm_phone: null, firm_email: null, pdf_footer_text: null,
         transmittal_instructions: null, default_tax_year: 2026, notify_on_transmittal_sent: false, notify_on_transmittal_acknowledged: false,
         firm_display_name: 'Example Firm', saved: true, number_format: 'TR-YYYY-NNNN', updated_at: '2026-12-01T00:00:00Z',
@@ -308,6 +311,22 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: /Open account menu/ }).click();
       await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Notifications' })).toHaveCount(0);
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('a Tax admin can change who may approve their own Tax return work', async ({ page }) => {
+      await mockApi(page, { role: 'tax_only', taxStaff: true });
+      await page.goto('/tax/settings');
+      const policy = page.getByLabel('Can someone approve a return they prepared?');
+      await expect(policy).toHaveValue('admins_with_reason');
+      await policy.scrollIntoViewIfNeeded();
+      if (process.env.E2E_EVIDENCE_DIR) await page.screenshot({
+        path: `${process.env.E2E_EVIDENCE_DIR}/review-setting-${viewport.width}.png`, animations: 'disabled',
+      });
+      await policy.selectOption('nobody');
+      await page.getByRole('button', { name: 'Save review setting' }).click();
+      await expect(page.getByText('Review setting saved.')).toBeVisible();
+      await expect(policy).toHaveValue('nobody');
       expect(await horizontalOverflow(page)).toBe(0);
     });
 

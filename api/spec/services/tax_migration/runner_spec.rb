@@ -103,6 +103,86 @@ RSpec.describe TaxMigration::Runner, :rls do
     TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), snapshot.objects, decryptor)
   end
 
+  [ [ 3, false ], [ 4, true ] ].product([ %w[individual notice], %w[notice individual] ]).each do |(stage_id, flagged), (original, corrected)|
+    it "reimports a legacy #{original} corrected to #{corrected} in the #{flagged ? 'flagged' : 'review'} stage" do
+      snapshot = changed(TaxMigrationFixture.build(large_documents: false), tax_returns: ->(row) {
+        row["id"] == 1 ? row.merge("workflow_stage_id" => stage_id, "return_type" => original) : row
+      })
+      enforce_as_runtime_role!
+      expect(runner(snapshot, enqueue_scans: false).run!).to be_ok
+      native_id = tax_system { LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(1) }
+      refreshed = changed(snapshot, tax_returns: ->(row) {
+        row["id"] == 1 ? row.merge("return_type" => corrected, "form_type" => "Corrected form") : row
+      })
+
+      report = runner(refreshed, enqueue_scans: false).run!
+
+      expect(report).to be_ok
+      expect(report.stats.fetch("tax_returns")).to include("updated" => 1)
+      tax_system do
+        expect(TaxReturn.find(native_id)).to have_attributes(return_type: corrected, form_type: "Corrected form",
+          review_rule_exempt: flagged && corrected == "individual", review_approval_event_id: nil)
+      end
+    end
+  end
+
+  it "reconciles a refreshed snapshot, including adopted returns, and preserves Payroll review actions" do
+    staff = bound_staff
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false, **staff), tax_returns: ->(row) {
+      [ 1, 3, 4, 5 ].include?(row["id"]) ? row.merge("workflow_stage_id" => 3) : row
+    })
+    enforce_as_runtime_role!
+    expect(runner(snapshot, enqueue_scans: false).run!).to be_ok
+
+    staff_users = TenantScope.as_system(reason: "Load the review fixture staff") do
+      staff[:payroll_user_ids].slice(:employee, :admin).transform_values { |id| User.find(id) }
+    end
+    preserved = TenantScope.with_tax_staff(organization.id) do
+      returns = TaxReturn.for_organization(organization).where(legacy_source_id: %w[4 5]).index_by(&:legacy_source_id)
+      returns.each_value { |record| record.update!(assigned_to: staff_users.fetch(:employee), reviewed_by: staff_users.fetch(:admin)) }
+      approved, sent_back = returns.values_at("4", "5")
+      reviewer = staff_users.fetch(:admin)
+      TaxReturns::Review.new(approved, actor: reviewer, admin: true)
+        .approve!(version: approved.tax_review_version, reason: nil, move_to_next_stage: false)
+      note = TaxReturns::Review.new(sent_back, actor: reviewer, admin: true).send_back!(version: sent_back.tax_review_version, note: "Check the form")
+      TaxReturnWorkflowEvent.record!(sent_back, reviewer, "sent_back", "Sent back: #{note}")
+      returns.transform_values { |record| record.reload.attributes }
+    end
+
+    TenantScope.with_tax_staff(organization.id) do
+      client_id = LegacyTaxIdMapping.native_ids(organization, "tax_client").fetch(1)
+      TaxReturn.create!(organization: organization, tax_client_id: client_id, tax_year: 2023, legacy_source_id: "7")
+    end
+    refresh = changed(snapshot, tax_returns: ->(row) {
+      case row["id"]
+      when 1 then row.merge("workflow_stage_id" => 4)
+      when 2 then row.merge("tax_year" => 2024, "form_type" => "Corrected 1040", "tax_outcome_amount_cents" => 4_500)
+      when 3 then row.merge("workflow_stage_id" => 5, "filing_status" => "filed_irs", "filed_at" => Time.utc(2026, 6, 1))
+      when 4, 5 then row.merge("workflow_stage_id" => 4, "base_fee_cents" => 5_000)
+      else row
+      end
+    })
+    rows = TaxMigration::Source::TABLES.index_with { |table| refresh.source.rows(table) }
+    rows["tax_returns"] += [ TaxMigrationFixture.tax_return(7, 1, tax_year: 2023, workflow_stage_id: 4) ]
+    refreshed = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), refresh.objects, refresh.decryptor)
+
+    second = runner(refreshed, enqueue_scans: false).run!
+    expect(second).to be_ok
+    expect(second.stats.fetch("tax_returns")).to include("updated" => 4, "skipped" => 2)
+    expect(second.adjustments).to include("tax_return_reviewed_in_payroll" => 2)
+    tax_system do
+      returns = TaxReturn.for_organization(organization).index_by(&:legacy_source_id)
+      expect(returns.values_at("1", "2", "3", "7")).to all(have_attributes(review_rule_exempt: true))
+      expect(returns.fetch("2")).to have_attributes(tax_year: 2024, form_type: "Corrected 1040", tax_outcome_amount_cents: 4_500)
+      expect(returns.fetch("3")).to have_attributes(filing_status: "filed_irs")
+      expect(returns.slice("4", "5").transform_values(&:attributes)).to eq(preserved)
+      expect(LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(7)).to eq(returns.fetch("7").id)
+    end
+    third = runner(refreshed, enqueue_scans: false).run!
+    expect(third).to be_ok
+    expect(third.stats.fetch("tax_returns")).to eq("created" => 0, "updated" => 0, "unchanged" => 5, "skipped" => 2)
+  end
+
   def work_hour_state
     [ WorkHourClientLink, WorkHourStaffLink, WorkHourRow ].to_h do |model|
       [ model.name, model.where(organization_id: organization.id).order(:id).map { |row| row.attributes.except("updated_at") } ]
@@ -251,7 +331,7 @@ RSpec.describe TaxMigration::Runner, :rls do
       expect(TaxReturnIncomeSource.for_organization(organization).find_by!(legacy_source_id: "1"))
         .to have_attributes(payer_name: "Employer Sample", source_type: "w2")
       expect(TaxReturn.find(returns.fetch(2))).to have_attributes(signature_status: "waived", filing_status: "filed_irs",
-        stage: stages.fetch("complete"))
+        stage: stages.fetch("complete"), review_rule_exempt: true)
       expect(TaxReturn.find(returns.fetch(3))).to have_attributes(signature_status: "requested",
         discount_reason: TaxMigration::TablesOneToTwelve::DISCOUNT_REASON,
         fee_line_items: [ { "label" => "Payroll filings", "amount_cents" => 12_345 } ])
@@ -327,7 +407,7 @@ RSpec.describe TaxMigration::Runner, :rls do
       tax_return_id = LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(1)
       # Legacy 2 (active, grant-linked) is bound; legacy 4 (terminated) is a name only.
       expect(TaxReturn.find(tax_return_id)).to have_attributes(assigned_to_id: employee, reviewed_by_id: nil,
-        legacy_assigned_actor_name: "Preparer Bravo", legacy_reviewed_actor_name: "Former Reviewer")
+        review_preparer_ids: [ employee ], legacy_assigned_actor_name: "Preparer Bravo", legacy_reviewed_actor_name: "Former Reviewer")
       events = TaxReturnWorkflowEvent.for_organization(organization).index_by(&:legacy_source_id)
       expect(events.fetch("3")).to have_attributes(actor_type: "legacy", actor_user_id: employee, legacy_actor_name: "Preparer Bravo")
       expect(events.fetch("4")).to have_attributes(actor_user_id: nil, legacy_actor_name: "Former Reviewer")

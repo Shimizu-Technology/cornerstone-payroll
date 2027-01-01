@@ -23,7 +23,8 @@ class TaxWorkflowStage < ApplicationRecord
   MAX_PER_ORGANIZATION = 100
   PORTAL_ACTION_KINDS = %w[none documents_needed ready_to_sign ready_for_pickup].freeze
   SLUG_FORMAT = /\A[a-z][a-z0-9_]{0,59}\z/
-  BEHAVIOR_FLAGS = %w[requires_signature_before_entry requests_signature_on_entry is_terminal portal_action_kind].freeze
+  BEHAVIOR_FLAGS = %w[requires_review_before_entry requires_signature_before_entry requests_signature_on_entry is_terminal portal_action_kind].freeze
+  REVIEW_STAGE_KEY = "in_review"
   # The universal platform defaults an organization seeds from. Each seeded
   # stage keeps its platform_default_key, so seeding again adds only the
   # defaults the organization has never had, whatever it renamed.
@@ -45,7 +46,10 @@ class TaxWorkflowStage < ApplicationRecord
       description: "The return is complete and ready for the client." },
     { platform_default_key: "complete", name: "Complete", color: "#64748B", requires_signature_before_entry: true,
       is_terminal: true, description: "The return is closed." }
-  ].map { |stage| stage.merge(slug: stage[:platform_default_key], position: 0).freeze }.freeze
+  ].map do |stage|
+    key = stage.fetch(:platform_default_key)
+    stage.merge(slug: key, position: 0, requires_review_before_entry: TaxReturnReviewGuards::DEFAULT_STAGE_KEYS.include?(key)).freeze
+  end.freeze
 
   has_many :tax_returns, dependent: :restrict_with_error
 
@@ -97,6 +101,10 @@ class TaxWorkflowStage < ApplicationRecord
   # Returns in this stage whose signature is neither signed nor waived.
   def unsigned_returns?
     tax_returns.where.not(signature_status: TaxReturn::SIGNATURE_COMPLETE_STATUSES).exists?
+  end
+
+  def unapproved_returns?
+    tax_returns.where.not(return_type: "notice").where(review_approval_event_id: nil, review_rule_exempt: false).exists?
   end
 
   def changed_behavior_flags

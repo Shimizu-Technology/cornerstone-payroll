@@ -7,15 +7,15 @@
 # member after their login or grant is gone; a Phase 4 import keeps a former
 # employee's name in legacy_actor_name.
 #
-# Values recorded here are status names, stage names, payer names and whole
-# cents, never notes, confirmation numbers or other free text.
+# Values are status names, stage names, payer names and whole cents. Review
+# actions also record the reason or note for staff in the event description.
 class TaxReturnWorkflowEvent < ApplicationRecord
   include TaxPracticeRecord
 
   EVENT_TYPES = %w[
     return_created status_changed assigned reviewed signature_updated filing_updated tax_outcome_updated
     payment_updated portal_updated notice_updated note_updated details_updated
-    income_source_added income_source_updated income_source_removed
+    income_source_added income_source_updated income_source_removed approved sent_back
   ].freeze
   # cornerstone-tax history events Payroll doesn't record itself; only an
   # imported event (legacy_source_id, Phase 4 #994) keeps one by name.
@@ -51,6 +51,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
   validate { parent_in_same_organization(:tax_return) }
 
   scope :chronological, -> { order(:occurred_at, :id) }
+  scope :staff_review_actions, -> { where(actor_type: "staff", legacy_source_id: nil, event_type: %w[approved sent_back]) }
 
   def readonly?
     persisted? || super

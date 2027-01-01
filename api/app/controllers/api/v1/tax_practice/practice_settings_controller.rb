@@ -29,6 +29,7 @@ module Api
           changed = TaxPracticeSetting.transaction do
             setting = TaxPracticeSetting.lock_for!(tax_organization)
             previous_policy = setting.hosting_region_policy
+            previous_self_approval = setting.self_approval_policy
             permitted = normalized_setting_params
             setting.assign_normalized(permitted)
             if setting.will_save_change_to_hosting_region_policy? && !current_user.super_admin?
@@ -44,6 +45,10 @@ module Api
             if changed_fields.include?("hosting_region_policy")
               metadata[:previous_hosting_region_policy] = previous_policy
               metadata[:hosting_region_policy] = setting.hosting_region_policy
+            end
+            if changed_fields.include?("self_approval_policy")
+              metadata[:previous_self_approval_policy] = previous_self_approval
+              metadata[:self_approval_policy] = setting.self_approval_policy
             end
             record_tax_audit!("mutation", resource: setting, metadata: metadata)
             true
