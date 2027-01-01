@@ -40,6 +40,10 @@ module Api
           end
 
           skipped = TaxPracticeNotification.transaction do
+            if TaxReturns::BillDelivery.notice?(notice) && !TaxReturns::BillDelivery.lock_for_update?(@tax_return)
+              next false
+            end
+
             notice.lock!
             TaxReturns::StageNotice.skip!(notice).tap do |changed|
               next unless changed
@@ -84,11 +88,23 @@ module Api
           @tax_audit_tax_client_id = @tax_return&.tax_client_id
         end
 
+        # A bill that can't go out any more says so here too, like the fee card.
+        def email_payload(notice)
+          payload = TaxReturns::StageNotice.payload(notice)
+          return payload unless notice.status == "pending" && TaxReturns::BillDelivery.notice?(notice)
+
+          @bill ||= TaxReturns::Bill.for(@tax_return)
+          reason = TaxReturns::BillDelivery.waiting_skip_reason(notice, @tax_return, organization: tax_organization, bill: @bill)
+          return payload unless reason
+
+          payload.merge(status: "skipped", skip_reason: reason, skip_label: TaxReturns::StageNotice::SKIP_REASONS[reason])
+        end
+
         def state_payload(emails)
           client = @tax_return.tax_client
           choice = TaxReturns::StageNotice.portal_email_choice(client)
           {
-            client_emails: emails.map { |notice| TaxReturns::StageNotice.payload(notice) },
+            client_emails: emails.map { |notice| email_payload(notice) },
             client_emails_off: @tax_return.client_emails_off,
             client_wants_email: client.notification_preference != "none" && choice != "none",
             client_wants_action_emails_only: choice == "action_needed",

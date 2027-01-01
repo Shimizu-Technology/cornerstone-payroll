@@ -26,7 +26,10 @@ export function TaxReturnHistory({ taxReturn, showAll, onShowAll }: {
   const [all, setAll] = useState<TaxWorkflowEvent[]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const byItself = useRefreshMark(all !== undefined, attempt);
+  // Opening it again is somebody asking, however the page last read itself.
+  const [opened, setOpened] = useState({ showAll, times: 0 });
+  if (opened.showAll !== showAll) setOpened({ showAll, times: opened.times + (showAll ? 1 : 0) });
+  const byItself = useRefreshMark(all !== undefined, `${attempt}:${opened.times}`);
   const returnId = taxReturn.id;
   const known = taxReturn.events ?? [];
   const newestId = known[known.length - 1]?.id;

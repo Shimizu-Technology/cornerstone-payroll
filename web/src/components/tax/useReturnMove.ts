@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { clientEmailOutcome, emailChoice, stageEmailChanged } from '@/lib/tax-client-email';
 import { errorCode, isInReviewStage, signatureComplete, validationMessage } from '@/lib/tax-practice';
-import { taxPracticeApi, type TaxReturnDetail, type TaxReturnMoveFacts, type TaxWorkflowStage } from '@/services/tax-practice';
-import type { EmailPreviewState } from './useClientEmailPreview';
+import { taxPracticeApi, type TaxClientEmail, type TaxReturnDetail, type TaxReturnMoveFacts, type TaxWorkflowStage } from '@/services/tax-practice';
 import { REVIEW_REFUSAL, refusalFrom, seenOn, SIGNATURE_REFUSAL } from './useJoinedMove';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -20,8 +20,8 @@ export interface BlockedMove {
 export interface MoveChoices {
   /** Who should review it; undefined leaves the reviewer as it is. */
   reviewerId?: number | null;
-  skipEmail?: boolean;
-  preview?: EmailPreviewState;
+  /** Set when staff saw whether the client is emailed: true only when it said so and was left on. */
+  emailClient?: boolean;
 }
 
 export interface ReturnMove {
@@ -43,7 +43,11 @@ export interface ReturnMove {
  * Moving a return between the firm's stages, from the header's picker or the
  * next step: one set of rules, questions and answers for both.
  */
-export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDetail; onSaved: (saved: TaxReturnDetail) => void }): ReturnMove {
+export function useReturnMove({ taxReturn, onSaved, onStagesOld }: {
+  taxReturn?: TaxReturnDetail; onSaved: (saved: TaxReturnDetail) => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
+}): ReturnMove {
   const [busy, run] = useSingleFlight();
   const [message, setMessage] = useState<ReturnMessage>();
   const [blocked, setBlocked] = useState<BlockedMove>();
@@ -73,7 +77,7 @@ export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDet
   }
 
   function move(stage: TaxWorkflowStage, choices: MoveChoices, signature?: 'signed'): Promise<void> {
-    const { reviewerId, skipEmail = false, preview } = choices;
+    const { reviewerId, emailClient } = choices;
     return run(async () => {
       if (!taxReturn) return;
       const { id } = taxReturn;
@@ -82,14 +86,15 @@ export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDet
       const isLetter = taxReturn.return_type === 'notice';
       const notes: string[] = [];
       let saved: TaxReturnDetail;
+      let clientEmail: TaxClientEmail | null | undefined;
       // A letter never needs the client's signature, so nobody is asked about one: it goes with the move.
       const waived = isLetter && stage.requires_signature_before_entry && !signatureComplete(taxReturn.signature_status);
       const facts: TaxReturnMoveFacts | undefined = waived ? { signature_status: 'waived' } : signature && { signature_status: signature };
       try {
-        const options = { ...(skipEmail ? { skipClientEmail: true } : {}), ...(facts ? { facts, expected: seenOn(taxReturn) } : {}) };
-        saved = Object.keys(options).length > 0
-          ? await taxPracticeApi.transitionReturn(id, stage.id, options)
-          : await taxPracticeApi.transitionReturn(id, stage.id);
+        ({ return: saved, client_email: clientEmail } = await taxPracticeApi.moveReturn(id, stage.id, {
+          ...emailChoice(emailClient), ...(facts ? { facts, expected: seenOn(taxReturn) } : {}),
+        }));
+        if (stageEmailChanged(stage, clientEmail)) onStagesOld?.();
         onSaved(saved);
         if (facts) notes.push(waived ? 'It’s marked as not needing a signature.' : 'It’s marked signed.');
       } catch (error) {
@@ -108,8 +113,8 @@ export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDet
         return;
       }
       if (saved.signature_status === 'requested' && taxReturn.signature_status !== 'requested') notes.push('A signature request was recorded.');
-      if (skipEmail) notes.push('The client wasn’t emailed.');
-      else if (preview?.preview?.will_email) notes.push(`The client will be emailed in ${preview.preview.hold_minutes ?? 5} minutes.`);
+      const emailed = clientEmailOutcome(clientEmail, emailClient !== undefined);
+      if (emailed) notes.push(emailed);
 
       if (reviewerId !== undefined && reviewerId !== (saved.reviewed_by?.id ?? null)) {
         try {
@@ -118,7 +123,7 @@ export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDet
         } catch (error) {
           tell(() => {
             setAsking(undefined);
-            setMessage({ tone: 'error', text: `Moved to ${stage.name}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again').replace(/\.$/, '')}). Pick the reviewer under Details.` });
+            setMessage({ tone: 'error', text: `Moved to ${stage.name}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again').replace(/\.$/, '')}). Pick the reviewer under Details.${emailed ? ` ${emailed}` : ''}` });
           });
           return;
         }

@@ -60,7 +60,14 @@ module TaxReturns
       "email_on_hold" => "Client emails are on hold for this practice",
       "email_not_set_up" => "Email sending isn't set up",
       "demo_address_refused" => "A demo practice only emails approved addresses",
-      "not_delivered_here" => "This copy of the app doesn't send email"
+      "not_delivered_here" => "This copy of the app doesn't send email",
+      "bill_no_longer_owed" => "There’s nothing left to bill on this return",
+      "bill_in_invoices" => "This return has an invoice in Invoices",
+      "bill_changed" => "The bill changed before the email went out",
+      "bill_no_longer_shown" => "The client can no longer see this bill online",
+      "bill_email_changed" => "The client’s email address changed before the bill went out",
+      "bill_replaced" => "Replaced by a newer bill",
+      "bill_pdf_attachments_off" => "This copy of the app doesn’t send PDF attachments"
     }.freeze
 
     Preview = Data.define(:will_email, :subject, :skip_reason, :skip_label, :hold_minutes)
@@ -69,10 +76,12 @@ module TaxReturns
 
     # Records the client email for one stage change. from and to are stages
     # or stage IDs; skip: true records the notice as skipped by staff.
+    # real_skip_reason: with skip, a reason the preview would have given for
+    # not sending it is recorded instead, when there is one.
     # Returns the notice, or nil when the stage doesn't email the client or
     # the return is no longer in that stage.
-    def enqueue_for(tax_return, from:, to:, actor:, skip: false, now: Time.current)
-      enqueue_for_many([ [ tax_return, from ] ], to: to, actor: actor, skip: skip, now: now).first
+    def enqueue_for(tax_return, from:, to:, actor:, skip: false, real_skip_reason: false, now: Time.current)
+      enqueue_for_many([ [ tax_return, from ] ], to: to, actor: actor, skip: skip, real_skip_reason: real_skip_reason, now: now).first
     end
 
     # The bulk form: moves is a list of [tax_return, from_stage_or_id], all
@@ -92,7 +101,7 @@ module TaxReturns
     # Returns the notices (nil where none was recorded) in the caller's order.
     # A return listed more than once gets the same notice at each place, and
     # one delivery job.
-    def enqueue_for_many(moves, to:, actor:, skip: false, now: Time.current)
+    def enqueue_for_many(moves, to:, actor:, skip: false, real_skip_reason: false, now: Time.current)
       return [] if moves.empty?
 
       first_return = moves.find { |move| move&.first }&.first
@@ -112,13 +121,19 @@ module TaxReturns
           indexes.each do |index|
             tax_return, from = moves[index]
             results[index] = record_in_savepoint(chunk, tax_return, stage_id(from), to_stage,
-              actor: actor, skip: skip, now: now, gate: gate)
+              actor: actor, skip: skip, real_skip_reason: real_skip_reason, now: now, gate: gate)
           end
         end
       end
       audit_hold!(organization, results, actor) if gate == "email_on_hold"
       schedule_deliveries(results.select { |notice| notice&.status == "pending" && notice.previously_new_record? }.uniq(&:id))
       results
+    end
+
+    # The notice recorded when the return entered the stage it is in, or nil.
+    def recorded_for(tax_return)
+      event = entry_event(tax_return, tax_return.stage) if tax_return.stage
+      event && TaxPracticeNotification.for_organization(tax_return.organization_id).find_by(dedupe_key: dedupe_key(event))
     end
 
     # What one chunk of a bulk move reads up front, under the returns' locks.
@@ -142,16 +157,16 @@ module TaxReturns
       end
     end
 
-    def record_in_savepoint(chunk, tax_return, from_id, to_stage, actor:, skip:, now:, gate:)
+    def record_in_savepoint(chunk, tax_return, from_id, to_stage, actor:, skip:, real_skip_reason:, now:, gate:)
       TaxReturn.transaction(requires_new: true) do
-        record_notice(chunk, tax_return, from_id, to_stage, actor: actor, skip: skip, now: now, gate: gate)
+        record_notice(chunk, tax_return, from_id, to_stage, actor: actor, skip: skip, real_skip_reason: real_skip_reason, now: now, gate: gate)
       end
     rescue ActiveRecord::ActiveRecordError => error
       Rails.error.report(error, handled: true, context: { tax_return_id: tax_return.id, source: "tax_stage_notice" })
       record_unrecordable(chunk, tax_return, from_id, to_stage, actor: actor, now: now)
     end
 
-    def record_notice(chunk, tax_return, from_id, to_stage, actor:, skip:, now:, gate:)
+    def record_notice(chunk, tax_return, from_id, to_stage, actor:, skip:, real_skip_reason:, now:, gate:)
       return nil if to_stage.id == from_id
       # A stale caller (the return has moved on) records nothing.
       return nil unless chunk.stage_ids[tax_return.id] == to_stage.id
@@ -167,8 +182,13 @@ module TaxReturns
       return nil unless to_stage.notify_client
 
       client = chunk.clients[tax_return.tax_client_id]
-      reason = skip ? "staff_skipped" : recipient_skip_reason(tax_return, client, client_must_act: client_must_act?(to_stage),
-        portal_choice: chunk.portal_choices.fetch(client&.id, "email")) || gate
+      reason = unless skip && !real_skip_reason
+        recipient_skip_reason(tax_return, client, client_must_act: client_must_act?(to_stage),
+          portal_choice: chunk.portal_choices.fetch(client&.id, "email")) || gate
+      end
+      # These two are settled at delivery for an email that waits. This one never will.
+      reason ||= asked_already_reason(tax_return, to_stage) || demo_reason(tax_return.organization, client) if skip && real_skip_reason
+      reason ||= "staff_skipped" if skip
       # Kept with the chunk, so a return listed twice gets this notice back.
       chunk.existing[key] = create_notice!(tax_return, client, from_id, to_stage, event, actor: actor, now: now,
         status: reason ? "skipped" : "pending", skip_reason: reason, recipient_email: usable_address(client))
@@ -238,7 +258,8 @@ module TaxReturns
 
     def history(tax_return, limit: HISTORY_LIMIT)
       TaxPracticeNotification.for_organization(tax_return.organization_id)
-        .where(tax_return_id: tax_return.id, kind: [ KIND, DocumentRequestNotice::KIND ]).where.not(dedupe_key: nil)
+        .where(tax_return_id: tax_return.id, kind: [ KIND, DocumentRequestNotice::KIND, BillDelivery::KIND ], channel: "email")
+        .where.not(dedupe_key: nil)
         .order(created_at: :desc, id: :desc).limit(limit).to_a
     end
 
@@ -248,7 +269,8 @@ module TaxReturns
         skip_label: SKIP_REASONS[notice.skip_reason], failure_reason: notice.failure_reason, attempts: notice.attempts,
         stage_id: notice.metadata&.dig("to_stage_id"), sent_to_portal: notice.metadata&.dig("portal_link"),
         created_by_id: notice.created_by_id, deliver_after: notice.deliver_after&.iso8601,
-        sent_at: notice.sent_at&.iso8601, skipped_at: notice.skipped_at&.iso8601, created_at: notice.created_at.iso8601
+        sent_at: notice.sent_at&.iso8601, skipped_at: notice.skipped_at&.iso8601, created_at: notice.created_at.iso8601,
+        test_capture: notice.metadata["test_capture"] == true || notice.metadata["captured"] == true
       }
     end
 
@@ -258,7 +280,7 @@ module TaxReturns
 
     # An email this service or DocumentRequestNotice sends by itself.
     def client_email?(notice)
-      stage_notice?(notice) || DocumentRequestNotice.notice?(notice)
+      stage_notice?(notice) || DocumentRequestNotice.notice?(notice) || BillDelivery.notice?(notice)
     end
 
     # After the outermost commit, so the jobs never see an uncommitted
@@ -325,7 +347,7 @@ module TaxReturns
     # The address to record: the client's, when the email table can take it.
     def usable_address(client)
       address = client&.email.to_s.strip
-      address if address.match?(TaxPracticeNotification::EMAIL_FORMAT)
+      address if address.length <= 320 && address.match?(TaxPracticeNotification::EMAIL_FORMAT)
     end
 
     # Whether the stage leaves the client something to do or a return to

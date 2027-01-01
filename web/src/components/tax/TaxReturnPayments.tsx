@@ -33,6 +33,8 @@ export interface ClosingWithPayment {
   recordFiling: () => void;
   addSignedForm: () => void;
   sendForReview?: () => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
 }
 
 interface Props {
@@ -242,9 +244,10 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
         const next = await taxPracticeApi.recordPayment(returnId, {
           amount_cents: cents, received_on: draft.receivedOn, payment_method: draft.method,
           reference: draft.reference.trim() || null, note: draft.note.trim() || null, request_key: draft.key,
-        }, { expectedBalanceCents: owed, ...(close ? { close, ...(email.skip ? { skipClientEmail: true } : {}) } : {}) });
+        }, { expectedBalanceCents: owed, ...(close ? { close, ...email.choice } : {}) });
+        if (next.closed && email.changed(next.client_email)) closing.onStagesOld?.();
         onDone(next, !close ? [] : next.closed
-          ? [`The return is closed${next.stage ? `, in ${next.stage.name}` : ''}.`, ...email.said]
+          ? [`The return is closed${next.stage ? `, in ${next.stage.name}` : ''}.`, ...email.said(next.client_email)]
           : ['The return wasn’t closed, because someone moved it since.']);
       } catch (error) {
         const code = errorCode(error);
@@ -257,15 +260,17 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
           setRefusal({ text: 'We couldn’t tell whether the payment was recorded. Try again: it will be recorded only once.' });
           return;
         }
-        setRefusal({ code, text: `${validationMessage(error, 'The payment couldn’t be recorded.').replace(/([^.!?])$/, '$1.')} Nothing was recorded.` });
+        // Only an answer about what's owed says an earlier try never arrived: a saved payment is found before that is checked.
+        const kept = unsure && code !== 'payment_balance_changed' ? 'An earlier try may have been recorded: close this to see the payments.' : 'Nothing was recorded.';
+        setRefusal({ code, text: `${validationMessage(error, 'The payment couldn’t be recorded.').replace(/([^.!?])$/, '$1.')} ${kept}` });
         if (code === 'payment_balance_changed') onOutOfDate();
       }
     });
   }
 
-  const left = cents === null ? owed : owed - cents;
-  // Once told somebody else took a payment, the old amount isn't said next to the new one.
+  // Once told somebody else took a payment, the old amount isn't said next to the new one, nor used to work out the rest.
   const owedNow = refusal?.code === 'payment_balance_changed' ? balanceCents : owed;
+  const left = cents === null ? owedNow : owedNow - cents;
   const closeAnd = (next: () => void) => () => { onClose(unsure); next(); };
   return (
     <TaxDialog

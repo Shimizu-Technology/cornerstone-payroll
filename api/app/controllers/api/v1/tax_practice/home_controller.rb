@@ -28,6 +28,7 @@ module Api
           counts = list_query.counts
           waiting = next_up(skip)
           tasks = my_tasks
+          task_total = tasks.size < MAX_TASKS ? tasks.size : my_task_scope.count
           tax_audit("read", resource_type: "TaxReturn", metadata: { home: true, total: counts[:total],
             result_count: waiting.items.size, task_count: tasks.size }.merge(page_refresh_metadata))
           render json: {
@@ -38,7 +39,8 @@ module Api
                 { reason: item.reason, new_paper: item.new_paper, return: TaxReturnPayload.summary(item.tax_return, next_step: item.next_step) }
               end
             },
-            tasks: tasks.map { |task| PracticeOperationsPayload.daily_task(task, assigned_to_name: current_user.name) }
+            tasks: tasks.map { |task| PracticeOperationsPayload.daily_task(task, assigned_to_name: current_user.name) },
+            task_total: task_total
           }
         end
 
@@ -70,10 +72,17 @@ module Api
             end
         end
 
+        # In the board's order. When there are more than fit, the ones still
+        # to do come before any that are done.
         def my_tasks
+          my_task_scope.includes(:tax_client)
+            .order(PracticeDailyTask.arel_table[:status].in(PracticeDailyTask::DONE_STATUSES)).ordered
+            .limit(MAX_TASKS).sort_by { |task| [ task.position, task.id ] }
+        end
+
+        def my_task_scope
           PracticeDailyTask.for_organization(tax_organization)
             .where(task_date: PayrollBusinessClock.today, assigned_to_id: current_user.id)
-            .includes(:tax_client).ordered.limit(MAX_TASKS).to_a
         end
       end
     end

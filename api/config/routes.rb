@@ -192,6 +192,7 @@ Rails.application.routes.draw do
           collection do
             get :options
             get :summary
+            get :board
             post :bulk
             # A client, their return, its fee and the papers to ask for, in one save.
             post :start, to: "tax_return_starts#create"
@@ -225,6 +226,9 @@ Rails.application.routes.draw do
               post :cancel
               post :ask_again
             end
+          end
+          resource :bill, controller: "tax_return_bills", only: %i[show create] do
+            get :pdf
           end
           # §7216-safe Invoice Center link and one-click payment sync (#976).
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do

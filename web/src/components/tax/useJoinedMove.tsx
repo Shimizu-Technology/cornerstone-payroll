@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { ApiError } from '@/services/api';
 import {
-  taxPracticeApi, type TaxReturnDetail, type TaxReturnMoveFacts, type TaxReturnSeen, type TaxWorkflowStage,
+  taxPracticeApi, type TaxClientEmail, type TaxMoveEmailChoice, type TaxReturnDetail, type TaxReturnMoveFacts, type TaxReturnSeen, type TaxWorkflowStage,
 } from '@/services/tax-practice';
+import { clientEmailOutcome, emailChoice, stageEmailChanged } from '@/lib/tax-client-email';
 import { errorCode, RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, validationMessage } from '@/lib/tax-practice';
 import { ClientEmailNotice } from './ClientEmailNotice';
 import { needsReviewFor } from './returnStages';
@@ -62,21 +63,23 @@ export function refusalFrom(error: unknown, onLatest: (latest: TaxReturnDetail) 
 export function useMoveEmail(returnId: number, stage: TaxWorkflowStage | undefined, disabled: boolean): {
   /** False while it isn't known yet whether the client hears about it. */
   ready: boolean;
-  skip: boolean;
+  /** Goes with the save. */
+  choice: TaxMoveEmailChoice;
   notice: ReactNode;
-  /** For after the move. */
-  said: string[];
+  /** For after the move, from what the server did with the email. */
+  said: (email?: TaxClientEmail | null) => string[];
+  /** The stage emails clients now and didn't when it was read, or the other way round. */
+  changed: (email?: TaxClientEmail | null) => boolean;
 } {
   const asks = stage?.notify_client === true;
   const [emailClient, setEmailClient] = useState(true);
   const preview = useClientEmailPreview(returnId, asks ? stage.id : undefined);
-  const skip = asks && willEmailClient(preview) && !emailClient;
   return {
     ready: !asks || previewReady(preview),
-    skip,
+    choice: emailChoice(asks && willEmailClient(preview) && emailClient),
     notice: asks ? <ClientEmailNotice state={preview} emailClient={emailClient} onChange={setEmailClient} disabled={disabled} /> : null,
-    said: skip ? ['The client wasn’t emailed.']
-      : asks && preview?.preview?.will_email ? [`The client will be emailed in ${preview.preview.hold_minutes ?? 5} minutes.`] : [],
+    said: (email) => [clientEmailOutcome(email, asks) ?? []].flat(),
+    changed: (email) => stageEmailChanged(stage, email),
   };
 }
 
@@ -87,6 +90,8 @@ interface Options {
   busy: boolean;
   /** Takes in the return as somebody else left it. */
   onLatest: (latest: TaxReturnDetail) => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
 }
 
 /**
@@ -95,7 +100,7 @@ interface Options {
  * same request can be sent again after a lost answer, and a change somebody
  * else made meanwhile is never undone.
  */
-export function useJoinedMove({ taxReturn, stage: wanted, busy, onLatest }: Options): {
+export function useJoinedMove({ taxReturn, stage: wanted, busy, onLatest, onStagesOld }: Options): {
   /** Left out when the return can't move now. */
   stage?: TaxWorkflowStage;
   /** It would move, but nobody has reviewed it. */
@@ -114,8 +119,9 @@ export function useJoinedMove({ taxReturn, stage: wanted, busy, onLatest }: Opti
     const to = move ? stage : undefined;
     try {
       if (!to) return { saved: await taxPracticeApi.updateReturn(taxReturn.id, facts, { expected }), notes: [] };
-      const saved = await taxPracticeApi.transitionReturn(taxReturn.id, to.id, { facts, expected, ...(email.skip ? { skipClientEmail: true } : {}) });
-      return { saved, notes: [`Moved to ${to.name}.`, ...email.said] };
+      const { return: saved, client_email: clientEmail } = await taxPracticeApi.moveReturn(taxReturn.id, to.id, { facts, expected, ...email.choice });
+      if (email.changed(clientEmail)) onStagesOld?.();
+      return { saved, notes: [`Moved to ${to.name}.`, ...email.said(clientEmail)] };
     } catch (error) {
       const refusal = refusalFrom(error, onLatest);
       if (refusal.reason === 'review' && to) setRefused(true);

@@ -1,7 +1,7 @@
-import { isReadyForPickupStage, signatureComplete } from '@/lib/tax-practice';
+import { FILED_STATUSES, isReadyForPickupStage, signatureComplete } from '@/lib/tax-practice';
 import type { TaxReturnDetail, TaxWorkflowStage } from '@/services/tax-practice';
 
-export const inOrder = (a: TaxWorkflowStage, b: TaxWorkflowStage) => a.position - b.position || a.id - b.id;
+export const inOrder = (a: TaxWorkflowStage, b: TaxWorkflowStage): number => a.position - b.position || a.id - b.id;
 
 /** Where a finished return goes: the same stage the server closes one into. */
 export function finishedStage(stages: TaxWorkflowStage[]): TaxWorkflowStage | undefined {
@@ -25,7 +25,8 @@ export function stagesAhead(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage
     ?? (filing ? undefined : ahead.find((stage) => stage.requires_signature_before_entry && !isReadyForPickupStage(stage)));
   // Past the stage it is filed in, and no further than the one where the client picks it up.
   const pickup = active.find(isReadyForPickupStage);
-  const toPickup = ahead.find((stage) => (!filing || inOrder(stage, filing) > 0) && (!pickup || inOrder(stage, pickup) <= 0) && stage.id !== toFile?.id);
+  const filedIn = filing ?? toFile;
+  const toPickup = ahead.find((stage) => (!filedIn || inOrder(stage, filedIn) > 0) && (!pickup || inOrder(stage, pickup) <= 0) && stage.id !== toFile?.id);
   return { toFile, toPickup };
 }
 
@@ -35,9 +36,10 @@ export function needsReviewFor(taxReturn: TaxReturnDetail, stage?: TaxWorkflowSt
   return Boolean(stage?.requires_review_before_entry && taxReturn.return_type !== 'notice' && review && !review.approved_at && !review.before_rule);
 }
 
-/** Whether it can be closed along with taking its payment. */
+/** Whether it can be closed along with taking its payment, by the server's own rule: a day it was filed counts, a rejected filing doesn't. */
 export function canClose(taxReturn: TaxReturnDetail, done?: TaxWorkflowStage): boolean {
   if (!done || taxReturn.stage?.is_terminal) return false;
-  const filed = ['filed_drt', 'filed_irs', 'paper_filed', 'accepted'].includes(taxReturn.filing_status ?? '');
+  const status = taxReturn.filing_status;
+  const filed = status !== 'rejected' && (Boolean(taxReturn.filed_at) || (status !== undefined && FILED_STATUSES.includes(status)));
   return taxReturn.return_type === 'notice' || (filed && signatureComplete(taxReturn.signature_status));
 }

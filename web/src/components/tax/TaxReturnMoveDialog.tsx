@@ -45,7 +45,7 @@ function MoveDialog({ taxReturn, move, people, asking }: {
           disabled={stage.notify_client && !previewReady(preview)}
           onClick={() => move.confirm({
             ...(asksReviewer ? { reviewerId: reviewer ? Number(reviewer) : null } : {}),
-            skipEmail: willEmailClient(preview) && !emailClient, preview,
+            ...(stage.notify_client ? { emailClient: willEmailClient(preview) && emailClient } : {}),
           })}
         >
           {asksReviewer ? 'Send for review' : `Move to ${stage.name}`}

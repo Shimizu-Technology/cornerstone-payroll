@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { Plus } from 'lucide-react';
+import { FileText, Plus, Send } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { useReturnPayments } from '@/hooks/useReturnPayments';
-import { billOf, formatCents, hasBillToShow } from '@/lib/tax-practice';
+import { billAction, billOf, formatCents } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import type { TaxReturnDetail } from '@/services/tax-practice';
 import { FactRow, Fold, ReturnCard, WhenSeen } from './ReturnCard';
-import { ShareBillOffer, TaxBillSharing } from './TaxBillSharing';
+import { TaxBillSharing } from './TaxBillSharing';
 import { TaxInvoiceLinkPanel } from './TaxInvoiceLinkPanel';
 import { FeeDialog } from './TaxReturnFees';
 import { TaxReturnPayments, type ClosingWithPayment } from './TaxReturnPayments';
@@ -17,11 +17,12 @@ interface Props {
   taxReturn: TaxReturnDetail;
   onSaved: (saved: TaxReturnDetail) => void;
   onReload: () => void;
+  onSendBill: () => void;
   /** The page's next step and this card's button open the same form. */
   recording: boolean;
   onRecordingChange: (recording: boolean) => void;
   closing: ClosingWithPayment;
-  /** The address asked for this part (from Bills or Invoices), so the bill and the invoice are open. */
+  /** The address asked for this part (from Bills or Invoices). */
   billNow: boolean;
   /** A new value opens the invoice and goes to it. */
   invoiceAsked: number;
@@ -31,15 +32,14 @@ interface Props {
 }
 
 /** Everything about money on one return: the fee, what's paid and owed, what the client sees, and an invoice if there is one. */
-export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRecordingChange, closing, billNow, invoiceAsked, onGoToInvoice, onRecorded }: Props): ReactElement {
+export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, recording, onRecordingChange, closing, billNow, invoiceAsked, onGoToInvoice, onRecorded }: Props): ReactElement {
   const { user } = useAuth();
   const [wanted, setWanted] = useState(false);
   const payments = useReturnPayments(taxReturn, wanted);
   const [editingFee, setEditingFee] = useState(false);
-  const [saved, setSaved] = useState<{ share: boolean }>();
-  const [billOpen, setBillOpen] = useState(billNow);
+  const [saved, setSaved] = useState(false);
   const [linesOpen, setLinesOpen] = useState(false);
-  const [invoiceOpen, setInvoiceOpen] = useState(billNow || Boolean(taxReturn.linked_invoice_id));
+  const [invoiceOpen, setInvoiceOpen] = useState(Boolean(taxReturn.linked_invoice_id));
   const hasInvoices = user?.organization_modules?.includes('org.firm_ops') === true;
   const bill = billOf(taxReturn);
   const issued = bill.source === 'invoice';
@@ -48,10 +48,11 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
   const hasFee = bill.fee_cents > 0 || waived || (taxReturn.gross_fee_cents ?? 0) > 0;
   const hasMoney = hasFee || bill.paid_cents > 0 || bill.overpaid_cents > 0;
   const lines = taxReturn.fee_line_items ?? [];
-  const shown = taxReturn.bill_shared === true && taxReturn.portal_visible === true;
+  const send = billAction(taxReturn);
+  const BillIcon = taxReturn.linked_invoice_id ? FileText : Send;
   const takesPayments = !taxReturn.linked_invoice_id && payments.data?.recorded_on !== 'invoice' && !waived;
 
-  useEffect(() => { if (billNow) { setBillOpen(true); setInvoiceOpen(true); } }, [billNow]);
+  useEffect(() => { if (billNow && taxReturn.linked_invoice_id) setInvoiceOpen(true); }, [billNow, taxReturn.linked_invoice_id]);
   useEffect(() => { if (taxReturn.linked_invoice_id) setInvoiceOpen(true); }, [taxReturn.linked_invoice_id]);
 
   // The invoice's heading is there once its part is open.
@@ -75,7 +76,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
 
   return (
     <ReturnCard part="fees" title="Our fee" badge={badge}
-      actions={<Button type="button" variant="outline" size="sm" onClick={() => { setSaved(undefined); setEditingFee(true); }}>{hasFee ? 'Change the fee' : 'Add the fee'}</Button>}
+      actions={<Button type="button" variant="outline" size="sm" onClick={() => { setSaved(false); setEditingFee(true); }}>{hasFee ? 'Change the fee' : 'Add the fee'}</Button>}
     >
       {(hasMoney || taxReturn.payment_notes) && (
         <dl aria-label="What is owed" className="mt-1">
@@ -102,15 +103,15 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
           </dl>
         </Fold>
       )}
-      {takesPayments && (
-        <Button type="button" variant="outline" size="sm" className="mt-1" onClick={() => onRecordingChange(true)}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Record a payment</Button>
-      )}
-      {saved && (
-        <div className="mt-2 space-y-2" aria-live="polite">
-          <p className="text-sm text-success-800">Fee saved.</p>
-          {saved.share && <ShareBillOffer returnId={taxReturn.id} portalVisible={taxReturn.portal_visible === true} onShared={onSaved} />}
-        </div>
-      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {send && (
+          <Button type="button" onClick={onSendBill}><BillIcon aria-hidden="true" className="mr-2 h-4 w-4" />{send}</Button>
+        )}
+        {takesPayments && (
+          <Button type="button" variant="outline" onClick={() => onRecordingChange(true)}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Record a payment</Button>
+        )}
+      </div>
+      {saved && <p className="mt-2 text-sm text-success-800" role="status">Fee saved.</p>}
       <div className="mt-2">
         <WhenSeen now={recording} label="Show payments" onSeen={() => setWanted(true)}>
           <TaxReturnPayments
@@ -120,16 +121,24 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
           />
         </WhenSeen>
       </div>
-      {(hasBillToShow(taxReturn) || shown || bill.source === 'voided_invoice') && (
-        <div className="border-t border-neutral-200 pt-1">
-          <Fold label={shown ? 'Bill: the client can see it' : 'Bill: the client can’t see it'} open={billOpen} onOpenChange={setBillOpen}>
-            <TaxBillSharing taxReturn={taxReturn} paymentInstructionsSet={payments.data?.payment_instructions_set} onSaved={onSaved} />
-          </Fold>
-        </div>
+      {(hasFee || taxReturn.bill_shared || taxReturn.bill_delivery?.last) && (
+        <TaxBillSharing taxReturn={taxReturn} onSaved={onSaved} />
       )}
-      {hasInvoices && (
+      {taxReturn.linked_invoice_id && (
+        <p className="py-2 text-sm text-neutral-700">
+          {bill.source === 'voided_invoice'
+            ? 'The invoice was voided. Unlink it before sending a new bill.'
+            : issued
+              ? 'This return is billed through Invoices. Send any reminder from that invoice.'
+              : 'This return has a draft in Invoices. Send that invoice so the client gets one bill.'}
+        </p>
+      )}
+      {taxReturn.bill_delivery?.blocked_by_invoice && (
+        <p className="py-2 text-sm text-neutral-700">{taxReturn.bill_delivery.invoice_message ?? 'An invoice from this return is still in Invoices. Open it there before preparing a new bill.'}</p>
+      )}
+      {hasInvoices && (taxReturn.linked_invoice_id || (!waived && (bill.balance_cents > 0 || !hasMoney))) && (
         <div className="border-t border-neutral-200 pt-1">
-          <Fold label={taxReturn.linked_invoice_id ? 'Invoice' : 'Make an invoice'} openLabel="Hide the invoice" open={invoiceOpen} onOpenChange={setInvoiceOpen}>
+          <Fold label={taxReturn.linked_invoice_id ? 'Invoice' : 'Bill through Invoices instead'} open={invoiceOpen} onOpenChange={setInvoiceOpen}>
             <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={onReload} />
           </Fold>
         </div>
@@ -141,8 +150,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
           onSaved={(next) => {
             setEditingFee(false);
             onSaved(next);
-            // Offered after a save that leaves a fee the client can't see.
-            setSaved({ share: !next.bill_shared && hasBillToShow(next) && next.payment_status !== 'waived' });
+            setSaved(true);
           }}
         />
       )}

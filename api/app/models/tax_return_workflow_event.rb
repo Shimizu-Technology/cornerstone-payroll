@@ -15,7 +15,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
   EVENT_TYPES = %w[
     return_created status_changed assigned reviewed signature_updated filing_updated tax_outcome_updated
     payment_updated portal_updated notice_updated note_updated details_updated
-    income_source_added income_source_updated income_source_removed approved sent_back
+    income_source_added income_source_updated income_source_removed approved sent_back bill_prepared
   ].freeze
   # cornerstone-tax history events Payroll doesn't record itself; only an
   # imported event (legacy_source_id, Phase 4 #994) keeps one by name.

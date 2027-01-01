@@ -8,11 +8,12 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import type { TaxBillsState } from '@/hooks/useTaxBills';
 import { formatDate } from '@/lib/display-date';
-import { RETURN_TYPE_LABELS, taxReturnPath } from '@/lib/tax-practice';
+import { RETURN_TYPE_LABELS, taxReturnPath, validationMessage } from '@/lib/tax-practice';
 import { formatCurrency } from '@/lib/utils';
-import type { TaxBill } from '@/services/tax-practice';
-import { ShareBillOffer } from './TaxBillSharing';
+import { taxPracticeApi, type TaxBill, type TaxReturnDetail } from '@/services/tax-practice';
+import { ShowToClient } from './ShowToClient';
 import { Segmented } from './TaxFormParts';
+import { useSingleFlight } from './useSingleFlight';
 
 const PAGE = 10;
 const CLOSED = new Set(['paid', 'voided', 'uncollectible', 'archived']);
@@ -158,8 +159,34 @@ export function TaxBillNextSteps({ status, sent, taxReturn, returnId, onShared }
         )}
       </Alert>
       {taxReturn && !taxReturn.bill_shared && !draft && !closed && (
-        <ShareBillOffer key={taxReturn.id} returnId={taxReturn.id} portalVisible={taxReturn.portal_visible} onShared={onShared} />
+        <ShareInvoiceBillOffer key={taxReturn.id} returnId={taxReturn.id} portalVisible={taxReturn.portal_visible} onShared={onShared} />
       )}
     </div>
+  );
+}
+
+function ShareInvoiceBillOffer({ returnId, portalVisible, onShared }: {
+  returnId: number; portalVisible: boolean; onShared: (saved: TaxReturnDetail) => void;
+}): ReactElement {
+  const [busy, run] = useSingleFlight();
+  const [failure, setFailure] = useState<string>();
+  const [shared, setShared] = useState(false);
+  if (shared) return <Alert tone="success">The client can now see this bill in their portal.</Alert>;
+  return (
+    <ShowToClient
+      thing="bill" returnShown={portalVisible} busy={busy} failure={failure}
+      onShow={() => {
+        void run(async () => {
+          setFailure(undefined);
+          try {
+            const saved = await taxPracticeApi.updateReturn(returnId, { bill_shared: true, portal_visible: true });
+            setShared(true);
+            onShared(saved);
+          } catch (error) {
+            setFailure(validationMessage(error, 'The bill couldn’t be shown to the client.'));
+          }
+        });
+      }}
+    />
   );
 }

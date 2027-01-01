@@ -28,19 +28,20 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-async function openApproval() {
+async function openApproval(onSaved = vi.fn()) {
   const user = userEvent.setup();
   if (!taxReturn.review) throw new Error('Needs a review');
-  render(<ReviewDialog taxReturn={taxReturn} review={taxReturn.review} action="approve" onSaved={vi.fn()} onReload={vi.fn()} onClose={vi.fn()} />);
+  render(<ReviewDialog taxReturn={taxReturn} review={taxReturn.review} action="approve" onSaved={onSaved} onReload={vi.fn()} onClose={vi.fn()} />);
   return user;
 }
 
+/** What was sent about the client's email. */
 async function skipSent(user: ReturnType<typeof userEvent.setup>) {
   const submit = screen.getByRole('button', { name: 'Approve and move to Ready to Sign' }) as HTMLButtonElement;
   await waitFor(() => expect(submit.disabled).toBe(false));
   await user.click(submit);
   await waitFor(() => expect(api.approveReturn).toHaveBeenCalledTimes(1));
-  return api.approveReturn.mock.calls[0][1].skip_client_email;
+  return api.approveReturn.mock.calls[0][2];
 }
 
 describe('What an approval says about the client’s email', () => {
@@ -48,20 +49,33 @@ describe('What an approval says about the client’s email', () => {
     api.previewClientEmail.mockResolvedValue(held);
     const user = await openApproval();
     expect(await screen.findByText(/emails are on hold for this practice/)).toBeTruthy();
-    expect(await skipSent(user)).toBe(false);
+    // The server records the real reason before staff's choice.
+    expect(await skipSent(user)).toEqual({ skipClientEmail: true, realSkipReason: true });
   });
 
   it('sends the email unless staff untick it', async () => {
     api.previewClientEmail.mockResolvedValue(sending);
     const user = await openApproval();
     await screen.findByRole('checkbox', { name: /Email the client/ });
-    expect(await skipSent(user)).toBe(false);
+    expect(await skipSent(user)).toEqual({});
   });
 
   it('says staff skipped it when they untick it', async () => {
     api.previewClientEmail.mockResolvedValue(sending);
     const user = await openApproval();
     await user.click(await screen.findByRole('checkbox', { name: /Email the client/ }));
-    expect(await skipSent(user)).toBe(true);
+    expect(await skipSent(user)).toEqual({ skipClientEmail: true, realSkipReason: true });
+  });
+
+  it('sends nothing when the stage began emailing after the page loaded, and says so', async () => {
+    const quiet = { ...taxReturn, review: { ...taxReturn.review, next_stage: { id: 5, name: 'Ready to Sign', notify_client: false } } } as TaxReturnDetail;
+    const onSaved = vi.fn();
+    const onStagesOld = vi.fn();
+    api.approveReturn.mockResolvedValue({ return: quiet, message: null, client_email: { id: 4, status: 'skipped', skip_reason: 'staff_skipped', skip_label: 'Staff chose not to email the client', created_at: version, deliver_after: null } });
+    if (!quiet.review) throw new Error('Needs a review');
+    render(<ReviewDialog taxReturn={quiet} review={quiet.review} action="approve" onSaved={onSaved} onReload={vi.fn()} onStagesOld={onStagesOld} onClose={vi.fn()} />);
+    expect(await skipSent(userEvent.setup())).toEqual({ skipClientEmail: true, realSkipReason: true });
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(quiet, 'Return approved. This stage emails clients now, and the client wasn’t emailed.'));
+    expect(onStagesOld).toHaveBeenCalledTimes(1);
   });
 });

@@ -24,7 +24,9 @@ const UNKNOWN_STATUS: StatusStyle = { label: 'Unknown', variant: 'outline' };
 
 const LATEST = 3;
 
-function statusStyle(status: string): StatusStyle {
+function statusStyle({ status, test_capture }: TaxClientEmail): StatusStyle {
+  if (test_capture && status === 'pending') return { label: 'Test email waiting', variant: 'info' };
+  if (test_capture && status === 'sent') return { label: 'Test email saved', variant: 'success' };
   return Object.hasOwn(STATUS, status) ? STATUS[status as TaxClientEmailStatus] : UNKNOWN_STATUS;
 }
 
@@ -46,6 +48,8 @@ function normalizeClientEmailState(raw: unknown): TaxClientEmailState {
 }
 
 function detail(email: TaxClientEmail): string {
+  if (email.test_capture && email.status === 'sent') return 'No email went to the client.';
+  if (email.test_capture && email.status === 'pending') return `Test email runs ${guamDateTime(email.deliver_after)}`;
   if (email.status === 'sent') return `Sent ${guamDateTime(email.sent_at)}${email.sent_to_portal ? ' · with a portal link' : ''}`;
   if (email.status === 'pending') {
     return email.attempts > 0 ? `Trying again soon (${email.attempts} tries so far)` : `Goes out ${guamDateTime(email.deliver_after)}`;
@@ -61,7 +65,7 @@ export function TaxReturnClientEmails({ returnId, clientHref, refreshKey, onChan
   clientHref?: string;
   /** A new value reads the list again: a move or an ask may have put an email in line. */
   refreshKey?: string;
-  /** After the "Don't email" switch is saved on the return. */
+  /** After an email is stopped or the switch is saved. */
   onChanged?: () => void;
 }): ReactElement {
   const [state, setState] = useState<TaxClientEmailState>();
@@ -101,6 +105,7 @@ export function TaxReturnClientEmails({ returnId, clientHref, refreshKey, onChan
       try {
         const updated = await taxPracticeApi.skipClientEmail(returnId, email.id);
         setState((current) => current && { ...current, client_emails: current.client_emails.map((item) => (item.id === updated.id ? updated : item)) });
+        onChanged?.();
       } catch (error) {
         setProblem(validationMessage(error, 'That email couldn’t be stopped. It may already be on its way.'));
         setAttempt((value) => value + 1);
@@ -154,12 +159,12 @@ export function TaxReturnClientEmails({ returnId, clientHref, refreshKey, onChan
                   <div className="min-w-0 space-y-1">
                     <p className="break-words text-sm font-semibold text-neutral-950">{email.subject || 'Client status email'}</p>
                     <p className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-600">
-                      <Badge variant={statusStyle(email.status).variant}>{statusStyle(email.status).label}</Badge>
+                      <Badge variant={statusStyle(email).variant}>{statusStyle(email).label}</Badge>
                       {detail(email) && <span>{detail(email)}</span>}
                     </p>
                   </div>
                   {email.status === 'pending' && (
-                    <Button type="button" variant="outline" disabled={busy} onClick={() => { void stop(email); }}>Don’t send</Button>
+                    <Button type="button" variant="outline" disabled={busy} onClick={() => { void stop(email); }}>{email.test_capture ? 'Stop test email' : 'Don’t send'}</Button>
                   )}
                 </li>
               ))}

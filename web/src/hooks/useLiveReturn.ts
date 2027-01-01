@@ -7,6 +7,8 @@ import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
 
 /** How often an open return asks whether anything on it changed: one small question while nothing did. */
 export const RETURN_REFRESH_MS = 60_000;
+/** The same while a bill email is waiting to go, so what became of it shows soon after. */
+export const WAITING_BILL_REFRESH_MS = 30_000;
 /** How long after the last touch, key or scroll the page still counts as being used. */
 const IDLE_MS = 2_000;
 /** How long a text box with the cursor in it still counts as being typed in. What's in it is kept either way. */
@@ -111,7 +113,7 @@ function holdPlace(page: HTMLElement, places: Place[]): () => void {
 
 /**
  * Keeps an open return current: what somebody else did, or a paper the client
- * just sent, shows by itself. While nobody changed anything it asks one small
+ * just sent, or a bill email that went out, shows by itself. While nobody changed anything it asks one small
  * question a minute, only in a tab somebody can see. What did change waits
  * until the person isn't typing, choosing, saving or in a form, and then shows
  * without moving what they're looking at or taking the focus.
@@ -123,7 +125,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
   /** Something newer is about to show. */
   onChanged: (next: TaxReturnDetail) => void;
 }): { outOfDate: boolean; tryAgain: () => void } {
-  const { changesHere, refreshed, forget, reload } = record;
+  const { changesHere, refreshed, reached, forget, reload } = record;
   const free = useFree(page);
   const [outOfDate, setOutOfDate] = useState(false);
   const places = useRef<Place[] | null>(null);
@@ -145,7 +147,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
   });
 
   useLiveRefresh({
-    intervalMs: RETURN_REFRESH_MS,
+    intervalMs: taxReturn.bill_delivery?.last?.status === 'pending' ? WAITING_BILL_REFRESH_MS : RETURN_REFRESH_MS,
     enabled: taxReturn.version !== undefined,
     resetKey: taxReturn.id,
     onRefresh: async (signal) => {
@@ -155,6 +157,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
       const next = await taxPracticeApi.refreshReturn(taxReturn.id, shown.current.version, signal);
       if (signal.aborted) return;
       setOutOfDate(false);
+      reached();
       if (!next) return;
       await untilFree(signal);
       // Something saved here in the meantime is newer than this answer. The next one has both.

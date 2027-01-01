@@ -13,7 +13,7 @@ import { cn, formatGuamDate } from '@/lib/utils';
 import { useRefreshMark } from '@/hooks/useRefreshMark';
 import { trackedFetch } from '@/lib/tracked-fetch';
 import { ApiError } from '@/services/api';
-import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory, type TaxDocumentRequest } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory, type TaxDocumentPage, type TaxDocumentRequest } from '@/services/tax-practice';
 import { CheckboxRow, ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { SIGNED_FORM_LABEL, uploadProblem } from './taxUploads';
 import { useSingleFlight } from './useSingleFlight';
@@ -24,6 +24,24 @@ const CATEGORIES = DOCUMENT_CATEGORIES;
 function mergeDocuments(current: TaxDocument[] | undefined, added: TaxDocument[]): TaxDocument[] {
   const seen = new Set((current ?? []).map((document) => document.id));
   return [...(current ?? []), ...added.filter((document) => !seen.has(document.id))];
+}
+
+/**
+ * The list from its start, as far as it already shows: everything somebody
+ * asked to see, and what was added since. When it showed all there was, it
+ * still does.
+ */
+async function readAsFar(returnId: number, listed: { documents: TaxDocument[]; more: boolean }, refresh: boolean, signal: AbortSignal): Promise<TaxDocumentPage> {
+  const last = Math.max(0, ...listed.documents.map((document) => document.id));
+  const many = listed.documents.length > 50;
+  const params = { ...(refresh ? { refresh } : {}), ...(refresh || many ? { per_page: many ? 100 : 50 } : {}) };
+  let { documents, nextAfterId } = await taxPracticeApi.listDocuments(returnId, params, signal);
+  while (nextAfterId && !signal.aborted && (!listed.more || nextAfterId < last)) {
+    const page: TaxDocumentPage = await taxPracticeApi.listDocuments(returnId, { ...params, per_page: 100, after_id: nextAfterId }, signal);
+    documents = mergeDocuments(documents, page.documents);
+    nextAfterId = page.nextAfterId;
+  }
+  return { documents, nextAfterId };
 }
 
 /** At most this many files go up in one batch. */
@@ -547,8 +565,8 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
   const [busy, run] = useSingleFlight();
   const generation = useRef(0);
   const byItself = useRefreshMark(documents !== undefined, `${attempt}:${refreshKey}`);
-  const listed = useRef(0);
-  useEffect(() => { listed.current = documents?.length ?? 0; }, [documents]);
+  const listed = useRef<{ documents: TaxDocument[]; more: boolean }>({ documents: [], more: true });
+  useEffect(() => { listed.current = { documents: documents ?? [], more: documents === undefined || nextAfterId !== null }; }, [documents, nextAfterId]);
   const [previewing, setPreviewing] = useState<TaxDocument | null>(null);
   const [scrollToId, setScrollToId] = useState<number>();
   // Documents this vault has already reported as removed, so a repeated delete (or a 404 after one) never takes the
@@ -579,9 +597,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
     generation.current += 1;
     setLoadError(false);
     setLoadingMore(false);
-    const refresh = byItself();
-    // Read again by itself, it keeps as many as somebody had already asked to see.
-    taxPracticeApi.listDocuments(returnId, refresh ? { refresh, per_page: Math.min(100, Math.max(50, listed.current)) } : {}, controller.signal)
+    readAsFar(returnId, listed.current, byItself(), controller.signal)
       .then((page) => {
         if (controller.signal.aborted) return;
         setDocuments(page.documents);

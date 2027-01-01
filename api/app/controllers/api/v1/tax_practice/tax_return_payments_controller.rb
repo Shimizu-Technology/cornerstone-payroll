@@ -33,7 +33,9 @@ module Api
 
         # POST /api/v1/tax_practice/returns/:return_id/payments
         # { payment: { amount_cents, received_on, payment_method, reference, note, request_key },
-        #   close: true, skip_client_email: true, expected_balance_cents }
+        #   close: true, skip_client_email: true, real_skip_reason: true, expected_balance_cents }
+        # The email choices are those of any move (TaxReturnWrites), and
+        # client_email in the answer is what was recorded for it.
         # expected_balance_cents is what the person saw as still owed: when it
         # has changed (somebody else took the money), nothing is recorded.
         def create
@@ -162,8 +164,9 @@ module Api
         def close_payload
           return {} unless closing?
 
-          { closed: @tax_return.stage&.is_terminal == true, stage: TaxReturnPayload.stage_reference(@tax_return.stage),
-            previous_stage_id: nil, client_email: nil }.merge(@closed_from || {})
+          closed = @tax_return.stage&.is_terminal == true
+          { closed: closed, stage: TaxReturnPayload.stage_reference(@tax_return.stage) }
+            .merge(@closed_from || { previous_stage_id: nil, client_email: (client_email_already_recorded if closed) })
         end
 
         # The block's result, with a refusal logged and rendered as 422 (409 for

@@ -271,6 +271,7 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
           tax_return_id: record.id, linked: true, invoice_id: 401, invoice_number: 'INV-0042', status: 'draft', total: '250.0',
           amount_paid: '0.0', balance_due: '250.0', paid: false, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9,
         };
+        record.linked_invoice_id = state.invoice.invoice_id;
         return json({ invoice_link: state.invoice }, 201);
       }
       if (rest === '/invoice_link/sync_payment') {
@@ -457,6 +458,8 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/returns?state=all');
       const status = page.getByLabel('Status for Sample Taxpayer, 2026 1040').filter({ visible: true });
       await status.selectOption('5');
+      await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
+      await page.getByRole('button', { name: 'Move to Ready to Sign' }).click();
       await expect(page.getByText(/A reviewer needs to approve this first/)).toBeVisible();
       await expect(status).toHaveValue('4');
     });
@@ -643,8 +646,9 @@ for (const viewport of VIEWPORTS) {
     test('J1: dual-authorized staff invoice a return through Invoice Center and copy its payment in one click', async ({ page }) => {
       const state = await mockApi(page, { firmOps: true });
       await page.goto('/tax/returns/71/fees');
+      await page.getByRole('button', { name: 'Bill through Invoices instead' }).click();
       const panel = page.getByRole('region', { name: 'Invoice', exact: true });
-      await expect(panel.getByText(/Tax bills are kept apart/)).toBeVisible();
+      await expect(panel.getByText(/a customer pays for several things on one invoice/)).toBeVisible();
       await panel.getByRole('button', { name: 'Make the draft invoice' }).click();
       await expect(panel.getByText(/Draft invoice INV-0042 is made. Nothing has been sent yet/)).toBeVisible();
       await expect(panel.getByRole('link', { name: 'Open the bill to send it' })).toHaveAttribute('href', '/tools/invoices?invoice=401&finance_book_id=9&organization_id=1');
@@ -657,6 +661,7 @@ for (const viewport of VIEWPORTS) {
     test('linked tax invoice window uses a temporary book and sends fee changes back to the return', async ({ page }) => {
       await mockApi(page, { firmOps: true });
       await page.goto('/tax/returns/71/fees');
+      await page.getByRole('button', { name: 'Bill through Invoices instead' }).click();
       await page.getByRole('button', { name: 'Make the draft invoice' }).click();
       await page.getByRole('link', { name: 'Open the bill to send it' }).click();
       const window = page.getByRole('dialog', { name: 'Draft · Sample Taxpayer' });

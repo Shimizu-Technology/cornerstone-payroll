@@ -22,6 +22,8 @@ interface Props {
   onUploaded: (document: TaxDocument) => void;
   onSaved: (saved: TaxReturnDetail, message: string) => void;
   onLatest: (latest: TaxReturnDetail) => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
   onSendForReview?: () => void;
   onClose: () => void;
 }
@@ -32,7 +34,7 @@ interface Props {
  * checked for viruses like any other before anyone can open it. Then the
  * signature and the move are one save.
  */
-export function SignedFormDialog({ taxReturn, stage: wanted, document: already, onUploaded, onSaved, onLatest, onSendForReview, onClose }: Props): ReactElement {
+export function SignedFormDialog({ taxReturn, stage: wanted, document: already, onUploaded, onSaved, onLatest, onStagesOld, onSendForReview, onClose }: Props): ReactElement {
   const [file, setFile] = useState<File>();
   const [uploaded, setUploaded] = useState(already);
   const [signedOn, setSignedOn] = useState(guamToday());
@@ -40,13 +42,13 @@ export function SignedFormDialog({ taxReturn, stage: wanted, document: already, 
   const [failure, setFailure] = useState<JoinedRefusal>();
   const [dragging, setDragging] = useState(false);
   const [busy, run] = useSingleFlight();
-  const { stage, unreviewed, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest });
-  // An upload that was never answered may still have arrived.
+  const { stage, unreviewed, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest, onStagesOld });
+  // An upload that was never answered may still have arrived: from then on every try looks for its own file first,
+  // the same one chosen again too.
   const unsure = useRef(false);
 
   function choose(next?: File): void {
     if (!next || busy) return;
-    unsure.current = false;
     setFailure(undefined);
     const wrong = next.size === 0 ? `${next.name} is empty. Choose the file again.`
       : next.size > TAX_DOCUMENT_MAX_BYTES ? `${next.name} is ${formatFileSize(next.size)}. Files can be up to 50 MB.` : undefined;

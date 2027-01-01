@@ -3,20 +3,23 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { Textarea } from '@/components/ui/textarea';
+import { clientEmailOutcome, emailChoice, stageEmailChanged } from '@/lib/tax-client-email';
 import { errorCode, FILED_STATUSES, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail, type TaxReturnReview as Review } from '@/services/tax-practice';
 import { TaxDialog } from './TaxFormParts';
 import { ClientEmailNotice } from './ClientEmailNotice';
-import { previewReady, useClientEmailPreview } from './useClientEmailPreview';
+import { previewReady, useClientEmailPreview, willEmailClient } from './useClientEmailPreview';
 import { useSingleFlight } from './useSingleFlight';
 
 /** Approve a return or send it back with a note. It answers for the version of the return that was open when it was pressed. */
-export function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }: {
+export function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onStagesOld, onClose }: {
   taxReturn: TaxReturnDetail;
   review: Review;
   action: 'approve' | 'send_back';
   onSaved: (saved: TaxReturnDetail, message: string) => void;
   onReload: () => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
   onClose: () => void;
 }): ReactElement {
   const [text, setText] = useState('');
@@ -50,10 +53,10 @@ export function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onC
             expected_updated_at: review.expected_updated_at,
             expected_next_stage_id: next?.id ?? null,
             review_reason: needsText ? text.trim() : undefined,
-            // When an email can't go out, the server records the real reason (on hold, no address), not that staff chose to skip it.
-            skip_client_email: !emailingStageId || !emailClient,
-          });
-          onSaved(saved.return, saved.message ?? 'Return approved.');
+          }, emailChoice(Boolean(emailingStageId) && willEmailClient(preview) && emailClient));
+          const emailed = moving ? clientEmailOutcome(saved.client_email, Boolean(emailingStageId)) : undefined;
+          if (moving && stageEmailChanged(moving, saved.client_email)) onStagesOld?.();
+          onSaved(saved.return, [saved.message ?? 'Return approved.', ...(emailed ? [emailed] : [])].join(' '));
         } else {
           const saved = await taxPracticeApi.sendReturnBack(taxReturn.id, { expected_updated_at: review.expected_updated_at, send_back_note: text.trim() });
           onSaved(saved, `Sent back to ${saved.stage?.name ?? 'the preparer'}.`);

@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { ArrowRight, Banknote, Check, CornerUpLeft, FileInput, FileQuestion, PenLine, Send, UserRound } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { billOf, isInReviewStage, isWaitingForApproval, signatureComplete, validationMessage } from '@/lib/tax-practice';
+import { billAction, billOf, isInReviewStage, isWaitingForApproval, signatureComplete, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { taxPracticeApi, type TaxPersonReference, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
 import { PersonSelect } from './TaxPickers';
@@ -22,6 +22,7 @@ export interface StepForms {
   recordFiling: () => void;
   recordPayment: () => void;
   openInvoice: () => void;
+  sendBill: () => void;
   review: (action: 'approve' | 'send_back') => void;
   /** Takes staff to the picker at the top that says who has the return. */
   choosePreparer: () => void;
@@ -90,6 +91,9 @@ function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], mov
   const pay: Action = taxReturn.linked_invoice_id
     ? { label: 'Go to the invoice', icon: Banknote, run: forms.openInvoice }
     : { label: canClose(taxReturn, to.done) ? 'Take payment and close' : 'Record a payment', icon: Banknote, run: forms.recordPayment };
+  const send = billAction(taxReturn);
+  const bill = send === 'Send the bill' || send === 'Prepare the test bill' ? [{ label: send, icon: Send, run: forms.sendBill }] : [];
+  const collect = [...bill, pay];
   const first = ([main, ...others]: Action[], rest: Action[] = []): StepActions => ({ main, others: [...others, ...rest] });
 
   switch (taxReturn.next_step?.key) {
@@ -124,17 +128,17 @@ function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], mov
     case 'record_filing':
       return { main: filing, others: [] };
     case 'pickup_owing':
-      return { main: pay, others: [...catchUp('ready_for_pickup'), ...go('Close it, they’ll pay later', to.done)] };
+      return first([pay, ...bill], [...catchUp('ready_for_pickup'), ...go('Close it, they’ll pay later', to.done)]);
     case 'pickup':
       return first([...go('They picked up, close it', to.done, Check)], catchUp('ready_for_pickup'));
     case 'letter':
       return { main: filing, others: [ask('Ask for a paper')] };
     case 'letter_pickup':
-      return first(billOf(taxReturn).balance_cents > 0 ? [pay, ...go('Close it, they’ll pay later', to.done)] : go('They picked up, close it', to.done, Check));
+      return first(billOf(taxReturn).balance_cents > 0 ? [pay, ...bill, ...go('Close it, they’ll pay later', to.done)] : go('They picked up, close it', to.done, Check));
     case 'letter_close':
-      return first(go('Close it', to.done, Check), billOf(taxReturn).balance_cents > 0 ? [pay] : []);
+      return first(go('Close it', to.done, Check), billOf(taxReturn).balance_cents > 0 ? collect : []);
     case 'finished':
-      return { main: billOf(taxReturn).balance_cents > 0 ? pay : undefined, others: [] };
+      return first(billOf(taxReturn).balance_cents > 0 ? collect : []);
     default:
       return { others: [] };
   }
@@ -196,6 +200,13 @@ function ReviewerStep({ use, taxReturn, stages, people, move, onSaved }: Omit<Pr
   // A reviewer picked and not sent yet stays picked when the page gets something newer.
   const { draft: { reviewer }, edit, settle } = useReturnDraft(taxReturn, reviewerDraft);
   const [busy, run] = useSingleFlight();
+  // Once it has been sent there is nothing left to pick for later: with no save running, it shows who the return says.
+  const following = use === 'change' && !busy && !move.busy;
+  useEffect(() => {
+    if (!following) return;
+    edit(reviewerDraft(taxReturn));
+    settle();
+  }, [following, taxReturn, edit, settle]);
 
   function choose(value: string): void {
     edit({ reviewer: value });
@@ -203,12 +214,9 @@ function ReviewerStep({ use, taxReturn, stages, people, move, onSaved }: Omit<Pr
     void run(async () => {
       try {
         const saved = await taxPracticeApi.updateReturn(taxReturn.id, { reviewed_by_id: value ? Number(value) : null });
-        settle();
         onSaved(saved);
         move.say({ tone: 'success', text: saved.reviewed_by ? `${saved.reviewed_by.name} will review it.` : 'Nobody is set to review it now.' });
       } catch (error) {
-        edit(reviewerDraft(taxReturn));
-        settle();
         move.say({ tone: 'error', text: `${validationMessage(error, 'The reviewer couldn’t be saved.')} Nothing was changed.` });
       }
     });

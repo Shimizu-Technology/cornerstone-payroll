@@ -211,6 +211,56 @@ RSpec.describe "Tax joined saves", type: :request do
     end
   end
 
+  describe "the client's email, when the stage began emailing after the page loaded" do
+    def emailing!(stage)
+      as_tax_staff(organization) { stages.fetch(stage).update!(notify_client: true) }
+    end
+
+    def notices(tax_return)
+      as_tax_staff(organization) { TaxPracticeNotification.where(tax_return_id: tax_return.id).order(:id).pluck(:status, :skip_reason) }
+    end
+
+    nobody_agreed = { skip_client_email: true, real_skip_reason: true }
+
+    it "sends nothing for a joined save or a payment that closes, and answers with what it recorded" do
+      tax_return = approved_return!(base_fee_cents: 20_000)
+      emailing!("ready_for_pickup")
+      emailing!("complete")
+      body = nil
+      expect do
+        body = move(tax_return, "ready_for_pickup", tax_return: { signature_status: "signed", filing_status: "filed_drt" }, **nobody_agreed)
+      end.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      expect(response).to have_http_status(:ok), response.body
+      expect(body.fetch("client_email")).to include("status" => "skipped", "skip_reason" => "staff_skipped")
+
+      expect { body = pay(tax_return, close: true, **nobody_agreed) }.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      expect(body).to include("closed" => true, "client_email" => include("status" => "skipped", "skip_reason" => "staff_skipped"))
+      expect(notices(tax_return).last(2)).to eq([ %w[skipped staff_skipped] ] * 2)
+    end
+
+    it "says why the client couldn't have been emailed anyway when a payment closes the return" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      emailing!("complete")
+      as_tax_staff(organization) { TaxClient.find(client.id).update!(email: nil) }
+      expect(pay(tax_return, close: true, **nobody_agreed).fetch("client_email")).to include("status" => "skipped",
+        "skip_reason" => "no_email_on_file", "skip_label" => "The client has no email address on file")
+    end
+
+    it "answers a repeated request with the email the first try recorded, and sends one" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      emailing!("complete")
+      key = SecureRandom.hex(16)
+      first = pay(tax_return, key: key, close: true).fetch("client_email")
+      expect(first).to include("status" => "pending")
+      expect(pay(tax_return, key: key, close: true)).to include("closed" => true, "previous_stage_id" => nil, "client_email" => first)
+
+      emailing!("ready_to_sign")
+      moved = move(tax_return, "ready_to_sign").fetch("client_email")
+      expect(move(tax_return, "ready_to_sign", **nobody_agreed).fetch("client_email")).to eq(moved)
+      expect(notices(tax_return).last(2)).to eq([ %w[skipped replaced_by_later_move], [ "pending", nil ] ])
+    end
+  end
+
   describe "a payment that closes the return" do
     it "records the payment and closes the return in one save" do
       tax_return = filed_return!(base_fee_cents: 20_000)
@@ -521,6 +571,18 @@ RSpec.describe "Tax joined saves", type: :request do
       expect(response).to have_http_status(:ok), response.body
     end
 
+    it "takes the same request again when what was typed is tidied as it's saved" do
+      tax_return = approved_return!
+      seen = shown(tax_return)
+      2.times do
+        move(tax_return, "ready_for_pickup", skip_client_email: true, expected: seen,
+          tax_return: { signature_status: "signed", filing_status: "filed_drt", drt_confirmation: "DRT  0042 " })
+        expect(response).to have_http_status(:ok), response.body
+      end
+      expect(saved(tax_return).drt_confirmation).to eq("DRT 0042")
+      expect(history(tax_return).count("filing_updated")).to eq(1)
+    end
+
     it "guards a save without a move the same way, and only for what it would change" do
       tax_return = return!
       seen = shown(tax_return)
@@ -581,6 +643,28 @@ RSpec.describe "Tax joined saves", type: :request do
       opened = response.parsed_body.fetch("return")
       send_json("#{returns_path}/#{tax_return.id}/document_requests", requests: [ { label: "Form 1098", category: "other" } ])
       expect(response).to have_http_status(:created), response.body
+      expect(read_again(tax_return, known_version: opened.fetch("version")).dig("return", "papers_version"))
+        .not_to eq(opened.fetch("papers_version"))
+    end
+
+    it "notices a virus check that finished later than its own time says" do
+      tax_return = return!
+      first, second = as_tax_staff(organization) do
+        %w[w2.pdf interest.pdf].map do |filename|
+          TaxReturnDocument.create!(organization: organization, tax_return: tax_return, tax_client: client, category: "w2",
+            filename: filename, content_type: "application/pdf", byte_size: 10, checksum_sha256: "a" * 64, scan_status: "pending",
+            quarantine_key: TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: organization.id,
+              tax_return_id: tax_return.id, filename: filename))
+        end
+      end
+      checked = lambda do |document, at|
+        TenantScope.as_tax_system(reason: "Settle a spec Tax document", actor: "spec") do
+          TaxReturnDocument.where(id: document.id).update_all(updated_at: at)
+        end
+      end
+      checked.call(second, 1.minute.from_now)
+      opened = read_again(tax_return).fetch("return")
+      checked.call(first, 30.seconds.from_now)
       expect(read_again(tax_return, known_version: opened.fetch("version")).dig("return", "papers_version"))
         .not_to eq(opened.fetch("papers_version"))
     end

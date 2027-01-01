@@ -11,6 +11,16 @@ function isOlder(next: TaxReturnDetail, current: TaxReturnDetail): boolean {
   return nextVersion.length === currentVersion.length && nextVersion < currentVersion;
 }
 
+/**
+ * The newer return with the paper count kept here. Where the two differ, what
+ * shows isn't what the newer version names, so it keeps the older name and
+ * the page's next look gets the whole return.
+ */
+function withCountOf(current: TaxReturnDetail, next: TaxReturnDetail): TaxReturnDetail {
+  const count = current.document_count ?? next.document_count;
+  return count === next.document_count ? next : { ...next, document_count: count, version: current.version };
+}
+
 export interface TaxReturnRecordState {
   /** Only ever the return asked for, so nothing from the last one shows while the next one loads. */
   taxReturn?: TaxReturnDetail;
@@ -29,6 +39,8 @@ export interface TaxReturnRecordState {
   byItself: boolean;
   /** Takes in what the page read again by itself. */
   refreshed: (next: TaxReturnDetail) => void;
+  /** The server answered about this return, so an earlier failure to load it is over. */
+  reached: () => void;
   /** Counts what was saved or loaded here, so an answer asked for before it can be told apart. */
   changesHere: () => number;
   /** Stops showing the return, which may no longer be theirs to see, and loads it again. */
@@ -74,7 +86,7 @@ export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnR
         setLoaded((current) => {
           if (current?.id !== next.id) return next;
           if (isOlder(next, current)) return current;
-          return countIsOld ? { ...next, document_count: current.document_count } : next;
+          return countIsOld ? withCountOf(current, next) : next;
         });
         if (countIsOld) {
           quietFor.current = returnId;
@@ -98,18 +110,16 @@ export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnR
   // A save answers with the whole return. Its document_count is a snapshot from when the save ran, so the count kept
   // here (from the load and this page's uploads and deletes) wins: a slow save landing after an upload must not take
   // the count back and take the packet button away.
+  // With nothing on screen there is nothing to take it into: the return was taken away, and only a load shows it again.
   const saved = useCallback((next: TaxReturnDetail) => {
     changedHere();
-    setLoaded((current) => {
-      if (!current) return next;
-      if (current.id !== next.id || isOlder(next, current)) return current;
-      return { ...next, document_count: current.document_count ?? next.document_count };
-    });
+    setLoaded((current) => (!current || current.id !== next.id || isOlder(next, current) ? current : withCountOf(current, next)));
   }, [changedHere]);
   const refreshed = useCallback((next: TaxReturnDetail) => {
     setByItself(true);
     setLoaded((current) => (current?.id !== next.id || isOlder(next, current) ? current : next));
   }, []);
+  const reached = useCallback(() => setFailure(undefined), []);
   const changesHere = useCallback(() => changes.current, []);
   const reload = useCallback(() => { quietFor.current = undefined; setAttempt((value) => value + 1); }, []);
   const refresh = useCallback(() => { quietFor.current = returnId; setAttempt((value) => value + 1); }, [returnId]);
@@ -126,5 +136,5 @@ export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnR
       : current));
   }, [returnId, changedHere]);
 
-  return { taxReturn, loadError, reload, refresh, saved, patch, documentsChanged, byItself, refreshed, changesHere, forget };
+  return { taxReturn, loadError, reload, refresh, saved, patch, documentsChanged, byItself, refreshed, reached, changesHere, forget };
 }

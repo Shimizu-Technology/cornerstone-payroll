@@ -1,0 +1,44 @@
+// @vitest-environment jsdom
+
+import { describe, expect, it } from 'vitest';
+import type { TaxReturnDetail, TaxWorkflowStage } from '@/services/tax-practice';
+import { canClose, stagesAhead } from './returnStages';
+
+const stage = (id: number, name: string, overrides: Partial<TaxWorkflowStage> = {}): TaxWorkflowStage => ({
+  id, name, slug: name, description: null, color: null, position: id * 10, notify_client: false, is_active: true, requires_signature_before_entry: false,
+  requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: null, ...overrides,
+});
+const taxReturn = (overrides: Partial<TaxReturnDetail>) => ({
+  id: 71, return_type: 'individual', stage: { id: 1, name: 'Ready to Sign', color: null, is_terminal: false }, signature_status: 'signed', filing_status: 'not_filed', filed_at: null, ...overrides,
+}) as TaxReturnDetail;
+
+describe('Where a return goes next', () => {
+  const sign = stage(1, 'Ready to Sign', { platform_default_key: 'ready_to_sign' });
+  const scan = stage(2, 'Final scan');
+  const own = stage(3, 'We file it', { requires_signature_before_entry: true });
+  const pickup = stage(5, 'Ready for Pickup', { platform_default_key: 'ready_for_pickup', portal_action_kind: 'ready_for_pickup' });
+  const filing = stage(4, 'Filing', { platform_default_key: 'filing', requires_signature_before_entry: true });
+  const names = (stages: TaxWorkflowStage[]) => {
+    const { toFile, toPickup } = stagesAhead(taxReturn({}), stages);
+    return [toFile?.name, toPickup?.name];
+  };
+
+  it('is never a stage before the one it’s filed in, the firm’s own one too', () => {
+    expect(names([sign, scan, filing, pickup])).toEqual(['Filing', 'Ready for Pickup']);
+    expect(names([sign, scan, own, { ...filing, is_active: false }, pickup])).toEqual(['We file it', 'Ready for Pickup']);
+  });
+});
+
+describe('Whether a payment can close the return', () => {
+  const done = stage(9, 'Complete', { is_terminal: true, platform_default_key: 'complete' });
+  it.each([
+    ['filed with an agency', { filing_status: 'filed_drt', filed_at: '2026-12-02T00:00:00Z' }, true],
+    ['only the day it was filed', { filing_status: 'not_filed', filed_at: '2026-12-02T00:00:00Z' }, true],
+    ['not filed', {}, false],
+    ['the filing was rejected', { filing_status: 'rejected', filed_at: '2026-12-02T00:00:00Z' }, false],
+    ['filed and not signed', { filing_status: 'filed_drt', filed_at: '2026-12-02T00:00:00Z', signature_status: 'requested' }, false],
+    ['a letter', { return_type: 'notice' }, true],
+  ] as [string, Partial<TaxReturnDetail>, boolean][])('%s', (_, facts, can) => {
+    expect(canClose(taxReturn(facts), done)).toBe(can);
+  });
+});

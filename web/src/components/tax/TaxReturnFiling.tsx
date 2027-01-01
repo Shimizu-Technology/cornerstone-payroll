@@ -42,6 +42,8 @@ interface DialogProps { taxReturn: TaxReturnDetail; onSaved: (saved: TaxReturnDe
 
 interface FilingDialogProps extends DialogProps {
   onLatest: (latest: TaxReturnDetail) => void;
+  /** The stages read earlier are out of date. */
+  onStagesOld?: () => void;
   onSendForReview?: () => void;
 }
 
@@ -93,7 +95,7 @@ const recordDraft = (taxReturn: TaxReturnDetail): RecordDraft => {
  * the move to the firm's next stage. Recording it without moving stays
  * possible, and nothing is saved halfway.
  */
-export function RecordFilingDialog({ taxReturn, stage: wanted, onSaved, onLatest, onSendForReview, onClose }: FilingDialogProps & {
+export function RecordFilingDialog({ taxReturn, stage: wanted, onSaved, onLatest, onStagesOld, onSendForReview, onClose }: FilingDialogProps & {
   /** The firm's own next stage, when there is one ahead. */
   stage?: TaxWorkflowStage;
 }): ReactElement {
@@ -102,7 +104,7 @@ export function RecordFilingDialog({ taxReturn, stage: wanted, onSaved, onLatest
   const [busy, run] = useSingleFlight();
   const [problems, setProblems] = useState<{ filing?: string; filedOn?: string }>({});
   const [refusal, setRefusal] = useState<JoinedRefusal>();
-  const { stage, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest });
+  const { stage, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest, onStagesOld });
   const change = (changes: Partial<RecordDraft>) => { setProblems({}); edit(changes); };
   const signed = signatureComplete(taxReturn.signature_status);
 
@@ -308,13 +310,13 @@ function OutcomeDialog({ taxReturn, onSaved, onClose }: DialogProps): ReactEleme
 }
 
 /** Recording that no signature is needed is a decision, so it is confirmed once. It goes on to be filed in the same save. */
-export function WaiveSignatureDialog({ taxReturn, stage: wanted, onSaved, onLatest, onSendForReview, onClose }: FilingDialogProps & {
+export function WaiveSignatureDialog({ taxReturn, stage: wanted, onSaved, onLatest, onStagesOld, onSendForReview, onClose }: FilingDialogProps & {
   /** Where the return goes from here, when there is a stage ahead for it. */
   stage?: TaxWorkflowStage;
 }): ReactElement {
   const [busy, run] = useSingleFlight();
   const [refusal, setRefusal] = useState<JoinedRefusal>();
-  const { stage, unreviewed, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest });
+  const { stage, unreviewed, email, save } = useJoinedMove({ taxReturn, stage: wanted, busy, onLatest, onStagesOld });
   return (
     <ConfirmDialog
       open
