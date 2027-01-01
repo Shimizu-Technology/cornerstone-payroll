@@ -59,6 +59,9 @@ RSpec.describe "Tax joined saves at the same moment", :postgres_concurrency, typ
     end
     requests.size.times { gate << true }
     threads.map { |thread| Timeout.timeout(20) { thread.value } }
+  ensure
+    # A request that is stuck lets go of its connection before the cleanup.
+    threads&.each(&:kill)&.each(&:join)
   end
 
   def start(key: SecureRandom.hex(16), **params)

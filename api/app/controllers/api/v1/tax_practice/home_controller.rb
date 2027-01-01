@@ -14,7 +14,7 @@ module Api
         NEXT_UP = 4
         MAX_SKIPPED = 200
         MAX_TASKS = 50
-        COUNTS = %i[total open late mine waiting_for_my_review due_soon unpaid].freeze
+        COUNTS = %i[total open late mine waiting_for_my_review due_soon nobody unpaid].freeze
         # The firm's own stages on the line, by what the stage is.
         STAGE_KINDS = %i[sign file pickup].freeze
 

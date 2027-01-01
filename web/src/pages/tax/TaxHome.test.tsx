@@ -62,7 +62,7 @@ const FOUR = [
 ];
 function homeOf(overrides: Partial<TaxHomeData> = {}): TaxHomeData {
   return {
-    today: '2027-01-02', counts: { total: 40, open: 30, late: 3, mine: 9, waiting_for_my_review: 0, due_soon: 2, unpaid: 5 },
+    today: '2027-01-02', counts: { total: 40, open: 30, late: 3, mine: 9, waiting_for_my_review: 0, due_soon: 2, nobody: 6, unpaid: 5 },
     stages: [
       { stage_id: 5, name: 'Waiting on a pen', kind: 'sign', count: 4 }, { stage_id: 6, name: 'Send it in', kind: 'file', count: 2 },
       { stage_id: 7, name: 'Front desk', kind: 'pickup', count: 1 }, { stage_id: 8, name: 'By mail', kind: 'pickup', count: 0 },
@@ -204,6 +204,7 @@ describe('the line of counts', () => {
       ['Ready to sign 4', '/tax/returns?stage=5'], ['To file 2', '/tax/returns?stage=6'], ['Front desk 1', '/tax/returns?stage=7'], ['By mail 0', '/tax/returns?stage=8'],
     ]);
     expect(screen.getByRole('link', { name: '2 due in 7 days' }).getAttribute('href')).toBe('/tax/returns?due=week');
+    expect(screen.getByRole('link', { name: '6 nobody has yet' }).getAttribute('href')).toBe('/tax/returns?assigned=none');
     expect(screen.getByRole('link', { name: '5 with an unpaid balance' }).getAttribute('href')).toBe('/tax/returns?balance=unpaid&state=all');
   });
 
@@ -256,7 +257,7 @@ describe('your next one', () => {
     const skippedAll = renderHome();
     expect(await screen.findByText('You’ve skipped everything that was waiting for you (2).')).toBeTruthy();
     skippedAll.unmount();
-    const none = { total: 0, open: 0, late: 0, mine: 0, waiting_for_my_review: 0, due_soon: 0, unpaid: 0 };
+    const none = { total: 0, open: 0, late: 0, mine: 0, waiting_for_my_review: 0, due_soon: 0, nobody: 0, unpaid: 0 };
     mocks.taxApi.getHome.mockResolvedValueOnce(homeOf({ counts: none, stages: [], tasks: [], next_up: { total: 0, skipped: 0, items: [] } }));
     renderHome();
     expect(await screen.findByText(/No returns yet\./)).toBeTruthy();

@@ -45,7 +45,8 @@ module Api
             next result if result.is_a?(TaxReturns::PaymentLedger::Refusal)
 
             unless result.repeated
-              record_change!(result.payment, recorded: true, changed_fields: %w[amount_paid_cents])
+              record_change!(result.payment, { recorded: true, changed_fields: %w[amount_paid_cents] },
+                { payment_id: result.payment.id })
             end
             refusal = (close_with!(result.payment) if closing?)
             refusal || result
@@ -114,12 +115,12 @@ module Api
         end
 
         # Moves the return to the firm's finished stage in the payment's own
-        # transaction, under its lock. nil once it is there, or a Refusal. The
-        # move keeps the payment's ID, so a repeated request never closes a
-        # return somebody has opened again since. The signature and review
-        # rules refuse it as they refuse any move.
+        # transaction, under its lock. nil once it is there, or a Refusal. A
+        # repeated request never closes a return that has moved since its
+        # payment was saved, so one somebody opened again stays open. The
+        # signature and review rules refuse it as they refuse any move.
         def close_with!(payment)
-          return if @tax_return.stage&.is_terminal || closed_by?(payment)
+          return if @tax_return.stage&.is_terminal || moved_since?(payment)
 
           stage = TaxWorkflowStage.lock_finished(tax_organization)
           return refuse_close("no_finished_stage", "No finished stage is turned on, so this can't be closed. Record the payment " \
@@ -129,8 +130,9 @@ module Api
           @tax_return.stage = stage
           @tax_return.save!
           unless @tax_return.notice? || (@tax_return.filed? && @tax_return.filing_status != "rejected")
-            return refuse_close("return_not_filed", "No filing is recorded on this return, so it can't be closed yet. Record the " \
-              "filing first, or record the payment without closing it.")
+            missing = @tax_return.filing_status == "rejected" ? "The last filing was rejected" : "No filing is recorded on this return"
+            return refuse_close("return_not_filed", "#{missing}, so it can't be closed yet. Record the filing first, or record " \
+              "the payment without closing it.")
           end
 
           record_return_write!(@tax_return, stage_change: true, event_metadata: { payment_id: payment.id },
@@ -139,9 +141,11 @@ module Api
           nil
         end
 
-        def closed_by?(payment)
-          @tax_return.workflow_events.where(event_type: "status_changed")
-            .where("tax_return_workflow_events.metadata @> ?", { payment_id: payment.id }.to_json).exists?
+        def moved_since?(payment)
+          events = @tax_return.workflow_events
+          recorded = events.where(event_type: "payment_updated")
+            .where("tax_return_workflow_events.metadata @> ?", { payment_id: payment.id }.to_json).minimum(:id)
+          recorded.present? && events.where(event_type: "status_changed").exists?([ "tax_return_workflow_events.id > ?", recorded ])
         end
 
         def refuse_close(code, error)
@@ -182,8 +186,8 @@ module Api
           result
         end
 
-        def record_change!(resource, metadata)
-          TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user)
+        def record_change!(resource, metadata, event_metadata = {})
+          TaxReturnWorkflowEvent.record_return_changes!(@tax_return, actor: current_user, metadata: event_metadata)
           record_tax_audit!("mutation", resource: resource, metadata: metadata.merge(tax_return_id: @tax_return.id))
         end
 

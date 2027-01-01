@@ -167,6 +167,7 @@ module Api
           tax_return = TaxReturn.new(return_params.merge(organization: tax_organization, tax_client: client,
             tax_workflow_stage_id: tax_record_id(params.dig(:tax_return, :tax_workflow_stage_id))))
           save_return!(tax_return) do
+            refuse_future_dates!(tax_return)
             lock_stage_for_share!(tax_return)
             tax_return.save!
           end
@@ -186,7 +187,7 @@ module Api
           save_return!(@tax_return) do
             @tax_return.lock!
             @tax_return.assign_attributes(return_params)
-            refuse_future_signing!
+            refuse_future_dates!(@tax_return)
             refuse_typed_total!
             refuse_waiver_beside_invoice!
             lock_stage_for_share!(@tax_return)
@@ -226,7 +227,7 @@ module Api
             unchanged = @tax_return.tax_workflow_stage_id == locked_stage.id
             @tax_return.stage = locked_stage
             @tax_return.assign_attributes(facts)
-            refuse_future_signing!
+            refuse_future_dates!(@tax_return)
             @tax_return.save! unless unchanged && facts.empty?
           end
           return if performed?
@@ -281,12 +282,16 @@ module Api
         # plain { tax_workflow_stage_id } into tax_return, so that one is fine.
         def move_facts
           body = params[:tax_return]
-          return {} unless body.respond_to?(:permit)
+          return {} if body.nil?
 
-          unknown = body.keys - MOVE_FACTS - %w[tax_workflow_stage_id]
-          unknown << "signature_status" if body.key?(:signature_status) &&
-            TaxReturn::SIGNATURE_COMPLETE_STATUSES.exclude?(body[:signature_status])
-          return body.permit(*MOVE_FACTS) if unknown.empty?
+          if body.respond_to?(:permit)
+            unknown = body.keys - MOVE_FACTS - %w[tax_workflow_stage_id]
+            unknown << "signature_status" if body.key?(:signature_status) &&
+              TaxReturn::SIGNATURE_COMPLETE_STATUSES.exclude?(body[:signature_status])
+            return body.permit(*MOVE_FACTS) if unknown.empty?
+          else
+            unknown = %w[tax_return]
+          end
 
           render_tax_refused(code: "move_facts_invalid", resource_type: "TaxReturn",
             error: "Only a signed or waived signature, or the filing details, can be saved with a move",

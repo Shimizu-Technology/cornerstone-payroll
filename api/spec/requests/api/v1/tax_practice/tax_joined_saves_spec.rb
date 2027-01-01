@@ -172,6 +172,11 @@ RSpec.describe "Tax joined saves", type: :request do
         move(tax_return, "filing", tax_return: { signature_status: "signed", signed_at: 3.days.from_now.iso8601 })
       end
       expect(response.parsed_body["errors"]).to eq([ "Signed at can't be in the future" ])
+      expect_nothing_kept(code: "tax_return_invalid") do
+        move(tax_return, "ready_for_pickup", tax_return: { signature_status: "signed", filing_status: "filed_drt", filed_at: 3.days.from_now.iso8601 })
+      end
+      expect(response.parsed_body["errors"]).to eq([ "Filed at can't be in the future" ])
+      expect_nothing_kept(code: "move_facts_invalid") { move(tax_return, "filing", tax_return: "signed") }
       [ { signature_status: "requested" }, { signature_status: "signed", base_fee_cents: 1 }, { notes: "x" } ].each do |facts|
         expect_nothing_kept(code: "move_facts_invalid") { move(tax_return, "filing", tax_return: facts) }
       end
@@ -237,6 +242,16 @@ RSpec.describe "Tax joined saves", type: :request do
       expect(as_tax_staff(organization) { TaxReturnPayment.count }).to eq(1)
     end
 
+    it "leaves a return open that was opened again after a payment on a finished return" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      move(tax_return, "complete", skip_client_email: true)
+      key = SecureRandom.hex(16)
+      expect(pay(tax_return, key: key, close: true)).to include("closed" => true)
+      move(tax_return, "ready_for_pickup", skip_client_email: true)
+      expect(pay(tax_return, key: key, close: true)).to include("closed" => false)
+      expect(saved(tax_return).tax_workflow_stage_id).to eq(stages.fetch("ready_for_pickup").id)
+    end
+
     it "closes when a payment already saved on its own is sent again with closing" do
       tax_return = filed_return!(base_fee_cents: 20_000)
       key = SecureRandom.hex(16)
@@ -254,6 +269,10 @@ RSpec.describe "Tax joined saves", type: :request do
       move(unsigned, "filing", tax_return: { signature_status: "signed" })
       expect_nothing_kept(code: "return_not_filed") { pay(unsigned, close: true) }
       expect(response.parsed_body["error"]).to start_with("No filing is recorded on this return")
+
+      as_tax_staff(organization) { saved(unsigned).update!(filing_status: "rejected") }
+      expect_nothing_kept(code: "return_not_filed") { pay(unsigned, close: true) }
+      expect(response.parsed_body["error"]).to start_with("The last filing was rejected")
 
       filed = filed_return!(form_type: "1065", base_fee_cents: 20_000)
       as_tax_staff(organization) { stages.fetch("complete").update!(is_active: false) }
@@ -332,7 +351,7 @@ RSpec.describe "Tax joined saves", type: :request do
         start(client: { first_name: " rosa ", last_name: "DEMO" }, requests: [])
       end
       expect(response.parsed_body).to include("error" => "We already have a Rosa Demo.",
-        "matches" => [ include("id" => client.id, "phone" => "(671) 555-0143", "archived" => false) ])
+        "matches" => [ include("id" => client.id, "client_type" => "individual", "phone" => "(671) 555-0143", "archived" => false) ])
       expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 409,
         metadata: include("matched_client_ids" => [ client.id ]))
 
@@ -355,7 +374,7 @@ RSpec.describe "Tax joined saves", type: :request do
       as_tax_staff(organization) { TaxClient.ensure_internal!(organization) }
       start
       expect(response).to have_http_status(:created), response.body
-      start(client: { client_type: "business", business_name: "Internal firm work" })
+      start(client: { client_type: "business", business_name: "Internal firm work" }, requests: "")
       expect(response).to have_http_status(:created), response.body
     end
 
@@ -375,6 +394,21 @@ RSpec.describe "Tax joined saves", type: :request do
       expect(kept).to eq(count)
     end
 
+    it "never answers one person's request with what another person started" do
+      key = SecureRandom.hex(16)
+      first = start(request_key: key)
+      other = start(request_key: key, user: reviewer, client: { first_name: "Cely", last_name: "Else" }, requests: [])
+      expect(response).to have_http_status(:created), response.body
+      expect(other.dig("return", "id")).not_to eq(first.dig("return", "id"))
+      expect(other).to include("repeated" => false, "client" => include("last_name" => "Else"))
+
+      tax_workspace_on!(other_org)
+      elsewhere = start(request_key: key, user: staff("outsider", org: other_org), tax_return: { tax_year: 2026 }, requests: [])
+      expect(response).to have_http_status(:created), response.body
+      expect(elsewhere.fetch("repeated")).to be(false)
+      expect(start(request_key: key)).to include("repeated" => true, "return" => include("id" => first.dig("return", "id")))
+    end
+
     it "keeps nothing when any part is refused" do
       archived = client!(first_name: "Old", last_name: "Client").tap { |row| as_tax_staff(organization) { TaxClient.find(row.id).archive!(preparer) } }
       base = { tax_year: 2026, form_type: "1040" }
@@ -387,6 +421,7 @@ RSpec.describe "Tax joined saves", type: :request do
         "tax_return_required" => { tax_return: nil },
         "tax_review_required" => { tax_return: base.merge(tax_workflow_stage_id: stages.fetch("ready_to_sign").id) },
         "signature_required_before_filing" => { tax_return: base.merge(tax_workflow_stage_id: stages.fetch("filing").id) },
+        "tax_return_invalid" => { tax_return: base.merge(signature_status: "signed", filing_status: "filed_drt", filed_at: 3.days.from_now.iso8601) },
         "needed_by_invalid" => { requests: [ { label: "W-2", needed_by: "soon" } ] },
         "document_request_invalid" => { requests: [ { label: "W-2" }, { label: " " } ] },
         "document_request_repeated" => { requests: [ { label: "W-2" }, { label: "w-2" } ] }
@@ -404,7 +439,7 @@ RSpec.describe "Tax joined saves", type: :request do
 
     it "refuses a second return of the same kind for a client the firm has" do
       return!(stage: "in_preparation")
-      expect_nothing_kept(code: "tax_return_invalid") { start(client: nil, tax_client_id: client.id) }
+      expect_nothing_kept(code: "tax_return_duplicate") { start(client: nil, tax_client_id: client.id) }
       expect(response.parsed_body["errors"]).to eq([ "Tax year already has a return of this type and form for the client" ])
     end
 

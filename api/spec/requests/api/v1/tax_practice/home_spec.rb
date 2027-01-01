@@ -215,7 +215,7 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
     def lists(user)
       { "late" => { due: "late", state: "open" }, "waiting_for_my_review" => { review: "me", state: "open" },
         "mine" => { assigned_to_id: user.id, state: "open" }, "due_soon" => { due: "week", state: "open" },
-        "unpaid" => { balance: "unpaid", state: "all" }, "open" => { state: "open" }, "total" => { state: "all" } }
+        "nobody" => { assigned_to_id: "none", state: "open" }, "unpaid" => { balance: "unpaid", state: "all" }, "open" => { state: "open" }, "total" => { state: "all" } }
     end
 
     def expect_counts_to_match(user)

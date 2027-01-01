@@ -456,10 +456,17 @@ export function TaxHome(): ReactElement {
                 <FilterChipLink key={stage.stage_id} label={stageLabel(stage, data.stages)} count={stage.count} to={`${TAX_RETURNS_PATH}?stage=${stage.stage_id}`} />
               ))}
             </FilterChipRow>
-            <p className="mt-1 flex flex-wrap gap-x-5 text-sm text-neutral-700">
-              <Link to={`${TAX_RETURNS_PATH}?due=week`} className="inline-flex min-h-11 items-center underline-offset-4 hover:underline sm:min-h-8 sm:pointer-coarse:min-h-11">{counts.due_soon} due in 7 days</Link>
-              <Link to={`${TAX_RETURNS_PATH}?balance=unpaid&state=all`} className="inline-flex min-h-11 items-center underline-offset-4 hover:underline sm:min-h-8 sm:pointer-coarse:min-h-11">{counts.unpaid} with an unpaid balance</Link>
-            </p>
+            <ul aria-label="More returns to look at" className="mt-1 flex flex-wrap gap-x-5 text-sm text-neutral-700">
+              {[
+                { text: `${counts.due_soon} due in 7 days`, search: 'due=week' },
+                { text: `${counts.nobody} nobody has yet`, search: 'assigned=none' },
+                { text: `${counts.unpaid} with an unpaid balance`, search: 'balance=unpaid&state=all' },
+              ].map(({ text, search }) => (
+                <li key={search}>
+                  <Link to={`${TAX_RETURNS_PATH}?${search}`} className="inline-flex min-h-11 items-center underline-offset-4 hover:underline sm:min-h-8 sm:pointer-coarse:min-h-11">{text}</Link>
+                </li>
+              ))}
+            </ul>
           </div>
 
           {outOfDate && (
