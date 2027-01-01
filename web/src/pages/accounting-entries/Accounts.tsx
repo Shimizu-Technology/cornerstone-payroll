@@ -3,8 +3,8 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import type { AccountChoiceInput, AccountType, BooksAccount, BooksApi, NewBooksAccount, SavedChoice } from '@/services/books';
-import { accountName, ChoiceFields, choiceNames, typeLabel } from './AccountPicker';
-import { errorMessage, field, panel, target, useBooksLoad, useBooksSave } from './review';
+import { ChoiceFields } from './AccountPicker';
+import { accountName, choiceNames, errorMessage, field, panel, target, typeLabel, useBooksLoad, useBooksSave } from './review';
 
 const effectOfChanging = 'This applies to entries you sign from now on. Signed entries keep the account they were signed with.';
 

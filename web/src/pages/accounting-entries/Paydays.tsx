@@ -9,7 +9,7 @@ export function Paydays({ api, page, setPage, open }: {
   api: BooksApi;
   page: number;
   setPage: (page: number) => void;
-  open: (id: number, focus?: string) => void;
+  open: (payday: Payday, focus?: string) => void;
 }) {
   const load = useCallback((signal: AbortSignal) => api.paydays(page, signal), [api, page]);
   const { data, error, loading, reload } = useBooksLoad(load, 'Could not load paydays. Try again.');
@@ -54,7 +54,7 @@ function usePaydayStatuses(api: BooksApi, rows: Payday[], receive: (id: number, 
   }, [api, rows, receive]);
 }
 
-function PaydayRows({ api, paydays, open }: { api: BooksApi; paydays: Payday[]; open: (id: number, focus?: string) => void }) {
+function PaydayRows({ api, paydays, open }: { api: BooksApi; paydays: Payday[]; open: (payday: Payday, focus?: string) => void }) {
   const [statuses, setStatuses] = useState<Record<number, PaydayStatus | 'error'>>({});
   const receive = useCallback((id: number, status: PaydayStatus | 'error') => {
     setStatuses((old) => ({ ...old, [id]: status }));
@@ -68,16 +68,16 @@ function PaydayRows({ api, paydays, open }: { api: BooksApi; paydays: Payday[]; 
 function PaydayRow({ payday, status, open }: {
   payday: Payday;
   status?: PaydayStatus | 'error';
-  open: (id: number, focus?: string) => void;
+  open: (payday: Payday, focus?: string) => void;
 }) {
   const available = status && status !== 'error' ? status : null;
   const main = available ? paydaySummary(available) : undefined;
   const label = main ? statusText(main) : available?.refused_reason ? "Can't be booked yet"
-    : status === 'error' ? 'Open payday to check its status' : 'Checking status…';
+    : status ? 'Open payday to check its status' : 'Checking status…';
   const reason = main?.reason || (!main && available?.refused_reason);
   return (
     <li className="py-1">
-      <button type="button" onClick={() => open(payday.id)}
+      <button type="button" onClick={() => open(payday)}
         className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg p-3 text-left hover:bg-gray-50 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto] sm:gap-x-5">
         <span className="min-w-0">
           <span className="block font-semibold text-primary-800">{formatDate(payday.pay_date)}</span>
@@ -94,7 +94,7 @@ function PaydayRow({ payday, status, open }: {
         <ChevronRight aria-hidden className="h-4 w-4 justify-self-end text-gray-500" />
       </button>
       {available?.entries.filter((entry) => entry.kind !== 'payday').map((entry) => <button key={entryKey(entry)} type="button"
-        onClick={() => open(payday.id, entryKey(entry))}
+        onClick={() => open(payday, entryKey(entry))}
         className="ml-4 block min-h-11 max-w-[calc(100%-1rem)] rounded-md px-3 py-2 text-left text-sm hover:bg-gray-50">
         <span className="font-medium text-primary-800">Void entry · {formatDate(entry.date)}</span>
         <span className="block break-words text-gray-700">{statusText(entry)}{entry.reason && `. ${entry.reason}`}</span>

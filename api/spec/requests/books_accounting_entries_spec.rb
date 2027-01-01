@@ -42,6 +42,8 @@ RSpec.describe "Books accounting entries", type: :request do
       [ :patch, "accounts/#{account.id}", { name: "Renamed", lock_version: 0 } ],
       [ :get, "choices", {} ], [ :get, "choices/history", { key: "category:net_pay" } ],
       [ :post, "choices", { key: "category:net_pay", treatment: "use_account", account_id: account.id } ],
+      [ :post, "choices/bulk", { choices: [ { key: "category:net_pay", treatment: "use_account", account_id: account.id } ] } ],
+      [ :get, "entries", {} ],
       [ :get, "entries/#{period.id}", {} ], [ :post, "entries/#{period.id}/sign", match_simple ],
       [ :post, "signed_entries/#{copy.id}/withdraw", { reason: "Wrong account" } ]
     ]
@@ -182,12 +184,84 @@ RSpec.describe "Books accounting entries", type: :request do
 
     expect(requests.to_h { |method, path, params| call(method, path, user: user, target: own, **params) && [ "#{method} #{path}", response.status ] }).to eq(
       "get accounts" => 200, "post accounts" => 201, "patch accounts/#{account_id}" => 404, "get choices" => 200, "get choices/history" => 200,
-      "post choices" => 422, "get entries/#{period.id}" => 404, "post entries/#{period.id}/sign" => 404,
+      "post choices" => 422, "post choices/bulk" => 422, "get entries" => 200,
+      "get entries/#{period.id}" => 404, "post entries/#{period.id}/sign" => 404,
       "post signed_entries/#{BooksSignedEntry.sole.id}/withdraw" => 404
     )
     expect(call(:get, "accounts", user: user, target: own)["accounts"].pluck("name")).to eq([ "New" ])
     expect(call(:get, "choices", user: user, target: own)["choices"]).to eq([])
+    expect(call(:get, "entries", user: user, target: own)["paydays"]).to eq([])
     expect(BooksSignedEntryEvent.count).to eq(0)
+  end
+
+  it "requires a signed-in person for both new endpoints" do
+    get "#{base}/entries"
+    expect(response).to have_http_status(:unauthorized)
+    post "#{base}/choices/bulk", params: { choices: [] }, as: :json
+    expect(response).to have_http_status(:unauthorized)
+  end
+
+  it "lists committed paydays newest first and checks the status separately" do
+    open_books_switch!
+    recent = Array.new(11) { |index| simple_books_run(index * 14) }.reverse
+    create(:pay_period, company: company, start_date: recent.first.end_date + 1, end_date: recent.first.end_date + 14, pay_date: recent.first.pay_date + 14)
+
+    first = call(:get, "entries")
+    expect(first).to include("page" => 1, "has_next_page" => true)
+    expect(first["paydays"].pluck("id")).to eq(recent.first(10).map(&:id))
+    expect(first["paydays"].first).to include("take_home_cents" => 8_000, "pay_date" => recent.first.pay_date.iso8601)
+    expect(call(:get, "entries", page: 2)).to include("page" => 2, "has_next_page" => false, "paydays" => [ hash_including("id" => recent.last.id) ])
+
+    expect(call(:get, "entries/#{recent.first.id}", summary: true)["entries"]).to contain_exactly(hash_including("status" => "needs_accounts"))
+    match_simple_accounts!
+    signed = sign_books_entry!(recent.first)
+    void_books_run!(recent.first)
+    status = call(:get, "entries/#{recent.first.id}", summary: true)
+    expect(status["entries"]).to match([
+      hash_including("kind" => "payday", "status" => "signed", "signed_by" => actor.name, "signed_at" => signed.created_at.iso8601),
+      hash_including("kind" => "payroll_void", "status" => "ready")
+    ])
+  end
+
+  it "keeps the list and one status read bounded for 60 people" do
+    open_books_switch!
+    one = simple_books_run
+    sixty = books_run(14)
+    60.times { books_paycheck(sixty, withholding_tax: 20, total_deductions: 20, net_pay: 80) }
+    post_books_run!(sixty)
+    match_simple_accounts!
+    call(:get, "entries")
+    call(:get, "entries/#{one.id}", summary: true)
+
+    list_sql = books_sql_during { expect(call(:get, "entries")["paydays"].first["take_home_cents"]).to eq(480_000) }
+    expect(list_sql.grep(/FROM "(?:payroll_items|pay_periods)"/).size).to eq(2)
+    small = books_sql_during { call(:get, "entries/#{one.id}", summary: true) }
+    large = books_sql_during { expect(call(:get, "entries/#{sixty.id}", summary: true)["entries"].sole["status"]).to eq("ready") }
+    expect(large.size).to be <= small.size + 3
+  end
+
+  it "rolls back every choice, account and activity when a row fails" do
+    open_books_switch!
+    payroll = period
+    missing = call(:get, "entries/#{payroll.id}")["account_setup"].sole["items"]
+    wage = missing.find { |row| row["label"] == "Regular wages" }
+    expect(wage).to include("amounts" => { "debit" => 10_000 }, "new_account_type" => "expense")
+    first = { key: wage.fetch("key"), treatment: "use_account", new_account: { name: "Wages expense", account_type: "expense" } }
+    other = create(:company, organization: company.organization, demo: true)
+    other_account = BooksAccount.create!(company: other, name: "Other account", account_type: "asset", created_by: actor)
+    bad = { key: "category:net_pay", treatment: "use_account", account_id: other_account.id }
+    expect { call(:post, "choices/bulk", choices: [ first, bad ]) }.not_to change {
+      [ books_rows, AuditLog.where(company: company, action: %w[books_account#create books_account_choice#create]).count ]
+    }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include("row" => 1, "error" => "Choose one of this client's active accounts.")
+
+    second = first.merge(key: "category:wages_overtime")
+    result = call(:post, "choices/bulk", choices: [ first, second ])
+    expect(response).to have_http_status(:created)
+    expect(result["choices"].size).to eq(2)
+    expect(result["choices"].pluck("account").pluck("id").uniq).to eq([ BooksAccount.where(company: company).sole.id ])
+    expect(AuditLog.where(company: company, action: "books_account_choice#create").count).to eq(2)
   end
 
   it "says why a payroll can't make an entry, and 404 for one that isn't there" do

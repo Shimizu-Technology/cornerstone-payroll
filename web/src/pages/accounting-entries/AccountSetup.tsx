@@ -38,7 +38,7 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
         const rowIndex = body && 'row' in body && typeof body.row === 'number' ? body.row : -1;
         const key = input[rowIndex]?.key ?? null;
         setProblem({ key, message: errorMessage(error, 'Could not save these accounts. Try again.'), conflict: error instanceof ApiError && error.status === 409 });
-        if (key) requestAnimationFrame(() => rows.current.get(key)?.focus({ preventScroll: true }));
+        if (key) requestAnimationFrame(() => rows.current.get(key)?.focus());
         return;
       }
       setDraft({});
@@ -80,7 +80,7 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
       </fieldset>
       {problem && <div className="space-y-2 text-sm">
         <p role={problem.key ? 'status' : 'alert'} className="text-red-800">
-          No accounts were saved.{!problem.key && ` ${problem.message}`}
+          {problem.key ? 'No accounts were saved.' : problem.message}
         </p>
         {problem.conflict && <Button type="button" variant="secondary" className={target} onClick={() => {
           void Promise.all([onReload(), accounts.reload()]);

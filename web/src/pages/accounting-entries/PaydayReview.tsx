@@ -3,19 +3,20 @@ import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatDate } from '@/lib/display-date';
-import type { BooksApi, BooksEntry, EntrySummary, PaydayDetail, SetupItem } from '@/services/books';
+import type { BooksApi, BooksEntry, EntrySummary, Payday, PaydayDetail, SetupItem } from '@/services/books';
 import { AccountSetup } from './AccountSetup';
 import { EntryChecks, EntryTable, SignedRecord } from './EntryRecord';
 import { entryKey, entryName, errorMessage, field, money, panel, signerDate, target, useBooksLoad, useBooksSave } from './review';
 
 export function PaydayReview({ api, selection, signer, support, onBack }: {
   api: BooksApi;
-  selection: { id: number; focus?: string };
+  selection: { payday: Payday; focus?: string };
   signer: string;
   support: boolean;
   onBack: () => void;
 }) {
-  const { id, focus } = selection;
+  const { payday, focus } = selection;
+  const { id } = payday;
   const load = useCallback((signal: AbortSignal) => api.payday(id, signal), [api, id]);
   const { data, error, loading, reload } = useBooksLoad(load, 'Could not open this payday. Try again.');
   const hasData = Boolean(data);
@@ -27,7 +28,6 @@ export function PaydayReview({ api, selection, signer, support, onBack }: {
   }, [hasData, focus]);
 
   const canSign = !support && data?.can_sign === true;
-  const payday = data?.entries.find((entry) => entry.kind === 'payday');
   return <div className="space-y-4">
     <Button variant="ghost" className={target} onClick={onBack}><ArrowLeft aria-hidden className="size-4" /> Back to paydays</Button>
     {loading && <p role="status" className="text-gray-600">{data ? 'Checking the latest entry…' : 'Loading the payday…'}</p>}
@@ -35,7 +35,7 @@ export function PaydayReview({ api, selection, signer, support, onBack }: {
       <Button className={`${target} mt-2`} variant="secondary" onClick={() => void reload()}>Try again</Button></div>}
     {data && <>
       <h2 ref={paydayHeading} tabIndex={-1} className="text-xl font-semibold">
-        {payday ? `${formatDate(payday.date)} payday` : 'Payday entry'}
+        {formatDate(payday.pay_date)} payday
       </h2>
       {!support && !canSign && <p className="rounded-md bg-blue-50 p-3 text-sm text-blue-950">
         You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.

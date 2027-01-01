@@ -1,0 +1,250 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+import type { AccountChoiceInput, PaydayDetail, PaydayStatus } from '../src/services/books';
+import recorded from './fixtures/accounting-entries.json';
+
+// Responses recorded in a Rails request spec with synthetic payroll.
+const books = '/admin/books';
+const company = { id: recorded.company_id, organization_id: recorded.organization_id, name: recorded.company_name,
+  active: true, demo: true, pay_frequency: 'weekly', accounting_entries_available: true };
+
+type World = 'first_time' | 'ready' | 'signed' | 'changed' | 'ready_again' | 'signed_again' | 'support';
+type Views = { detail: PaydayDetail; status: PaydayStatus };
+const views = recorded as unknown as Record<World | 'void' | 'refusal' | 'failed_check', Views>;
+const primaryId = views.ready.detail.pay_period_id;
+const paydayLabel = new Intl.DateTimeFormat('en-US', {
+  dateStyle: 'medium', timeZone: 'UTC',
+}).format(new Date(`${recorded.list.paydays.find((row) => row.id === primaryId)!.pay_date}T00:00:00Z`));
+const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, json: body });
+const sizes = [{ width: 390, height: 844 }, { width: 1280, height: 850 }];
+
+async function mockBooks(page: Page, start: World = 'first_time', flags: {
+  secondPerson?: boolean;
+  rejectBulk?: boolean;
+  off?: boolean;
+  switchClient?: boolean;
+  beforeDetail?: () => Promise<void>;
+} = {}) {
+  let state = start;
+  let bulkSaves = 0;
+  let signatures = 0;
+  let withdrawals = 0;
+  const otherCompany = { ...company, id: company.id + 1, name: 'Example Kite Shop', accounting_entries_available: false };
+  await page.route('**/api/v1/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace(/^.*\/api\/v1/, '');
+    if (path === '/auth/me') return json(route, {
+      user: { id: recorded.actor_id, name: recorded.actor_name, email: 'books-staff@example.test', role: 'accountant',
+        organization_id: company.organization_id, company_id: company.id, capabilities: ['payroll_operations'],
+        assigned_company_ids: [company.id, ...(flags.switchClient ? [otherCompany.id] : [])] },
+    });
+    if (path === '/companies') return json(route, {
+      companies: [{ ...company, accounting_entries_available: !flags.off }, ...(flags.switchClient ? [otherCompany] : [])],
+      current_company_id: company.id, can_switch_company: Boolean(flags.switchClient), can_manage_clients: false,
+    });
+    if (!path.startsWith(books)) return json(route, { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
+    if (flags.off || req.headers()['x-company-id'] === String(otherCompany.id)) {
+      return json(route, { code: 'module_off', error: 'Payroll accounting entries are off for this client.' }, 403);
+    }
+    expect(req.headers()['x-company-id']).toBe(String(company.id));
+    if (path === `${books}/entries`) return json(route, recorded.list);
+    if (path === `${books}/accounts`) return json(route, state === 'first_time' ? recorded.empty_accounts : recorded.accounts);
+    if (path === `${books}/choices`) return json(route, recorded.choices);
+    if (path === `${books}/choices/history`) return json(route, recorded.history);
+    if (path === `${books}/choices/bulk`) {
+      expect(req.method()).toBe('POST');
+      const { choices } = req.postDataJSON() as { choices: AccountChoiceInput[] };
+      expect(choices).toHaveLength(4);
+      expect(choices.find((choice) => choice.new_account?.name === 'Wages expense')?.new_account).toEqual({
+        name: 'Wages expense', account_type: 'expense', number: '6000',
+      });
+      expect(choices.find((choice) => choice.treatment === 'company_advance')?.new_account?.account_type).toBe('asset');
+      bulkSaves++;
+      if (flags.rejectBulk && bulkSaves === 1) return json(route, recorded.bulk_error, 422);
+      state = 'ready';
+      return json(route, recorded.bulk, 201);
+    }
+    if (path === `${books}/entries/${primaryId}/sign`) {
+      signatures++;
+      const reviewed = views[state].detail.entries[0];
+      expect(req.postDataJSON()).toEqual({ kind: reviewed.kind, source_id: reviewed.source_id, fingerprint: reviewed.fingerprint });
+      if (flags.secondPerson) {
+        state = 'signed';
+        return json(route, recorded.second_person, 409);
+      }
+      const signingAgain = state === 'ready_again';
+      state = signingAgain ? 'signed_again' : 'signed';
+      return json(route, signingAgain ? recorded.sign_again : recorded.sign, 201);
+    }
+    if (path === `${books}/signed_entries/${recorded.sign.signed.id}/withdraw`) {
+      withdrawals++;
+      expect(req.postDataJSON()).toEqual({ reason: 'Payroll was corrected' });
+      state = 'ready_again';
+      return json(route, recorded.withdraw);
+    }
+    const match = /\/entries\/(\d+)$/.exec(path);
+    if (match) {
+      const id = Number(match[1]);
+      const view = id === primaryId ? views[state] : [views.void, views.refusal, views.failed_check].find((item) => item.detail.pay_period_id === id);
+      if (!view) throw new Error(`Missing payday ${id}`);
+      if (url.searchParams.get('summary') === 'true') return json(route, view.status);
+      await flags.beforeDetail?.();
+      return json(route, view.detail);
+    }
+    throw new Error(`Unexpected books request ${req.method()} ${path}`);
+  });
+  await page.goto('/accounting-entries');
+  return { saves: () => bulkSaves, signatures: () => signatures, withdrawals: () => withdrawals, otherCompany };
+}
+
+async function capture(page: Page, name: string, width: number) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  if (process.env.CAPTURE_EVIDENCE === '1') {
+    await page.screenshot({ path: `${process.env.EVIDENCE_DIR ?? 'test-results/accounting-entries'}/${name}-${width}.png`,
+      fullPage: true, animations: 'disabled' });
+  }
+}
+
+async function openPrimary(page: Page) {
+  await page.getByRole('button', { name: new RegExp(paydayLabel) }).click();
+}
+
+async function confirmSign(page: Page, doublePress = false) {
+  await page.getByRole('button', { name: 'Sign entry', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Sign this entry?' });
+  await expect(dialog.getByText(new RegExp(`Signing as ${recorded.actor_name}`))).toBeVisible();
+  const button = dialog.getByRole('button', { name: 'Confirm and sign' });
+  expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  if (doublePress) await button.evaluate((element: HTMLButtonElement) => { element.click(); element.click(); });
+  else await button.click();
+}
+
+test.use({ launchOptions: { args: ['--mute-audio'] } });
+
+for (const viewport of sizes) {
+  test.describe(`Accounting entries at ${viewport.width}px`, () => {
+    test.use({ viewport });
+
+    test('chooses accounts together, corrects a row error, then signs', async ({ page }) => {
+      const actions = await mockBooks(page, 'first_time', { rejectBulk: true });
+      await expect(page.getByRole('button', { name: new RegExp(paydayLabel) })).toContainText('Needs accounts');
+      await capture(page, 'paydays', viewport.width);
+      await openPrimary(page);
+      await expect(page.getByText('Choose 4 accounts', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Choose accounts' }).click();
+      await expect(page.getByRole('heading', { name: 'Accounts to choose' })).toBeFocused();
+      await capture(page, 'choose-accounts', viewport.width);
+      const wage = page.getByLabel('Account for Regular wages', { exact: true });
+      await wage.selectOption('new');
+      const wageRow = wage.locator('xpath=..');
+      await wageRow.getByLabel('Account number (optional)').fill('6000');
+      await page.getByLabel('Account for Guam income tax withheld', { exact: true }).selectOption('new');
+      await page.getByLabel('Account for Take-home pay', { exact: true }).selectOption('new');
+      await page.getByLabel('Did the company lend this money, or does it go to another lender?').selectOption('company_advance');
+      await page.getByLabel('Account for Loan deduction', { exact: true }).selectOption('new');
+      expect(actions.saves()).toBe(0);
+      const save = page.getByRole('button', { name: 'Save accounts', exact: true });
+      await save.click();
+      await expect(page.getByRole('alert')).toContainText(recorded.bulk_error.error);
+      await expect(page.getByText('No accounts were saved.')).toBeVisible();
+      await expect(wageRow.getByLabel('Account number (optional)')).toHaveValue('6000');
+      await capture(page, 'save-accounts-error', viewport.width);
+      await save.click();
+      await expect(page.getByText('Check it, then sign', { exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Next step' })).toBeFocused();
+      expect(actions.saves()).toBe(2);
+      await capture(page, 'ready-to-sign', viewport.width);
+      await confirmSign(page, true);
+      await expect(page.getByText(`Signed by ${recorded.actor_name} on`, { exact: false }).first()).toBeVisible();
+      expect(actions.signatures()).toBe(1);
+      await capture(page, 'signed', viewport.width);
+    });
+
+    test('withdraws a changed entry, shows its earlier signed copy and signs again', async ({ page }) => {
+      const actions = await mockBooks(page, 'changed');
+      await openPrimary(page);
+      await expect(page.getByText('Payroll changed after this was signed. Withdraw it and sign the new one.')).toBeVisible();
+      await capture(page, 'payroll-changed', viewport.width);
+      await page.getByRole('button', { name: 'Withdraw signature', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Withdraw this signature?' });
+      await dialog.getByRole('textbox', { name: 'Reason for withdrawing' }).fill('Payroll was corrected');
+      await dialog.getByRole('button', { name: 'Withdraw signature', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Earlier versions' })).toBeVisible();
+      await page.locator('summary').filter({ hasText: `Signed by ${recorded.actor_name}` }).click();
+      await expect(page.getByText(/Withdrawn .*Payroll was corrected/)).toBeVisible();
+      await capture(page, 'withdrawn', viewport.width);
+      await confirmSign(page);
+      await expect(page.getByRole('heading', { name: 'The signed entry' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Earlier versions' })).toBeVisible();
+      expect(actions.withdrawals()).toBe(1);
+      expect(actions.signatures()).toBe(1);
+      await capture(page, 'signed-again', viewport.width);
+    });
+
+    test('shows a void, a refusal and an open failed check', async ({ page }) => {
+      await mockBooks(page, 'ready');
+      await page.getByRole('button', { name: /^Void entry/ }).click();
+      await expect(page.getByText(/^Void entry · /)).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Sign entry', exact: true })).toBeVisible();
+      await capture(page, 'void-entry', viewport.width);
+      await page.getByRole('button', { name: 'Back to paydays' }).click();
+      await page.getByRole('button', { name: /original payroll liability posting is missing/ }).click();
+      await expect(page.getByRole('heading', { name: 'Can’t be booked yet' })).toBeVisible();
+      await capture(page, 'refused-payday', viewport.width);
+      await page.getByRole('button', { name: 'Back to paydays' }).click();
+      await page.getByRole('button', { name: /doesn't match the loan record/ }).click();
+      await expect(page.getByRole('heading', { name: 'Doesn’t match the loan records' })).toBeVisible();
+      await expect(page.getByText('Check the loan payments recorded for this payday, then open it again.')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Sign entry', exact: true })).toHaveCount(0);
+      await capture(page, 'failed-check', viewport.width);
+    });
+
+    test('shows the Sign in as limit and account history', async ({ page }) => {
+      await mockBooks(page, 'support');
+      await openPrimary(page);
+      await expect(page.getByText(/You’re using Sign in as/)).toBeVisible();
+      await expect(page.getByRole('button', { name: /Sign entry|Withdraw signature/ })).toHaveCount(0);
+      await capture(page, 'support', viewport.width);
+      await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+      await expect(page.getByText('6000 · Wages expense', { exact: true }).first()).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Edit Wages expense' })).toBeVisible();
+      const wagesChoice = page.getByRole('button', { name: 'Change account for Regular wages', exact: true });
+      await wagesChoice.locator('xpath=..').getByText('Choice history', { exact: true }).click();
+      await expect(wagesChoice.locator('xpath=..').getByText(`Chosen by ${recorded.actor_name}`, { exact: false })).toHaveCount(2);
+      await capture(page, 'accounts', viewport.width);
+    });
+
+    test('reopens the same payday when another person signs first', async ({ page }) => {
+      const actions = await mockBooks(page, 'ready', { secondPerson: true });
+      await openPrimary(page);
+      await confirmSign(page);
+      await expect(page.getByRole('alert')).toHaveText(recorded.second_person.error);
+      await expect(page.getByRole('heading', { name: 'The signed entry' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: `${paydayLabel} payday` })).toBeVisible();
+      expect(actions.signatures()).toBe(1);
+      await capture(page, 'already-signed', viewport.width);
+    });
+  });
+}
+
+test('hides Accounting entries from Find when the client switch is off', async ({ page }) => {
+  await mockBooks(page, 'ready', { off: true });
+  await expect(page.getByRole('alert')).toHaveText('Payroll accounting entries are off for this client.');
+  await page.getByRole('button', { name: 'Find a page or client' }).first().click();
+  await page.getByPlaceholder(/Type a page/).fill('Accounting entries');
+  await expect(page.getByRole('option', { name: 'Accounting entries' })).toHaveCount(0);
+});
+
+test('switching clients while a payday loads cannot show the old payday', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let release: () => void = () => {};
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  const actions = await mockBooks(page, 'ready', { switchClient: true, beforeDetail: () => waiting });
+  await openPrimary(page);
+  await expect(page.getByText('Loading the payday…')).toBeVisible();
+  await page.getByRole('button', { name: /Switch client/ }).click();
+  await page.getByRole('dialog', { name: 'Switch client' }).getByText(actions.otherCompany.name, { exact: true }).click();
+  release();
+  await expect(page.getByRole('heading', { name: `${paydayLabel} payday` })).toHaveCount(0);
+  await expect(page.getByText(actions.otherCompany.name, { exact: true }).first()).toBeVisible();
+});

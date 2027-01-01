@@ -1,0 +1,3132 @@
+{
+  "company_id": 463,
+  "organization_id": 451,
+  "actor_id": 157,
+  "actor_name": "Tina Sample",
+  "company_name": "Example Button Bakery",
+  "list": {
+    "paydays": [
+      {
+        "id": 142,
+        "pay_date": "2026-03-19",
+        "start_date": "2026-03-12",
+        "end_date": "2026-03-18",
+        "take_home_cents": 7000
+      },
+      {
+        "id": 143,
+        "pay_date": "2026-03-05",
+        "start_date": "2026-02-26",
+        "end_date": "2026-03-04",
+        "take_home_cents": 8000
+      },
+      {
+        "id": 144,
+        "pay_date": "2026-02-19",
+        "start_date": "2026-02-12",
+        "end_date": "2026-02-18",
+        "take_home_cents": 10000
+      },
+      {
+        "id": 145,
+        "pay_date": "2026-02-05",
+        "start_date": "2026-01-29",
+        "end_date": "2026-02-04",
+        "take_home_cents": 7000
+      }
+    ],
+    "page": 1,
+    "has_next_page": false
+  },
+  "bulk_error": {
+    "row": 0,
+    "error": "Account type must be asset, liability, equity, income or expense"
+  },
+  "empty_accounts": {
+    "accounts": [],
+    "types": [
+      "asset",
+      "liability",
+      "equity",
+      "income",
+      "expense"
+    ]
+  },
+  "accounts": {
+    "accounts": [
+      {
+        "id": 204,
+        "name": "Employee advances",
+        "number": null,
+        "account_type": "asset",
+        "active": true,
+        "lock_version": 0
+      },
+      {
+        "id": 203,
+        "name": "Payroll taxes payable",
+        "number": null,
+        "account_type": "liability",
+        "active": true,
+        "lock_version": 0
+      },
+      {
+        "id": 205,
+        "name": "Take-home pay payable",
+        "number": null,
+        "account_type": "liability",
+        "active": true,
+        "lock_version": 0
+      },
+      {
+        "id": 202,
+        "name": "Wages expense",
+        "number": "6000",
+        "account_type": "expense",
+        "active": true,
+        "lock_version": 0
+      }
+    ],
+    "types": [
+      "asset",
+      "liability",
+      "equity",
+      "income",
+      "expense"
+    ]
+  },
+  "choices": {
+    "categories": [
+      {
+        "key": "category:wages_regular",
+        "label": "Regular wages"
+      },
+      {
+        "key": "category:wages_overtime",
+        "label": "Overtime wages"
+      },
+      {
+        "key": "category:wages_holiday",
+        "label": "Holiday wages"
+      },
+      {
+        "key": "category:wages_pto",
+        "label": "Paid time off wages"
+      },
+      {
+        "key": "category:wages_salary",
+        "label": "Salary wages"
+      },
+      {
+        "key": "category:wages_bonus",
+        "label": "Bonus wages"
+      },
+      {
+        "key": "category:wages_service_charge",
+        "label": "Service charge wages"
+      },
+      {
+        "key": "category:wages_contract_fee",
+        "label": "Contract fee wages"
+      },
+      {
+        "key": "category:wages_prevailing_wage_cash_fringe",
+        "label": "Prevailing wage cash fringe wages"
+      },
+      {
+        "key": "category:wages_rounding",
+        "label": "Wage rounding"
+      },
+      {
+        "key": "category:contractor_regular",
+        "label": "Contractor regular"
+      },
+      {
+        "key": "category:contractor_overtime",
+        "label": "Contractor overtime"
+      },
+      {
+        "key": "category:contractor_holiday",
+        "label": "Contractor holiday"
+      },
+      {
+        "key": "category:contractor_pto",
+        "label": "Contractor pto"
+      },
+      {
+        "key": "category:contractor_salary",
+        "label": "Contractor salary"
+      },
+      {
+        "key": "category:contractor_bonus",
+        "label": "Contractor bonus"
+      },
+      {
+        "key": "category:contractor_service_charge",
+        "label": "Contractor service charge"
+      },
+      {
+        "key": "category:contractor_contract_fee",
+        "label": "Contractor fees"
+      },
+      {
+        "key": "category:contractor_prevailing_wage_cash_fringe",
+        "label": "Contractor prevailing wage cash fringe"
+      },
+      {
+        "key": "category:contractor_rounding",
+        "label": "Contractor rounding"
+      },
+      {
+        "key": "category:guam_income_tax_withheld",
+        "label": "Guam income tax withheld"
+      },
+      {
+        "key": "category:social_security_employee",
+        "label": "Social Security withheld"
+      },
+      {
+        "key": "category:social_security_employer",
+        "label": "Social Security, employer share owed"
+      },
+      {
+        "key": "category:medicare_employee",
+        "label": "Medicare withheld"
+      },
+      {
+        "key": "category:medicare_employer",
+        "label": "Medicare, employer share owed"
+      },
+      {
+        "key": "category:additional_medicare_employee",
+        "label": "Additional Medicare withheld"
+      },
+      {
+        "key": "category:retirement_employee",
+        "label": "401(k) withheld"
+      },
+      {
+        "key": "category:roth_retirement_employee",
+        "label": "Roth 401(k) withheld"
+      },
+      {
+        "key": "category:retirement_employer",
+        "label": "401(k) employer match owed"
+      },
+      {
+        "key": "category:roth_retirement_employer",
+        "label": "Roth 401(k) employer match owed"
+      },
+      {
+        "key": "category:social_security_employer_expense",
+        "label": "Social Security, employer expense"
+      },
+      {
+        "key": "category:medicare_employer_expense",
+        "label": "Medicare, employer expense"
+      },
+      {
+        "key": "category:retirement_employer_expense",
+        "label": "401(k) employer match expense"
+      },
+      {
+        "key": "category:roth_retirement_employer_expense",
+        "label": "Roth 401(k) employer match expense"
+      },
+      {
+        "key": "category:net_pay",
+        "label": "Take-home pay"
+      },
+      {
+        "key": "category:contractor_net_pay",
+        "label": "Contractor take-home pay"
+      }
+    ],
+    "choices": [
+      {
+        "id": 190,
+        "key": "category:guam_income_tax_withheld",
+        "treatment": "use_account",
+        "account": {
+          "id": 203,
+          "name": "Payroll taxes payable",
+          "number": null,
+          "account_type": "liability",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Guam income tax withheld",
+        "treatments": {
+          "use_account": null
+        }
+      },
+      {
+        "id": 192,
+        "key": "category:net_pay",
+        "treatment": "use_account",
+        "account": {
+          "id": 205,
+          "name": "Take-home pay payable",
+          "number": null,
+          "account_type": "liability",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Take-home pay",
+        "treatments": {
+          "use_account": null
+        }
+      },
+      {
+        "id": 189,
+        "key": "category:wages_regular",
+        "treatment": "use_account",
+        "account": {
+          "id": 202,
+          "name": "Wages expense",
+          "number": "6000",
+          "account_type": "expense",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Regular wages",
+        "treatments": {
+          "use_account": null
+        }
+      },
+      {
+        "id": 191,
+        "key": "loan:loan_payment:343",
+        "treatment": "company_advance",
+        "account": {
+          "id": 204,
+          "name": "Employee advances",
+          "number": null,
+          "account_type": "asset",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Loan repayment",
+        "treatments": {
+          "company_advance": [
+            "asset"
+          ],
+          "owed_to_lender": [
+            "liability"
+          ]
+        }
+      }
+    ]
+  },
+  "bulk": {
+    "choices": [
+      {
+        "id": 189,
+        "key": "category:wages_regular",
+        "treatment": "use_account",
+        "account": {
+          "id": 202,
+          "name": "Wages expense",
+          "number": "6000",
+          "account_type": "expense",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Regular wages",
+        "treatments": {
+          "use_account": null
+        }
+      },
+      {
+        "id": 190,
+        "key": "category:guam_income_tax_withheld",
+        "treatment": "use_account",
+        "account": {
+          "id": 203,
+          "name": "Payroll taxes payable",
+          "number": null,
+          "account_type": "liability",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Guam income tax withheld",
+        "treatments": {
+          "use_account": null
+        }
+      },
+      {
+        "id": 191,
+        "key": "loan:loan_payment:343",
+        "treatment": "company_advance",
+        "account": {
+          "id": 204,
+          "name": "Employee advances",
+          "number": null,
+          "account_type": "asset",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Loan repayment",
+        "treatments": {
+          "company_advance": [
+            "asset"
+          ],
+          "owed_to_lender": [
+            "liability"
+          ]
+        }
+      },
+      {
+        "id": 192,
+        "key": "category:net_pay",
+        "treatment": "use_account",
+        "account": {
+          "id": 205,
+          "name": "Take-home pay payable",
+          "number": null,
+          "account_type": "liability",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Take-home pay",
+        "treatments": {
+          "use_account": null
+        }
+      }
+    ]
+  },
+  "first_time": {
+    "detail": {
+      "pay_period_id": 142,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "not_ready",
+          "fingerprint": "38a03e233c4077954c3a424d893eecc15bcee885b4789263f8acce3289cbf106",
+          "message": null,
+          "missing": [
+            {
+              "key": "category:wages_regular",
+              "message": "Choose an account for Regular wages.",
+              "treatments": [
+                "use_account"
+              ]
+            },
+            {
+              "key": "category:guam_income_tax_withheld",
+              "message": "Choose an account for Guam income tax withheld.",
+              "treatments": [
+                "use_account"
+              ]
+            },
+            {
+              "key": "loan:loan_payment:343",
+              "message": "Is this a company advance or owed to a lender?",
+              "treatments": [
+                "company_advance",
+                "owed_to_lender"
+              ]
+            },
+            {
+              "key": "category:net_pay",
+              "message": "Choose an account for Take-home pay.",
+              "treatments": [
+                "use_account"
+              ]
+            }
+          ],
+          "lines": [
+            {
+              "category": "wages_regular",
+              "description": "Regular",
+              "label": "Regular",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "earning_id": 361
+              },
+              "choice_key": null,
+              "treatment": null,
+              "account": null
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150,
+                "liability_entry_id": 354
+              },
+              "choice_key": null,
+              "treatment": null,
+              "account": null
+            },
+            {
+              "category": "loan_deduction",
+              "description": "Loan deduction",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 1000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "choice_key": "loan:loan_payment:343",
+              "treatment": null,
+              "account": null
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337
+              },
+              "choice_key": null,
+              "treatment": null,
+              "account": null
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": null
+        }
+      ],
+      "withdrawn": [],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "needs_accounts",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "items": [
+            {
+              "key": "category:wages_regular",
+              "label": "Regular wages",
+              "group": "Wages",
+              "suggestion": "Wages expense",
+              "new_account_type": "expense",
+              "message": null,
+              "expected_id": null,
+              "amounts": {
+                "debit": 10000
+              },
+              "treatments": {
+                "use_account": null
+              }
+            },
+            {
+              "key": "category:guam_income_tax_withheld",
+              "label": "Guam income tax withheld",
+              "group": "Taxes withheld",
+              "suggestion": "Payroll taxes payable",
+              "new_account_type": "liability",
+              "message": null,
+              "expected_id": null,
+              "amounts": {
+                "credit": 2000
+              },
+              "treatments": {
+                "use_account": null
+              }
+            },
+            {
+              "key": "loan:loan_payment:343",
+              "label": "Loan deduction",
+              "group": "Loans and other deductions",
+              "suggestion": null,
+              "new_account_type": null,
+              "message": null,
+              "expected_id": null,
+              "amounts": {
+                "credit": 1000
+              },
+              "treatments": {
+                "company_advance": [
+                  "asset"
+                ],
+                "owed_to_lender": [
+                  "liability"
+                ]
+              }
+            },
+            {
+              "key": "category:net_pay",
+              "label": "Take-home pay",
+              "group": "Take-home pay",
+              "suggestion": "Take-home pay payable",
+              "new_account_type": "liability",
+              "message": null,
+              "expected_id": null,
+              "amounts": {
+                "credit": 7000
+              },
+              "treatments": {
+                "use_account": null
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "needs_accounts",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "ready": {
+    "detail": {
+      "pay_period_id": 142,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+          "message": null,
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_regular",
+              "description": "Regular",
+              "label": "Regular",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "earning_id": 361
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150,
+                "liability_entry_id": 354
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "number": null,
+                "type": "liability"
+              }
+            },
+            {
+              "category": "loan_deduction",
+              "description": "Loan deduction",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 1000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "choice_key": "loan:loan_payment:343",
+              "treatment": "company_advance",
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "number": null,
+                "type": "asset"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": null
+        }
+      ],
+      "withdrawn": [],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "support": {
+    "detail": {
+      "pay_period_id": 142,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+          "message": null,
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_regular",
+              "description": "Regular",
+              "label": "Regular",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "earning_id": 361
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150,
+                "liability_entry_id": 354
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "number": null,
+                "type": "liability"
+              }
+            },
+            {
+              "category": "loan_deduction",
+              "description": "Loan deduction",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 1000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "choice_key": "loan:loan_payment:343",
+              "treatment": "company_advance",
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "number": null,
+                "type": "asset"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": null
+        }
+      ],
+      "withdrawn": [],
+      "can_sign": false,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "sign": {
+    "status": "signed",
+    "message": null,
+    "missing": [],
+    "signed": {
+      "id": 38,
+      "kind": "payday",
+      "source_id": 142,
+      "date": "2026-03-19",
+      "debit_cents": 10000,
+      "credit_cents": 10000,
+      "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+      "signed_by": "Tina Sample",
+      "signed_at": "2027-01-01T12:38:38Z",
+      "event": null,
+      "lines": [
+        {
+          "side": "debit",
+          "label": "Regular",
+          "account": {
+            "id": 202,
+            "name": "Wages expense",
+            "type": "expense",
+            "number": "6000"
+          },
+          "category": "wages_regular",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "earning_id": 361,
+            "employee_id": 337,
+            "payroll_item_id": 343
+          },
+          "description": "Regular",
+          "amount_cents": 10000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 203,
+            "name": "Payroll taxes payable",
+            "type": "liability",
+            "number": null
+          },
+          "category": "guam_income_tax_withheld",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343,
+            "liability_entry_id": 354,
+            "payroll_item_fields": [
+              "withholding_tax"
+            ],
+            "liability_posting_id": 150
+          },
+          "description": "Guam income tax withheld",
+          "amount_cents": 2000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 204,
+            "name": "Employee advances",
+            "type": "asset",
+            "number": null
+          },
+          "category": "loan_deduction",
+          "treatment": "company_advance",
+          "choice_key": "loan:loan_payment:343",
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343,
+            "payroll_item_fields": [
+              "loan_payment"
+            ]
+          },
+          "description": "Loan deduction",
+          "amount_cents": 1000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 205,
+            "name": "Take-home pay payable",
+            "type": "liability",
+            "number": null
+          },
+          "category": "net_pay",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343
+          },
+          "description": "Take-home pay",
+          "amount_cents": 7000
+        }
+      ]
+    }
+  },
+  "signed": {
+    "detail": {
+      "pay_period_id": 142,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "signed",
+          "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+          "message": null,
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_regular",
+              "description": "Regular",
+              "label": "Regular",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "earning_id": 361
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150,
+                "liability_entry_id": 354
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "number": null,
+                "type": "liability"
+              }
+            },
+            {
+              "category": "loan_deduction",
+              "description": "Loan deduction",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 1000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "choice_key": "loan:loan_payment:343",
+              "treatment": "company_advance",
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "number": null,
+                "type": "asset"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": {
+            "id": 38,
+            "kind": "payday",
+            "source_id": 142,
+            "date": "2026-03-19",
+            "debit_cents": 10000,
+            "credit_cents": 10000,
+            "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+            "signed_by": "Tina Sample",
+            "signed_at": "2027-01-01T12:38:38Z",
+            "event": null,
+            "lines": [
+              {
+                "side": "debit",
+                "label": "Regular",
+                "account": {
+                  "id": 202,
+                  "name": "Wages expense",
+                  "type": "expense",
+                  "number": "6000"
+                },
+                "category": "wages_regular",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "earning_id": 361,
+                  "employee_id": 337,
+                  "payroll_item_id": 343
+                },
+                "description": "Regular",
+                "amount_cents": 10000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 203,
+                  "name": "Payroll taxes payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "guam_income_tax_withheld",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343,
+                  "liability_entry_id": 354,
+                  "payroll_item_fields": [
+                    "withholding_tax"
+                  ],
+                  "liability_posting_id": 150
+                },
+                "description": "Guam income tax withheld",
+                "amount_cents": 2000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 204,
+                  "name": "Employee advances",
+                  "type": "asset",
+                  "number": null
+                },
+                "category": "loan_deduction",
+                "treatment": "company_advance",
+                "choice_key": "loan:loan_payment:343",
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343,
+                  "payroll_item_fields": [
+                    "loan_payment"
+                  ]
+                },
+                "description": "Loan deduction",
+                "amount_cents": 1000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 205,
+                  "name": "Take-home pay payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "net_pay",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343
+                },
+                "description": "Take-home pay",
+                "amount_cents": 7000
+              }
+            ]
+          }
+        }
+      ],
+      "withdrawn": [],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "signed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z"
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "signed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z"
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "second_person": {
+    "error": "Tina Sample already signed this entry."
+  },
+  "changed": {
+    "detail": {
+      "pay_period_id": 142,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "payroll_changed",
+          "fingerprint": "250891916c053bfbb6399fa84dfa04de53b259865a8814310ce579609f108d5b",
+          "message": "Payroll changed after this was signed",
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_overtime",
+              "description": "Overtime",
+              "label": "Overtime",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "earning_id": 361
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150,
+                "liability_entry_id": 354
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "number": null,
+                "type": "liability"
+              }
+            },
+            {
+              "category": "loan_deduction",
+              "description": "Loan deduction",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 1000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "choice_key": "loan:loan_payment:343",
+              "treatment": "company_advance",
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "number": null,
+                "type": "asset"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": {
+            "id": 38,
+            "kind": "payday",
+            "source_id": 142,
+            "date": "2026-03-19",
+            "debit_cents": 10000,
+            "credit_cents": 10000,
+            "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+            "signed_by": "Tina Sample",
+            "signed_at": "2027-01-01T12:38:38Z",
+            "event": null,
+            "lines": [
+              {
+                "side": "debit",
+                "label": "Regular",
+                "account": {
+                  "id": 202,
+                  "name": "Wages expense",
+                  "type": "expense",
+                  "number": "6000"
+                },
+                "category": "wages_regular",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "earning_id": 361,
+                  "employee_id": 337,
+                  "payroll_item_id": 343
+                },
+                "description": "Regular",
+                "amount_cents": 10000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 203,
+                  "name": "Payroll taxes payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "guam_income_tax_withheld",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343,
+                  "liability_entry_id": 354,
+                  "payroll_item_fields": [
+                    "withholding_tax"
+                  ],
+                  "liability_posting_id": 150
+                },
+                "description": "Guam income tax withheld",
+                "amount_cents": 2000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 204,
+                  "name": "Employee advances",
+                  "type": "asset",
+                  "number": null
+                },
+                "category": "loan_deduction",
+                "treatment": "company_advance",
+                "choice_key": "loan:loan_payment:343",
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343,
+                  "payroll_item_fields": [
+                    "loan_payment"
+                  ]
+                },
+                "description": "Loan deduction",
+                "amount_cents": 1000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 205,
+                  "name": "Take-home pay payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "net_pay",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343
+                },
+                "description": "Take-home pay",
+                "amount_cents": 7000
+              }
+            ]
+          }
+        }
+      ],
+      "withdrawn": [],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "payroll_changed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z"
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "payroll_changed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z"
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "withdraw": {
+    "signed": {
+      "id": 38,
+      "kind": "payday",
+      "source_id": 142,
+      "date": "2026-03-19",
+      "debit_cents": 10000,
+      "credit_cents": 10000,
+      "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+      "signed_by": "Tina Sample",
+      "signed_at": "2027-01-01T12:38:38Z",
+      "event": {
+        "type": "withdrawn",
+        "reason": "Payroll was corrected",
+        "by": "Tina Sample",
+        "at": "2027-01-01T12:38:38Z"
+      },
+      "lines": [
+        {
+          "side": "debit",
+          "label": "Regular",
+          "account": {
+            "id": 202,
+            "name": "Wages expense",
+            "type": "expense",
+            "number": "6000"
+          },
+          "category": "wages_regular",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "earning_id": 361,
+            "employee_id": 337,
+            "payroll_item_id": 343
+          },
+          "description": "Regular",
+          "amount_cents": 10000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 203,
+            "name": "Payroll taxes payable",
+            "type": "liability",
+            "number": null
+          },
+          "category": "guam_income_tax_withheld",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343,
+            "liability_entry_id": 354,
+            "payroll_item_fields": [
+              "withholding_tax"
+            ],
+            "liability_posting_id": 150
+          },
+          "description": "Guam income tax withheld",
+          "amount_cents": 2000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 204,
+            "name": "Employee advances",
+            "type": "asset",
+            "number": null
+          },
+          "category": "loan_deduction",
+          "treatment": "company_advance",
+          "choice_key": "loan:loan_payment:343",
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343,
+            "payroll_item_fields": [
+              "loan_payment"
+            ]
+          },
+          "description": "Loan deduction",
+          "amount_cents": 1000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 205,
+            "name": "Take-home pay payable",
+            "type": "liability",
+            "number": null
+          },
+          "category": "net_pay",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343
+          },
+          "description": "Take-home pay",
+          "amount_cents": 7000
+        }
+      ]
+    }
+  },
+  "ready_again": {
+    "detail": {
+      "pay_period_id": 142,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "fingerprint": "250891916c053bfbb6399fa84dfa04de53b259865a8814310ce579609f108d5b",
+          "message": null,
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_overtime",
+              "description": "Overtime",
+              "label": "Overtime",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "earning_id": 361
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150,
+                "liability_entry_id": 354
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "number": null,
+                "type": "liability"
+              }
+            },
+            {
+              "category": "loan_deduction",
+              "description": "Loan deduction",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 1000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "choice_key": "loan:loan_payment:343",
+              "treatment": "company_advance",
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "number": null,
+                "type": "asset"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": null
+        }
+      ],
+      "withdrawn": [
+        {
+          "id": 38,
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z",
+          "event": {
+            "type": "withdrawn",
+            "reason": "Payroll was corrected",
+            "by": "Tina Sample",
+            "at": "2027-01-01T12:38:38Z"
+          },
+          "lines": [
+            {
+              "side": "debit",
+              "label": "Regular",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "type": "expense",
+                "number": "6000"
+              },
+              "category": "wages_regular",
+              "treatment": "use_account",
+              "choice_key": null,
+              "source_ids": {
+                "earning_id": 361,
+                "employee_id": 337,
+                "payroll_item_id": 343
+              },
+              "description": "Regular",
+              "amount_cents": 10000
+            },
+            {
+              "side": "credit",
+              "label": null,
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "type": "liability",
+                "number": null
+              },
+              "category": "guam_income_tax_withheld",
+              "treatment": "use_account",
+              "choice_key": null,
+              "source_ids": {
+                "employee_id": 337,
+                "payroll_item_id": 343,
+                "liability_entry_id": 354,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150
+              },
+              "description": "Guam income tax withheld",
+              "amount_cents": 2000
+            },
+            {
+              "side": "credit",
+              "label": null,
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "type": "asset",
+                "number": null
+              },
+              "category": "loan_deduction",
+              "treatment": "company_advance",
+              "choice_key": "loan:loan_payment:343",
+              "source_ids": {
+                "employee_id": 337,
+                "payroll_item_id": 343,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "description": "Loan deduction",
+              "amount_cents": 1000
+            },
+            {
+              "side": "credit",
+              "label": null,
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "type": "liability",
+                "number": null
+              },
+              "category": "net_pay",
+              "treatment": "use_account",
+              "choice_key": null,
+              "source_ids": {
+                "employee_id": 337,
+                "payroll_item_id": 343
+              },
+              "description": "Take-home pay",
+              "amount_cents": 7000
+            }
+          ]
+        }
+      ],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "sign_again": {
+    "status": "signed",
+    "message": null,
+    "missing": [],
+    "signed": {
+      "id": 39,
+      "kind": "payday",
+      "source_id": 142,
+      "date": "2026-03-19",
+      "debit_cents": 10000,
+      "credit_cents": 10000,
+      "fingerprint": "250891916c053bfbb6399fa84dfa04de53b259865a8814310ce579609f108d5b",
+      "signed_by": "Tina Sample",
+      "signed_at": "2027-01-01T12:38:38Z",
+      "event": null,
+      "lines": [
+        {
+          "side": "debit",
+          "label": "Overtime",
+          "account": {
+            "id": 202,
+            "name": "Wages expense",
+            "type": "expense",
+            "number": "6000"
+          },
+          "category": "wages_overtime",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "earning_id": 361,
+            "employee_id": 337,
+            "payroll_item_id": 343
+          },
+          "description": "Overtime",
+          "amount_cents": 10000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 203,
+            "name": "Payroll taxes payable",
+            "type": "liability",
+            "number": null
+          },
+          "category": "guam_income_tax_withheld",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343,
+            "liability_entry_id": 354,
+            "payroll_item_fields": [
+              "withholding_tax"
+            ],
+            "liability_posting_id": 150
+          },
+          "description": "Guam income tax withheld",
+          "amount_cents": 2000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 204,
+            "name": "Employee advances",
+            "type": "asset",
+            "number": null
+          },
+          "category": "loan_deduction",
+          "treatment": "company_advance",
+          "choice_key": "loan:loan_payment:343",
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343,
+            "payroll_item_fields": [
+              "loan_payment"
+            ]
+          },
+          "description": "Loan deduction",
+          "amount_cents": 1000
+        },
+        {
+          "side": "credit",
+          "label": null,
+          "account": {
+            "id": 205,
+            "name": "Take-home pay payable",
+            "type": "liability",
+            "number": null
+          },
+          "category": "net_pay",
+          "treatment": "use_account",
+          "choice_key": null,
+          "source_ids": {
+            "employee_id": 337,
+            "payroll_item_id": 343
+          },
+          "description": "Take-home pay",
+          "amount_cents": 7000
+        }
+      ]
+    }
+  },
+  "signed_again": {
+    "detail": {
+      "pay_period_id": 142,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "signed",
+          "fingerprint": "250891916c053bfbb6399fa84dfa04de53b259865a8814310ce579609f108d5b",
+          "message": null,
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_overtime",
+              "description": "Overtime",
+              "label": "Overtime",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "earning_id": 361
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150,
+                "liability_entry_id": 354
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "number": null,
+                "type": "liability"
+              }
+            },
+            {
+              "category": "loan_deduction",
+              "description": "Loan deduction",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 1000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "choice_key": "loan:loan_payment:343",
+              "treatment": "company_advance",
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "number": null,
+                "type": "asset"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 343,
+                "employee_id": 337
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": {
+            "id": 39,
+            "kind": "payday",
+            "source_id": 142,
+            "date": "2026-03-19",
+            "debit_cents": 10000,
+            "credit_cents": 10000,
+            "fingerprint": "250891916c053bfbb6399fa84dfa04de53b259865a8814310ce579609f108d5b",
+            "signed_by": "Tina Sample",
+            "signed_at": "2027-01-01T12:38:38Z",
+            "event": null,
+            "lines": [
+              {
+                "side": "debit",
+                "label": "Overtime",
+                "account": {
+                  "id": 202,
+                  "name": "Wages expense",
+                  "type": "expense",
+                  "number": "6000"
+                },
+                "category": "wages_overtime",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "earning_id": 361,
+                  "employee_id": 337,
+                  "payroll_item_id": 343
+                },
+                "description": "Overtime",
+                "amount_cents": 10000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 203,
+                  "name": "Payroll taxes payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "guam_income_tax_withheld",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343,
+                  "liability_entry_id": 354,
+                  "payroll_item_fields": [
+                    "withholding_tax"
+                  ],
+                  "liability_posting_id": 150
+                },
+                "description": "Guam income tax withheld",
+                "amount_cents": 2000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 204,
+                  "name": "Employee advances",
+                  "type": "asset",
+                  "number": null
+                },
+                "category": "loan_deduction",
+                "treatment": "company_advance",
+                "choice_key": "loan:loan_payment:343",
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343,
+                  "payroll_item_fields": [
+                    "loan_payment"
+                  ]
+                },
+                "description": "Loan deduction",
+                "amount_cents": 1000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 205,
+                  "name": "Take-home pay payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "net_pay",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 337,
+                  "payroll_item_id": 343
+                },
+                "description": "Take-home pay",
+                "amount_cents": 7000
+              }
+            ]
+          }
+        }
+      ],
+      "withdrawn": [
+        {
+          "id": 38,
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "fingerprint": "dab7d6e2aed2d4aaba7d010a6a5fdb10fc79ae01aad955e779670def50d544d2",
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z",
+          "event": {
+            "type": "withdrawn",
+            "reason": "Payroll was corrected",
+            "by": "Tina Sample",
+            "at": "2027-01-01T12:38:38Z"
+          },
+          "lines": [
+            {
+              "side": "debit",
+              "label": "Regular",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "type": "expense",
+                "number": "6000"
+              },
+              "category": "wages_regular",
+              "treatment": "use_account",
+              "choice_key": null,
+              "source_ids": {
+                "earning_id": 361,
+                "employee_id": 337,
+                "payroll_item_id": 343
+              },
+              "description": "Regular",
+              "amount_cents": 10000
+            },
+            {
+              "side": "credit",
+              "label": null,
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "type": "liability",
+                "number": null
+              },
+              "category": "guam_income_tax_withheld",
+              "treatment": "use_account",
+              "choice_key": null,
+              "source_ids": {
+                "employee_id": 337,
+                "payroll_item_id": 343,
+                "liability_entry_id": 354,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 150
+              },
+              "description": "Guam income tax withheld",
+              "amount_cents": 2000
+            },
+            {
+              "side": "credit",
+              "label": null,
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "type": "asset",
+                "number": null
+              },
+              "category": "loan_deduction",
+              "treatment": "company_advance",
+              "choice_key": "loan:loan_payment:343",
+              "source_ids": {
+                "employee_id": 337,
+                "payroll_item_id": 343,
+                "payroll_item_fields": [
+                  "loan_payment"
+                ]
+              },
+              "description": "Loan deduction",
+              "amount_cents": 1000
+            },
+            {
+              "side": "credit",
+              "label": null,
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "type": "liability",
+                "number": null
+              },
+              "category": "net_pay",
+              "treatment": "use_account",
+              "choice_key": null,
+              "source_ids": {
+                "employee_id": 337,
+                "payroll_item_id": 343
+              },
+              "description": "Take-home pay",
+              "amount_cents": 7000
+            }
+          ]
+        }
+      ],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "signed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z"
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 142,
+          "date": "2026-03-19",
+          "status": "signed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:38Z"
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "void": {
+    "detail": {
+      "pay_period_id": 143,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 8000,
+          "entry_cents": 8000,
+          "ties": true
+        }
+      ],
+      "liabilities": [
+        {
+          "key": "guam_income_tax_withheld",
+          "label": "Guam income tax withheld",
+          "payroll_cents": 2000,
+          "entry_cents": 2000,
+          "ties": true
+        }
+      ],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 143,
+          "date": "2026-03-05",
+          "status": "signed",
+          "fingerprint": "eaf439bad585c65e52d632d3580ef9e0d4509b026439708328a22a0252c028bc",
+          "message": null,
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_regular",
+              "description": "Regular",
+              "label": "Regular",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 344,
+                "employee_id": 338,
+                "earning_id": 362
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 344,
+                "employee_id": 338,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 151,
+                "liability_entry_id": 355
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "number": null,
+                "type": "liability"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 8000,
+              "source_ids": {
+                "payroll_item_id": 344,
+                "employee_id": 338
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": {
+            "id": 40,
+            "kind": "payday",
+            "source_id": 143,
+            "date": "2026-03-05",
+            "debit_cents": 10000,
+            "credit_cents": 10000,
+            "fingerprint": "eaf439bad585c65e52d632d3580ef9e0d4509b026439708328a22a0252c028bc",
+            "signed_by": "Tina Sample",
+            "signed_at": "2027-01-01T12:38:39Z",
+            "event": null,
+            "lines": [
+              {
+                "side": "debit",
+                "label": "Regular",
+                "account": {
+                  "id": 202,
+                  "name": "Wages expense",
+                  "type": "expense",
+                  "number": "6000"
+                },
+                "category": "wages_regular",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "earning_id": 362,
+                  "employee_id": 338,
+                  "payroll_item_id": 344
+                },
+                "description": "Regular",
+                "amount_cents": 10000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 203,
+                  "name": "Payroll taxes payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "guam_income_tax_withheld",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 338,
+                  "payroll_item_id": 344,
+                  "liability_entry_id": 355,
+                  "payroll_item_fields": [
+                    "withholding_tax"
+                  ],
+                  "liability_posting_id": 151
+                },
+                "description": "Guam income tax withheld",
+                "amount_cents": 2000
+              },
+              {
+                "side": "credit",
+                "label": null,
+                "account": {
+                  "id": 205,
+                  "name": "Take-home pay payable",
+                  "type": "liability",
+                  "number": null
+                },
+                "category": "net_pay",
+                "treatment": "use_account",
+                "choice_key": null,
+                "source_ids": {
+                  "employee_id": 338,
+                  "payroll_item_id": 344
+                },
+                "description": "Take-home pay",
+                "amount_cents": 8000
+              }
+            ]
+          }
+        },
+        {
+          "kind": "payroll_void",
+          "source_id": 152,
+          "date": "2027-01-01",
+          "status": "ready",
+          "fingerprint": "cdcf4c258c202ffcfb526d564ad3aceda67a89df55efd991cf40230a05d7a054",
+          "message": null,
+          "missing": [],
+          "lines": [
+            {
+              "category": "wages_regular",
+              "description": "Regular",
+              "label": "Regular",
+              "side": "credit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 344,
+                "employee_id": 338,
+                "earning_id": 362,
+                "reversal_posting_id": 152
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "type": "expense",
+                "number": "6000"
+              }
+            },
+            {
+              "category": "guam_income_tax_withheld",
+              "description": "Guam income tax withheld",
+              "label": null,
+              "side": "debit",
+              "amount_cents": 2000,
+              "source_ids": {
+                "payroll_item_id": 344,
+                "employee_id": 338,
+                "payroll_item_fields": [
+                  "withholding_tax"
+                ],
+                "liability_posting_id": 151,
+                "liability_entry_id": 355,
+                "reversal_posting_id": 152
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 203,
+                "name": "Payroll taxes payable",
+                "type": "liability",
+                "number": null
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "debit",
+              "amount_cents": 8000,
+              "source_ids": {
+                "payroll_item_id": 344,
+                "employee_id": 338,
+                "reversal_posting_id": 152
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "type": "liability",
+                "number": null
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [],
+          "signed": null
+        }
+      ],
+      "withdrawn": [],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 143,
+          "date": "2026-03-05",
+          "status": "signed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:39Z"
+        },
+        {
+          "kind": "payroll_void",
+          "source_id": 152,
+          "date": "2027-01-01",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 143,
+          "items": []
+        },
+        {
+          "kind": "payroll_void",
+          "source_id": 152,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 143,
+          "date": "2026-03-05",
+          "status": "signed",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": "Tina Sample",
+          "signed_at": "2027-01-01T12:38:39Z"
+        },
+        {
+          "kind": "payroll_void",
+          "source_id": 152,
+          "date": "2027-01-01",
+          "status": "ready",
+          "reason": null,
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "refusal": {
+    "detail": {
+      "pay_period_id": 144,
+      "refused_reason": "The original payroll liability posting is missing or cannot be verified.",
+      "tips": null,
+      "register": null,
+      "liabilities": null,
+      "entries": [],
+      "withdrawn": [],
+      "can_sign": true,
+      "summaries": [],
+      "account_setup": []
+    },
+    "status": {
+      "entries": [],
+      "refused_reason": "The original payroll liability posting is missing or cannot be verified."
+    }
+  },
+  "failed_check": {
+    "detail": {
+      "pay_period_id": 145,
+      "refused_reason": null,
+      "tips": {
+        "reported_cents": 0,
+        "already_paid_cents": 0,
+        "in_paychecks_cents": 0
+      },
+      "register": [
+        {
+          "key": "gross_pay",
+          "label": "Gross pay",
+          "payroll_cents": 10000,
+          "entry_cents": 10000,
+          "ties": true
+        },
+        {
+          "key": "total_deductions",
+          "label": "Deductions",
+          "payroll_cents": 3000,
+          "entry_cents": 3000,
+          "ties": true
+        },
+        {
+          "key": "net_pay",
+          "label": "Take-home pay",
+          "payroll_cents": 7000,
+          "entry_cents": 7000,
+          "ties": true
+        }
+      ],
+      "liabilities": [],
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 145,
+          "date": "2026-02-05",
+          "status": "not_ready",
+          "fingerprint": "b34b7215e2a5190c720ca62c4ad2f80713f30f6d5e3f39df6a4946c49ef58538",
+          "message": null,
+          "missing": [
+            {
+              "key": null,
+              "message": "Loan: the amount in this entry doesn't match the loan record.",
+              "treatments": []
+            }
+          ],
+          "lines": [
+            {
+              "category": "wages_regular",
+              "description": "Regular",
+              "label": "Regular",
+              "side": "debit",
+              "amount_cents": 10000,
+              "source_ids": {
+                "payroll_item_id": 346,
+                "employee_id": 340,
+                "earning_id": 364
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 202,
+                "name": "Wages expense",
+                "number": "6000",
+                "type": "expense"
+              }
+            },
+            {
+              "category": "loan",
+              "description": "Loan",
+              "label": "Loan",
+              "side": "credit",
+              "amount_cents": 3000,
+              "source_ids": {
+                "payroll_item_id": 346,
+                "employee_id": 340,
+                "deduction_id": 30,
+                "deduction_type_id": 26,
+                "employee_loan_id": 9
+              },
+              "choice_key": "loan:9",
+              "treatment": "company_advance",
+              "account": {
+                "id": 204,
+                "name": "Employee advances",
+                "number": null,
+                "type": "asset"
+              }
+            },
+            {
+              "category": "net_pay",
+              "description": "Take-home pay",
+              "label": null,
+              "side": "credit",
+              "amount_cents": 7000,
+              "source_ids": {
+                "payroll_item_id": 346,
+                "employee_id": 340
+              },
+              "choice_key": null,
+              "treatment": "use_account",
+              "account": {
+                "id": 205,
+                "name": "Take-home pay payable",
+                "number": null,
+                "type": "liability"
+              }
+            }
+          ],
+          "debit_cents": 10000,
+          "credit_cents": 10000,
+          "loans": [
+            {
+              "key": "loan:9:346",
+              "label": "Loan",
+              "payroll_cents": 0,
+              "entry_cents": 3000,
+              "ties": false
+            }
+          ],
+          "signed": null
+        }
+      ],
+      "withdrawn": [],
+      "can_sign": true,
+      "summaries": [
+        {
+          "kind": "payday",
+          "source_id": 145,
+          "date": "2026-02-05",
+          "status": "refused",
+          "reason": "Loan: the amount in this entry doesn't match the loan record.",
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "account_setup": [
+        {
+          "kind": "payday",
+          "source_id": 145,
+          "items": []
+        }
+      ]
+    },
+    "status": {
+      "entries": [
+        {
+          "kind": "payday",
+          "source_id": 145,
+          "date": "2026-02-05",
+          "status": "refused",
+          "reason": "Loan: the amount in this entry doesn't match the loan record.",
+          "debit_cents": 10000,
+          "signed_by": null,
+          "signed_at": null
+        }
+      ],
+      "refused_reason": null
+    }
+  },
+  "history": {
+    "choices": [
+      {
+        "id": 189,
+        "key": "category:wages_regular",
+        "treatment": "use_account",
+        "account": {
+          "id": 202,
+          "name": "Wages expense",
+          "number": "6000",
+          "account_type": "expense",
+          "active": true,
+          "lock_version": 0
+        },
+        "expense_account": null,
+        "chosen_by": "Tina Sample",
+        "chosen_at": "2027-01-01T12:38:38Z",
+        "label": "Regular wages",
+        "treatments": {
+          "use_account": null
+        }
+      }
+    ]
+  }
+}

@@ -1,23 +1,6 @@
 import { useId } from 'react';
 import type { AccountChoiceInput, AccountType, BooksAccount, Treatment, Treatments } from '@/services/books';
-import { field } from './review';
-
-export function accountName(account: { number: string | null; name: string }) {
-  return [account.number, account.name].filter(Boolean).join(' · ');
-}
-
-export function typeLabel(type: AccountType) {
-  return type.charAt(0).toUpperCase() + type.slice(1);
-}
-
-const treatmentLabels: Record<Treatment, string> = {
-  use_account: 'Use this account',
-  company_advance: 'The company lent the money',
-  owed_to_lender: 'The money goes to another lender',
-  reimbursement_claim: 'It pays an existing reimbursement claim',
-  new_expense: 'It goes to a new expense',
-  employer_contribution: 'Use a payable account and an expense account',
-};
+import { accountName, field, treatmentLabels, typeLabel } from './review';
 
 const namesByTreatment: Partial<Record<Treatment, string>> = {
   company_advance: 'Employee advances',
@@ -26,10 +9,6 @@ const namesByTreatment: Partial<Record<Treatment, string>> = {
   new_expense: 'Reimbursement expense',
   employer_contribution: 'Employer contributions payable',
 };
-
-export function choiceNames(treatment: Treatment) {
-  return treatmentLabels[treatment];
-}
 
 export function ChoiceFields({ accounts, types, treatments, label, suggestion, inferredType, input, onChange }: {
   accounts: BooksAccount[];

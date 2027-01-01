@@ -1,4 +1,4 @@
-import { api } from '@/services/api';
+import api from '@/services/api';
 
 export type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense';
 export type NewBooksAccount = { name: string; number?: string; account_type: AccountType };

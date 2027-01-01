@@ -47,7 +47,8 @@ module Books
         line = lines.first
         group, suggestion, type = describe(line["category"], key)
         {
-          key: key, label: line["description"], group: group, suggestion: suggestion, new_account_type: type,
+          key: key, label: (key.start_with?("category:") ? ChoiceRules.label(line["category"]) : line["description"]),
+          group: group, suggestion: suggestion, new_account_type: type,
           message: (item[:message] if current.key?(key)), expected_id: current[key]&.id,
           amounts: lines.group_by { |row| row["side"] }.transform_values { |rows| rows.sum { |row| row["amount_cents"] } },
           treatments: item[:treatments].to_h { |treatment| [ treatment, ChoiceRules::TREATMENTS[treatment] ] }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { EntryIdentity, EntrySummary, PaydayStatus } from '@/services/books';
+import type { AccountType, EntryIdentity, EntrySummary, PaydayStatus, Treatment } from '@/services/books';
 
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const signedDate = new Intl.DateTimeFormat('en-US', {
@@ -89,4 +89,25 @@ export function useBooksSave() {
     }
   };
   return { saving, run };
+}
+
+export function accountName(account: { number: string | null; name: string }) {
+  return [account.number, account.name].filter(Boolean).join(' · ');
+}
+
+export function typeLabel(type: AccountType) {
+  return type.charAt(0).toUpperCase() + type.slice(1);
+}
+
+export const treatmentLabels: Record<Treatment, string> = {
+  use_account: 'Use this account',
+  company_advance: 'The company lent the money',
+  owed_to_lender: 'The money goes to another lender',
+  reimbursement_claim: 'It pays an existing reimbursement claim',
+  new_expense: 'It goes to a new expense',
+  employer_contribution: 'Use a payable account and an expense account',
+};
+
+export function choiceNames(treatment: Treatment) {
+  return treatmentLabels[treatment];
 }

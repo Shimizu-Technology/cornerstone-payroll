@@ -3,8 +3,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { formatDate } from '@/lib/display-date';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import type { BookedCopy, BooksCheck, BooksLine, PaydayDetail } from '@/services/books';
-import { accountName } from './AccountPicker';
-import { entryName, money, panel } from './review';
+import { accountName, entryName, money, panel } from './review';
 
 interface EntryTableProps {
   lines: BooksLine[];
