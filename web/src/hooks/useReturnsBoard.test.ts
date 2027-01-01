@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { describe, expect, it } from 'vitest';
 import { BOARD_SHAPE, startingLane } from './useReturnsBoard';
 import type { TaxBoardCard, TaxBoardLane, TaxReturnsBoardData } from '@/services/tax-practice';
