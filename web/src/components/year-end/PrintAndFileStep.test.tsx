@@ -6,10 +6,9 @@ import { PrintAndFileStep } from './PrintAndFileStep';
 import { ApiError } from '@/services/api';
 import type { ActiveYearEndStep, YearEndChecklist, YearEndDocument } from '@/lib/year-end';
 
-const mocks = vi.hoisted(() => ({ downloadDocument: vi.fn(), profile: vi.fn() }));
+const mocks = vi.hoisted(() => ({ downloadDocument: vi.fn() }));
 vi.mock('@/services/api', () => ({
   yearEndApi: { downloadDocument: mocks.downloadDocument },
-  apiClient: { get: mocks.profile },
   ApiError: class ApiError extends Error {
     status: number;
     data: unknown;
@@ -40,6 +39,10 @@ function step(final: boolean, documents = [document('w2_employee_copies', { draf
   return { key: 'print_and_file', number: 8, title: 'Print and file', status: 'available', summary: '', issues: [], data: { final, documents } };
 }
 
+function openRecords() {
+  fireEvent.click(screen.getByText('Keep for your records'));
+}
+
 function row(title: string): HTMLElement {
   return screen.getByRole('listitem', { name: title });
 }
@@ -50,7 +53,6 @@ describe('PrintAndFileStep', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.profile.mockResolvedValue({ exists: true, missing_fields: ['bso_user_id'] });
     Object.assign(URL, { createObjectURL, revokeObjectURL });
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   });
@@ -66,37 +68,24 @@ describe('PrintAndFileStep', () => {
     render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [final, draft])} /></MemoryRouter>);
     expect(within(row(title)).getByRole('link', { name: 'Your firm’s e-file details' }).getAttribute('href'))
       .toBe('/year-end?year=2026&efile_details=1#filing-submitter');
-    expect(within(row(title)).getByRole('button', { name: 'Download e-file' })).toHaveProperty('disabled', true);
+    expect(within(row(title)).getByRole('button', { name: 'Download 1099 e-file for GuamTax' })).toHaveProperty('disabled', true);
     fireEvent.click(within(row(draft.title)).getByRole('checkbox', { name: 'Test file only.' }));
-    expect(within(row(draft.title)).getByRole('button', { name: 'Download draft' })).toHaveProperty('disabled', false);
-    await waitFor(() => expect(mocks.profile).toHaveBeenCalledWith('/admin/filing_submitter', undefined, expect.objectContaining({ companyId: 7 })));
+    expect(within(row(draft.title)).getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveProperty('disabled', false);
   });
 
-  it.each([
-    { exists: false, missing_fields: [] },
-    { exists: true, missing_fields: ['contact_name'] },
-  ])('keeps the 1099 draft visible and explains missing firm details ($exists)', async (profile) => {
-    mocks.profile.mockResolvedValue(profile);
+  it('shows which firm fields are missing from a draft and updates when the checklist reloads', () => {
     const draft = document('form_1099_pub1220', {
-      title: 'Draft 1099 e-file for GuamTax', format: 'txt', draft_confirmation: 'Test file only.',
+      title: 'Draft 1099 e-file for GuamTax', format: 'txt', missing_firm_fields: ['contact_name', 'address_line1'],
     });
-    render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(false, [draft])} /></MemoryRouter>);
+    const page = (entry: YearEndDocument) => <MemoryRouter><PrintAndFileStep checklist={checklist} step={step(false, [entry])} /></MemoryRouter>;
+    const { rerender } = render(page(draft));
     const filing = row(draft.title);
-    expect(await within(filing).findByText('Finish your firm’s e-file details first.')).toBeTruthy();
+    expect(within(filing).getByText('Missing firm details: contact name, street address.')).toBeTruthy();
     expect(within(filing).getByRole('link', { name: 'Your firm’s e-file details' }).getAttribute('href'))
       .toBe('/year-end?year=2026&efile_details=1#filing-submitter');
-    expect(within(filing).getByRole('button', { name: 'Download draft' })).toHaveProperty('disabled', true);
-    expect(within(filing).queryByRole('checkbox')).toBeNull();
-  });
-
-  it('checks the firm details again when the checklist reloads', async () => {
-    mocks.profile.mockResolvedValueOnce({ exists: false, missing_fields: [] });
-    const draft = document('form_1099_pub1220', { title: 'Draft 1099 e-file for GuamTax', format: 'txt', draft_confirmation: null });
-    const page = (fresh: typeof checklist) => <MemoryRouter><PrintAndFileStep checklist={fresh} step={step(false, [draft])} /></MemoryRouter>;
-    const { rerender } = render(page(checklist));
-    await within(row(draft.title)).findByText('Finish your firm’s e-file details first.');
-    rerender(page({ ...checklist }));
-    await waitFor(() => expect(within(row(draft.title)).getByRole('button', { name: 'Download draft' })).toHaveProperty('disabled', false));
+    expect(within(filing).getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveProperty('disabled', true);
+    rerender(page({ ...draft, missing_firm_fields: [] }));
+    expect(within(filing).getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveProperty('disabled', false);
   });
 
   it('marks the 1099 payer record as holding full TINs and downloads the recipient copies from their endpoint', async () => {
@@ -114,14 +103,15 @@ describe('PrintAndFileStep', () => {
     mocks.downloadDocument.mockResolvedValue({ blob: new Blob(['%PDF']), filename: '1099-NEC_2026_Tumon_Bakery_Recipient_Copies_B.pdf' });
     render(<PrintAndFileStep checklist={checklist} step={step(true, [recipient, payer])} />);
 
+    openRecords();
     const payerRow = row('1099-NEC payer record');
     expect(within(payerRow).getByText(/Full TINs \(SSNs and EINs\)\. Keep the file and the printout somewhere secure\./)).toBeTruthy();
     expect(within(payerRow).getByText('Needs client-management access (contains full TINs).')).toBeTruthy();
-    expect(within(payerRow).getByRole('button', { name: 'Download PDF' })).toHaveProperty('disabled', true);
+    expect(within(payerRow).getByRole('button', { name: 'Download 1099 payer copies (PDF)' })).toHaveProperty('disabled', true);
 
     const recipientRow = row('1099-NEC for each contractor (Copy B)');
     expect(within(recipientRow).queryByText(/Full TINs/)).toBeNull();
-    fireEvent.click(within(recipientRow).getByRole('button', { name: 'Download PDF' }));
+    fireEvent.click(within(recipientRow).getByRole('button', { name: 'Download 1099s for contractors (PDF)' }));
     await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledWith({ path: '/admin/reports/form_1099_nec_recipient_copies', params: { year: 2026 } }, 7));
   });
 
@@ -132,8 +122,9 @@ describe('PrintAndFileStep', () => {
     expect(within(employee).getByText('Print and give to each employee by Feb 1, 2027.')).toBeTruthy();
     expect(within(employee).getByText('Draft')).toBeTruthy();
     expect(within(employee).queryByText(/Full SSNs/)).toBeNull();
-    expect(within(employee).getByRole('button', { name: 'Download draft' })).toBeTruthy();
+    expect(within(employee).getByRole('button', { name: 'Download draft W-2s for employees (PDF)' })).toBeTruthy();
 
+    openRecords();
     const drt = row('Copy 1 for Guam DRT');
     expect(within(drt).getByText('Your record; not mailed when you e-file.')).toBeTruthy();
     expect(within(drt).getByText(/Full SSNs\. Keep the file and the printout somewhere secure\./)).toBeTruthy();
@@ -147,9 +138,11 @@ describe('PrintAndFileStep', () => {
       download: { path: '/admin/reports/w3ss_pdf', params: { year: 2026, mode: 'draft' } } });
     mocks.downloadDocument.mockResolvedValue({ blob: new Blob(['file']), filename: 'draft.txt' });
     render(<PrintAndFileStep checklist={checklist} step={step(false, [document('w2_employee_copies'), document('w2_drt_copy_1'), efile, totals])} />);
+    expect(screen.getByText('Keep for your records').closest('details')?.open).toBe(false);
+    openRecords();
     expect(screen.getAllByRole('listitem')).toHaveLength(4);
     const filing = row(efile.title);
-    const button = within(filing).getByRole('button', { name: 'Download draft' });
+    const button = within(filing).getByRole('button', { name: 'Download draft W-2 e-file' });
     expect(button.hasAttribute('disabled')).toBe(true);
     fireEvent.click(button);
     expect(mocks.downloadDocument).not.toHaveBeenCalled();
@@ -157,8 +150,8 @@ describe('PrintAndFileStep', () => {
     fireEvent.click(button);
     await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledWith(efile.download, 7));
     expect(within(row(totals.title)).queryByRole('checkbox')).toBeNull();
-    expect(within(row(totals.title)).getByRole('button', { name: 'Download draft' }).hasAttribute('disabled')).toBe(false);
-    fireEvent.click(within(row(totals.title)).getByRole('button', { name: 'Download draft' }));
+    expect(within(row(totals.title)).getByRole('button', { name: 'Download draft W-3SS totals (PDF)' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(within(row(totals.title)).getByRole('button', { name: 'Download draft W-3SS totals (PDF)' }));
     await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledWith(totals.download, 7));
   });
 
@@ -168,7 +161,7 @@ describe('PrintAndFileStep', () => {
     mocks.downloadDocument.mockRejectedValueOnce(new Error('Inputs changed; mark ready again'));
     render(<PrintAndFileStep checklist={checklist} step={step(true, [efile])} />);
     expect(screen.queryByRole('checkbox')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Download e-file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download W-2 e-file' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Inputs changed'));
     expect(mocks.downloadDocument).toHaveBeenCalledWith(efile.download, 7);
   });
@@ -181,10 +174,11 @@ describe('PrintAndFileStep', () => {
     const downloaded = vi.fn();
     mocks.downloadDocument.mockResolvedValue({ blob: new Blob(['file']), filename: 'final.txt' });
     render(<PrintAndFileStep checklist={checklist} step={step(true, [final, totals])} onFinalFileDownloaded={downloaded} />);
-    fireEvent.click(within(row(totals.title)).getByRole('button', { name: 'Download PDF' }));
+    openRecords();
+    fireEvent.click(within(row(totals.title)).getByRole('button', { name: 'Download W-3SS totals (PDF)' }));
     await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledTimes(1));
     expect(downloaded).not.toHaveBeenCalled();
-    fireEvent.click(within(row(final.title)).getByRole('button', { name: 'Download e-file' }));
+    fireEvent.click(within(row(final.title)).getByRole('button', { name: 'Download W-2 e-file' }));
     await waitFor(() => expect(downloaded).toHaveBeenCalledTimes(1));
   });
 
@@ -194,7 +188,7 @@ describe('PrintAndFileStep', () => {
     const downloaded = vi.fn();
     mocks.downloadDocument.mockResolvedValue({ blob: new Blob(['file']), filename: 'draft.txt' });
     render(<PrintAndFileStep checklist={checklist} step={step(false, [draft])} onFinalFileDownloaded={downloaded} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Download draft' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download draft W-2 e-file' }));
     await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledTimes(1));
     expect(downloaded).not.toHaveBeenCalled();
   });
@@ -207,6 +201,7 @@ describe('PrintAndFileStep', () => {
     ])} />);
     expect(screen.getByText(reason)).toBeTruthy();
     expect(within(row('W-2 e-file (SSA and GuamTax)')).getByRole('button').hasAttribute('disabled')).toBe(true);
+    openRecords();
     expect(within(row('W-3SS totals (for your records)')).getByRole('button').hasAttribute('disabled')).toBe(false);
   });
 
@@ -214,7 +209,10 @@ describe('PrintAndFileStep', () => {
     render(<PrintAndFileStep checklist={checklist} step={step(true)} />);
 
     expect(screen.queryByText('Draft')).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Download PDF' })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Download W-2s for employees (PDF)' })).toBeTruthy();
+    expect(screen.getByText('Keep for your records').closest('details')?.open).toBe(false);
+    openRecords();
+    expect(screen.getByRole('button', { name: 'Download W-2 Copy 1 (PDF)' })).toBeTruthy();
   });
 
   it('downloads through the endpoint the checklist names, for this client, showing progress', async () => {
@@ -222,7 +220,8 @@ describe('PrintAndFileStep', () => {
     mocks.downloadDocument.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     render(<PrintAndFileStep checklist={checklist} step={step(true)} />);
 
-    fireEvent.click(within(row('Copy 1 for Guam DRT')).getByRole('button', { name: 'Download PDF' }));
+    openRecords();
+    fireEvent.click(within(row('Copy 1 for Guam DRT')).getByRole('button', { name: 'Download W-2 Copy 1 (PDF)' }));
 
     expect(mocks.downloadDocument).toHaveBeenCalledWith({ path: '/admin/reports/w2_gu_copy_1_drt', params: { year: 2026 } }, 7);
     const button = within(row('Copy 1 for Guam DRT')).getByRole('button', { name: /Preparing PDF/ });
@@ -233,7 +232,7 @@ describe('PrintAndFileStep', () => {
     expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
     // Revoked later, not right after the click, so mobile Safari can read it.
     expect(revokeObjectURL).not.toHaveBeenCalled();
-    expect(within(row('Copy 1 for Guam DRT')).getByRole('button', { name: 'Download PDF' }).hasAttribute('disabled')).toBe(false);
+    expect(within(row('Copy 1 for Guam DRT')).getByRole('button', { name: 'Download W-2 Copy 1 (PDF)' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('shows a clear error and retries', async () => {
@@ -242,7 +241,7 @@ describe('PrintAndFileStep', () => {
       .mockResolvedValueOnce({ blob: new Blob(['%PDF']), filename: 'copies.pdf' });
     render(<PrintAndFileStep checklist={checklist} step={step(false)} />);
 
-    fireEvent.click(within(row('Employee copies (B and C)')).getByRole('button', { name: 'Download draft' }));
+    fireEvent.click(within(row('Employee copies (B and C)')).getByRole('button', { name: 'Download draft W-2s for employees (PDF)' }));
 
     const alert = await within(row('Employee copies (B and C)')).findByRole('alert');
     expect(alert.textContent).toContain('Cornerstone does not file 2026 W-2s for this client.');
@@ -260,7 +259,8 @@ describe('PrintAndFileStep', () => {
       .mockResolvedValueOnce({ blob: new Blob(['%PDF']), filename: 'copies.pdf' });
     render(<PrintAndFileStep checklist={checklist} step={step(true)} />);
 
-    fireEvent.click(within(row('Copy 1 for Guam DRT')).getByRole('button', { name: 'Download PDF' }));
+    openRecords();
+    fireEvent.click(within(row('Copy 1 for Guam DRT')).getByRole('button', { name: 'Download W-2 Copy 1 (PDF)' }));
 
     const alert = await within(row('Copy 1 for Guam DRT')).findByRole('alert');
     // Only the server's instruction, not the generic reload advice.
@@ -275,7 +275,7 @@ describe('PrintAndFileStep', () => {
     mocks.downloadDocument.mockRejectedValueOnce(new Error(message));
     render(<PrintAndFileStep checklist={checklist} step={step(false)} />);
 
-    fireEvent.click(within(row('Employee copies (B and C)')).getByRole('button', { name: 'Download draft' }));
+    fireEvent.click(within(row('Employee copies (B and C)')).getByRole('button', { name: 'Download draft W-2s for employees (PDF)' }));
 
     const text = within(await within(row('Employee copies (B and C)')).findByRole('alert')).getByText(/Maria Cruz/);
     expect(text.textContent).toBe(message);
@@ -290,10 +290,11 @@ describe('PrintAndFileStep', () => {
       document('w2_drt_copy_1', { available: false, unavailable_reason: reason }),
     ])} />);
 
+    openRecords();
     const drt = row('Copy 1 for Guam DRT');
     expect(within(drt).getByText(reason)).toBeTruthy();
-    expect(within(drt).getByRole('button', { name: 'Download draft' }).hasAttribute('disabled')).toBe(true);
-    expect(within(row('Employee copies (B and C)')).getByRole('button', { name: 'Download draft' }).hasAttribute('disabled')).toBe(false);
+    expect(within(drt).getByRole('button', { name: 'Download draft W-2 Copy 1 (PDF)' }).hasAttribute('disabled')).toBe(true);
+    expect(within(row('Employee copies (B and C)')).getByRole('button', { name: 'Download draft W-2s for employees (PDF)' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('explains a document that cannot be downloaded yet', () => {
@@ -301,7 +302,7 @@ describe('PrintAndFileStep', () => {
     render(<PrintAndFileStep checklist={checklist} step={step(false, [document('w2_employee_copies', { available: false, unavailable_reason: reason })])} />);
 
     expect(screen.getByText(reason)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Download draft' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Download draft W-2s for employees (PDF)' }).hasAttribute('disabled')).toBe(true);
     expect(screen.queryByText('Draft')).toBeNull();
   });
 });
@@ -309,6 +310,7 @@ describe('PrintAndFileStep', () => {
 
 it('does not require confirmation for a future draft document without opt-in', () => {
   render(<PrintAndFileStep checklist={checklist} step={step(false, [document('form_1099', { title: '1099 records' })])} />);
+  openRecords();
   expect(screen.queryByRole('checkbox')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Download draft' }).hasAttribute('disabled')).toBe(false);
+  expect(screen.getByRole('button', { name: 'Download draft 1099 records' }).hasAttribute('disabled')).toBe(false);
 });

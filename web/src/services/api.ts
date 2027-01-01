@@ -1613,6 +1613,9 @@ export interface TaxConfig {
   filing_statuses: TaxConfigFilingStatus[];
   verification_status: 'draft' | 'verified';
   verification_hold_message?: string | null;
+  usable_for_payroll?: boolean;
+  payroll_hold_reason?: string | null;
+  can_delete?: boolean;
   final_worksheet_1a?: boolean | null;
   withholding_source?: {
     revision: string;

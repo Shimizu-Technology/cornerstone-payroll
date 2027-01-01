@@ -6,6 +6,11 @@ require "prawn"
 class OfficialPdfOverlay
   class TemplateUnavailableError < StandardError; end
 
+  def self.formatted_ein(company)
+    digits = company.ein.to_s.gsub(/\D/, "")
+    digits.length == 9 ? "#{digits[0, 2]}-#{digits[2, 7]}" : company.ein.to_s
+  end
+
   def initialize(template_path:, page_sizes:)
     @template_path = template_path
     @page_sizes = page_sizes
