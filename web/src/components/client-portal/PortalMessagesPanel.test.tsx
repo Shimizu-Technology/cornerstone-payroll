@@ -952,6 +952,23 @@ it.each([['a computer', true], ['a phone', false]])('keeps "Send a message" when
   expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
 });
 
+it.each([['a computer', true, true], ['a phone', false, true], ['a computer, with nothing asked for', true, false], ['a phone, with nothing asked for', false, false]])('puts the cursor in the reply box when the conversation was already showing before the pay period loaded, on %s', async (_screen, desktop, asked) => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: desktop, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const open = asked ? requestThread(riley) : thread(2, 'Payroll Nov 2–15');
+  api.list.mockResolvedValue({ data: [open] });
+  api.get.mockResolvedValue({ data: open });
+  let load: (value: unknown) => void = () => {};
+  const periodApi = { get: vi.fn().mockReturnValue(new Promise(resolve => { load = resolve; })), message: vi.fn() };
+  render(<MemoryRouter initialEntries={['/messages?period_ref=9&compose=1']}><PortalMessagesPanel api={api} periodApi={periodApi} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  if (asked) await screen.findByRole('button', { name: 'Choose the file' });
+  else await screen.findByLabelText('Reply client');
+  await act(async () => { load({ data: { id: 9, ref: '9', label: 'Nov 2–15, 2026', thread_id: 2 } }); });
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  expect(document.activeElement).toBe(reply);
+});
+
 it('offers no message box until the pay period has loaded, so nothing typed goes to another draft', async () => {
   let load: (value: unknown) => void = () => {};
   const periodApi = { get: vi.fn().mockReturnValue(new Promise(resolve => { load = resolve; })), message: vi.fn() };
