@@ -74,13 +74,14 @@ module TaxReturns
       stage = tax_return&.stage
       asking = DocumentRequestNotice.notice?(notice)
       client = tax_return&.tax_client
+      bill = Bill.from_return(tax_return, source: "return") if billing && tax_return && !tax_return.linked_invoice_id
       portal_url = if billing
         BillDelivery.portal_url(tax_return, organization) if tax_return && notice.metadata["method"] == "portal"
       elsif client
         portal_url_for(organization, client, tax_return)
       end
 
-      reason = currency_reason(notice, tax_return, stage, asking: asking, billing: billing, portal_url: portal_url) ||
+      reason = currency_reason(notice, tax_return, stage, asking: asking, billing: billing, bill: bill, portal_url: portal_url) ||
         StageNotice.recipient_skip_reason(tax_return, client,
           client_must_act: billing || asking || StageNotice.client_must_act?(stage)) ||
         delivery_skip_reason(organization, notice)
@@ -104,16 +105,16 @@ module TaxReturns
         body_preview: content.paragraphs.join("\n").first(2_000))
       payload = message.payload(to: notice.recipient_email)
       if billing && notice.metadata["method"] == "pdf"
-        pdf = BillPdf.new(tax_return, organization: organization, created_at: notice.created_at).render
+        pdf = BillPdf.new(tax_return, organization: organization, bill: bill, created_at: notice.created_at).render
         payload[:attachments] = [ { filename: BillPdf::FILENAME, content: pdf.bytes } ]
       end
       Prepared.new(notice_id: notice.id, organization_id: @organization_id, tax_client_id: client.id, email: notice.recipient_email,
         payload: payload, portal_link: portal_url.present?)
     end
 
-    def currency_reason(notice, tax_return, stage, asking:, billing:, portal_url:)
+    def currency_reason(notice, tax_return, stage, asking:, billing:, bill:, portal_url:)
       if billing
-        BillDelivery.delivery_skip_reason(notice, tax_return, portal_url: portal_url)
+        BillDelivery.delivery_skip_reason(notice, tax_return, bill: bill, portal_url: portal_url)
       elsif asking
         asking_skip_reason(tax_return)
       else

@@ -212,11 +212,8 @@ module TaxReturns
       notice.metadata.values_at("fee_cents", "paid_cents", "due_on") == [ bill.fee_cents, bill.paid_cents, bill.due_on&.iso8601 ]
     end
 
-    def delivery_skip_reason(notice, tax_return, portal_url:)
-      return "bill_no_longer_owed" unless tax_return && !tax_return.linked_invoice_id
-
-      bill = Bill.from_return(tax_return, source: "return")
-      return "bill_no_longer_owed" unless bill.balance_cents.positive?
+    def delivery_skip_reason(notice, tax_return, bill:, portal_url:)
+      return "bill_no_longer_owed" unless bill&.balance_cents&.positive?
       return "bill_changed" unless matches_bill?(notice, bill)
 
       return "bill_email_changed" if StageNotice.usable_address(tax_return.tax_client)&.downcase != notice.recipient_email
