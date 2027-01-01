@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { Link, useLocation } from 'react-router';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { useSupportSession } from '@/lib/support-session';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -58,6 +60,9 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   const [printed, setPrinted] = useState<PrintedInvite[]>([]);
   const accessReadGeneration = useRef(0);
   const location = useLocation();
+  const role = useOptionalAuth()?.user?.role;
+  const supportSession = useSupportSession();
+  const showSignInHelp = audience === 'admin' && !supportSession && (role === 'org_admin' || role === 'super_admin');
   const viewOnly = useClientViewOnly() && audience === 'client';
   const getAccess = useCallback(() => employeeAppRolloutApi(companyId, audience).employee(employeeId), [companyId, audience, employeeId]);
   // Replacing a phone login asks for the staff member's own second factor first (the API's step-up).
@@ -158,6 +163,7 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
             {access.agreements && <AgreementFacts agreements={access.agreements} />}
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <span className="[overflow-wrap:anywhere]">{access.email || 'No email on file'}</span>
+              {showSignInHelp && access.enabled && <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to="/settings/users#sign-in-help">Sign-in help</Link>}
               {!viewOnly && canEditContact && (onEditContact
                 ? <button type="button" className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" onClick={onEditContact}>Edit contact details</button>
                 : <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={employeeEditPath(companyId, employeeId, { returnTo: location.pathname + location.search })}>Edit contact details</Link>)}

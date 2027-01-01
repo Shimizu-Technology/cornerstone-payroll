@@ -85,9 +85,12 @@ function useChange(): Change {
   const { stepUp } = useEmployeeAuth();
   const { reportError } = useReadySession();
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [needsTwoStep, setNeedsTwoStep] = useState(false);
   const run = async <T,>(what: string, attempt: () => Promise<T>): Promise<T | null> => {
+    if (savingRef.current) return null;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     setNeedsTwoStep(false);
@@ -105,6 +108,7 @@ function useChange(): Change {
       }
       return null;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -724,6 +728,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
   const [confirmation, setConfirmation] = useState('');
   const [problems, setProblems] = useState<KioskPinProblems>({});
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [needsTwoStep, setNeedsTwoStep] = useState(false);
   const pinOnly = status.identificationMode === 'pin_only';
@@ -731,11 +736,13 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
   const digits = (value: string): string => value.replace(/\D/g, '').slice(0, longest);
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (savingRef.current) return;
     const next = kioskPinProblems(pin, confirmation, status.workerCode, pinOnly, { min: status.pinLength, max: status.pinMax });
     setProblems(next);
     setError(null);
     setNeedsTwoStep(false);
     if (next.pin || next.confirmation) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const saved = await stepUp(() => changeKioskPin(api, state.link.id, pin, confirmation));
@@ -751,6 +758,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
         setError(kioskPinChangeMessage(failure));
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

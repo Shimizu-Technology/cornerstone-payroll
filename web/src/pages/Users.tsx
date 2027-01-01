@@ -259,6 +259,7 @@ export function Users() {
   const handledPersonRequest = useRef<string | null>(null);
   const refreshedPersonRequest = useRef<string | null>(null);
   const [isSavingNew, setIsSavingNew] = useState(false);
+  const savingNewRef = useRef(false);
   const [newClientIds, setNewClientIds] = useState<number[]>([]);
   const [availableCompanies, setAvailableCompanies] = useState<CompanyListItem[]>([]);
   const [isLoadingCompanies, setIsLoadingCompanies] = useState(false);
@@ -287,6 +288,7 @@ export function Users() {
   const [editOpenedGrantUpdatedAt, setEditOpenedGrantUpdatedAt] = useState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const savingEditRef = useRef(false);
   // A time supervisor's role is fixed (invited from Roles & access): its option
   // comes from the saved account, not the editor's draft, so it always shows.
   const editingUser = users.find((candidate) => candidate.id === editingId);
@@ -424,6 +426,7 @@ export function Users() {
   };
 
   const handleAddNew = async (): Promise<void> => {
+    if (savingNewRef.current) return;
     const companyIds = assignmentCompanyIdsForRole(newRole, newClientIds, availableCompanies);
     const email = cleanEmailInput(newEmail);
     setNewEmail(email);
@@ -439,6 +442,7 @@ export function Users() {
       document.getElementById(focusTargetId)?.focus();
       return;
     }
+    savingNewRef.current = true;
     setIsSavingNew(true);
     try {
       const parsedTaxUserId = newRole === 'tax_only' ? parsePositiveIntegerId(newTaxUserId) : null;
@@ -482,6 +486,7 @@ export function Users() {
         document.getElementById(serverFieldErrors.email ? inviteEmailId : serverFieldErrors.taxUserId ? inviteTaxUserIdId : inviteClientsId)?.focus();
       } else setNewError(err instanceof ApiError ? err.message : 'Could not create the user. Try again.');
     } finally {
+      savingNewRef.current = false;
       setIsSavingNew(false);
     }
   };
@@ -525,6 +530,7 @@ export function Users() {
   };
 
   const handleSaveEdit = async (): Promise<void> => {
+    if (savingEditRef.current) return;
     if (!editingId || !editName.trim()) { setEditError('Name is required'); return; }
 
     let nextGrantTaxUserId: number | null = editOpenedTaxUserId;
@@ -548,6 +554,7 @@ export function Users() {
       grantChanged = editTaxRole !== editOpenedTaxRole || nextGrantTaxUserId !== editOpenedTaxUserId;
     }
 
+    savingEditRef.current = true;
     setIsSavingEdit(true);
     setEditError(null);
     try {
@@ -630,6 +637,7 @@ export function Users() {
         setEditError(err instanceof ApiError ? err.message : 'Failed to update user');
       }
     } finally {
+      savingEditRef.current = false;
       setIsSavingEdit(false);
     }
   };
@@ -937,7 +945,7 @@ export function Users() {
             <h4 className="text-xs font-bold text-neutral-600">Practice copies</h4>
             <div className="flex items-center gap-2">
               <span role="status" className="text-xs text-neutral-500">{refreshing ? 'Checking for updates…' : ''}</span>
-              <Button size="sm" variant="ghost" onClick={() => void loadCompanies()} disabled={isLoadingCompanies} aria-label="Refresh test and practice workspaces">
+              <Button size="sm" variant="ghost" className="min-h-11" onClick={() => void loadCompanies()} disabled={isLoadingCompanies} aria-label="Refresh practice copies">
                 <RefreshCw className={`mr-1 h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
                 Refresh
               </Button>

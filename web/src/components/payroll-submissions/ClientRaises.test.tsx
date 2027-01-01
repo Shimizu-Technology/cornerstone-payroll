@@ -55,6 +55,25 @@ describe('ClientRaises', () => {
     expect(onWaitingChange).toHaveBeenLastCalledWith(2);
   });
 
+  it('finds one person and approves only that raise while the others are still ticked', async () => {
+    const first = raise(1, 'Avery Sample');
+    const last = raise(25, 'Blake Sample');
+    const rows = [first, ...Array.from({ length: 23 }, (_, i) => raise(i + 2, `Test Worker ${i}`)), last];
+    api.raises.mockResolvedValue(list(rows));
+    api.approveRaises.mockResolvedValue(list([...rows.slice(0, -1), { ...last, state: 'approved' }]));
+    show();
+
+    fireEvent.change(await screen.findByRole('searchbox', { name: 'Find a person' }), { target: { value: 'blake' } });
+    expect(screen.queryByRole('listitem', { name: 'Raise for Avery Sample' })).toBeNull();
+    fireEvent.click(within(item('Blake Sample')).getByRole('button', { name: 'Decline the raise for Blake Sample' }));
+    expect(within(item('Blake Sample')).getByRole('textbox', { name: /Why is Blake/ })).toBeTruthy();
+    fireEvent.click(within(item('Blake Sample')).getByRole('button', { name: 'Approve only the raise for Blake Sample' }));
+    await waitFor(() => expect(item('Blake Sample').textContent).toContain('Approved'));
+    expect(api.approveRaises).toHaveBeenCalledWith('4', [
+      { employee_id: 25, key: 'raise-25', starts_on: '2026-11-02', seen_warnings: [], raise_plan_revision: 'plan-25', raise_job_ids: [] },
+    ]);
+  });
+
   it('checks another start date before it can be approved, and leaves a job out', async () => {
     const plan = { revision: 'plan-1', main: { label: 'Kitchen', from_cents: 1500, to_cents: 1800 }, jobs: [counter] };
     api.raises.mockResolvedValueOnce(list([raise(1, 'Avery Sample', { raise_plan: plan })]));

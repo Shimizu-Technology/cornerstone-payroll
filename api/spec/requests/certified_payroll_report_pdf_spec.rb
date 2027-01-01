@@ -69,7 +69,9 @@ RSpec.describe "Certified payroll report WH-347 download", type: :request do
       expect(log.record_id).to eq(report.id)
       expect(log.metadata).to include("format" => "wh347_2025_01", "watermark" => "DRAFT", "pages" => 2,
         "snapshot_sha256" => report.snapshot_sha256, "pdf_sha256" => Digest::SHA256.hexdigest(response.body))
-      logged = log.attributes.to_json
+      # Record IDs, times and the two digests can hold any four digits by chance, so they're left out.
+      logged = log.attributes.reject { |name, _| name == "id" || name.end_with?("_id", "_at") }.to_json.gsub(/\b\h{64}\b/, "digest")
+      expect(logged).to include("wh347_2025_01", "digest")
       [ worker.first_name, worker.last_name, worker.ssn_last_four, "Quiet Lagoon", "555-0142", "worker.sample" ].each do |value|
         expect(logged).not_to include(value)
       end
