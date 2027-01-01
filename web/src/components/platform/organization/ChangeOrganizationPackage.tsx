@@ -389,7 +389,7 @@ export function ChangeOrganizationPackage({ organizationId, userId, entitlement,
                             <ul className="list-disc pl-5">{preview.conflicts.firm_ops_usage.map((item) => <li key={item.surface}>{item.message}</li>)}</ul>
                           </div>
                         )}
-                        {added.length > 0 && <p>Adding a module doesn’t turn anything on. Turn it on from Organization switches when its checks pass.</p>}
+                        {added.length > 0 && <p>Adding a module doesn’t turn anything on. Turn it on from Firm features when its checks pass.</p>}
                       </>}
             </div>
           </CardContent>

@@ -831,7 +831,7 @@ for (const width of retestWidths) {
     await mockApi(page, baseWorld({ checklistOff: true }));
     await retestViewport(page, width);
     await page.goto('/settings/organization-package');
-    await expect(page.getByRole('tab', { name: 'Organization package' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Firm defaults' })).toBeVisible();
     await page.keyboard.press('Control+k');
     const search = page.getByRole('textbox', { name: 'Find a page or client' });
     await expect(search).toBeFocused();

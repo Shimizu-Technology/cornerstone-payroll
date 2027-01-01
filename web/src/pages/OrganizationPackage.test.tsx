@@ -158,7 +158,7 @@ function Location() {
   const location = useLocation();
   return <output data-testid="location">{location.pathname + location.search}</output>;
 }
-function tree(path = '/settings/organization-package') {
+function tree(path = '/settings/organization-package?tab=package') {
   return (
     <ClerkInstanceContext.Provider value={{ value: clerk }}>
       <MemoryRouter initialEntries={[path]}>
@@ -170,7 +170,7 @@ function tree(path = '/settings/organization-package') {
     </ClerkInstanceContext.Provider>
   );
 }
-function renderPage(path = '/settings/organization-package') {
+function renderPage(path = '/settings/organization-package?tab=package') {
   const view = render(tree(path));
   // The router keeps its own history; rerendering only feeds the page new auth and company context.
   return { ...view, refresh: () => view.rerender(tree(path)) };
@@ -202,33 +202,33 @@ describe('Organization package overview', () => {
   it('shows firm modules with implied Website, the mode, capacity, and managed companies, read only for org admins and with zero prices', async () => {
     actor.role = 'org_admin';
     const page = renderPage();
-    expect(await screen.findByRole('heading', { name: 'Organization package' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Your plan' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Firm plan & defaults', level: 1 })).toBeTruthy();
-    const modules = within(screen.getByRole('region', { name: 'Firm modules' }));
+    const modules = within(screen.getByRole('region', { name: 'Firm features' }));
     expect(within(modules.getByText('Firm Operations').closest('li')!).getByText('Included')).toBeTruthy();
     expect(within(modules.getByText('Website').closest('li')!).getByText('Included with Firm Operations')).toBeTruthy();
-    expect(within(modules.getByText('Tax Practice').closest('li')!).getByText('Not included')).toBeTruthy();
-    expect(screen.getAllByRole('definition')[0].textContent).toBe('Advisory');
-    expect(screen.getByText('In effect since · Guam (ChST)')).toBeTruthy();
+    expect(within(modules.getByText('Tax Practice').closest('li')!).getByText('Not in your plan, still works')).toBeTruthy();
+    expect(screen.getAllByRole('definition')[0].textContent).toBe('Nothing is blocked');
+    expect(screen.getByText('Started')).toBeTruthy();
 
-    const clients = within(screen.getByRole('region', { name: 'Active live payroll clients' }));
-    expect(clients.getByRole('meter', { name: 'Active live payroll clients' }).getAttribute('aria-valuetext')).toBe('3 of 5');
-    expect(clients.getByText('Demo, practice and inactive companies aren’t counted.')).toBeTruthy();
-    const seats = within(screen.getByRole('region', { name: 'Active billable staff' }));
+    const clients = within(screen.getByRole('region', { name: 'Clients' }));
+    expect(clients.getByRole('meter', { name: 'Clients' }).getAttribute('aria-valuetext')).toBe('3 of 5');
+    expect(clients.getByText('Demo, practice and inactive clients aren’t counted.')).toBeTruthy();
+    const seats = within(screen.getByRole('region', { name: 'Staff' }));
     expect(seats.getByRole('meter').getAttribute('aria-valuetext')).toBe('4 of 5');
-    expect(seats.getByText('Seasonal boost: none')).toBeTruthy();
+    expect(seats.getByText('Extra seats for a busy season: none')).toBeTruthy();
 
     const table = screen.getByRole('table');
     expect(within(table).getAllByRole('row')).toHaveLength(5);
     const link = within(table).getByRole('link', { name: 'Example Client' });
-    expect(link.getAttribute('href')).toBe(`/companies/7/package?return_to=${encodeURIComponent('/settings/organization-package')}`);
+    expect(link.getAttribute('href')).toBe(`/companies/7/package?return_to=${encodeURIComponent('/settings/organization-package?tab=package')}`);
     const harbor = within(table).getByRole('rowheader', { name: 'Harbor Bakery' }).closest('tr')!;
     expect(within(harbor).getByText('No plan yet')).toBeTruthy();
     expect(within(within(table).getByRole('rowheader', { name: 'Example Client' }).closest('tr')!).getByText('Client pays')).toBeTruthy();
     expect(within(within(table).getByRole('rowheader', { name: 'Demo Diner' }).closest('tr')!).getByText('Demo')).toBeTruthy();
 
     expect(screen.queryByRole('button', { name: 'Change package' })).toBeNull();
-    expect(screen.getByText(/Only a platform administrator can change the organization’s package/)).toBeTruthy();
+    expect(screen.getByText(/To change your plan, email/)).toBeTruthy();
     expect(page.container.textContent).not.toMatch(/\$\s?\d|USD|per month|per seat|price:/i);
     expect(entitlementsApi.organization).toHaveBeenCalledWith(1, expect.anything());
   });
@@ -236,11 +236,11 @@ describe('Organization package overview', () => {
   it('labels an active seasonal boost with its Guam (ChST) end date', async () => {
     entitlementsApi.organization.mockResolvedValue({ ...firm, capacity: capacity({ seats: { count: 6, seasonal_limit: 3, seasonal_seats_active_until: '2027-04-30', seasonal_boost_active: true, capacity: 8 } }) });
     renderPage();
-    const seats = within(await screen.findByRole('region', { name: 'Active billable staff' }));
-    expect(seats.getByText('Seasonal boost: +3 seats')).toBeTruthy();
-    expect(seats.getByText('Through Apr 30, 2027 · Guam (ChST)')).toBeTruthy();
+    const seats = within(await screen.findByRole('region', { name: 'Staff' }));
+    expect(seats.getByText('Extra seats for a busy season: +3')).toBeTruthy();
+    expect(seats.getByText('Through Apr 30, 2027')).toBeTruthy();
     expect(seats.getByRole('meter').getAttribute('aria-valuetext')).toBe('6 of 8');
-    expect(screen.queryByText(/seasonal seat boost ended/)).toBeNull();
+    expect(screen.queryByText(/extra seats for your busy season ended/)).toBeNull();
   });
 
   it('warns after a seasonal window ends while active staff exceed the regular seats', async () => {
@@ -249,9 +249,9 @@ describe('Organization package overview', () => {
       capacity: capacity({ seats: { count: 7, seasonal_limit: 3, seasonal_seats_active_until: '2026-11-30', seasonal_boost_active: false, capacity: 5, over_limit: true } }),
     });
     renderPage();
-    expect(await screen.findByText('The seasonal seat boost ended on Nov 30, 2026 (Guam, ChST).')).toBeTruthy();
-    expect(screen.getByText(/7 active billable staff are above the regular limit of 5\. Everyone keeps their access, but no one new can be added or promoted/)).toBeTruthy();
-    expect(screen.getByText('Ended Nov 30, 2026 · Guam (ChST)')).toBeTruthy();
+    expect(await screen.findByText('The extra seats for your busy season ended on Nov 30, 2026.')).toBeTruthy();
+    expect(screen.getByText(/7 staff are above the regular limit of 5\. Everyone keeps their access, but no one new can be added/)).toBeTruthy();
+    expect(screen.getByText('Ended Nov 30, 2026')).toBeTruthy();
     expect(screen.getByText('Over limit')).toBeTruthy();
   });
 
@@ -260,7 +260,7 @@ describe('Organization package overview', () => {
       { id: 11, name: 'Retired Demo', active: false, live_payroll: false, demo: true, practice_copy: false, legacy: false, plan_key: 'base', addon_module_keys: [], payer_type: 'firm', enforcement_mode: 'advisory' },
       { id: 12, name: 'Old Practice', active: false, live_payroll: false, demo: false, practice_copy: true, legacy: false, plan_key: null, addon_module_keys: [], payer_type: null, enforcement_mode: 'advisory' },
     ] });
-    renderPage('/settings/organization-package?show=inactive');
+    renderPage('/settings/organization-package?tab=package&show=inactive');
     const table = await screen.findByRole('table');
     const chip = screen.getByRole('button', { name: /Inactive/ });
     expect(chip.textContent).toBe('Inactive3');
@@ -274,28 +274,28 @@ describe('Organization package overview', () => {
 
   it('keeps search and filter in the URL, and shows an empty state that says how to recover', async () => {
     const user = userEvent.setup();
-    renderPage('/settings/organization-package?show=live');
+    renderPage('/settings/organization-package?tab=package&show=live');
     const table = await screen.findByRole('table');
     // Live payroll counts only active, live, non-demo, non-practice companies.
     expect(within(table).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(['Example Client', 'Harbor Bakery']);
-    expect(screen.getByRole('button', { name: /Live payroll/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /Your clients/ }).getAttribute('aria-pressed')).toBe('true');
 
     await user.click(screen.getByRole('button', { name: /No plan yet/ }));
-    expect(location()).toBe('/settings/organization-package?show=no_plan');
+    expect(location()).toBe('/settings/organization-package?show=no_plan&tab=package');
     expect(within(screen.getByRole('table')).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(['Harbor Bakery']);
 
-    await user.click(screen.getByRole('button', { name: /All companies/ }));
-    await user.type(screen.getByRole('searchbox', { name: 'Search companies' }), 'zzz');
-    await waitFor(() => expect(location()).toBe('/settings/organization-package?q=zzz'));
-    expect(screen.getByText('No companies match. Clear the search or choose All companies.')).toBeTruthy();
-    expect(screen.getByText('Showing 0 of 4 companies')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /^All\d/ }));
+    await user.type(screen.getByRole('searchbox', { name: 'Search clients' }), 'zzz');
+    await waitFor(() => expect(location()).toBe('/settings/organization-package?tab=package&q=zzz'));
+    expect(screen.getByText('No clients match. Clear the search or choose All.')).toBeTruthy();
+    expect(screen.getByText('Showing 0 of 4 clients')).toBeTruthy();
   });
 
   it('returns the managed company link with the current filters as its way back', async () => {
     const user = userEvent.setup();
-    renderPage('/settings/organization-package?show=live&q=harbor');
+    renderPage('/settings/organization-package?tab=package&show=live&q=harbor');
     await user.click(await screen.findByRole('link', { name: 'Harbor Bakery' }));
-    expect(location()).toBe(`/companies/8/package?return_to=${encodeURIComponent('/settings/organization-package?show=live&q=harbor')}`);
+    expect(location()).toBe(`/companies/8/package?return_to=${encodeURIComponent('/settings/organization-package?tab=package&show=live&q=harbor')}`);
   });
 
   it('explains a refused load without a retry, and offers a retry for anything else', async () => {
@@ -309,29 +309,56 @@ describe('Organization package overview', () => {
     renderPage();
     expect(await screen.findByText(/could not be loaded/)).toBeTruthy();
     await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('heading', { name: 'Organization package' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Your plan' })).toBeTruthy();
   });
 });
 
 describe('Organization package tabs', () => {
   it('keeps the active tab in the URL, moves with arrow keys, and starts each tab clean', async () => {
     const user = userEvent.setup();
-    renderPage('/settings/organization-package?q=harbor');
+    renderPage('/settings/organization-package?tab=package&q=harbor');
     await screen.findByRole('table');
-    await user.click(screen.getByRole('tab', { name: 'Organization switches' }));
+    await user.click(screen.getByRole('tab', { name: 'Firm features' }));
     expect(location()).toBe('/settings/organization-package?tab=switches');
     expect(await screen.findByRole('heading', { name: 'Firm Operations' })).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Organization switches' }), { key: 'ArrowLeft' });
-    expect(location()).toBe('/settings/organization-package');
-    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Organization package' }));
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Firm features' }), { key: 'ArrowRight' });
+    expect(location()).toBe('/settings/organization-package?tab=package');
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Your plan' }));
+  });
+
+  it('opens on the defaults a firm admin can change, with the plan last', async () => {
+    renderPage('/settings/organization-package');
+    expect((await screen.findByRole('tab', { name: 'Firm defaults' })).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(
+      ['Firm defaults', 'Payday checklist (all clients)', 'Who clients call', 'Firm features', 'Your plan']);
+  });
+
+  it('still opens the plan from a link saved before, when it was the first tab', async () => {
+    renderPage('/settings/organization-package?show=live');
+    await screen.findByRole('table');
+    expect(screen.getByRole('tab', { name: 'Your plan' }).getAttribute('aria-selected')).toBe('true');
+    expect(location()).toBe('/settings/organization-package?show=live&tab=package');
+  });
+
+  it('shows each client as a card on a phone, with nothing off to the side', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 639px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      renderPage();
+      const card = (await screen.findByRole('link', { name: 'Example Client' })).closest('li')!;
+      expect(card.textContent).toContain('Portals & HR plan · Client pays');
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.getByRole('link', { name: 'Harbor Bakery' }).closest('li')!.textContent).toContain('No plan yet');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('opens the tab named in the URL and ignores an unknown one', async () => {
     renderPage('/settings/organization-package?tab=switches');
-    expect((await screen.findByRole('tab', { name: 'Organization switches' })).getAttribute('aria-selected')).toBe('true');
+    expect((await screen.findByRole('tab', { name: 'Firm features' })).getAttribute('aria-selected')).toBe('true');
     cleanup();
     renderPage('/settings/organization-package?tab=nope');
-    expect((await screen.findByRole('tab', { name: 'Organization package' })).getAttribute('aria-selected')).toBe('true');
+    expect((await screen.findByRole('tab', { name: 'Firm defaults' })).getAttribute('aria-selected')).toBe('true');
   });
 });
 
@@ -352,7 +379,7 @@ describe('Organization package changes by a platform admin', () => {
 
     renderPage();
     await user.click(await screen.findByRole('button', { name: 'Change package' }));
-    expect(location()).toBe('/settings/organization-package?view=change');
+    expect(location()).toBe('/settings/organization-package?tab=package&view=change');
     const form = within(screen.getByRole('form', { name: 'Change organization package' }));
     expect(form.getByText('Effective date · Guam (ChST)')).toBeTruthy();
     expect(form.getByText(/Today, Mon, Dec 7, 2026/)).toBeTruthy();
@@ -374,8 +401,8 @@ describe('Organization package changes by a platform admin', () => {
     expect(entitlementsApi.sendOrganizationWithToken).toHaveBeenLastCalledWith('verified-token', 1, {
       effective_on: '2026-12-07', limits: { client_limit: 2 }, reason: 'Firm downsized', confirm_limit_below_current: true,
     });
-    await waitFor(() => expect(location()).toBe('/settings/organization-package'));
-    expect(within(screen.getByRole('region', { name: 'Active live payroll clients' })).getByText('Over limit')).toBeTruthy();
+    await waitFor(() => expect(location()).toBe('/settings/organization-package?tab=package'));
+    expect(within(screen.getByRole('region', { name: 'Clients' })).getByText('Over limit')).toBeTruthy();
     expect(actor.refreshUser).toHaveBeenCalled();
     expect(window.sessionStorage.getItem('organization-package-draft:1:1')).toBeNull();
   });
@@ -392,7 +419,7 @@ describe('Organization package changes by a platform admin', () => {
     getToken.mockResolvedValue('verified-token');
     entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ ...firm, enabled_module_keys: [], module_keys: [], conflicts: revoke, cascade: {} }));
 
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     await user.click(form.getByRole('checkbox', { name: /^Firm Operations/ }));
     expect(await form.findByText(/Removes Firm Operations, Website\./)).toBeTruthy();
@@ -423,7 +450,7 @@ describe('Organization package changes by a platform admin', () => {
     getToken.mockResolvedValue('verified-token');
     entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ ...firm, conflicts: noConflicts }));
 
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     await user.clear(form.getByLabelText('Extra seasonal seats'));
     await user.type(form.getByLabelText('Extra seasonal seats'), '3');
@@ -443,7 +470,7 @@ describe('Organization package changes by a platform admin', () => {
   it('flags an invalid limit in place, skips the preview, and allows No limit', async () => {
     const user = userEvent.setup();
     entitlementsApi.previewOrganization.mockResolvedValue(dryRun({ ...view(firm), limits: { ...firm.limits, staff_seat_limit: null } }));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     await user.clear(form.getByLabelText('Regular staff seats'));
     await user.type(form.getByLabelText('Regular staff seats'), '0');
@@ -460,19 +487,19 @@ describe('Organization package changes by a platform admin', () => {
   it('keeps a draft across reloads for the same login and organization only', async () => {
     const user = userEvent.setup();
     entitlementsApi.previewOrganization.mockResolvedValue(dryRun(view(firm)));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     await user.type(form.getByLabelText('Reason for this change'), 'Draft note');
     expect(JSON.parse(window.sessionStorage.getItem('organization-package-draft:1:1')!).reason).toBe('Draft note');
     cleanup();
 
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     expect(await screen.findByText('We kept your unsaved changes from before.')).toBeTruthy();
     expect((screen.getByLabelText('Reason for this change') as HTMLTextAreaElement).value).toBe('Draft note');
     cleanup();
 
     actor.userId = 2;
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     await screen.findByRole('form', { name: 'Change organization package' });
     expect(screen.queryByText('We kept your unsaved changes from before.')).toBeNull();
     expect((screen.getByLabelText('Reason for this change') as HTMLTextAreaElement).value).toBe('');
@@ -483,7 +510,7 @@ describe('Organization package changes by a platform admin', () => {
     entitlementsApi.previewOrganization.mockResolvedValue(dryRun({ ...view(firm), enforcement_mode: 'enforced' }));
     getToken.mockResolvedValue('verified-token');
     entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ error: 'Rate limited' }, { status: 429 }));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     await user.click(form.getByRole('radio', { name: /Enforced/ }));
     await user.type(form.getByLabelText('Reason for this change'), 'Enforce now');
@@ -600,8 +627,8 @@ describe('Organization package locked states', () => {
     renderPage('/settings/organization-package?tab=switches');
     expect(await screen.findByText(/only organization admins and platform administrators can see and change them/)).toBeTruthy();
     expect(switchesApi.get).not.toHaveBeenCalled();
-    await userEvent.setup().click(screen.getByRole('tab', { name: 'Organization package' }));
-    expect(await screen.findByRole('heading', { name: 'Organization package' })).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'Your plan' }));
+    expect(await screen.findByRole('heading', { name: 'Your plan' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Change package' })).toBeNull();
   });
 
@@ -623,12 +650,12 @@ describe('Organization package locked states', () => {
     const user = userEvent.setup();
     actor.activeCompany = { id: 9, name: 'Demo Diner', organization_id: 1, active: true, payroll_environment: 'live', demo: true };
     actor.companies = [actor.activeCompany, { id: 7, name: 'Example Client', organization_id: 1, active: true, payroll_environment: 'live' }];
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     expect(screen.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeTruthy();
-    expect(await screen.findByRole('heading', { name: 'Organization package' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Your plan' })).toBeTruthy();
     expect(screen.queryByRole('form', { name: 'Change organization package' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Change package' })).toBeNull();
-    await user.click(screen.getByRole('tab', { name: 'Organization switches' }));
+    await user.click(screen.getByRole('tab', { name: 'Firm features' }));
     await screen.findByRole('region', { name: 'Firm Operations' });
     expect(screen.queryByRole('button', { name: /Turn on/ })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Switch to Example Client' }));
@@ -645,7 +672,7 @@ describe('Organization package locked states', () => {
       draft: { enabled_module_keys: [], enforcement_mode: 'enforced', client_limit: '9', staff_seat_limit: '5', seasonal_seat_limit: '0', seasonal_seats_active_until: '' },
     }));
     entitlementsApi.organization.mockResolvedValue({ ...firm, organization_id: 2, organization_name: 'Second Firm', companies: [] });
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     await screen.findByRole('form', { name: 'Change organization package' });
     expect(entitlementsApi.organization).toHaveBeenCalledWith(2, expect.anything());
     expect(screen.getByText('Second Firm')).toBeTruthy();
@@ -657,7 +684,7 @@ describe('Organization package locked states', () => {
   it('waits for the client list before choosing an organization or deciding on a lock', async () => {
     actor.companyLoading = true;
     actor.activeOrganizationId = null;
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     expect(screen.getByText('Loading organization workspace')).toBeTruthy();
     expect(screen.queryByRole('tablist')).toBeNull();
     await act(async () => { await Promise.resolve(); });
@@ -674,7 +701,7 @@ describe('Organization package R1 follow-ups', () => {
     entitlementsApi.sendOrganizationWithToken
       .mockResolvedValueOnce(Response.json({ code: 'entitlement_lock_conflict', error: 'busy' }, { status: 409 }))
       .mockResolvedValueOnce(Response.json({ ...firm, limits: { ...firm.limits, client_limit: 7 }, conflicts: noConflicts }));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     await user.clear(form.getByLabelText('Client limit'));
     await user.type(form.getByLabelText('Client limit'), '6');
@@ -702,8 +729,8 @@ describe('Organization package R1 follow-ups', () => {
     getToken.mockResolvedValue('verified-token');
     entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ ...legacy, legacy: false, version: 1, conflicts: noConflicts }));
     renderPage();
-    expect(await screen.findByText(/doesn’t have a package yet, so it’s advisory: firm modules and staff seats aren’t blocked\. A client limit set for the organization still applies\./)).toBeTruthy();
-    expect(screen.getByText('No package assigned yet')).toBeTruthy();
+    expect(await screen.findByText(/Your firm’s plan isn’t set up yet, so everything below works\. If a client limit is set, it still applies\./)).toBeTruthy();
+    expect(screen.getByText('No plan set yet')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Change package' }));
     const form = within(screen.getByRole('form', { name: 'Change organization package' }));
     await user.type(form.getByLabelText('Reason for this change'), 'First package');
@@ -719,20 +746,20 @@ describe('Organization package R1 follow-ups', () => {
     entitlementsApi.organization.mockResolvedValue({ ...firm,
       limits: { ...firm.limits, seasonal_seat_limit: 2 }, seasonal_seats_active_until: '2026-12-07',
       capacity: capacity({ seats: { count: 6, seasonal_limit: 2, seasonal_seats_active_until: '2026-12-07', seasonal_boost_active: true, capacity: 7 } }) });
-    renderPage('/settings/organization-package');
-    expect(await screen.findByText('Through Dec 7, 2026 · Guam (ChST)')).toBeTruthy();
-    expect(screen.queryByText(/seasonal seat boost ended/)).toBeNull();
+    renderPage('/settings/organization-package?tab=package');
+    expect(await screen.findByText('Through Dec 7, 2026')).toBeTruthy();
+    expect(screen.queryByText(/extra seats for your busy season ended/)).toBeNull();
     cleanup();
 
     entitlementsApi.organization.mockResolvedValue({ ...firm,
       capacity: capacity({ seats: { count: 7, seasonal_limit: 0, seasonal_seats_active_until: '2026-11-30', seasonal_boost_active: false, capacity: 5, over_limit: true } }) });
-    renderPage('/settings/organization-package');
-    expect(await screen.findByText('Seasonal boost: none')).toBeTruthy();
-    expect(screen.queryByText(/seasonal seat boost ended/)).toBeNull();
+    renderPage('/settings/organization-package?tab=package');
+    expect(await screen.findByText('Extra seats for a busy season: none')).toBeTruthy();
+    expect(screen.queryByText(/extra seats for your busy season ended/)).toBeNull();
     cleanup();
 
     entitlementsApi.previewOrganization.mockResolvedValue(dryRun(view(firm)));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     fireEvent.change(form.getByLabelText('Seasonal seats last through · Guam (ChST)'), { target: { value: '2026-12-07' } });
     expect(form.getByText('The extra seats count through the end of Dec 7, 2026 on Guam’s calendar.')).toBeTruthy();
@@ -742,7 +769,7 @@ describe('Organization package R1 follow-ups', () => {
 
   it.each([
     [new ApiError('Unauthorized', 401), 'Your sign-in has ended. Sign in again to see the organization switches.', false],
-    [new ApiError('Forbidden', 403), 'Organization switches aren’t available to your login. An organization admin or platform administrator can review them.', false],
+    [new ApiError('Forbidden', 403), 'Firm features aren’t available to your login. An organization admin or platform administrator can review them.', false],
     [new ApiError('This test workspace is still being prepared. Try again after its verified copy is ready.', 409), 'This test workspace is still being prepared. Try again after its verified copy is ready.', true],
     [new ApiError('Too many', 429), 'Too many tries in a short time. Wait a minute, then try again.', true],
   ])('explains a refused switches load (%s)', async (problem, message, retry) => {
@@ -777,11 +804,11 @@ describe('Organization package CodeRabbit follow-ups', () => {
       seats: { regular_limit: null, capacity: null, unlimited: true },
     }) });
     renderPage();
-    const clients = await screen.findByRole('meter', { name: 'Active live payroll clients' });
+    const clients = await screen.findByRole('meter', { name: 'Clients' });
     expect(clients.getAttribute('aria-valuenow')).toBe('2');
     expect(clients.getAttribute('aria-valuemax')).toBe('2');
     expect(clients.getAttribute('aria-valuetext')).toBe('3 of 2');
-    const seats = screen.getByRole('meter', { name: 'Active billable staff' });
+    const seats = screen.getByRole('meter', { name: 'Staff' });
     expect(seats.getAttribute('aria-valuemax')).toBeNull();
     expect(seats.getAttribute('aria-valuenow')).toBe('4');
     expect(seats.getAttribute('aria-valuetext')).toBe('4, no limit');
@@ -789,7 +816,7 @@ describe('Organization package CodeRabbit follow-ups', () => {
 
   it('says the client limit still applies while the package is advisory', async () => {
     renderPage();
-    expect(await screen.findByText(/Advisory: firm modules outside the package still work.*The client limit still applies: once it’s reached, no more live payroll clients can be added or reactivated\./)).toBeTruthy();
+    expect(await screen.findByText(/Features outside your plan still work.*once you reach it, no more clients can be added or turned back on/)).toBeTruthy();
   });
 
   it('forgets a discarded limit, so No limit off brings back the saved number', async () => {
@@ -799,7 +826,7 @@ describe('Organization package CodeRabbit follow-ups', () => {
     window.sessionStorage.setItem('organization-package-draft:1:1', JSON.stringify({ base, reason: '', draft: {
       enabled_module_keys: ['org.firm_ops'], enforcement_mode: 'advisory', client_limit: '20', staff_seat_limit: '5', seasonal_seat_limit: '0', seasonal_seats_active_until: '',
     } }));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     expect((form.getByLabelText('Client limit') as HTMLInputElement).value).toBe('20');
     await user.click(form.getByRole('button', { name: 'Discard them' }));
@@ -815,7 +842,7 @@ describe('Organization package CodeRabbit follow-ups', () => {
     entitlementsApi.previewOrganization.mockImplementation(async (_id, changes) => dryRun({ ...view(firm), limits: { ...firm.limits, ...changes.limits } }));
     getToken.mockResolvedValue('verified-token');
     entitlementsApi.sendOrganizationWithToken.mockResolvedValue(Response.json({ ...firm, conflicts: noConflicts }));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     await user.clear(form.getByLabelText('Client limit'));
     await user.type(form.getByLabelText('Client limit'), '6');
@@ -839,7 +866,7 @@ describe('Organization package CodeRabbit follow-ups', () => {
       reason: 'Enforce now',
       draft: { enabled_module_keys: ['org.firm_ops'], enforcement_mode: 'enforced', client_limit: '5', staff_seat_limit: '5', seasonal_seat_limit: '0', seasonal_seats_active_until: '' },
     }));
-    renderPage('/settings/organization-package?view=change');
+    renderPage('/settings/organization-package?tab=package&view=change');
     const form = within(await screen.findByRole('form', { name: 'Change organization package' }));
     expect((form.getByRole('button', { name: 'Discard them' }) as HTMLButtonElement).disabled).toBe(false);
     await user.click(form.getByRole('button', { name: 'Save package' }));
@@ -866,28 +893,28 @@ describe('Organization package CodeRabbit follow-ups', () => {
     expect(after.queryByRole('button', { name: /Turn on|Cancel/ })).toBeNull();
   });
 
-  it('keeps the search and filter when the open tab is clicked or Home is pressed on it', async () => {
+  it('keeps the search and filter when the open tab is clicked or End is pressed on it', async () => {
     const user = userEvent.setup();
-    renderPage('/settings/organization-package?show=live&q=harbor');
+    renderPage('/settings/organization-package?tab=package&show=live&q=harbor');
     await screen.findByRole('table');
-    await user.click(screen.getByRole('tab', { name: 'Organization package' }));
-    expect(location()).toBe('/settings/organization-package?show=live&q=harbor');
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Organization package' }), { key: 'Home' });
-    expect(location()).toBe('/settings/organization-package?show=live&q=harbor');
-    expect((screen.getByRole('searchbox', { name: 'Search companies' }) as HTMLInputElement).value).toBe('harbor');
+    await user.click(screen.getByRole('tab', { name: 'Your plan' }));
+    expect(location()).toBe('/settings/organization-package?tab=package&show=live&q=harbor');
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Your plan' }), { key: 'End' });
+    expect(location()).toBe('/settings/organization-package?tab=package&show=live&q=harbor');
+    expect((screen.getByRole('searchbox', { name: 'Search clients' }) as HTMLInputElement).value).toBe('harbor');
   });
 
   it('clears the company search and filter when the organization changes under the page', async () => {
-    const page = renderPage('/settings/organization-package?show=live&q=harbor');
+    const page = renderPage('/settings/organization-package?tab=package&show=live&q=harbor');
     await screen.findByRole('table');
-    expect(location()).toBe('/settings/organization-package?show=live&q=harbor');
+    expect(location()).toBe('/settings/organization-package?tab=package&show=live&q=harbor');
     entitlementsApi.organization.mockResolvedValue({ ...firm, organization_id: 2, organization_name: 'Second Firm' });
     actor.activeOrganizationId = 2;
     actor.activeCompany = { id: 20, name: 'Second Client', organization_id: 2, active: true, payroll_environment: 'live' };
     page.refresh();
-    await waitFor(() => expect(location()).toBe('/settings/organization-package'));
+    await waitFor(() => expect(location()).toBe('/settings/organization-package?tab=package'));
     await waitFor(() => expect(entitlementsApi.organization).toHaveBeenLastCalledWith(2, expect.anything()));
-    expect((await screen.findByRole('searchbox', { name: 'Search companies' }) as HTMLInputElement).value).toBe('');
-    expect(screen.getByText('Showing 4 of 4 companies')).toBeTruthy();
+    expect((await screen.findByRole('searchbox', { name: 'Search clients' }) as HTMLInputElement).value).toBe('');
+    expect(screen.getByText('Showing 4 of 4 clients')).toBeTruthy();
   });
 });

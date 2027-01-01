@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { LockKeyhole, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -7,15 +7,15 @@ import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components
 import { companyPackagePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import {
-  ENFORCEMENT_LABELS, PAYER_LABELS, PLAN_LABELS, moduleLabel,
+  PAYER_LABELS, PLAN_LABELS, moduleLabel,
   type ManagedCompanyEntitlement, type PlatformCatalog,
 } from '@/services/platform-entitlements';
 
 const COMPANY_FILTERS = [
-  { id: 'all', label: 'All companies' },
-  { id: 'live', label: 'Live payroll' },
+  { id: 'all', label: 'All' },
+  { id: 'live', label: 'Your clients' },
   { id: 'no_plan', label: 'No plan yet' },
-  { id: 'demo_practice', label: 'Demo & practice' },
+  { id: 'demo_practice', label: 'Practice clients' },
   { id: 'inactive', label: 'Inactive' },
 ] as const;
 type CompanyFilter = typeof COMPANY_FILTERS[number]['id'];
@@ -46,7 +46,21 @@ function statusesOf(company: ManagedCompanyEntitlement): Status[] {
   else if (company.demo) statuses.push({ label: 'Demo', variant: 'info' });
   if (!company.active) statuses.push({ label: 'Inactive', variant: 'default' });
   if (statuses.length) return statuses;
-  return [company.live_payroll ? { label: 'Live payroll', variant: 'success' } : { label: 'Not live yet', variant: 'default' }];
+  return [company.live_payroll ? { label: 'Running payroll', variant: 'success' } : { label: 'Not live yet', variant: 'default' }];
+}
+
+const PHONE = '(max-width: 639px)';
+const onPhoneChange = (changed: () => void) => {
+  const media = window.matchMedia?.(PHONE);
+  media?.addEventListener('change', changed);
+  return () => media?.removeEventListener('change', changed);
+};
+/** On a phone each client is a card; the table's last columns would be off screen. */
+const usePhone = () => useSyncExternalStore(onPhoneChange, () => window.matchMedia?.(PHONE).matches ?? false);
+
+function planOf(company: ManagedCompanyEntitlement): string {
+  if (company.practice_copy) return 'No plan needed';
+  return company.legacy || !company.plan_key ? 'No plan yet' : `${PLAN_LABELS[company.plan_key]} plan`;
 }
 
 function readCompanyFilter(value: string | null): CompanyFilter {
@@ -70,6 +84,7 @@ function currentParams(): URLSearchParams {
 export function ManagedCompaniesTable({ companies, catalog }: { companies: ManagedCompanyEntitlement[]; catalog: PlatformCatalog | null }) {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
+  const phone = usePhone();
   const searchId = useId();
   const captionId = useId();
   const query = params.get('q') ?? '';
@@ -111,25 +126,26 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
   const visible = useMemo(() => companies.filter((company) =>
     matchesFilter(company, filter) && (!needle || company.name.toLowerCase().includes(needle))), [companies, filter, needle]);
   const returnTo = `${location.pathname}${location.search}`;
+  const packagePath = (company: ManagedCompanyEntitlement) => `${companyPackagePath(company.id)}?${new URLSearchParams({ return_to: returnTo })}`;
   const counts = useMemo(() => Object.fromEntries(COMPANY_FILTERS.map((item) =>
     [item.id, companies.filter((company) => matchesFilter(company, item.id)).length])) as Record<CompanyFilter, number>, [companies]);
 
   return (
     <Card>
       <CardHeader className="space-y-1">
-        <CardTitle>Managed companies</CardTitle>
-        <p className="text-sm text-neutral-600">Each company’s plan, add-ons, who pays, and whether its plan is enforced. Choose a name to open its package.</p>
+        <CardTitle>Each client’s plan</CardTitle>
+        <p className="text-sm text-neutral-600">The plan each client is on and who pays for it. Choose a name to open it.</p>
       </CardHeader>
       <CardContent className="min-w-0 space-y-3">
         <div className="relative max-w-md">
-          <label htmlFor={searchId} className="sr-only">Search companies</label>
+          <label htmlFor={searchId} className="sr-only">Search clients</label>
           <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
-          <input id={searchId} type="search" value={search} placeholder="Search companies" autoComplete="off"
+          <input id={searchId} type="search" value={search} placeholder="Search clients" autoComplete="off"
             onChange={(event) => setSearch(event.target.value)}
             className="min-h-11 w-full rounded-full border border-neutral-300 bg-white pl-9 pr-4 text-base focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10 sm:text-sm" />
         </div>
         {/* A chip row that scrolls sideways on its own, never the page (UI-01). */}
-        <div role="group" aria-label="Filter companies" data-scroll-row className="-mx-1 flex flex-nowrap gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
+        <div role="group" aria-label="Filter clients" data-scroll-row className="-mx-1 flex flex-nowrap gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
           {COMPANY_FILTERS.map((item) => (
             <button key={item.id} type="button" aria-pressed={filter === item.id} onClick={() => selectFilter(item.id)}
               className={cn('inline-flex min-h-11 flex-none items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-9',
@@ -140,21 +156,37 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
           ))}
         </div>
         <p id={captionId} className="text-sm text-neutral-600" aria-live="polite">
-          Showing {visible.length} of {companies.length} {companies.length === 1 ? 'company' : 'companies'}
+          Showing {visible.length} of {companies.length} {companies.length === 1 ? 'client' : 'clients'}
         </p>
         {visible.length === 0
           ? <div className="rounded-xl border border-dashed border-neutral-300 p-6 text-center text-sm text-neutral-700">
             {companies.length === 0
-              ? 'This organization doesn’t manage any companies yet. Add one from Client Management.'
-              : 'No companies match. Clear the search or choose All companies.'}
+              ? 'Your firm has no clients yet. Add one from All clients.'
+              : 'No clients match. Clear the search or choose All.'}
           </div>
+          : phone ? (
+            <ul aria-describedby={captionId} className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+              {visible.map((company) => (
+                <li key={company.id} className="space-y-1.5 p-3 text-sm text-neutral-700">
+                  <div className="flex items-start justify-between gap-3">
+                    <Link to={packagePath(company)} className="inline-flex min-h-11 min-w-0 items-center font-medium text-primary-800 underline-offset-4 [overflow-wrap:anywhere] hover:underline">{company.name}</Link>
+                    <span className="flex flex-none flex-wrap justify-end gap-1 pt-2.5">
+                      {statusesOf(company).map((status) => <Badge key={status.label} variant={status.variant}>{status.label}</Badge>)}
+                    </span>
+                  </div>
+                  <p>{planOf(company)}{company.payer_type ? ` · ${PAYER_LABELS[company.payer_type]}` : ''}</p>
+                  {company.addon_module_keys.length > 0 && <p>Also has {company.addon_module_keys.map((key) => moduleLabel(key, catalog)).join(', ')}</p>}
+                </li>
+              ))}
+            </ul>
+          )
           // The table scrolls inside its own box both ways; its header row and company column stay put (UI-03).
           // Plain cells with their own sticky classes: the corner (30) sits over the header (20), which sits over the company column (10).
           : <Table aria-describedby={captionId} containerClassName="max-h-[28rem] rounded-xl border border-neutral-200">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <th scope="col" className={cn(HEADER_CELL, STICKY_COLUMN_EDGE, 'left-0 z-30')}>Company</th>
-                {['Status', 'Plan', 'Add-ons', 'Who pays', 'Plan enforcement'].map((label) => (
+                <th scope="col" className={cn(HEADER_CELL, STICKY_COLUMN_EDGE, 'left-0 z-30')}>Client</th>
+                {['Status', 'Plan', 'Extras', 'Who pays', 'Blocks what’s not in the plan'].map((label) => (
                   <th key={label} scope="col" className={cn(HEADER_CELL, 'z-20')}>{label}</th>
                 ))}
               </TableRow>
@@ -164,7 +196,7 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
                 return (
                   <TableRow key={company.id} className="bg-white">
                     <th scope="row" className={cn(STICKY_COLUMN_EDGE, 'sticky left-0 z-10 min-w-[150px] max-w-[11rem] whitespace-normal bg-inherit px-4 py-3 text-left text-sm font-medium text-neutral-900 sm:min-w-[190px] sm:max-w-[16rem]')}>
-                      <Link to={`${companyPackagePath(company.id)}?${new URLSearchParams({ return_to: returnTo })}`}
+                      <Link to={packagePath(company)}
                         className="inline-flex min-h-11 items-center break-words text-primary-800 underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-0">
                         {company.name}
                       </Link>
@@ -186,7 +218,7 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
                     <TableCell className="px-4 py-3">
                       <span className="inline-flex items-center gap-1 text-neutral-800">
                         {company.enforcement_mode === 'enforced' && <LockKeyhole aria-hidden="true" className="h-3.5 w-3.5" />}
-                        {ENFORCEMENT_LABELS[company.enforcement_mode]}
+                        {company.enforcement_mode === 'enforced' ? 'Yes' : 'No'}
                       </span>
                     </TableCell>
                   </TableRow>

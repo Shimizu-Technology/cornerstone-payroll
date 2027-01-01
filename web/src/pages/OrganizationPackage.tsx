@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { organizationAccess, type OrganizationLock, type OrganizationRole } from '@/components/platform/organization/access';
 import { OrganizationLockNotice } from '@/components/platform/organization/OrganizationLockNotice';
-import { ORGANIZATION_TABS, organizationTab } from '@/components/platform/organization/organizationTabs';
+import { ORGANIZATION_PLAN_TAB, ORGANIZATION_TABS, organizationTab } from '@/components/platform/organization/organizationTabs';
 import { SupportContactReminder } from '@/components/platform/organization/SupportContactPanel';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
@@ -37,11 +37,27 @@ export function OrganizationPackage() {
   const { activeOrganizationId, activeOrganizationName, organizations, activeCompany, companies, loading: companyLoading } = useCompany();
   const { viewAs } = useEntitlements();
   const [params, setParams] = useSearchParams();
-  const tab = organizationTab(params.get('tab'));
+  // A link saved when the plan was the first tab has its filters but no tab; it still opens the plan.
+  const planLink = !params.has('tab') && TAB_SCOPED_PARAMS.some((key) => params.has(key));
+  const tab = organizationTab(planLink ? ORGANIZATION_PLAN_TAB : params.get('tab'));
   const role = roleOf(user?.role);
   const organizationId = (role === 'super_admin' ? activeOrganizationId : null) ?? user?.organization_id ?? null;
   const organizationName = (organizationId === activeOrganizationId ? activeOrganizationName : null)
     ?? organizations.find((item) => item.id === organizationId)?.name ?? user?.organization_name ?? 'This organization';
+
+  useEffect(() => {
+    if (!planLink) return;
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set('tab', ORGANIZATION_PLAN_TAB);
+      return next;
+    }, { replace: true });
+  }, [planLink, setParams]);
+
+  // On a phone the open tab can start off to the side of the row; bring it into view.
+  useEffect(() => {
+    document.getElementById(`organization-tab-${tab.id}`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [tab.id, companyLoading]);
 
   // When the organization changes under the page (a platform admin picks another organization's client), start its table unfiltered.
   const seenOrganization = useRef<number | null>(null);
@@ -58,7 +74,7 @@ export function OrganizationPackage() {
   }, [companyLoading, organizationId, setParams]);
 
   const header = <Header title={tab.id === FIRM_CHECKLISTS_TAB ? tab.label : "Firm plan & defaults"} organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
-    description={tab.id === FIRM_CHECKLISTS_TAB ? undefined : "The firm’s modules, limits, managed companies, switches and defaults."} />;
+    description={tab.id === FIRM_CHECKLISTS_TAB ? undefined : "What every new client starts with, who clients call, and what your plan includes."} />;
 
   // Until the client list loads, the selected organization and any demo or practice lock aren't known yet.
   if (companyLoading) return <>{header}<WorkspaceLoader label="Loading organization workspace" /></>;
@@ -70,7 +86,7 @@ export function OrganizationPackage() {
 
   if (!user || !organizationId) {
     return <>{header}<div className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8">
-      <Alert tone="info">Your login isn’t part of an organization, so there’s no organization package to show.</Alert>
+      <Alert tone="info">Your login isn’t part of an organization, so there are no firm settings to show.</Alert>
     </div></>;
   }
 
@@ -112,13 +128,13 @@ export function OrganizationPackage() {
       <div className="mx-auto max-w-6xl min-w-0 space-y-5 p-4 sm:p-6 lg:p-8">
         {lock && <OrganizationLockNotice lock={lock} />}
         {tab.id !== FIRM_CLIENT_CONTACT_TAB && <SupportContactReminder key={organizationId} access={access} />}
-        {/* A 2×2 grid until md, then one row: every tab stays in view and the page never scrolls sideways (UI-01). */}
+        {/* One line that scrolls sideways on its own; the page never does. */}
         <div role="tablist" aria-label="Organization settings" onKeyDown={moveTab}
-          className="grid grid-cols-2 gap-1.5 md:flex md:flex-wrap">
+          data-scroll-row className="-mx-1 flex flex-nowrap gap-1.5 overflow-x-auto px-1 py-1 [scrollbar-width:thin]">
           {ORGANIZATION_TABS.map((item) => (
             <button key={item.id} type="button" role="tab" id={`organization-tab-${item.id}`} aria-selected={tab.id === item.id}
               aria-controls={`organization-panel-${item.id}`} tabIndex={tab.id === item.id ? 0 : -1} onClick={() => selectTab(item.id)}
-              className={cn('min-h-11 min-w-0 rounded-2xl border px-3 py-1.5 text-center text-sm font-medium leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10 md:flex-none md:rounded-full md:px-4',
+              className={cn('min-h-11 flex-none whitespace-nowrap rounded-full border px-4 py-1.5 text-center text-sm font-medium leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10',
                 tab.id === item.id ? 'border-primary-300 bg-primary-50 text-primary-900' : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:text-neutral-950')}>
               {item.label}
             </button>
