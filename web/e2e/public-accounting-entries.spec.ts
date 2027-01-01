@@ -83,12 +83,12 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
         history.choices.unshift(structuredClone(current));
         return json(route, { choices: [current] }, 201);
       }
-      const { choices } = req.postDataJSON() as { choices: AccountChoiceInput[] };
-      expect(choices).toHaveLength(4);
-      expect(choices.find((choice) => choice.new_account?.name === 'Wages expense')?.new_account).toEqual({
+      const { choices: submitted } = req.postDataJSON() as { choices: AccountChoiceInput[] };
+      expect(submitted).toHaveLength(4);
+      expect(submitted.find((choice) => choice.new_account?.name === 'Wages expense')?.new_account).toEqual({
         name: 'Wages expense', account_type: 'expense', number: '6000',
       });
-      expect(choices.find((choice) => choice.treatment === 'company_advance')?.new_account?.account_type).toBe('asset');
+      expect(submitted.find((choice) => choice.treatment === 'company_advance')?.new_account?.account_type).toBe('asset');
       bulkSaves++;
       if (flags.rejectBulk && bulkSaves === 1) return json(route, recorded.bulk_error, 422);
       state = 'ready';
