@@ -9,6 +9,7 @@ module Api
       # response except reveal_sensitive, whose read is audited fail-closed.
       class ClientsController < BaseController
         include TaxClientWrites
+        include TaxReturnRows
 
         PER_PAGE = 50
         MAX_PER_PAGE = 100
@@ -18,6 +19,8 @@ module Api
         before_action :set_client, only: %i[show update archive unarchive reveal_sensitive]
 
         # GET /api/v1/tax_practice/clients
+        # with_open_return: each client also comes with the open return to work
+        # on, what it needs next, and how many are open (Tax Home's search).
         def index
           archived = params[:archived].presence || "active"
           client_type = params[:client_type].presence
@@ -44,8 +47,10 @@ module Api
           tax_audit("read", metadata: { result_count: clients.size, total: total, archived: archived,
             client_type: client_type, searched: params[:q].present?, **{ portal_status: portal_status }.compact })
           latest = latest_returns_for(clients)
+          open_returns = ActiveModel::Type::Boolean.new.cast(params[:with_open_return]) ? open_returns_for(clients) : {}
           render json: { clients: clients.map { |client|
                            TaxClientPayload.summary(client).merge(latest_return: latest[client.id], portal: portal[client.id])
+                             .merge(open_returns.fetch(client.id, {}))
                          },
             meta: { page: page, per_page: per_page, total: total } }
         end
@@ -167,6 +172,17 @@ module Api
                 due_on: tax_return.due_on&.iso8601, late: tax_return.late?(today), stage: TaxReturnPayload.stage_reference(tax_return.stage)
               } ]
             end
+        end
+
+        # { client id => { open_return:, open_return_count: } }: of a client's
+        # open returns, the one due first (no due date last).
+        def open_returns_for(clients)
+          open = list_query.state(list_query.base, "open").where(tax_client_id: clients.map(&:id))
+          counts = open.group(:tax_client_id).count
+          firsts = open.select("DISTINCT ON (tax_returns.tax_client_id) tax_returns.id")
+            .order(Arel.sql("tax_returns.tax_client_id, tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC"))
+          rows = summaries(load_rows(TaxReturn.for_organization(tax_organization).where(id: firsts))).index_by { |row| row[:tax_client_id] }
+          clients.to_h { |client| [ client.id, { open_return: rows[client.id], open_return_count: counts.fetch(client.id, 0) } ] }
         end
 
         def set_client

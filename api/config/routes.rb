@@ -132,6 +132,8 @@ Rails.application.routes.draw do
       namespace :tax_practice, format: false do
         get :context, to: "context#show"
         get :admin_context, to: "context#admin"
+        # Tax Home: counts, the person's next return and their tasks (p2.85).
+        get :home, to: "home#show"
         # Active Tax staff directory for preparer and reviewer pickers, every Tax staff role.
         resources :staff_members, only: :index
         # Tax Client Master and service catalog (#971).

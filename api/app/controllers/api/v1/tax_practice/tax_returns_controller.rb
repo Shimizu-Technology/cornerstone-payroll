@@ -19,6 +19,7 @@ module Api
       # same rules one return at a time and report each return's result.
       class TaxReturnsController < BaseController
         include TaxReturnWrites
+        include TaxReturnRows
 
         PER_PAGE = 50
         MAX_PER_PAGE = 100
@@ -32,6 +33,7 @@ module Api
         # GET /api/v1/tax_practice/returns
         # Every filter the Returns list offers runs here, in SQL (see
         # TaxReturnListQuery), so the list and its total stay right at any size.
+        # refresh: an open page read its list again; the audit entry says so.
         def index
           page = bounded_integer(params[:page], 1, 10_000) || 1
           per_page = bounded_integer(params[:per_page], 1, MAX_PER_PAGE) || PER_PAGE
@@ -42,7 +44,7 @@ module Api
           returns = load_rows(list_query.ordered(scope, params).offset((page - 1) * per_page).limit(per_page))
           # The search text may hold a name, so only whether one was sent is logged.
           tax_audit("read", metadata: { result_count: returns.size, total: total, searched: params[:q].present?,
-            filters: applied_filters })
+            filters: applied_filters }.merge(page_refresh_metadata))
           meta = { page: page, per_page: per_page, total: total }
           # What each chip above the list would show, read with the list itself.
           meta[:counts] = list_query.chip_counts(params) if ActiveModel::Type::Boolean.new.cast(params[:counts])
@@ -50,8 +52,9 @@ module Api
         end
 
         # GET /api/v1/tax_practice/returns/summary
-        # The Tax Home counts for the whole practice, plus the first late
-        # returns and the first returns waiting for the signed-in reviewer.
+        # The counts for the whole practice, plus the first late returns and the
+        # first returns waiting for the signed-in reviewer. Tax Home reads
+        # GET /home now (p2.85); a page left open from before still reads this.
         def summary
           query = list_query
           counts = query.counts
@@ -328,33 +331,6 @@ module Api
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,
             document_count: tax_return.documents.for_organization(tax_organization).live.count, steps: next_steps).merge(review: review(tax_return).payload)
-        end
-
-        # The returns with their bill, client, stage and people. Preparers and
-        # reviewers are read together, so the number of queries never depends
-        # on who is on the page.
-        def load_rows(scope)
-          returns = TaxReturns::BillSql.with_bill(scope).includes(:tax_client, :stage).to_a
-          people = User.where(id: returns.flat_map { |row| [ row.assigned_to_id, row.reviewed_by_id ] }.compact.uniq).index_by(&:id)
-          returns.each do |row|
-            row.association(:assigned_to).target = people[row.assigned_to_id]
-            row.association(:reviewed_by).target = people[row.reviewed_by_id]
-          end
-        end
-
-        def summaries(returns)
-          steps = next_steps.for(returns)
-          returns.map { |tax_return| TaxReturnPayload.summary(tax_return, next_step: steps.fetch(tax_return.id)) }
-        end
-
-        # What each return needs next, for the signed-in person.
-        def next_steps
-          TaxReturns::NextStep.new(organization: tax_organization, actor: current_user, admin: current_tax_grant.admin?,
-            stages: @list_query&.stages)
-        end
-
-        def list_query
-          @list_query ||= TaxReturnListQuery.new(organization: tax_organization, user_id: current_user.id)
         end
 
         def filtered_scope(filters = params)
