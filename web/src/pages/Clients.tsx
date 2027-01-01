@@ -155,6 +155,7 @@ export function Clients() {
   const { hash, search, key: locationKey } = useLocation();
   const rawEdit = new URLSearchParams(search).get('edit');
   const editCompanyId = rawEdit && /^\d+$/.test(rawEdit) ? Number(rawEdit) : null;
+  const editField = ['#name', '#ein', '#address_line1'].includes(hash) ? hash.slice(1) : null;
   // Sign in as or View As: no test workspace is made, retried, archived or restored,
   // since each gives or takes away staff and practice logins' access (the server refuses them).
   const supportSession = useSupportSession();
@@ -223,17 +224,25 @@ export function Clients() {
   const portalFormats = formatOptions.filter(option => option.portal_submittable && selectedFormats.includes(option.key));
   // How this client runs and Pay period files link straight to Payroll file formats.
   const payrollFileFormatsRef = useRef<HTMLFieldSetElement>(null);
-  const fileFormatsJumpRef = useRef<string | null>(null);
+  const editJumpRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!showForm || fileFormatsJumpRef.current !== locationKey) return;
+    if (!showForm || editJumpRef.current !== locationKey) return;
+    if (editField) {
+      const field = document.getElementById(`${clientFormId}-${editField}`);
+      if (!field) return;
+      editJumpRef.current = null;
+      field.scrollIntoView?.({ block: 'center' });
+      field.focus({ preventScroll: true });
+      return;
+    }
     const fieldset = payrollFileFormatsRef.current;
     if (!fieldset) return;
-    fileFormatsJumpRef.current = null;
+    editJumpRef.current = null;
     const control = fieldset.querySelector<HTMLElement>('select:not(:disabled)')
       ?? fieldset.querySelector<HTMLElement>('input[data-portal-format]:not(:disabled)');
     fieldset.scrollIntoView?.({ block: 'start' });
     control?.focus({ preventScroll: true });
-  }, [editingId, formatOptions.length, locationKey, showForm]);
+  }, [clientFormId, editField, editingId, formatOptions.length, locationKey, showForm]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // New client: the firm's client count before anything is typed, and its paydays.
@@ -251,7 +260,7 @@ export function Clients() {
   const [loadingEditId, setLoadingEditId] = useState<number | null>(null);
   const cancelPendingEdit = useCallback((): void => {
     editRequestRef.current += 1;
-    fileFormatsJumpRef.current = null;
+    editJumpRef.current = null;
     setLoadingEditId(null);
   }, []);
   const [workspaceBuilderOpen, setWorkspaceBuilderOpen] = useState(false);
@@ -652,7 +661,7 @@ export function Clients() {
 
   const handleEdit = async (id: number, jumpKey: string | null = null): Promise<void> => {
     const requestId = ++editRequestRef.current;
-    fileFormatsJumpRef.current = null;
+    editJumpRef.current = null;
     handleCloseWorkspaceBuilder();
     handleCloseRehearsal();
     handleClosePromotion();
@@ -693,7 +702,7 @@ export function Clients() {
       setSavedClientApprovalRequired(c.client_payroll_approval_required === true);
       setEditingId(id);
       setFormError(null);
-      fileFormatsJumpRef.current = jumpKey;
+      editJumpRef.current = jumpKey;
       setShowForm(true);
     } catch (err) {
       if (requestId !== editRequestRef.current) return;
@@ -716,8 +725,8 @@ export function Clients() {
     if (showForm) return;
     if (!editCompanyId) return;
     const match = companies.find((company) => company.id === editCompanyId && !isReadOnlyWorkspace(company));
-    if (match) void handleEditRef.current(match.id, hash === '#payroll-file-formats' ? locationKey : null);
-  }, [cancelPendingEdit, companies, loading, editCompanyId, hash, locationKey, showForm]);
+    if (match) void handleEditRef.current(match.id, editField || hash === '#payroll-file-formats' ? locationKey : null);
+  }, [cancelPendingEdit, companies, loading, editCompanyId, editField, hash, locationKey, showForm]);
 
   const handleOpenRename = (client: CompanyListItem) => {
     if (!canRenameClient(client) || client.migration_rehearsal_status === 'pending' || renameBusyRef.current) return;

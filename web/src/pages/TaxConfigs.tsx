@@ -1,7 +1,8 @@
 import { formatGuamDate, formatGuamDateTime } from '@/lib/utils';
+import { guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useCallback } from 'react';
-import { Plus, CheckCircle, History, Edit, Trash2, Copy, Save, X } from 'lucide-react';
+import { Plus, History, Edit, Copy, Save, X } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { controlClassName } from '@/components/ui/field-styles';
@@ -25,13 +26,16 @@ interface EditableConfig {
   additional_medicare_threshold: number;
 }
 
-function verificationStatusLabel(config: TaxConfig) {
-  if (config.verification_hold_message) return 'Withholding unavailable';
-  return config.verification_status === 'verified' ? 'Verified' : 'Draft — payroll blocked';
+function payrollStatus(config: TaxConfig) {
+  if (config.usable_for_payroll === undefined) return 'Payroll use could not be checked.';
+  return config.usable_for_payroll
+    ? `Used for paydays in ${config.tax_year}`
+    : config.payroll_hold_reason ?? 'The tax tables need to be verified before payroll.';
 }
 
 export default function TaxConfigs() {
   const { notify } = useFeedback();
+  const currentYear = Number(guamTaxPeriod().tax_year);
   const [configs, setConfigs] = useState<TaxConfig[]>([]);
   const [selectedConfig, setSelectedConfig] = useState<TaxConfig | null>(null);
   const [previousConfig, setPreviousConfig] = useState<TaxConfig | null>(null);
@@ -39,7 +43,7 @@ export default function TaxConfigs() {
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showAuditModal, setShowAuditModal] = useState(false);
-  const [newYear, setNewYear] = useState(new Date().getFullYear() + 1);
+  const [newYear, setNewYear] = useState(currentYear + 1);
   const [copyFromYear, setCopyFromYear] = useState<number | null>(null);
   
   // Editing state
@@ -52,14 +56,16 @@ export default function TaxConfigs() {
   const [saving, setSaving] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
-  const [activatingId, setActivatingId] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [loadingDetailId, setLoadingDetailId] = useState<number | null>(null);
 
   const fetchConfigs = useCallback(async () => {
     try {
       const data = await taxConfigsApi.list();
       setConfigs(data.tax_configs);
+      setLoadError(false);
     } catch (error) {
+      setLoadError(true);
       notify({ tone: 'error', message: error instanceof Error ? error.message : 'Failed to fetch tax configs. Check the entered values and try again.' });
     } finally {
       setLoading(false);
@@ -114,19 +120,6 @@ export default function TaxConfigs() {
       notify({ tone: 'error', message: error instanceof Error ? error.message : 'Failed to create config. Check the entered values and try again.' });
     } finally {
       setCreating(false);
-    }
-  };
-
-  const activateConfig = async (id: number) => {
-    setActivatingId(id);
-    try {
-      await taxConfigsApi.activate(id);
-      notify({ tone: 'success', message: 'Tax configuration activated.' });
-      fetchConfigs();
-    } catch (error) {
-      notify({ tone: 'error', message: error instanceof Error ? error.message : 'Failed to activate config. Check the entered values and try again.' });
-    } finally {
-      setActivatingId(null);
     }
   };
 
@@ -275,6 +268,25 @@ export default function TaxConfigs() {
     );
   }
 
+  const currentConfig = configs.find((config) => config.tax_year === currentYear);
+  const cannotCheckCurrentYear = loadError || (currentConfig && currentConfig.usable_for_payroll === undefined);
+  const rowActions = (config: TaxConfig) => (
+    <>
+      <Button size="sm" variant="outline" className="min-h-11" onClick={() => fetchConfigDetails(config.id)}>
+        View details
+      </Button>
+      <Button size="sm" variant="outline" className="min-h-11" onClick={() => fetchAuditLogs(config.id)}>
+        <History className="mr-1 h-4 w-4" aria-hidden="true" />
+        History
+      </Button>
+      {config.can_delete && (
+        <Button size="sm" variant="ghost" className="min-h-11 text-danger-700" onClick={() => deleteConfig(config.id, config.tax_year)} disabled={deletingId === config.id}>
+          Delete
+        </Button>
+      )}
+    </>
+  );
+
   return (
     <div>
       <Header
@@ -290,154 +302,67 @@ export default function TaxConfigs() {
       />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-      <AnnualRetirementLimitsPanel />
+      {cannotCheckCurrentYear ? (
+        <p role="alert" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
+          Could not check which tax tables are ready for payroll. <Button size="sm" variant="outline" onClick={() => void fetchConfigs()}>Try again</Button>
+        </p>
+      ) : !currentConfig?.usable_for_payroll && (
+        <div role="alert" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
+          <p className="font-semibold">The {currentYear} tax tables are not ready for payroll.</p>
+          <p className="mt-1">{currentConfig ? payrollStatus(currentConfig) : `Add the ${currentYear} tax year and verify its tables before running payroll.`}</p>
+        </div>
+      )}
 
-      {/* Tax years List */}
-      <div className="space-y-3 sm:hidden">
-        {configs.map((config) => (
-          <MobileRecordCard
-            key={config.id}
-            tone={selectedConfig?.id === config.id ? 'primary' : 'default'}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-lg font-semibold text-neutral-950">{config.tax_year}</p>
-                <p className="text-sm text-neutral-600">Updated {formatGuamDate(config.updated_at)}</p>
-              </div>
-              {config.is_active ? (
-                <span className="rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-800">Active</span>
-              ) : (
-                <span className="rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-semibold text-neutral-700">Inactive</span>
-              )}
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <MobileField label="SS wage base" value={formatCurrency(config.ss_wage_base)} />
-              <MobileField label="Verification" value={verificationStatusLabel(config)} />
-            </div>
-            <MobileCardActions>
-              <Button size="sm" variant="outline" onClick={() => fetchConfigDetails(config.id)}>
-                View details
-              </Button>
-              {!config.is_active && (
-                <Button size="sm" variant="outline" onClick={() => activateConfig(config.id)} disabled={activatingId === config.id}>
-                  Activate
-                </Button>
-              )}
-              <Button size="sm" variant="outline" onClick={() => fetchAuditLogs(config.id)}>
-                <History className="mr-1 h-4 w-4" />
-                History
-              </Button>
-              {!config.is_active && !config.withholding_source && (config.tax_year <= 2026 || config.verification_status === 'draft') && (
-                <Button size="sm" variant="ghost" className="text-danger-700" onClick={() => deleteConfig(config.id, config.tax_year)} disabled={deletingId === config.id}>
-                  Delete
-                </Button>
-              )}
-            </MobileCardActions>
-          </MobileRecordCard>
-        ))}
-      </div>
-      <div className="hidden overflow-x-auto rounded-lg bg-white shadow sm:block">
-        <table className="min-w-full divide-y divide-neutral-200">
-          <thead className="bg-neutral-50">
-            <tr>
-              <th className="px-6 py-3 text-left text-xs font-medium text-neutral-600">
-                Tax year
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-neutral-600">
-                SS wage base
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-neutral-600">
-                Status
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-neutral-600">
-                Last updated
-              </th>
-              <th className="px-6 py-3 text-right text-xs font-medium text-neutral-600">
-                Actions
-              </th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-neutral-200">
-            {configs.map((config) => (
-              <tr
-                key={config.id}
-                className={`hover:bg-neutral-50 cursor-pointer ${
-                  selectedConfig?.id === config.id ? 'bg-indigo-50' : ''
-                }`}
-                onClick={() => fetchConfigDetails(config.id)}
-              >
-                <td className="px-6 py-4 whitespace-nowrap">
-                  <div className="flex items-center">
-                    <span className="text-lg font-semibold text-neutral-900">
-                      {config.tax_year}
-                    </span>
-                    {config.is_active && (
-                      <CheckCircle className="ml-2 h-5 w-5 text-green-500" />
-                    )}
+      <section aria-labelledby="payroll-tax-years">
+        <h2 id="payroll-tax-years" className="mb-3 font-semibold text-neutral-950">Tax years</h2>
+        {configs.length === 0 && !loadError && <p className="text-sm text-neutral-700">No tax years have been added.</p>}
+        {configs.length > 0 && (
+          <>
+            <div className="space-y-3 lg:hidden">
+              {configs.map((config) => (
+                <MobileRecordCard
+                  key={config.id}
+                  tone={selectedConfig?.id === config.id ? 'primary' : 'default'}
+                >
+                  <p className="text-lg font-semibold text-neutral-950">{config.tax_year}</p>
+                  <p className={`mt-1 text-sm ${config.usable_for_payroll ? 'text-success-800' : 'text-warning-900'}`}>{payrollStatus(config)}</p>
+                  <div className="mt-4 grid grid-cols-2 gap-3">
+                    <MobileField label="Social Security wage limit" value={formatCurrency(config.ss_wage_base)} />
+                    <MobileField label="Last updated" value={formatGuamDate(config.updated_at)} />
                   </div>
-                </td>
-                <td className="px-6 py-4 whitespace-nowrap text-sm text-neutral-900">
-                  {formatCurrency(config.ss_wage_base)}
-                </td>
-                <td className="px-6 py-4 whitespace-nowrap">
-                  <p className="text-sm font-medium">{verificationStatusLabel(config)}</p>
-                  {config.is_active ? (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
-                      Active
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-neutral-100 text-neutral-800">
-                      Inactive
-                    </span>
-                  )}
-                </td>
-                <td className="px-6 py-4 whitespace-nowrap text-sm text-neutral-600">
-                  {formatGuamDate(config.updated_at)}
-                </td>
-                <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                  <div className="flex justify-end space-x-2" onClick={(e) => e.stopPropagation()}>
-                    {!config.is_active && (
-                      <button
-                        onClick={() => activateConfig(config.id)}
-                        className="text-success-800 hover:text-green-900"
-                        aria-label="Activate" title="Activate"
-                        disabled={activatingId === config.id}
-                      >
-                        {activatingId === config.id ? (
-                          <div className="h-5 w-5 animate-spin rounded-full border-2 border-green-300 border-t-green-600" />
-                        ) : (
-                          <CheckCircle className="h-5 w-5" />
-                        )}
-                      </button>
-                    )}
-                    <button
-                      onClick={() => fetchAuditLogs(config.id)}
-                      className="text-neutral-600 hover:text-neutral-900"
-                      aria-label="View History" title="View History"
-                    >
-                      <History className="h-5 w-5" />
-                    </button>
-                    {!config.is_active && !config.withholding_source && (config.tax_year <= 2026 || config.verification_status === 'draft') && (
-                      <button
-                        onClick={() => deleteConfig(config.id, config.tax_year)}
-                        className="text-red-600 hover:text-red-900"
-                        aria-label="Delete" title="Delete"
-                        disabled={deletingId === config.id}
-                      >
-                        {deletingId === config.id ? (
-                          <div className="h-5 w-5 animate-spin rounded-full border-2 border-red-300 border-t-red-600" />
-                        ) : (
-                          <Trash2 className="h-5 w-5" />
-                        )}
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                  <MobileCardActions>{rowActions(config)}</MobileCardActions>
+                </MobileRecordCard>
+              ))}
+            </div>
+            <div className="hidden overflow-x-auto rounded-lg bg-white shadow lg:block">
+              <table className="min-w-full divide-y divide-neutral-200 text-sm">
+                <thead className="bg-neutral-50 text-left text-xs text-neutral-700">
+                  <tr>
+                    <th scope="col" className="px-4 py-3 font-semibold">Tax year</th>
+                    <th scope="col" className="px-4 py-3 font-semibold">Social Security wage limit</th>
+                    <th scope="col" className="px-4 py-3 font-semibold">Payroll use</th>
+                    <th scope="col" className="px-4 py-3 font-semibold">Last updated</th>
+                    <th scope="col" className="px-4 py-3 text-right font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-200">
+                  {configs.map((config) => (
+                    <tr key={config.id} className={selectedConfig?.id === config.id ? 'bg-primary-50' : ''}>
+                      <th scope="row" className="px-4 py-4 text-left text-lg font-semibold text-neutral-950">{config.tax_year}</th>
+                      <td className="whitespace-nowrap px-4 py-4 text-neutral-900">{formatCurrency(config.ss_wage_base)}</td>
+                      <td className={`px-4 py-4 ${config.usable_for_payroll ? 'text-success-800' : 'text-warning-900'}`}>{payrollStatus(config)}</td>
+                      <td className="whitespace-nowrap px-4 py-4 text-neutral-600">{formatGuamDate(config.updated_at)}</td>
+                      <td className="px-4 py-4">
+                        <div className="flex flex-wrap justify-end gap-2">{rowActions(config)}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
 
       {/* Selected Config Details */}
       {loadingDetailId && !selectedConfig && (
@@ -777,6 +702,7 @@ export default function TaxConfigs() {
         </div>
       )}
 
+      <AnnualRetirementLimitsPanel />
       </div>
 
       {/* Create Modal */}

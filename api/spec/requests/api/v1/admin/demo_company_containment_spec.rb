@@ -194,7 +194,7 @@ RSpec.describe "Demo company containment", type: :request do
       get "/api/v1/admin/year_end/checklist", params: { year: 2026 }
       expect(response).to have_http_status(:ok), response.body
       people = response.parsed_body.dig("data", "steps").find { |step| step.fetch("key") == "people" }
-      expect(people).to include("status" => "done", "summary" => a_string_including("has a filing ID and address"))
+      expect(people).to include("status" => "done", "summary" => a_string_including("Nothing is missing"))
       issues = people.fetch("issues")
       expect(issues).to include(hash_including("code" => "DEMO_PLACEHOLDER_NAME_EXPECTED", "expected_for_demo" => true,
         "employee_id" => demo_employee.id))

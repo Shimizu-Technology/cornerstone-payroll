@@ -48,7 +48,7 @@ export function StepCard({ step, isNext, defaultOpen = false, keepMounted = fals
       id={`step-${step.key}`}
       aria-labelledby={headingId}
       className={cn(
-        'scroll-mt-28 rounded-2xl border bg-white shadow-[0_14px_32px_-26px_rgba(15,23,42,0.55)]',
+        'scroll-mt-6 rounded-2xl border bg-white shadow-[0_14px_32px_-26px_rgba(15,23,42,0.55)] lg:scroll-mt-44',
         isNext ? 'border-primary-300 ring-2 ring-primary-100' : 'border-neutral-200/80',
       )}
     >
@@ -61,7 +61,7 @@ export function StepCard({ step, isNext, defaultOpen = false, keepMounted = fals
             <h2 id={headingId} className="font-display text-base font-bold text-neutral-950 sm:text-lg">
               <span className="sr-only">Step {step.number}: </span>{step.title}
             </h2>
-            <Badge variant={status.variant}>{status.label}</Badge>
+            <Badge variant={status.variant}>{step.key === 'people' && step.status === 'done' ? 'Details entered' : status.label}</Badge>
             {isNext && <Badge variant="info">Next</Badge>}
           </div>
           <p className="mt-1 text-sm leading-6 text-neutral-600">{step.summary}</p>
