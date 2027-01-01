@@ -38,6 +38,7 @@ require_relative "../db/migrate/support/tax_audit_log_guards"
 require_relative "../db/migrate/support/tax_practice_access_guards"
 require_relative "../db/migrate/support/tax_client_master_guards"
 require_relative "../db/migrate/support/tax_return_workflow_guards"
+require_relative "../db/migrate/support/tax_return_review_guards"
 require_relative "../db/migrate/support/tax_return_document_guards"
 require_relative "../db/migrate/support/tax_return_consent_guards"
 require_relative "../db/migrate/support/invoice_tax_practice_origin_guards"
@@ -90,6 +91,7 @@ module DatabaseIntegrity
     TaxClientMasterGuards::EMAIL_MATCH_NAME => TaxClientMasterGuards::FUNCTION_ATTRIBUTES,
     TaxClientMasterGuards::COMPANY_LINKS_NAME => TaxClientMasterGuards::FUNCTION_ATTRIBUTES,
     **TaxReturnWorkflowGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnWorkflowGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **TaxReturnReviewGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnReviewGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **TaxReturnDocumentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnDocumentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **TaxReturnConsentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnConsentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **InvoiceTaxPracticeOriginGuards::FUNCTION_NAMES.to_h { |name| [ name, InvoiceTaxPracticeOriginGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
@@ -235,6 +237,7 @@ module DatabaseIntegrity
       TaxPracticeAccessGuards.schema_sql(schema) +
       TaxClientMasterGuards.schema_sql(schema, include_website: true) +
       TaxReturnWorkflowGuards.schema_sql(schema, include_legacy_source_id: true) +
+      TaxReturnReviewGuards.schema_sql(schema) +
       TaxReturnDocumentGuards.schema_sql(schema, include_intake: true, include_legacy_source_id: true) +
       TaxReturnConsentGuards.schema_sql(schema, include_rendered_text: true, include_paper_on_file: true) +
       InvoiceTaxPracticeOriginGuards.schema_sql(schema) +

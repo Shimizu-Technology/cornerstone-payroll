@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # An activity log entry's changes in the words a payroll clerk uses, for the
-# screen and the CSV: "Pay rate: 15.00 → 16.00", one group per record. Reads
+# screen and the CSV: "Pay rate: $15.00 → $16.00", one group per record. Reads
 # entries that carry record_changes (AuditChanges) and older ones that hold a
 # single record's before_values and after_values.
 class AuditChangeList
@@ -41,14 +41,32 @@ class AuditChangeList
     "paid_break_seconds" => "Paid break", "wage_rates" => "Pay rates", "before_values" => "Previously reported",
     "after_values" => "Correct amounts", "requested_clocked_in_at" => "Clock in asked for", "requested_clocked_out_at" => "Clock out asked for",
     "requested_unpaid_break_seconds" => "Unpaid break asked for", "starts_on_weekday" => "Week starts on",
-    "irc_3509_applicable" => "IRC 3509 applies", "payload" => "Answers", "body" => "Text", "payroll_field_definition_id" => "Pay item"
+    "irc_3509_applicable" => "IRC 3509 applies", "payload" => "Answers", "body" => "Text", "payroll_field_definition_id" => "Pay item",
+    "payroll_intake_source_types" => "Payroll file formats"
   }.freeze
   # A name that means something more exact on one kind of record.
   RECORD_FIELD_LABELS = {
-    "EmployeeWageRate" => { "rate" => "Pay rate" }, "EmployeeWageRateVersion" => { "rate" => "Pay rate" }
+    "EmployeeWageRate" => { "rate" => "Pay rate" }, "EmployeeWageRateVersion" => { "rate" => "Pay rate" },
+    "PayrollIntakeSession" => { "source_type" => "Kind of import" }
+  }.freeze
+  # Dollar amounts kept as plain numbers. A field that can also hold a
+  # percentage, such as a deduction's amount, is left as a number.
+  MONEY_FIELDS = %w[
+    pay_rate salary_override bonus reported_tips tips_paid_out cash_tips_reported gross_pay net_pay non_taxable_pay
+    loan_payment loan_deduction insurance_payment additional_withholding withholding_tax_override
+    withholding_tax_adjustment w4_dependent_credit w4_step4a_other_income w4_step4b_deductions original_amount
+    opening_balance current_balance balance_before balance_after payment_amount total_amount
+  ].freeze
+  RECORD_MONEY_FIELDS = {
+    "EmployeeWageRate" => %w[rate], "EmployeeWageRateVersion" => %w[rate], "EmployeePayrollField" => %w[amount],
+    "PayrollItemFieldEntry" => %w[amount], "EmployeeLoanScheduleEntry" => %w[amount], "LoanTransaction" => %w[amount],
+    "NonEmployeeCheck" => %w[amount], "NonEmployeeCheckLineItem" => %w[amount], "ExpensePayment" => %w[amount],
+    "InvoicePayment" => %w[amount], "RemittanceSettlement" => %w[amount], "RemittanceSettlementApplication" => %w[amount]
   }.freeze
   RECORD_NAMES = {
     "Employee" => "Employee", "PayrollItem" => "Paycheck", "PayPeriod" => "Pay period", "Company" => "Client", "User" => "Login",
+    "PayrollIntakeSession" => "Payroll import", "PayrollImportRecord" => "Payroll import",
+    "ClientOperatingProfile" => "How this client runs", "TimekeepingReviewGroupReviewer" => "Time reviewer",
     "EmployeeWageRate" => "Pay rate", "EmployeeWageRateVersion" => "Pay rate history",
     "EmployeeCompensationChange" => "Pay change", "EmployeeW4Election" => "W-4", "EmployeeW4Signature" => "Signed W-4",
     "EmployeeW9Submission" => "W-9", "EmployeeW9ReviewRequest" => "W-9 review", "EmployeeI9Record" => "I-9",
@@ -78,6 +96,14 @@ class AuditChangeList
   # Names people typed keep their own spelling; codes read as words.
   TYPED = /(?:name|label|title|email|website|subject|city|state|zip|address_line\d|memo|notes|reason|phone|to|prefix|pattern|slug|number)\z/
   WEEKDAY = /weekday\z/
+  # Fields that hold where hours or pay came from, by internal key.
+  SOURCE_KEYS = /(?:\A|_)(?:hours_source|source_type|import_source|intake_adapter|source_types)\z/
+
+  # "Feature switch" for CompanyModuleSwitch or company_module_switches; nil
+  # for a kind of record nobody has named.
+  def self.record_kind(type)
+    RECORD_NAMES[type.to_s] || RECORD_NAMES[type.to_s.sub(/\Aclient_(?=employee|pay)/, "").underscore.singularize.camelize]
+  end
 
   # Names for every id in a page of entries, one query per kind of record,
   # each within the entry's own client or firm.
@@ -181,12 +207,13 @@ class AuditChangeList
     before = values(record, "before_values")
     after = values(record, "after_values")
     names = RECORD_FIELD_LABELS.fetch(record["record_type"], {})
+    money_fields = MONEY_FIELDS + RECORD_MONEY_FIELDS.fetch(record["record_type"], [])
     shown = (before.keys | after.keys).filter_map do |field|
       next if before.key?(field) && after.key?(field) && before[field] == after[field]
 
       was, now = differing(before[field], after[field])
-      change = Change.new(label: names[field] || label(field), before: (text(field, was) if before.key?(field)),
-        after: (text(field, now) if after.key?(field)), hidden: false)
+      change = Change.new(label: names[field] || label(field), before: (text(field, was, money: money_fields.include?(field)) if before.key?(field)),
+        after: (text(field, now, money: money_fields.include?(field)) if after.key?(field)), hidden: false)
       change.before == change.after ? told_apart(change, field, was, now) : change
     end
     shown + Array(record["redacted_fields"]).map { |field| Change.new(label: label(field.to_s), before: nil, after: nil, hidden: true) }.uniq
@@ -228,6 +255,7 @@ class AuditChangeList
     kind = name_for(record["record_type"].to_s)
     own = record["name"].presence
     own = nil if own == person
+    own ||= module_name(values(record, "after_values")["key"] || values(record, "before_values")["key"] || @metadata["key"]) if record["record_type"].to_s.end_with?("ModuleSwitch")
     kind = "#{kind} no. #{record['record_id']}" if own.nil? && person.nil? && record["record_id"]
     [ person, [ kind, own ].compact.join(" ") ].compact.join(" · ")
   end
@@ -246,29 +274,45 @@ class AuditChangeList
     text.tr("/_", "  ").split.map { |word| ACRONYMS.fetch(word, word) }.join(" ").upcase_first
   end
 
-  def text(field, value)
+  def module_name(key)
+    ModuleSwitch::LABELS[key] || OrganizationModuleSwitchService::LABELS[key]
+  end
+
+  # The plain name for an internal key: a feature, a kind of import, or where
+  # hours came from.
+  def known_name(field, value)
+    return module_name(value) if field.match?(/(?:\A|_)key\z/)
+    return PayrollIntake::Registry.label_for(value) unless field.match?(SOURCE_KEYS)
+    return HoursSources::Configuration::LABELS["custom_time_tracking"] if value.start_with?("time_tracking:")
+
+    PayrollIntake::Registry.label_for(value) || HoursSources::Configuration::LABELS[value]
+  end
+
+  def text(field, value, money: MONEY_FIELDS.include?(field))
     case value
     when nil, "" then "blank"
     when true then "Yes"
     when false then "No"
     when Array then value.empty? ? "none" : value.map { |item| text(field, item) }.join(", ")
     when Hash then set_text(value)
-    else scalar(field, value)
+    else scalar(field, value, money)
     end
   end
 
-  # A pay rate reads "Regular 15.00". Any other set lists what it holds.
+  # A pay rate reads "Regular $15.00". Any other set lists what it holds.
   def set_text(value)
-    return "#{value['label'].presence || 'Rate'} #{decimal(value['rate'])}#{' (stopped)' if value['active'] == false}" if value["rate"].present?
+    return "#{value['label'].presence || 'Rate'} #{dollars(value['rate'])}#{' (stopped)' if value['active'] == false}" if value["rate"].present?
 
     said = value.reject { |key, item| item.blank? && item != false || item.to_s.match?(/\A0\.0+\z/) || key.to_s.match?(/(?:\A|_)ids?\z/) }
     said.any? ? said.map { |key, item| "#{label(key.to_s)}: #{text(key.to_s, item)}" }.join(", ") : "blank"
   end
 
-  def scalar(field, value)
+  def scalar(field, value, money)
     if REFERENCES.key?(field) then lookup(REFERENCES[field], value) || "no. #{value}"
+    elsif value.is_a?(String) && (name = known_name(field, value)) then name
     elsif value.is_a?(Integer) && field.match?(WEEKDAY) then Date::DAYNAMES[value] || value.to_s
-    elsif value.is_a?(Integer) && field.end_with?("_cents") then decimal(value.to_d / 100)
+    elsif value.is_a?(Integer) && field.end_with?("_cents") then dollars(value.to_d / 100)
+    elsif money && value.to_s.match?(/\A-?\d+(?:\.\d+)?\z/) then dollars(value)
     elsif value.is_a?(Integer) && field.end_with?("_seconds") then duration(value)
     elsif value.is_a?(Integer) && field.match?(/(?:start|end|at)(?:_time)?_minutes\z/) then clock(value)
     elsif value.is_a?(Integer) then value.to_s
@@ -286,6 +330,10 @@ class AuditChangeList
   def decimal(value)
     whole, places = value.to_d.to_s("F").split(".")
     "#{whole}.#{places.to_s.sub(/0+\z/, '').ljust(2, '0')}"
+  end
+
+  def dollars(value)
+    "#{'-' if value.to_d.negative?}$#{decimal(value.to_d.abs).sub(/\A\d+/) { |whole| whole.gsub(/(?<=\d)(?=(?:\d{3})+\z)/, ',') }}"
   end
 
   def duration(seconds)

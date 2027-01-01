@@ -154,6 +154,8 @@ describe('the saved tax ID on the staff edit page', () => {
   it.each([ false, true ])('removes the EIN of a business that is really an individual only when that is ticked (%s)', async (ticked) => {
     await open(business);
     expect(screen.queryByLabelText(/^Remove the saved EIN/)).toBeNull();
+    press('Change EIN');
+    fireEvent.change(ein(), { target: { value: '98-7' } });
     fireEvent.change(screen.getByLabelText(/^Contractor Type/), { target: { value: 'individual' } });
     const remove = screen.getByLabelText(/^Remove the saved EIN ending in 4321/) as HTMLInputElement;
     expect(remove.checked).toBe(false);

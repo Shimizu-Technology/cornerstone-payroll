@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 import type { CutoffWorkspace } from '../src/services/timekeeping-cutoff';
 import type { TimekeepingPeriodLocksWorkspace } from '../src/services/timekeeping-period-locks';
 import { mockPhoneLayoutApi } from './helpers/phone-layout-fixtures';
@@ -248,6 +249,7 @@ for (const viewport of VIEWPORTS) {
 
       await page.goto('/companies/1/operating-profile');
       const section = page.locator('#profile-time-lock');
+      await openPart(page, 'Time lock');
       await expect(section.getByText('Demo Manager')).toBeVisible();
       await section.getByRole('radio', { name: /^Remind/ }).check();
       await section.getByLabel(/Reason for the change/).fill('Starting with January payroll');

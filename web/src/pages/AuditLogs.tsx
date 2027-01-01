@@ -87,6 +87,7 @@ function CompanyActivityHistory(): ReactElement {
   const [loadedTotal, setLoadedTotal] = useState<{ countKey: string; count: number } | null>(null);
   const total = loadedTotal?.countKey === countKey ? loadedTotal.count : null;
   const [isExporting, setIsExporting] = useState(false);
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState<boolean | null>(null);
   const [exportError, setExportError, exportErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const latestRequestId = useRef(0);
 
@@ -246,7 +247,13 @@ function CompanyActivityHistory(): ReactElement {
     actionFilter || recordTypeFilter || recordIdFilter || companyIdFilter || workerFilter || (isAdmin && userFilter) || fromFilter || toFilter || activityView !== 'important'
   );
 
+  // The filters behind "More filters". One that is on keeps them open, so a
+  // link never narrows the list without showing how.
+  const moreFilterCount = [isAdmin && userFilter, recordTypeFilter, recordIdFilter, fromFilter, toFilter].filter(Boolean).length;
+  const showMoreFilters = moreFiltersOpen ?? moreFilterCount > 0;
+
   const clearFilters = (): void => {
+    setMoreFiltersOpen(null);
     if (searchParams.toString()) setSearchParams({}, { replace: true });
     setPaging({ filtersKey: '', page: 1 });
   };
@@ -265,12 +272,18 @@ function CompanyActivityHistory(): ReactElement {
       <div className="p-4 sm:p-6 lg:p-8">
         <Card className="mb-4 p-4">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
+            <div className="min-w-0">
               <p className="font-semibold text-neutral-950">{isAdmin && !effectiveCompanyId ? 'Complete activity history' : 'Client activity history'}</p>
               <p className="text-sm text-neutral-500">
                 {total === null ? 'Recorded actions' : `${total.toLocaleString()} recorded actions`} {effectiveCompanyId ? `for ${shownClientName || 'the selected client'}` : 'across the organization'}
                 {workerFilter && ` · ${workerName || 'one worker'}`}
               </p>
+              {/* Admins start on every client, even while working on one. Say so, and offer the one. */}
+              {isAdmin && !effectiveCompanyId && activeCompany && (
+                <Button className="mt-2" variant="outline" onClick={() => setFilters({ company_id: String(activeCompany.id), employee_id: undefined })}>
+                  Show only {activeCompany.name}
+                </Button>
+              )}
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button
@@ -345,6 +358,25 @@ function CompanyActivityHistory(): ReactElement {
                 {!effectiveCompanyId ? 'Choose a client first.' : workersError ? 'The worker list didn’t load. Reload the page to try again.' : 'Includes people who left.'}
               </span>
             </div>
+            <Input
+              id="audit-action-filter"
+              label="Search"
+              placeholder="A name, or an action like “approve”"
+              value={actionFilter}
+              onChange={(e) => setFilters({ action: e.target.value || undefined })}
+            />
+          </div>
+          <button
+            type="button"
+            className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg px-1 text-sm font-semibold text-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
+            aria-expanded={showMoreFilters}
+            aria-controls="audit-more-filters"
+            onClick={() => setMoreFiltersOpen(!showMoreFilters)}
+          >
+            {showMoreFilters ? 'Fewer filters' : 'More filters'}{moreFilterCount > 0 ? ` (${moreFilterCount} on)` : ''}
+            <ChevronDown className={`h-4 w-4 transition-transform ${showMoreFilters ? 'rotate-180' : ''}`} aria-hidden="true" />
+          </button>
+          <div id="audit-more-filters" hidden={!showMoreFilters} className={showMoreFilters ? 'mt-2 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3' : undefined}>
             {isAdmin && <div className="space-y-1.5 text-sm font-medium text-neutral-700">
               <label className="block" htmlFor="audit-person-filter">Changed by</label>
               <select
@@ -362,23 +394,14 @@ function CompanyActivityHistory(): ReactElement {
               </select>
             </div>}
             <Input
-              id="audit-action-filter"
-              label="Action"
-              placeholder="Search actions"
-              value={actionFilter}
-              onChange={(e) => setFilters({ action: e.target.value || undefined })}
-            />
-            <Input
               id="audit-record-filter"
-              label="Record"
-              placeholder="Search records"
+              label="Kind of record"
+              placeholder="Like “employee” or “pay period”"
               value={recordTypeFilter}
               onChange={(e) => setFilters({ record_type: e.target.value || undefined })}
             />
-            <Input id="audit-record-id-filter" label="Record ID" inputMode="numeric" value={recordIdFilter ?? ''}
+            <Input id="audit-record-id-filter" label="Record number" inputMode="numeric" value={recordIdFilter ?? ''}
               onChange={(event) => setFilters({ record_id: String(Number(event.target.value) || '') || undefined })} />
-          </div>
-          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
             <Input
               id="audit-from-filter"
               label="From"
@@ -468,7 +491,7 @@ function CompanyActivityHistory(): ReactElement {
                       </p>
                       <p className="mt-1 break-words text-sm text-neutral-500">{auditOrigin(group.primary)}</p>
                       <div className="mt-4 grid grid-cols-2 gap-4">
-                        <MobileField className="min-w-0 break-all" label="Affected record" value={group.primary.display_subject || group.primary.subject_name || humanizeKey(group.primary.record_type || 'General')} />
+                        <MobileField className="min-w-0 break-words" label="About" value={aboutRecord(group.primary)} />
                         <MobileField className="min-w-0 break-words" label="Client" value={group.primary.company_name || 'Organization-wide'} />
                       </div>
                       <span className="mt-4 flex items-center justify-between border-t border-neutral-100 pt-3 text-sm font-semibold text-primary-700">
@@ -518,7 +541,9 @@ function CompanyActivityHistory(): ReactElement {
                       <TableCell className="whitespace-normal! break-words align-top">
                         <span className="block font-medium text-neutral-900">{displayAuditGroupAction(group)}</span>
                         <ChangeSummary log={group.primary} />
-                        <span className="mt-1 block text-sm text-neutral-600">{group.primary.display_subject || group.primary.subject_name || humanizeKey(group.primary.record_type || 'General')}</span>
+                        {!displayAuditGroupAction(group).includes(aboutRecord(group.primary)) && (
+                          <span className="mt-1 block text-sm text-neutral-600">{aboutRecord(group.primary)}</span>
+                        )}
                       </TableCell>
                       <TableCell className="whitespace-normal! break-words align-top text-sm">{group.primary.company_name || 'Organization-wide'}</TableCell>
                     </TableRow>
@@ -544,7 +569,7 @@ function CompanyActivityHistory(): ReactElement {
 
             <Card className="hidden xl:block">
               <CardHeader>
-                <CardTitle>{selectedLog ? 'Selected Activity' : 'Activity Details'}</CardTitle>
+                <CardTitle>{selectedLog ? 'What happened' : 'Details'}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-5">
                 {selectedGroup && selectedLog ? (
@@ -559,7 +584,7 @@ function CompanyActivityHistory(): ReactElement {
                     <DetailList
                       rows={[
                         ['Person', selectedLog.user_name || 'System'],
-                        ['Affected record', selectedLog.display_subject || selectedLog.subject_name || humanizeKey(selectedLog.record_type || 'General')],
+                        ['About', aboutRecord(selectedLog)],
                         ['Client', selectedLog.company_name || 'Organization-wide'],
                         ['From', auditOrigin(selectedLog)],
                       ]}
@@ -568,7 +593,7 @@ function CompanyActivityHistory(): ReactElement {
                     <AuditEventDetails group={selectedGroup} />
                   </>
                 ) : (
-                  <p className="text-sm text-neutral-500">Select an audit entry to see the full activity details.</p>
+                  <p className="text-sm text-neutral-500">Choose an entry to see everything recorded about it.</p>
                 )}
               </CardContent>
             </Card>
@@ -580,6 +605,10 @@ function CompanyActivityHistory(): ReactElement {
 }
 
 const ROW_CHANGE_LIMIT = 4;
+
+function aboutRecord(log: AuditLogEntry): string {
+  return log.display_subject || log.subject_name || humanizeKey(log.record_type || 'General');
+}
 
 function ChangeSummary({ log }: { log: AuditLogEntry }): ReactElement | null {
   const summary = auditChangeSummary(log);

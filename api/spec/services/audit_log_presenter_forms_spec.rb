@@ -72,6 +72,6 @@ RSpec.describe AuditLogPresenter, "forms events" do
   it "names the form in an unlisted forms action and record type" do
     log = AuditLog.new(action: "employee_w4#future_thing", actor_name: "Dana Cruz",
       record_type: "EmployeeW4Signature", record_id: 9, metadata: {})
-    expect(described_class.new(log).headline).to eq("Dana Cruz future thing employee W-4 signature record")
+    expect(described_class.new(log).headline).to eq("Dana Cruz recorded “future thing” for the signed W-4")
   end
 end

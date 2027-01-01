@@ -82,7 +82,7 @@ export function MajorReleaseBannerContent({
   );
 }
 
-export function MajorReleaseBanner(): ReactElement | null {
+export function MajorReleaseBanner({ className }: { className?: string } = {}): ReactElement | null {
   const location = useLocation();
   const { majorNote, dismissMajorNote } = useReleaseNotesUnread();
 
@@ -92,6 +92,7 @@ export function MajorReleaseBanner(): ReactElement | null {
   return (
     <MajorReleaseBannerContent
       note={majorNote}
+      className={className}
       onDismiss={() => void dismissMajorNote(majorNote.id)}
     />
   );

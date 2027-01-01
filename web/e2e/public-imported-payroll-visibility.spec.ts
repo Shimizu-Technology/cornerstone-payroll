@@ -240,11 +240,11 @@ test('client payroll summary shows the source-aware historical categories', asyn
     payroll_fields: { totals: [], entries: [], treatment_totals: {} },
   } }));
 
-  await page.goto('/reports');
+  await page.goto('/reports#one-payday');
 
   await expect(page.getByText('QuickBooks source bucket needs classification review.')).toBeVisible();
-  await expect(page.getByText('Loan repayments (imported)').first().locator('..')).toContainText('$60,061.76');
-  await expect(page.getByText('401(k) after-tax (imported as pre-tax)').locator('..')).toContainText('$15,454.13');
+  await expect(page.getByText('Loan repayments from earlier records').first().locator('..')).toContainText('$60,061.76');
+  await expect(page.getByText('After-tax 401(k) that earlier records list as before tax').locator('..')).toContainText('$15,454.13');
   await expect(page.getByRole('row').filter({ hasText: 'Avery Example' })).toContainText('122.40');
 });
 
@@ -267,12 +267,13 @@ test('client reports expose annual and employee amounts without a wide phone tab
   } }));
 
   await page.goto('/reports');
-  await expect(page.getByText('Employer Costs').locator('..')).toContainText('$10.00');
+  await expect(page.getByText('Taxes and benefits you paid').locator('..')).toContainText('$10.00');
   const annualCards = page.locator('.lg\\:hidden').filter({ hasText: '2026' });
   await expect(annualCards.first()).toContainText('$10.00');
+  await page.getByRole('tab', { name: /^One payday/ }).click();
   const employeeCards = page.locator('[aria-label="Employee payroll summary"]');
   await expect(employeeCards).toContainText('Avery Example');
-  await expect(employeeCards).toContainText('Field additions');
+  await expect(employeeCards).toContainText('Pay items added');
   await expect(employeeCards).toContainText('$5.00');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await employeeCards.getByText('Avery Example').scrollIntoViewIfNeeded();
@@ -301,8 +302,8 @@ test('client summary keeps the latest $0-pay selection when an older request fin
     } });
   });
 
-  await page.goto('/reports');
-  const checkbox = page.getByRole('checkbox', { name: 'Include active employees with $0 pay' });
+  await page.goto('/reports#one-payday');
+  const checkbox = page.getByRole('checkbox', { name: 'Show people who weren’t paid' });
   await checkbox.uncheck();
   await expect(page.getByRole('row').filter({ hasText: 'Paid Worker' })).toBeVisible();
   await expect(page.getByRole('row').filter({ hasText: 'Unpaid Worker' })).toHaveCount(0);
@@ -311,5 +312,5 @@ test('client summary keeps the latest $0-pay selection when an older request fin
   releaseFirstRequest();
   await olderResponse;
   await expect(page.getByRole('row').filter({ hasText: 'Unpaid Worker' })).toHaveCount(0);
-  await expect(page.getByText(/1 active \$0-pay employee hidden from detail/)).toBeVisible();
+  await expect(page.getByText('1 active employee who wasn’t paid is not listed.')).toBeVisible();
 });

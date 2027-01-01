@@ -20,7 +20,7 @@ import {
 } from '@/lib/tax-practice';
 import {
   taxWorkApi, type PracticeNotification, type PracticeNotificationChannel, type PracticeNotificationKind, type PracticeNotificationStatus,
-  type TaxPracticeSettings as Settings, type TaxPracticeSettingsInput,
+  type TaxPracticeSettings as Settings, type TaxPracticeSettingsInput, type TaxSelfApprovalPolicy,
 } from '@/services/tax-practice-work';
 
 interface SettingsDraft {
@@ -35,6 +35,44 @@ const fromSettings = (settings: Settings | undefined): SettingsDraft => ({
   notify_on_transmittal_sent: settings?.notify_on_transmittal_sent ?? false,
   notify_on_transmittal_acknowledged: settings?.notify_on_transmittal_acknowledged ?? false,
 });
+
+const reviewPolicyFrom = (settings: Settings): { policy: TaxSelfApprovalPolicy } => ({ policy: settings.self_approval_policy ?? 'admins_with_reason' });
+
+function ReviewPolicyForm({ settings, onSaved }: { settings: Settings; onSaved: (settings: Settings) => void }): ReactElement {
+  const { draft, edit, settle } = useReturnDraft(settings, reviewPolicyFrom);
+  const [busy, run] = useSingleFlight();
+  const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string }>();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    void run(async () => {
+      setMessage(undefined);
+      try {
+        const next = await taxWorkApi.updateSettings({ self_approval_policy: draft.policy });
+        settle();
+        onSaved(next);
+        setMessage({ tone: 'success', text: 'Review setting saved.' });
+      } catch (error) {
+        setMessage({ tone: 'error', text: transmittalProblem(error, 'The review setting couldn’t be saved.') });
+      }
+    });
+  }
+
+  return (
+    <form aria-labelledby="tax-review-settings-title" onSubmit={submit} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-6">
+      <h2 id="tax-review-settings-title" className="text-base font-bold text-neutral-950">Return review</h2>
+      <Select label="Can someone approve a return they prepared?" value={draft.policy} disabled={busy}
+        onChange={(event) => { edit({ policy: event.target.value as TaxSelfApprovalPolicy }); setMessage(undefined); }}>
+        <option value="nobody">No, ask another reviewer</option>
+        <option value="admins_with_reason">Tax admins only, with a reason</option>
+        <option value="anyone_with_reason">Tax admins and reviewers, with a reason</option>
+      </Select>
+      <p className="text-sm text-neutral-700">Only the assigned reviewer or a Tax admin can approve a return.</p>
+      {message && <Alert tone={message.tone}>{message.text}</Alert>}
+      <Button type="submit" loading={busy} disabled={draft.policy === reviewPolicyFrom(settings).policy}>Save review setting</Button>
+    </form>
+  );
+}
 
 function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: (settings: Settings) => void }): ReactElement {
   const source = useCallback(fromSettings, []);
@@ -323,6 +361,7 @@ export function TaxPracticeSettings(): ReactElement {
         <>
           {!settings.saved && <Alert tone="info">These are the starting settings. Save them to keep your own.</Alert>}
           {/* Each section fails on its own, so one broken section never hides the others. */}
+          <TaxPanelErrorBoundary><ReviewPolicyForm settings={settings} onSaved={setSettings} /></TaxPanelErrorBoundary>
           <TaxPanelErrorBoundary><SettingsForm settings={settings} onSaved={setSettings} /></TaxPanelErrorBoundary>
           <TaxPanelErrorBoundary><CompliancePolicyForm settings={settings} onSaved={setSettings} /></TaxPanelErrorBoundary>
           <TaxPanelErrorBoundary><ComplianceTemplatesPanel onUnavailable={markUnavailable} /></TaxPanelErrorBoundary>

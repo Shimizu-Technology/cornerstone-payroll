@@ -107,6 +107,17 @@ html:has([data-testid="app-shell"]) {
   }
 }
 
+@media print {
+  /* Match the unlayered viewport rule so long Tax tables can paginate. */
+  .tax-shell {
+    display: block;
+  }
+  .app-shell-viewport.tax-shell {
+    height: auto;
+    min-height: 0;
+  }
+}
+
 * {
   box-sizing: border-box;
 }

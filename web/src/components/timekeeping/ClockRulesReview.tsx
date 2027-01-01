@@ -24,7 +24,7 @@ export function HoursAlertSummary({ alert }: { alert: TimekeepingHoursAlert }) {
     <Alert tone={alert.triggered ? 'warning' : 'info'}>
       <p className="font-medium">{alert.triggered ? 'Hours alert' : 'Hours against the alerts'}</p>
       <ul>{lines.map((line) => <li key={line}>{line}</li>)}</ul>
-      {scoped && <p className="text-xs">Hours shown count only the review groups you are assigned to. Whether an alert passed counts all of the worker&apos;s time.</p>}
+      {scoped && <p className="text-xs">Some totals only include shifts you can review. Alerts use all of the worker&apos;s time.</p>}
       <p className="text-xs">An informational alert: it doesn&apos;t change pay, overtime or the decision.</p>
     </Alert>
   );

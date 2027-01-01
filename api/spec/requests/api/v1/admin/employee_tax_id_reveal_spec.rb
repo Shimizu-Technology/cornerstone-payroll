@@ -213,9 +213,15 @@ RSpec.describe "Showing a worker's full tax ID", type: :request, employee_terms_
       change = lambda do |attributes|
         patch "/api/v1/admin/employees/#{contractor.id}", params: { employee: attributes }, headers: headers_for(admin), as: :json
       end
-      change.call(remove_contractor_ein: true)
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(contractor.reload.contractor_ein).to eq(ein)
+      engaged = contractor.slice(:w9_intake_pending, :status, :pay_rate)
+      [ engaged, { w9_intake_pending: true, status: "inactive", pay_rate: 0 } ].each do |state|
+        contractor.update_columns(state)
+        change.call(remove_contractor_ein: true)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.dig("details", "contractor_ein")).to eq([ "can't be removed from a business. Enter the right one instead." ])
+        expect(contractor.reload.contractor_ein).to eq(ein)
+      end
+      contractor.update_columns(engaged)
 
       change.call(contractor_type: "individual", contractor_ein: "", remove_contractor_ein: false)
       expect(response).to have_http_status(:ok), response.body
@@ -225,6 +231,9 @@ RSpec.describe "Showing a worker's full tax ID", type: :request, employee_terms_
       expect(response).to have_http_status(:ok), response.body
       expect(contractor.reload.contractor_ein).to be_nil
       expect(response.parsed_body.dig("data", "contractor_ein_last_four")).to be_nil
+      recorded = AuditLog.where(action: "employees#update", record_id: contractor.id).order(:id).last.metadata
+      expect(recorded["changed_fields"]).to include("contractor_ein")
+      expect(recorded.to_json).not_to match(/98-?0000913/)
     end
 
     it "refuses the masked text as a new number" do

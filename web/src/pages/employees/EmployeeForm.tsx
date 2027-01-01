@@ -1417,7 +1417,8 @@ export function EmployeeForm() {
               w9_on_file: undefined,
             }
           : {}),
-        ...(!form.contractor_ein?.trim()
+        // The EIN box shows only for a business, so what was typed before a switch isn't sent.
+        ...(form.contractor_type !== 'business' || !form.contractor_ein?.trim()
           ? { contractor_ein: undefined }
           : {}),
         ...(individualEinSaved && removeSavedEin ? { remove_contractor_ein: true } : {}),

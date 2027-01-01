@@ -55,7 +55,7 @@ const auditEntry = {
 };
 const meta = (total: number) => ({ page: 1, per_page: 50, total });
 
-async function mockApi(page: Page): Promise<string[]> {
+async function mockApi(page: Page, taxStaff = true): Promise<string[]> {
   const listRequests: string[] = [];
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
@@ -70,7 +70,7 @@ async function mockApi(page: Page): Promise<string[]> {
           company_id: 7, company_name: 'Example Client', home_company_id: null, assigned_company_ids: [7],
           capabilities: ['payroll_operations', 'manage_organization'], company_capabilities: {},
         },
-        roles: { staff: true, client: false, employee_links_count: 0, tax_staff: true, tax_workspace_active: true },
+        roles: { staff: true, client: false, employee_links_count: 0, tax_staff: taxStaff, tax_workspace_active: taxStaff },
         entitlements: { organization_modules: ['org.tax_practice'] },
       });
     }
@@ -85,10 +85,20 @@ async function mockApi(page: Page): Promise<string[]> {
         { id: 3, name: 'Avery Admin', tax_role: 'admin' }, { id: 5, name: 'Morgan Preparer', tax_role: 'employee' }, { id: 6, name: 'Riley Checker', tax_role: 'employee' },
       ] });
     }
-    if (path === '/tax_practice/clients') return json({ clients: [client], meta: meta(1) });
+    const query = url.searchParams.get('q');
+    const phoneMatch = query?.replace(/\D/g, '') === '6715550100';
+    const letter = { ...taxReturn, id: 72, return_type: 'notice', notice_number: 'DRT-EXAMPLE-143' };
+    if (path === '/tax_practice/clients') {
+      const clients = !query || phoneMatch ? [client] : [];
+      return json({ clients, meta: meta(clients.length) });
+    }
     if (path === '/tax_practice/clients/11') return json({ client: clientDetail });
     if (path === '/tax_practice/workflow_stages') return json({ workflow_stages: stages });
-    if (path === '/tax_practice/returns') return json({ returns: [taxReturn], meta: meta(1) });
+    if (path === '/tax_practice/returns') {
+      const returns = !query || phoneMatch ? [taxReturn] : query === letter.notice_number ? [letter] : [];
+      return json({ returns, meta: meta(returns.length) });
+    }
+    if (path === '/tax_practice/returns/72') return json({ return: letter });
     if (path === '/tax_practice/returns/71') return json({ return: taxReturn });
     if (path === '/tax_practice/transmittals') return json({ transmittals: [transmittal], meta: meta(1) });
     if (path === '/tax_practice/audit_logs') return json({ audit_logs: [auditEntry], meta: { per_page: 50, has_more: false, next_cursor: null } });
@@ -186,4 +196,53 @@ test.describe('Tax lists at 390px', () => {
     expect(dialogWidths.scroll).toBeLessThanOrEqual(dialogWidths.client);
     await expectNoSidewaysScroll(page);
   });
+});
+
+for (const viewport of [PHONE, { width: 1280, height: 800 }]) {
+  test(`Find opens Tax clients, returns and letters at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await mockApi(page);
+    await page.goto('/app');
+    const find = page.getByRole('button', { name: /Find a page or client/ });
+    await find.click();
+    const input = page.getByRole('textbox', { name: 'Find a page or client' });
+    await input.fill('6715550100');
+    await expect(page.getByRole('button', { name: /Sample Taxpayer.*Tax return/ })).toBeVisible();
+    await input.press('Enter');
+    await expect(page).toHaveURL(/\/tax\/clients\/11$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Sample Taxpayer' })).toBeVisible();
+
+    await find.click();
+    await input.fill('671-555-0100');
+    await expect(page.getByRole('button', { name: /Sample Taxpayer.*Tax client/ })).toBeVisible();
+    await page.getByRole('button', { name: /Sample Taxpayer.*Tax return/ }).click();
+    await expect(page).toHaveURL(/\/tax\/returns\/71$/);
+    await expect(page.getByRole('heading', { level: 1, name: /2026.*Form 1040/ })).toBeVisible();
+
+    await find.click();
+    await input.fill('DRT-EXAMPLE-143');
+    await page.getByRole('button', { name: /Sample Taxpayer.*Tax letter.*DRT-EXAMPLE-143/ }).click();
+    await expect(page).toHaveURL(/\/tax\/returns\/72$/);
+    await expect(page.getByRole('region', { name: 'Notice details' })).toContainText('DRT-EXAMPLE-143');
+    if (viewport.width === PHONE.width) await page.getByRole('button', { name: /open navigation/i }).click();
+    const taxMenu = page.getByRole('group', { name: 'Tax', exact: true });
+    await expect(taxMenu.getByRole('link', { name: 'Letters', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(taxMenu.getByRole('link', { name: 'Returns', exact: true })).not.toHaveAttribute('aria-current', 'page');
+    if (viewport.width === PHONE.width) await page.getByRole('button', { name: 'Close navigation' }).click();
+    await expectNoSidewaysScroll(page);
+  });
+}
+
+test('Find for Payroll staff without a Tax grant sends no Tax request', async ({ page }) => {
+  const requests = await mockApi(page, false);
+  await page.goto('/app');
+  await page.getByRole('button', { name: /Find a page or client/ }).click();
+  const input = page.getByRole('textbox', { name: 'Find a page or client' });
+  await input.fill('6715550100');
+  await expect(page.getByText('Nothing matches')).toBeVisible();
+  await expect(page.getByText(/Tax search|Searching Tax/)).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Tax', exact: true })).toHaveCount(0);
+  // Let the 250ms typing pause elapse before asserting a request never started.
+  await page.waitForTimeout(400);
+  expect(requests).toEqual([]);
 });

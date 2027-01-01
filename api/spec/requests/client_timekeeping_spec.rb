@@ -125,7 +125,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
       expected_revision_token: rev.fetch("revision_token") }
   end
 
-  it "keeps the hours preview restricted to staff and authorized time managers" do
+  it "keeps the hours preview and downloads restricted to staff and authorized time managers" do
     other = create_live_demo_company(organization: organization, name: "Other Kitchen", fixture_key: "other-hours-preview")
     employee_login = create(:user, role: :portal_employee, organization: organization, company: company,
       email: "worker@client-time.example")
@@ -140,9 +140,11 @@ RSpec.describe "Client portal Time workspace", type: :request do
       [ headers_for(manager, target: other), [ 403, 404 ] ]
     ]
     attempts.each do |headers, denied_statuses|
-      get "/api/v1/client/timekeeping_workforce_exports", params: range, headers: headers
-      expect(response.status).to be_in(denied_statuses)
-      expect(response.body).not_to include("clock_out_missing", worker.full_name)
+      %w[timekeeping_workforce_exports timekeeping_workforce_exports/download].each do |path|
+        get "/api/v1/client/#{path}", params: range.merge(kind: "detailed_csv"), headers: headers
+        expect(response.status).to be_in(denied_statuses)
+        expect(response.body).not_to include("clock_out_missing", worker.full_name)
+      end
     end
   end
 

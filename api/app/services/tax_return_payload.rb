@@ -7,7 +7,7 @@
 module TaxReturnPayload
   STAGE_FIELDS = %i[
     id name slug description color position notify_client is_active requires_signature_before_entry
-    requests_signature_on_entry is_terminal portal_action_kind platform_default_key
+    requests_signature_on_entry is_terminal portal_action_kind platform_default_key requires_review_before_entry
   ].freeze
 
   module_function
@@ -74,7 +74,7 @@ module TaxReturnPayload
 
   # The routing cue for Notice Responses; nothing for other returns.
   def notice_routing(tax_return)
-    tax_return.notice? ? { notice_routing: TaxReturn::NOTICE_ROUTING } : {}
+    tax_return.notice? ? { notice_routing: TaxReturn::NOTICE_ROUTING, notice_number: tax_return.notice_number } : {}
   end
 
   def stage_reference(stage)

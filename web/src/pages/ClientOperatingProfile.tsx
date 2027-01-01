@@ -1,6 +1,6 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Info, LockKeyhole, RotateCcw } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ChevronDown, Info, LockKeyhole, RotateCcw } from 'lucide-react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
 import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employees/LifecycleModePreflight';
@@ -24,13 +24,19 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/services/api';
 import {
-  operatingProfileApi, type CatalogEntry, type LayeredSetting, type LayeredSettings, type OperatingProfileResponse, type SettingValue, type Settings,
+  operatingProfileApi, type CatalogEntry, type LayeredSetting, type LayeredSettings, type OperatingProfileResponse, type OperatingProfileVersion,
+  type SettingValue, type Settings,
 } from '@/services/operating-profile';
 import { readSettingValue as readValue, settingEdited } from '@/lib/operating-profile-settings';
 import { ProvenanceBadge } from '@/components/platform/layered/ProvenanceBadge';
 import { ProvenanceChangeDialog } from '@/components/platform/layered/ProvenanceChangeDialog';
 import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
 import { SETTING_VALUE_LABELS, provenanceLabel, settingValueLabel } from '@/components/platform/layered/settingLabels';
+import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
+import { appScroller } from '@/lib/app-scroll';
+import {
+  hoursSourceSummary, isNoteOnly, orderedSections, profileSectionId, sectionCopy, sectionFromHash, sectionOf, sectionSummary, settingNote, type SettingImpact,
+} from '@/lib/operating-profile-sections';
 import { useGuamToday } from '@/lib/useGuamToday';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useSupportSession } from '@/lib/support-session';
@@ -38,17 +44,6 @@ import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath,
 import { canChangePayrollFileFormats, CLIENT_CAN_DO_ID, CLIENT_PORTAL_MODULE, clientFileSending, payrollFileFormatsNote, payrollFileFormatsPath } from '@/lib/clientFileSending';
 import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import type { CompanyListItem } from '@/services/api';
-
-const sectionLabels: Record<string, string> = {
-  core: 'Payroll setup',
-  intake: 'Payroll intake',
-  payday: 'Paydays',
-  payroll: 'Payroll withholding',
-  client_portal: 'Client portal',
-  year_end: 'Year-end filing',
-  employee_portal: 'Employee portal',
-  platform: 'Platform features',
-};
 
 // Choosing Today keeps meaning today if the page stays open past midnight.
 const TODAY = 'today';
@@ -93,12 +88,20 @@ const INLINE_LINK = 'inline-flex min-h-11 items-center font-medium text-primary-
 
 function settingLabel(value: string, fieldId?: string) {
   if (fieldId === 'primary_hours_source') return settingLabel(value, 'hours_source');
-  const fieldLabel = fieldId ? settingValueLabels[fieldId]?.[value] ?? (FILE_FORMAT_FIELDS.includes(fieldId) ? settingValueLabels.intake_adapter[value] : undefined) : undefined;
+  const fieldLabel = fieldId ? settingValueLabels[fieldId]?.[value] ?? SETTING_VALUE_LABELS[fieldId]?.[value] ?? (FILE_FORMAT_FIELDS.includes(fieldId) ? settingValueLabels.intake_adapter[value] : undefined) : undefined;
   if (fieldLabel) return fieldLabel;
   if (value === 'intake_adapter') return 'Upload payroll files';
   return value.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase());
 }
 
+/** A setting as a version stores it, before any default. */
+function storedValue(field: CatalogEntry, version: OperatingProfileVersion): unknown {
+  return field.storage === 'column'
+    ? version[field.id as keyof typeof version]
+    : field.id.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown> | null)?.[key], version.options);
+}
+
+/** What the next save starts from: the newest version, which may be one that hasn't started yet. */
 function draftFor(data: OperatingProfileResponse): Settings {
   const version = data.history[0] ?? data.effective;
   // Firm-defaultable settings start from what payroll resolves (layered_settings): a version that
@@ -112,13 +115,32 @@ function draftFor(data: OperatingProfileResponse): Settings {
   const inherits = (key: string) => version.legacy_pinned === false && Array.isArray(version.explicit_override_keys)
     && scheduledLayered.has(key) && !version.explicit_override_keys.includes(key);
   return Object.fromEntries(data.catalog.map((field) => {
-    const value: unknown = field.storage === 'column'
-      ? version[field.id as keyof typeof version]
-      : field.id.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown> | null)?.[key], version.options);
+    const value = storedValue(field, version);
     if (scheduled && inherits(field.id)) return [field.id, scheduledLayered.get(field.id) as SettingValue];
     if (layered.has(field.id) && !(scheduled && value !== undefined)) return [field.id, layered.get(field.id) as SettingValue];
     return [field.id, (value === undefined ? field.default : value) as SettingValue];
   }));
+}
+
+/** What's in effect today, whatever is scheduled to follow it. */
+function valuesToday(data: OperatingProfileResponse): Settings {
+  const layered = new Map((data.layered_settings?.settings ?? []).map((setting) => [setting.key, setting.value]));
+  return Object.fromEntries(data.catalog.map((field) => {
+    if (layered.has(field.id)) return [field.id, layered.get(field.id) as SettingValue];
+    const value = storedValue(field, data.effective);
+    return [field.id, (value === undefined ? field.default : value) as SettingValue];
+  }));
+}
+
+/** A setting's value the way the page reads it out. */
+function settingText(field: CatalogEntry, value: SettingValue): string {
+  if (field.type === 'boolean') return value === true ? 'On' : 'Off';
+  if (field.type === 'nullable_string_array') {
+    if (value === null) return 'Use defaults for this file format';
+    return Array.isArray(value) && value.length ? value.join(', ') : 'Allow a single file';
+  }
+  if (value === null || value === '') return field.type === 'nullable_enum' ? 'None' : 'Not set';
+  return field.type === 'enum' || field.type === 'nullable_enum' ? settingLabel(String(value), field.id) : String(value);
 }
 
 const DORMANT_PORTAL: Record<string, { flag: 'client_portal_enabled' | 'employee_portal_enabled'; portal: string }> = {
@@ -157,8 +179,8 @@ function LayeredSettingMeta({ setting, legacyPinned, edited, canReset, portalOff
 }
 
 /** How this client's firm-defaultable settings relate to the firm's, with Adopt firm defaults for a legacy-pinned client (UX-04). */
-function FirmDefaultsCard({ id, layered, companyId, canAdopt, onAdopt }: {
-  id: string; layered: LayeredSettings; companyId: number; canAdopt: boolean; onAdopt: () => void;
+function FirmDefaultsBody({ layered, companyId, canAdopt, onAdopt }: {
+  layered: LayeredSettings; companyId: number; canAdopt: boolean; onAdopt: () => void;
 }) {
   const auth = useOptionalAuth();
   // The client's own grants, so delegated Client management staff get the checklist link too.
@@ -168,9 +190,7 @@ function FirmDefaultsCard({ id, layered, companyId, canAdopt, onAdopt }: {
   const sources = [...new Set(layered.settings.filter((setting) => !setting.explicit_override).map(provenanceLabel))];
   const sourceText = sources.length ? sources.join(', ') : 'the layers above this client';
   return (
-    <Card id={id} className="scroll-mt-24 lg:scroll-mt-44">
-      <CardHeader><CardTitle>Firm defaults</CardTitle></CardHeader>
-      <CardContent className="space-y-3 text-sm text-neutral-700">
+    <div className="space-y-3 text-sm text-neutral-700">
         {layered.legacy_pinned ? (
           <Alert tone="warning" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <span>This client is kept at its earlier values (Pinned to client), so the firm’s defaults don’t apply to it yet. Adopting makes every firm-defaultable setting follow the firm.</span>
@@ -192,18 +212,18 @@ function FirmDefaultsCard({ id, layered, companyId, canAdopt, onAdopt }: {
             <Link className={INLINE_LINK} to={companyCloseoutChecklistPath(companyId)}>Close-out checklist</Link>
           )}
         </p>
-      </CardContent>
-    </Card>
+    </div>
   );
 }
 
-function PrimaryHoursSourceForm({ id, sources, editable, companyId, onSaved }: {
-  id: string;
+function PrimaryHoursSourceForm({ sources, editable, companyId, onSaved, onDirtyChange }: {
   sources: NonNullable<OperatingProfileResponse['hours_sources']>;
   editable: boolean;
   companyId: number;
   onSaved: (profile: OperatingProfileResponse) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
+  const [editing, setEditing] = useState(false);
   const [source, setSource] = useState(sources.primary.key);
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -225,6 +245,7 @@ function PrimaryHoursSourceForm({ id, sources, editable, companyId, onSaved }: {
       });
       onSaved(updated);
       setReason('');
+      setEditing(false);
       setStatus('Primary hours source saved for new pay runs.');
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The primary hours source could not be saved.');
@@ -233,34 +254,47 @@ function PrimaryHoursSourceForm({ id, sources, editable, companyId, onSaved }: {
     }
   }
 
-  return <Card id={id} className="scroll-mt-24 lg:scroll-mt-44">
-    <CardHeader><CardTitle>Hours sources</CardTitle></CardHeader>
-    <CardContent className="grid gap-5 sm:grid-cols-2">
-      <form className="space-y-3" onSubmit={save}>
+  useEffect(() => { onDirtyChange(editing && changing); }, [changing, editing, onDirtyChange]);
+
+  return <div className="space-y-4 text-sm text-neutral-700">
+    <p>Changes payroll: each new pay run starts from this source’s hours. Pay runs you already started keep theirs.</p>
+    {editing ? (
+      <form className="max-w-xl space-y-3" onSubmit={save}>
         <Select label="Primary hours source" className="min-h-11 text-base sm:text-sm" value={source}
           disabled={!editable || saving} onChange={event => { setSource(event.target.value); setStatus(''); }}>
           {options.map(key => <option key={key} value={key}>{settingLabel(key, 'primary_hours_source')}</option>)}
         </Select>
-        <p className="text-sm text-neutral-600">Existing pay runs keep their primary source.</p>
         {changing && <Input label="Reason for changing the primary hours source" maxLength={2000} required
           value={reason} disabled={saving} onChange={event => setReason(event.target.value)} />}
-        {changing && <Button type="submit" disabled={saving || !reason.trim()}>
-          {saving ? 'Saving…' : 'Save primary hours source'}
-        </Button>}
-        {status && <p role="status" className="text-sm text-success-700">{status}</p>}
         {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" className="min-h-11!" disabled={saving || !changing || !reason.trim()}>
+            {saving ? 'Saving…' : 'Save primary hours source'}
+          </Button>
+          <Button type="button" variant="outline" className="min-h-11!" disabled={saving}
+            onClick={() => { setEditing(false); setSource(sources.primary.key); setReason(''); setError(''); }}>Cancel</Button>
+        </div>
       </form>
-      <div className="text-sm text-neutral-700">
-        {sources.secondary.length > 0 && <>
-          <h3 className="font-medium">Secondary sources</h3>
-          <ul className="mt-1 list-disc space-y-1 pl-5">
-            {sources.secondary.map(item => <li key={item.key}>{item.label}</li>)}
-          </ul>
-        </>}
-        {sources.portal_format && <p className="mt-2">Client portal uploads use {sources.portal_format.label}.</p>}
-      </div>
-    </CardContent>
-  </Card>;
+    ) : (
+      <dl className="grid gap-4 sm:grid-cols-2">
+        <ReadRow label="Primary hours source">{settingLabel(sources.primary.key, 'primary_hours_source')}</ReadRow>
+        {sources.secondary.length > 0 && <ReadRow label="Also accepted">
+          <ul className="list-disc space-y-1 pl-5">{sources.secondary.map(item => <li key={item.key}>{item.label}</li>)}</ul>
+        </ReadRow>}
+        {sources.portal_format && <ReadRow label="Files the client sends">{sources.portal_format.label}</ReadRow>}
+      </dl>
+    )}
+    {status && <p role="status" className="text-sm text-success-700">{status}</p>}
+    {editable && !editing && <Button type="button" variant="outline" className="min-h-11!" aria-label="Edit where hours come from"
+      onClick={() => { setEditing(true); setStatus(''); }}>Edit</Button>}
+  </div>;
+}
+
+function ReadRow({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return <div className="min-w-0">
+    <dt className="text-sm text-neutral-600">{label}</dt>
+    <dd className="mt-0.5 break-words text-sm font-medium text-neutral-950">{children}</dd>
+  </div>;
 }
 
 function Help({ field }: { field: CatalogEntry }) {
@@ -283,12 +317,34 @@ function Help({ field }: { field: CatalogEntry }) {
         className="fixed inset-0 m-auto h-fit max-h-[80dvh] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-5 text-neutral-800 shadow-xl backdrop:bg-neutral-950/20"
       >
         <h3 id={`${id}-heading`} className="font-semibold text-neutral-950">{field.label}</h3>
-        <p className="mt-2 text-sm">{field.what}</p>
-        <p className="mt-2 text-sm">{field.effect}</p>
-        <p className="mt-2 text-sm text-neutral-600"><strong>Example</strong> {field.example}</p>
+        {isNoteOnly(field.id) ? <p className="mt-2 text-sm">{settingNote(field.id)}</p> : <>
+          <p className="mt-2 text-sm">{field.what}</p>
+          <p className="mt-2 text-sm">{field.effect}</p>
+          <p className="mt-2 text-sm text-neutral-600"><strong>Example</strong> {field.example}</p>
+        </>}
         <Button type="button" variant="outline" className="mt-4" popoverTarget={id} popoverTargetAction="hide">Close help</Button>
       </div>
     </>
+  );
+}
+
+/** A setting that isn't changed on this page: the employee app switch's, or one that isn't ready yet. */
+function LockedValue({ field, value, companyId }: { field: CatalogEntry; value: SettingValue; companyId: number }) {
+  // The switch page needs this capability (App.tsx); without it, say who can change it.
+  const canSwitch = useOptionalAuth()?.hasCapability('manage_employee_app_switch') === true;
+  if (field.managed_by_employee_app_switch) return (
+    <div className="flex min-h-11 flex-wrap items-center gap-x-2 text-sm text-neutral-600">
+      <span>{value === true ? 'On' : 'Off'} ·</span>
+      {canSwitch
+        ? <Link className={INLINE_LINK} to={employeeAppSwitchPath(companyId)}>Change on Turn employee app on or off</Link>
+        : <span>Ask an admin with access to the employee app switch to change it.</span>}
+    </div>
+  );
+  return (
+    <div className="flex min-h-11 items-center gap-2 text-sm text-neutral-600">
+      <LockKeyhole className="size-4 shrink-0" aria-hidden="true" />
+      <span>{field.type === 'boolean' ? 'Off' : settingText(field, value)} · Coming soon</span>
+    </div>
   );
 }
 
@@ -301,8 +357,6 @@ function SettingControl({ field, value, editable, locked, companyId, onChange }:
   onChange: (value: SettingValue) => void;
 }) {
   const id = useId();
-  // The switch page needs this capability (App.tsx); without it, say who can change it.
-  const canSwitch = useOptionalAuth()?.hasCapability('manage_employee_app_switch') === true;
   const props = { id, className: 'min-h-11 text-base sm:text-sm', disabled: !editable };
   const text = Array.isArray(value) ? value.join(', ') : String(value ?? '');
   const allowed = field.allowed;
@@ -314,18 +368,8 @@ function SettingControl({ field, value, editable, locked, companyId, onChange }:
         <Label htmlFor={locked ? undefined : id}>{field.label}{field.id === 'offering' ? ' preset' : ''}</Label>
         <Help field={field} />
       </div>
-      {locked && field.managed_by_employee_app_switch ? (
-        <div className="flex min-h-11 flex-wrap items-center gap-x-2 text-sm text-neutral-600">
-          <span>{value === true ? 'On' : 'Off'} ·</span>
-          {canSwitch
-            ? <Link className={INLINE_LINK} to={employeeAppSwitchPath(companyId)}>Change on Turn employee app on or off</Link>
-            : <span>Ask an admin with access to the employee app switch to change it.</span>}
-        </div>
-      ) : locked ? (
-        <div className="flex min-h-11 items-center gap-2 text-sm text-neutral-600">
-          <LockKeyhole className="size-4 shrink-0" aria-hidden="true" />
-          <span>{field.type === 'boolean' ? 'Off' : field.type === 'enum' ? settingLabel(text, field.id) : text} · Coming soon</span>
-        </div>
+      {locked ? (
+        <LockedValue field={field} value={value} companyId={companyId} />
       ) : field.type === 'nullable_string_array' ? (
         <div className="space-y-2">
           <Select {...props} value={sourceMode} onChange={(event) => {
@@ -367,22 +411,56 @@ function SettingControl({ field, value, editable, locked, companyId, onChange }:
   );
 }
 
-/** Links to each part of this long page, so a phone doesn't have to scroll past every section to reach the last one. */
-function SectionJumpLinks({ links }: { links: { id: string; label: string }[] }) {
-  if (links.length < 2) return null;
+const IMPACT: Record<SettingImpact, { label: string; variant: 'warning' | 'outline' | 'default' }> = {
+  pay: { label: 'Changes payroll', variant: 'warning' },
+  payday: { label: 'Changes paydays', variant: 'warning' },
+  access: { label: 'Doesn’t change pay', variant: 'outline' },
+  note: { label: 'Notes only', variant: 'default' },
+};
+
+/**
+ * One part of the page. Closed, it says what's set now; open, it shows the
+ * settings. What's inside stays in the page while it's closed, so nothing
+ * someone typed is lost when they open another part.
+ */
+function ProfileSection({ id, title, summary, impact, unsaved = false, open, onToggle, children }: {
+  id: string; title: string; summary?: string | null; impact?: SettingImpact | null; unsaved?: boolean;
+  open: boolean; onToggle: (id: string) => void; children: ReactNode;
+}) {
+  const titleId = `${id}-title`;
+  const summaryId = `${id}-summary`;
+  const bodyId = `${id}-body`;
   return (
-    <nav aria-label="Sections on this page">
-      <ul className="flex flex-wrap gap-2">
-        {links.map((link) => (
-          <li key={link.id}>
-            <a href={`#${link.id}`}
-              className="inline-flex min-h-11 items-center rounded-full border border-neutral-200 bg-white px-3.5 text-sm font-medium text-neutral-700 hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-9">
-              {link.label}
-            </a>
-          </li>
-        ))}
-      </ul>
-    </nav>
+    <section id={id} aria-labelledby={titleId} className="scroll-mt-24 border-t border-neutral-200 first:border-t-0 lg:scroll-mt-44">
+      <h3>
+        <button type="button" data-section-toggle={id} aria-expanded={open} aria-controls={bodyId} aria-labelledby={titleId} aria-describedby={summaryId}
+          onClick={() => onToggle(id)}
+          className="flex min-h-14 w-full items-start gap-3 px-4 py-4 text-left hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500 sm:px-6">
+          <span className="min-w-0 flex-1">
+            <span id={titleId} className="block text-base font-semibold text-neutral-950">{title}</span>
+            <span id={summaryId} className="mt-1 block text-sm font-normal text-neutral-600">
+              {summary && <span className="block break-words">{summary}</span>}
+              {(impact || unsaved) && <span className="mt-2 flex flex-wrap gap-2">
+                {impact && <Badge variant={IMPACT[impact].variant}>{IMPACT[impact].label}</Badge>}
+                {unsaved && <Badge variant="info">Not saved yet</Badge>}
+              </span>}
+            </span>
+          </span>
+          <ChevronDown aria-hidden="true" className={`mt-0.5 size-5 shrink-0 text-neutral-500 ${open ? 'rotate-180' : ''}`} />
+        </button>
+      </h3>
+      <div id={bodyId} hidden={!open} className="px-4 pb-6 pt-1 sm:px-6">{children}</div>
+    </section>
+  );
+}
+
+function SectionGroup({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="space-y-2">
+      <h2 id={id} className="text-base font-semibold text-neutral-700">{title}</h2>
+      <Card className="overflow-clip">{children}</Card>
+    </section>
   );
 }
 
@@ -464,18 +542,25 @@ function WorkbookSetup({ profile, companyId, date }: { profile: OperatingProfile
     portalStatus = <>Ready: clients see the hours workbook in Pay period files.</>;
   }
   return (
-    <Card>
-      <CardHeader><CardTitle>Hours workbook setup</CardTitle></CardHeader>
-      <CardContent>
-        <ul className="space-y-2 text-sm text-neutral-700">
+    <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+      <h4 className="font-semibold text-neutral-950">Hours workbook setup</h4>
+        <ul className="mt-2 space-y-2 text-sm text-neutral-700">
           <li>{enabled ? 'Ready: staff can import the hours workbook.' : <><Link className="underline" to={fileFormats}>Enable the hours workbook in Edit Client</Link> for staff import.</>}</li>
           <li>{portalStatus}</li>
           <li>{!draft ? 'Select an eligible draft pay period to check its workweek and overtime settings.' : draft.workweek_problem ? <><Link className="underline" to={`/companies/${companyId}/pay-schedule-settings`}>Review the workweek setup</Link> for {formatDate(date)}. {draft.workweek_problem}.</> : `Ready: the saved workweek and overtime settings cover the draft starting ${formatDate(date)}.`}</li>
         </ul>
-      </CardContent>
-    </Card>
+    </div>
   );
 }
+
+type Notice = { section: string; message: string };
+const UNSAVED_MESSAGE = 'You have changes on this page that aren’t saved yet. Leave without saving them?';
+const MODULES_ID = 'company-modules';
+const TIME_LOCK_ID = 'profile-time-lock';
+const SELF_APPROVAL_ID = 'profile-self-approval';
+const HOURS_ID = 'profile-hours-sources';
+const FIRM_DEFAULTS_ID = 'profile-firm-defaults';
+const HISTORY_ID = 'profile-version-history';
 
 function ProfileForm({ data, companyId, reload }: { data: OperatingProfileResponse; companyId: number; reload: () => void }) {
   const auth = useOptionalAuth();
@@ -484,7 +569,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const supportSession = useSupportSession();
   // A delegated accountant can hold Client management for this company only.
   const companyClientAdministration = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
-  // The company whose grants endpoint refused (403): its card and jump link stay hidden. Keyed by company, so it resets on a switch.
+  // The company whose grants endpoint refused (403): its section stays hidden. Keyed by company, so it resets on a switch.
   const [selfApprovalForbiddenFor, setSelfApprovalForbiddenFor] = useState<number | null>(null);
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
@@ -492,18 +577,25 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const thisCompany = (companies ?? []).find(company => company.id === companyId) ?? (activeCompany?.id === companyId ? activeCompany : undefined);
   const canEditFormats = canChangePayrollFileFormats(thisCompany, supportSession, Boolean(auth?.isAdmin || auth?.hasCapability('manage_client_configuration')));
   const baseline = draftFor(profile);
+  const inEffect = valuesToday(profile);
   const [draft, setDraft] = useState(() => draftFor(data));
   const [workbookOvertimeEdits, setWorkbookOvertimeEdits] = useState<Settings>({});
-  const [dateChoice, setDateChoice] = useState('');
-  const [reason, setReason] = useState('');
-  const reasonId = useId();
-  const dateHelpId = useId();
-  const savedNotice = useRef<HTMLDivElement>(null);
+  // Sections in edit mode. Opening another section leaves them, and what was typed, as they are.
+  const [editing, setEditing] = useState<Record<string, boolean>>({});
+  const [starts, setStarts] = useState<Record<string, string>>({});
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [hoursSourceDirty, setHoursSourceDirty] = useState(false);
   const [presetNote, setPresetNote] = useState('');
-  const [saved, setSaved] = useState('');
-  const [error, setError] = useState<{ message: string; stale: boolean } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const noticeBox = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState<{ section: string; message: string; stale: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const [provenanceChange, setProvenanceChange] = useState<ProvenanceChange | null>(null);
+  const [modulesSummary, setModulesSummary] = useState<string | null>(null);
+  const [timeLockSummary, setTimeLockSummary] = useState<string | null>(null);
+  const [selfApprovalSummary, setSelfApprovalSummary] = useState<string | null>(null);
+  const { openId, toggle, list } = useOpenSection();
+
   const rulesFormatKey = 'intake_rules_format';
   const rulesFormat = (settings: Settings) => {
     const format = settings[rulesFormatKey];
@@ -517,16 +609,15 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       : field);
   const editable = (id: string) => !supportSession && visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
   const preflight = profile.employee_lifecycle_preflight;
-  const earliestDate = profile.available_effective_dates[0];
   const adapterField = visibleCatalog.find((field) => field.id === 'intake_adapter');
   const adapters = Array.isArray(adapterField?.allowed) ? adapterField.allowed.map(String) : [];
-  const hoursSourceSelection = draft.hours_source === 'intake_adapter' ? draft.intake_adapter : draft.hours_source;
   // The page can stay open past Guam midnight, so today isn't always the date it loaded on.
   const guamToday = useGuamToday();
   const today = guamToday > profile.as_of ? guamToday : profile.as_of;
-  const effectiveOn = dateChoice === TODAY ? today : dateChoice;
+  const earliestDate = profile.available_effective_dates[0];
+  const chosenDate = (section: string) => starts[section] === TODAY ? today : starts[section] ?? '';
   const switchingToWorkbook = rulesFormat(draft) === 'cornerstone_workbook' && rulesFormat(baseline) !== rulesFormat(draft);
-  const workbookDefaults = switchingToWorkbook ? profile.workbook_overtime_defaults?.[effectiveOn || earliestDate] : undefined;
+  const workbookDefaults = switchingToWorkbook ? profile.workbook_overtime_defaults?.[chosenDate('intake') || earliestDate] : undefined;
   const formValues = { ...draft, ...workbookOvertimeEdits };
   if (workbookDefaults) {
     const overtimeMode = workbookOvertimeEdits['overtime.mode'] ?? workbookDefaults.overtime_mode;
@@ -549,40 +640,21 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   if (workbookDefaults && formValues['overtime.mode'] !== 'source_reports') {
     warnings.push('This pay period’s workbook needs source-reported overtime. Set Overtime calculation mode to Source reports before importing.');
   }
-  const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
-  const sections = sectionOrder.map((section) => ({
-    id: section,
-    fields: visibleCatalog.filter((field) => field.section === section && (!(adapters.length && field.id === 'intake_adapter'))),
-  })).filter((section) => section.fields.length > 0);
+  const fieldsIn = (section: string) => visibleCatalog.filter((field) => sectionOf(field) === section && !(adapters.length && field.id === 'intake_adapter'));
+  const sections = orderedSections(visibleCatalog).filter((section) => fieldsIn(section).length > 0);
+  const changesIn = (section: string): Settings => {
+    const ids = new Set(visibleCatalog.filter((field) => sectionOf(field) === section).map((field) => field.id));
+    return Object.fromEntries(Object.entries(changes).filter(([key]) => ids.has(key)));
+  };
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
   const latest = profile.history[0];
-  // Changes start with a draft pay period, except the few settings pay never reads, saved on their own.
-  const todayForward = profile.today_forward_keys ?? [];
-  const changedKeys = Object.keys(changes);
-  const canStartToday = changedKeys.length > 0 && changedKeys.every((key) => todayForward.includes(key));
-  const mixedWithToday = !canStartToday && changedKeys.some((key) => todayForward.includes(key));
-  const effectiveDates = canStartToday
-    ? [today, ...profile.available_effective_dates.filter((date) => date !== today)] : profile.available_effective_dates;
-  const startsOn = effectiveDates.includes(effectiveOn) ? effectiveOn : canStartToday ? today : '';
-  // With no draft open, say so only once there's a change to save.
-  const draftHelp = earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.`
-    : Object.keys(changes).length ? 'These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.' : '';
-  const scheduled = profile.history.filter((version) => version.effective_on > today);
-  const scheduledHelp = scheduled.length > 1 ? ' The versions already scheduled get them too.'
-    : scheduled.length ? ` The version scheduled for ${formatDate(scheduled[0].effective_on)} gets them too.` : '';
-  const dateHelp = canStartToday
-    ? `These settings don’t affect pay, so they can start today.${startsOn === today ? scheduledHelp : ''}`
-    : [mixedWithToday && 'Phone sign-in, former employee access and the year-end contact can start today if you save them on their own.', draftHelp].filter(Boolean).join(' ');
-  const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
-  const overtimeBlocked = formValues['workweek.alignment'] === 'warn_if_offset' && formValues['overtime.mode'] !== 'source_reports';
-  const saveBlocked = modeBlocked || overtimeBlocked;
-  const correctionDate = latest?.version > 1 && latest.effective_on > today ? latest.effective_on : null;
   const layered = profile.layered_settings;
   // While a scheduled version is being edited, each setting's layer, inherited value and Reset describe that version
   // from its start date; the firm defaults summary and Adopt stay on today's. These values were loaded as of as_of.
   const editingScheduled = Boolean(latest) && latest.effective_on > profile.as_of;
   const fieldLayered = (editingScheduled && profile.scheduled_layered_settings) || layered;
   const layeredByKey = new Map((fieldLayered?.settings ?? []).map((setting) => [setting.key, setting]));
+  const layeredToday = new Map((layered?.settings ?? []).map((setting) => [setting.key, setting]));
   const canAdopt = !supportSession && Boolean(layered?.settings.length) && layered!.settings.every((setting) => profile.editable_keys.includes(setting.key));
   const showModules = auth?.hasCapability('payroll_operations') === true;
   // The server refuses these settings in a support view and on a practice copy.
@@ -590,35 +662,34 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const showTimeLock = auth?.hasCapability('manage_time_tracking_lock') === true && !supportToken && !practiceCopy;
   // Who reviews time and whether approvers may approve their own: Client management.
   const showSelfApproval = (auth?.hasCapability('manage_client_administration') === true || companyClientAdministration) && !supportToken && !practiceCopy && selfApprovalForbiddenFor !== companyId;
-  const jumpLinks = [
-    { id: CLIENT_CAN_DO_ID, label: 'What this client can do' },
-    ...(layered ? [{ id: 'profile-firm-defaults', label: 'Firm defaults' }] : []),
-    ...(profile.hours_sources ? [{ id: 'profile-hours-sources', label: 'Hours sources' }] : []),
-    ...sections.map(({ id }) => ({ id: `profile-section-${id}`, label: sectionLabels[id] ?? settingLabel(id) })),
-    ...(showModules ? [{ id: 'profile-modules', label: 'Modules' }] : []),
-    ...(showTimeLock ? [{ id: 'profile-time-lock', label: 'Time lock' }] : []),
-    ...(showSelfApproval ? [{ id: 'profile-self-approval', label: 'Own time approval' }] : []),
-    ...(profile.history.length > 0 ? [{ id: 'profile-version-history', label: 'Version history' }] : []),
-  ];
+
+  function say(section: string, message: string) {
+    setNotice({ section, message });
+    requestAnimationFrame(() => noticeBox.current?.focus());
+  }
+
+  /** The draft on a new version of the profile: edits nobody saved yet stay, except the settings that were just saved. */
+  function rebase(updated: OperatingProfileResponse, saved: Set<string>) {
+    setDraft((current) => {
+      const next = draftFor(updated);
+      for (const field of updated.catalog) {
+        if (saved.has(field.id) || !updated.editable_keys.includes(field.id) || updated.locked_keys.includes(field.id)) continue;
+        if (settingEdited(field, current[field.id], baseline[field.id])) next[field.id] = current[field.id];
+      }
+      return next;
+    });
+  }
 
   /** A reset or adoption saved: show the new profile, keeping any other unsaved edits in the form. */
   function provenanceSaved(updated: OperatingProfileResponse, message: string) {
     const touched = new Set(provenanceChange && fieldLayered ? settingsFor(provenanceChange, fieldLayered.settings).map((setting) => setting.key) : []);
     setProfile(updated);
-    setDraft((current) => {
-      const next = draftFor(updated);
-      for (const field of updated.catalog) {
-        if (touched.has(field.id)) continue;
-        if (settingEdited(field, current[field.id], baseline[field.id])) next[field.id] = current[field.id];
-      }
-      return next;
-    });
+    rebase(updated, touched);
     // A reset or adoption of the overtime pair replaces any unsaved workbook overtime edit, so a later save can't put it back.
     setWorkbookOvertimeEdits((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !touched.has(key))));
     setProvenanceChange(null);
     setError(null);
-    setSaved(message);
-    requestAnimationFrame(() => savedNotice.current?.focus());
+    say(openId, message);
   }
 
   function updateDraft(next: Settings) {
@@ -630,7 +701,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   }
 
   function changeSetting(field: CatalogEntry, value: SettingValue) {
-    setSaved('');
+    setNotice(null);
     if (field.id === 'hours_source' && adapters.length) {
       const adapter = typeof value === 'string' && adapters.includes(value) ? value : null;
       updateDraft({ ...draft, hours_source: adapter ? 'intake_adapter' : value, intake_adapter: adapter });
@@ -652,193 +723,345 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     const skipped: string[] = [];
     for (const [key, presetValue] of Object.entries(preset)) {
       if (editable(key)) next[key] = presetValue;
-      else if (draft[key] !== presetValue) skipped.push(profile.catalog.find((item) => item.id === key)?.label ?? key);
+      // A setting this page doesn't show isn't one the person could have changed here.
+      else if (draft[key] !== presetValue && visibleCatalog.some((item) => item.id === key)) skipped.push(profile.catalog.find((item) => item.id === key)?.label ?? key);
     }
     updateDraft(next);
-    setPresetNote(skipped.length ? `Preset applied. Kept ${skipped.join(', ')} because your access does not allow those changes.` : 'Preset applied to your draft.');
+    // Each part saves on its own, so a setting the preset filled in elsewhere is opened for editing there and named here.
+    const elsewhere = [...new Set(visibleCatalog
+      .filter((item) => sectionOf(item) !== sectionOf(field) && editable(item.id) && settingEdited(item, next[item.id], baseline[item.id]))
+      .filter((item) => item.id in preset).map(sectionOf))];
+    setEditing((current) => ({ ...current, ...Object.fromEntries(elsewhere.map((section) => [section, true])) }));
+    setPresetNote([
+      skipped.length ? `Preset applied. Kept ${skipped.join(', ')} because your access does not allow those changes.` : 'Preset applied. It isn’t saved yet.',
+      elsewhere.length && `It also filled in settings under ${elsewhere.map((section) => `“${sectionCopy(section).title}”`).join(' and ')}. Save there too.`,
+    ].filter(Boolean).join(' '));
   }
 
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (saving || saveBlocked || error?.stale || !startsOn || !Object.keys(changes).length) return;
+  function closeEditor(section: string) {
+    setEditing((current) => ({ ...current, [section]: false }));
+    setStarts((current) => ({ ...current, [section]: '' }));
+    setReasons((current) => ({ ...current, [section]: '' }));
+    setError((current) => current?.section === section ? null : current);
+    if (section === 'intake') setWorkbookOvertimeEdits({});
+    if (section === 'client_portal') setPresetNote('');
+  }
+
+  /** Cancel puts back this section's settings and leaves every other section's edits alone. */
+  function cancel(section: string) {
+    setDraft((current) => ({
+      ...current,
+      ...Object.fromEntries(profile.catalog.filter((field) => sectionOf(field) === section).map((field) => [field.id, baseline[field.id]])),
+    }));
+    closeEditor(section);
+  }
+
+  async function save(section: string, effectiveOn: string) {
+    const sectionChanges = changesIn(section);
+    if (saving || !effectiveOn || !Object.keys(sectionChanges).length) return;
     setSaving(true);
     setError(null);
     try {
       const response = await operatingProfileApi.update(companyId, {
-        effective_on: startsOn, reason: reason.trim(), lock_version: profile.lock_version, changes,
+        effective_on: effectiveOn, reason: (reasons[section] ?? '').trim(), lock_version: profile.lock_version, changes: sectionChanges,
       });
       setProfile(response);
-      setDraft(draftFor(response));
-      setWorkbookOvertimeEdits({});
-      setSaved(`Version ${response.saved.version} ${startsOn === correctionDate ? 'corrected' : 'saved'}, effective ${formatDate(response.saved.effective_on)}.`);
-      requestAnimationFrame(() => savedNotice.current?.focus());
-      setDateChoice('');
-      setReason('');
-      setPresetNote('');
-      if (changes[LIFECYCLE_MODE_KEY] !== undefined) void refreshCompanies();
+      rebase(response, new Set(Object.keys(sectionChanges)));
+      closeEditor(section);
+      say(profileSectionId(section), `Saved. Starts ${formatDate(response.saved.effective_on)}.`);
+      if (sectionChanges[LIFECYCLE_MODE_KEY] !== undefined) void refreshCompanies();
     } catch (problem) {
-      setError({ message: problem instanceof Error ? problem.message : 'The operating profile could not be saved.', stale: problem instanceof ApiError && problem.status === 409 });
+      setError({ section, message: problem instanceof Error ? problem.message : 'These settings could not be saved.', stale: problem instanceof ApiError && problem.status === 409 });
     } finally {
       setSaving(false);
     }
   }
 
+  const hoursSourceChoice = (settings: Settings) => settings.hours_source === 'intake_adapter' ? settings.intake_adapter : settings.hours_source;
+  const noticeFor = (id: string) => notice?.section === id && (
+    <div ref={noticeBox} tabIndex={-1} className="mb-4"><Alert tone="success" role="status">{notice.message}</Alert></div>
+  );
+  const row = (id: string) => ({ id, open: openId === id, onToggle: toggle });
+  const payrollSections = ['intake', 'payday', 'payroll'];
+
+  function settingsSection(section: string) {
+    const copy = sectionCopy(section);
+    const fields = fieldsIn(section);
+    const id = profileSectionId(section);
+    const sectionChanges = changesIn(section);
+    const canEdit = fields.some((field) => editable(field.id));
+    const format = rulesFormat(inEffect);
+    const scheduledChanges = editingScheduled ? fields.filter((field) => settingEdited(field, baseline[field.id], inEffect[field.id])) : [];
+    const asDropdown = (field: CatalogEntry): CatalogEntry => field.id === 'hours_source' && adapters.length ? {
+      ...field,
+      allowed: [
+        ...(Array.isArray(field.allowed) ? field.allowed.map(String).filter((source) => source !== 'intake_adapter') : []),
+        ...adapters,
+      ],
+    } : field;
+    const valueIn = (field: CatalogEntry, settings: Settings): SettingValue =>
+      field.id === 'hours_source' && adapters.length ? hoursSourceChoice(settings) : field.id === rulesFormatKey ? rulesFormat(settings) : settings[field.id];
+    const withField = (field: CatalogEntry) => <>
+      {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
+      {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}
+    </>;
+    return (
+      <ProfileSection key={id} {...row(id)} title={copy.title} impact={copy.impact} unsaved={Object.keys(sectionChanges).length > 0}
+        summary={sectionSummary(section, inEffect, typeof format === 'string' ? settingLabel(format, 'intake_adapter') : null,
+          preflight?.lifecycle_mode_activation_status === 'active')}>
+        {noticeFor(id)}
+        <div className="space-y-4">
+          <p className="max-w-3xl text-sm text-neutral-700">{copy.about}{section === 'year_end' && canEditClient && <>{' '}<Link className={INLINE_LINK} to={editClientPath}>Open Edit Client</Link></>}</p>
+          {section === 'intake' && canEditFormats && <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={payrollFileFormatsPath(companyId)}>Edit Client</Link>.</p>}
+          {scheduledChanges.length > 0 && <Alert tone="info">
+            A change is already set to start {formatDate(latest.effective_on)}:
+            <ul className="mt-1 list-disc pl-5">{scheduledChanges.map((field) => <li key={field.id}>{field.label}: {settingText(asDropdown(field), valueIn(field, baseline))}</li>)}</ul>
+          </Alert>}
+          {editing[section] ? (
+            <SectionEditor id={id} title={copy.title} changes={sectionChanges} saving={saving} profile={profile} today={today}
+              chosenDate={chosenDate(section)} onDate={(value) => setStarts((current) => ({ ...current, [section]: value }))}
+              reason={reasons[section] ?? ''} onReason={(value) => setReasons((current) => ({ ...current, [section]: value }))}
+              modeBlocked={sectionChanges[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true}
+              overtimeBlocked={section === 'intake' && formValues['workweek.alignment'] === 'warn_if_offset' && formValues['overtime.mode'] !== 'source_reports'}
+              error={error?.section === section ? error : null} reload={reload}
+              onSave={(effectiveOn) => void save(section, effectiveOn)} onCancel={() => cancel(section)}>
+              {fields.map((field) => (
+                <div key={field.id} className="min-w-0">
+                  <SettingControl field={asDropdown(field)} value={valueIn(field, formValues)}
+                    editable={editable(field.id) && (field.id !== 'hours_source' || !adapters.length || editable('intake_adapter'))}
+                    locked={profile.locked_keys.includes(field.id)} companyId={companyId} onChange={(value) => changeSetting(field, value)} />
+                  {settingNote(field.id) && <p className="mt-1.5 text-sm text-neutral-600">{settingNote(field.id)}</p>}
+                  {layeredByKey.has(field.id) && (
+                    <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={fieldLayered?.legacy_pinned === true} canReset={editable(field.id)}
+                      edited={settingEdited(field, formValues[field.id], baseline[field.id])}
+                      portalOff={DORMANT_PORTAL[field.id] && !formValues[DORMANT_PORTAL[field.id].flag] ? DORMANT_PORTAL[field.id].portal : null}
+                      onReset={() => setProvenanceChange({ kind: 'reset', key: field.id })} />
+                  )}
+                  {withField(field)}
+                </div>
+              ))}
+            </SectionEditor>
+          ) : <>
+            <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+              {fields.map((field) => (
+                <div key={field.id} className="min-w-0" data-setting={field.id}>
+                  <dt className="flex items-center justify-between gap-2 text-sm text-neutral-600">{field.label}<Help field={field} /></dt>
+                  <dd className="break-words text-sm font-medium text-neutral-950">
+                    {profile.locked_keys.includes(field.id)
+                      ? <LockedValue field={field} value={inEffect[field.id]} companyId={companyId} />
+                      : settingText(asDropdown(field), valueIn(field, inEffect))}
+                    {layeredToday.has(field.id) && <span className="mt-1 block"><ProvenanceBadge provenance={layeredToday.get(field.id)!.provenance_key} label={provenanceLabel(layeredToday.get(field.id)!)} /></span>}
+                    {/* The year-end part says once, above, that its contact is only notes. */}
+                    {!(section === 'year_end' && isNoteOnly(field.id)) && settingNote(field.id) && <span className="mt-1 block font-normal text-neutral-600">{settingNote(field.id)}</span>}
+                    {withField(field)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            {canEdit && <Button type="button" variant="outline" className="min-h-11!" aria-label={`Edit ${copy.title}`}
+              onClick={() => { setNotice(null); setEditing((current) => ({ ...current, [section]: true })); }}>Edit</Button>}
+          </>}
+          {section === 'intake' && (profile.hours_sources?.primary.key === 'cornerstone_workbook' || rulesFormat(draft) === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
+            <WorkbookSetup profile={profile} companyId={companyId} date={chosenDate(section) || profile.workbook_setup?.earliest_draft_date || undefined} />}
+        </div>
+      </ProfileSection>
+    );
+  }
+
+  const editClientPath = `/settings/clients?edit=${companyId}`;
+  const canEditClient = !supportSession && Boolean(auth?.isAdmin || auth?.hasCapability('manage_client_configuration'));
+  const firmOverrides = layered?.settings.filter((setting) => setting.explicit_override).length ?? 0;
+
   return (
     <>
+      <UnsavedPayrollChangesGuard dirty={Object.keys(changes).length > 0 || hoursSourceDirty} message={UNSAVED_MESSAGE} />
       <Header title="How this client runs" mobileSticky={false}
-        description="Configure this client’s payroll workflow, portal access, and filing defaults." />
-      <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
-        <SectionJumpLinks links={jumpLinks} />
-        <ClientCanDo company={thisCompany} companyId={companyId} portalEnabled={profile.effective.client_portal_enabled} canEditFormats={canEditFormats} supportSession={supportSession} />
-        {canEditFormats && <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={payrollFileFormatsPath(companyId)}>Edit Client</Link>.</p>}
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="info">{profile.effective.persisted ? `Active version ${profile.effective.version}` : 'Default payroll settings'}</Badge>
-          {editingScheduled && <Badge variant="outline">Editing scheduled version {latest.version}</Badge>}
-        </div>
+        description="What’s set up for this client. Open a part to see it or change it; each part saves on its own." />
+      <div ref={list} className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
         <BlockedLifecycleActivation profile={profile} companyId={companyId} disabled={saving} inboxReturn={params.get('inbox')} onUpdated={(updated) => {
           setProfile(updated);
           void refreshCompanies();
-          setDraft(current => {
-            const next = draftFor(updated);
-            for (const field of updated.catalog) {
-              if (field.id === LIFECYCLE_MODE_KEY) continue;
-              if (!updated.editable_keys.includes(field.id) || updated.locked_keys.includes(field.id)) continue;
-              if (settingEdited(field, current[field.id], baseline[field.id])) {
-                next[field.id] = current[field.id];
-              }
-            }
-            return next;
-          });
+          rebase(updated, new Set([LIFECYCLE_MODE_KEY]));
           setError(null);
           const activationStatus = updated.employee_lifecycle_preflight?.lifecycle_mode_activation_status;
-          setSaved(activationStatus === 'active' ? 'Client-managed mode is active.'
+          say('page', activationStatus === 'active' ? 'Client-managed mode is active.'
             : activationStatus === 'scheduled' ? 'The blocked switch was reverted. A later switch is still scheduled.'
               : 'The scheduled switch was reverted.');
-          requestAnimationFrame(() => savedNotice.current?.focus());
         }} />
-        {saved && <div ref={savedNotice} tabIndex={-1}><Alert tone="success" role="status">{saved}</Alert></div>}
-        {!hasEdits && <Alert tone="info">You have read-only access to this operating profile.</Alert>}
-        <Card>
-          <CardHeader><CardTitle>Readiness</CardTitle></CardHeader>
-          <CardContent aria-live="polite">
-            {warnings.length > 0
-              ? <ul className="list-disc space-y-1 pl-5 text-sm text-neutral-700">{warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
-              : <p className="text-sm text-neutral-600">No configuration gaps detected.</p>}
-          </CardContent>
-        </Card>
+        {noticeFor('page')}
+        {!hasEdits && !supportSession && <Alert tone="info">You can see these settings but not change them.</Alert>}
         {supportSession && <SupportSessionNote />}
-        {layered && <FirmDefaultsCard id="profile-firm-defaults" layered={layered} companyId={companyId} canAdopt={canAdopt} onAdopt={() => setProvenanceChange({ kind: 'adopt' })} />}
+        {warnings.length > 0 && <Alert tone="warning" aria-live="polite">
+          <h2 className="font-semibold">Check these</h2>
+          <ul className="list-disc space-y-1 pl-5">{warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+        </Alert>}
+        <ClientCanDo company={thisCompany} companyId={companyId} portalEnabled={profile.effective.client_portal_enabled} canEditFormats={canEditFormats} supportSession={supportSession} />
         {provenanceChange && fieldLayered && <ProvenanceChangeDialog change={provenanceChange} profile={profile} companyId={companyId}
           layered={provenanceChange.kind === 'reset' ? fieldLayered : layered}
           onClose={() => setProvenanceChange(null)} onDone={provenanceSaved} />}
-        {profile.hours_sources && <PrimaryHoursSourceForm id="profile-hours-sources" sources={profile.hours_sources}
-          editable={!supportSession && profile.editable_keys.includes('hours_source')} companyId={companyId}
-          onSaved={updated => setProfile(current => ({ ...current, hours_sources: updated.hours_sources }))} />}
-        <form className="space-y-5" onSubmit={save}>
-          <fieldset disabled={saving} className="min-w-0 space-y-5">
-            {sections.map(({ id, fields }) => (
-              <Fragment key={id}>
-                <Card id={`profile-section-${id}`} className="scroll-mt-24 lg:scroll-mt-44">
-                  <CardHeader><CardTitle>{sectionLabels[id] ?? settingLabel(id)}</CardTitle></CardHeader>
-                  <CardContent className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-                    {fields.map((field) => (
-                      <div key={field.id} className="min-w-0">
-                        {field.id === 'hours_source' && adapters.length ? (
-                          <SettingControl
-                            field={{
-                              ...field,
-                              allowed: [
-                                ...(Array.isArray(field.allowed) ? field.allowed.map(String).filter((source) => source !== 'intake_adapter') : []),
-                                ...adapters,
-                              ],
-                            }}
-                            value={hoursSourceSelection}
-                            editable={editable(field.id) && editable('intake_adapter')}
-                            locked={profile.locked_keys.includes(field.id)} companyId={companyId}
-                            onChange={(value) => changeSetting(field, value)}
-                          />
-                        ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
-                          locked={profile.locked_keys.includes(field.id)} companyId={companyId} onChange={(value) => changeSetting(field, value)} />}
-                        {layeredByKey.has(field.id) && (
-                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={fieldLayered?.legacy_pinned === true} canReset={editable(field.id)}
-                            edited={settingEdited(field, formValues[field.id], baseline[field.id])}
-                            portalOff={DORMANT_PORTAL[field.id] && !formValues[DORMANT_PORTAL[field.id].flag] ? DORMANT_PORTAL[field.id].portal : null}
-                            onReset={() => setProvenanceChange({ kind: 'reset', key: field.id })} />
-                        )}
-                        {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
-                        {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
-                {id === 'core' && (profile.hours_sources?.primary.key === 'cornerstone_workbook' || rulesFormat(draft) === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
-                  <WorkbookSetup profile={profile} companyId={companyId} date={effectiveOn || profile.workbook_setup?.earliest_draft_date || undefined} />}
-              </Fragment>
-            ))}
-            {hasEdits && (
-              <Card>
-                <CardHeader><CardTitle>Save operating profile</CardTitle></CardHeader>
-                <CardContent className="space-y-4">
-                  <Select label="Effective date" required value={startsOn} className="min-h-11 text-base sm:max-w-xs sm:text-sm"
-                    disabled={!effectiveDates.length} aria-describedby={dateHelp ? dateHelpId : undefined}
-                    placeholder="Select a draft pay period" onChange={(event) => setDateChoice(canStartToday && event.target.value === today ? TODAY : event.target.value)}>
-                    {effectiveDates.map((date) => (
-                      <option key={date} value={date}>{canStartToday && date === today ? `Today (${date})` : date}{date === correctionDate ? ' (correct scheduled version)' : ''}</option>
-                    ))}
-                  </Select>
-                  {dateHelp && <p id={dateHelpId} className="text-sm text-neutral-600">{dateHelp}</p>}
-                  <div className="space-y-1.5">
-                    <Label htmlFor={reasonId}>Reason for change</Label>
-                    <Textarea id={reasonId} className="text-base!" required value={reason} onChange={(event) => setReason(event.target.value)} />
-                  </div>
-                  {modeBlocked && <Alert tone="warning">Resolve the employee lifecycle preflight checks above before saving this mode change.</Alert>}
-                  {overtimeBlocked && <Alert tone="warning" role="status">Warn if offset requires Source reports. Set Overtime calculation mode to Source reports, or set Workweek alignment policy to Aligned.</Alert>}
-                  {error && <Alert tone="error" role="alert">{error.message}</Alert>}
-                  {error?.stale
-                    ? <Button type="button" variant="outline" onClick={reload}>Reload and discard draft</Button>
-                    : <Button type="submit" className="min-h-11! w-full sm:w-auto" disabled={saving || saveBlocked || !reason.trim() || !startsOn || !Object.keys(changes).length}>
-                      {saving ? 'Saving…' : 'Save operating profile'}
-                    </Button>}
-                </CardContent>
-              </Card>
-            )}
-          </fieldset>
-        </form>
-        {auth && showModules && (
-          <div id="profile-modules" className="scroll-mt-24 lg:scroll-mt-44">
-            <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')} supportSessionNote={false} />
-          </div>
-        )}
-        {showTimeLock && (
-          <div id="profile-time-lock" className="scroll-mt-24 lg:scroll-mt-44">
-            <TimeLockSettings key={companyId} />
-          </div>
-        )}
-        {showSelfApproval && (
-          <div id="profile-self-approval" className="scroll-mt-24 lg:scroll-mt-44">
-            <SelfApprovalSettings key={companyId} onForbidden={() => setSelfApprovalForbiddenFor(companyId)} />
-          </div>
-        )}
-        {profile.history.length > 0 && (
-          <Card id="profile-version-history" className="scroll-mt-24 lg:scroll-mt-44">
-            <CardHeader><CardTitle>Version history</CardTitle></CardHeader>
-            <CardContent>
-              <ol className="divide-y divide-neutral-200">
-                {profile.history.map((version) => (
-                  <li key={version.version} className="py-3 first:pt-0 last:pb-0">
-                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                      <strong className="text-sm text-neutral-950">Version {version.version}</strong>
-                      <span className="text-sm text-neutral-600">{version.ends_on ? formatDateRange(version.effective_on, version.ends_on) : `${formatDate(version.effective_on)} onwards`}</span>
-                    </div>
-                    {version.reason && <p className="mt-1 break-words text-sm text-neutral-700">{version.reason}</p>}
-                  </li>
-                ))}
-              </ol>
-            </CardContent>
-          </Card>
-        )}
+        <SectionGroup title="Running payroll">
+          {profile.hours_sources && (
+            <ProfileSection {...row(HOURS_ID)} title="Where hours come from" impact="pay" unsaved={hoursSourceDirty}
+              summary={hoursSourceSummary(profile.hours_sources)}>
+              <PrimaryHoursSourceForm sources={profile.hours_sources} onDirtyChange={setHoursSourceDirty}
+                editable={!supportSession && profile.editable_keys.includes('hours_source')} companyId={companyId}
+                onSaved={updated => setProfile(current => ({ ...current, hours_sources: updated.hours_sources }))} />
+            </ProfileSection>
+          )}
+          {sections.filter((section) => payrollSections.includes(section)).map(settingsSection)}
+        </SectionGroup>
+        {sections.some((section) => !payrollSections.includes(section)) && <SectionGroup title="What people can see and do">
+          {sections.filter((section) => !payrollSections.includes(section)).map(settingsSection)}
+        </SectionGroup>}
+        {auth && (showModules || showTimeLock || showSelfApproval) && <SectionGroup title="Extra features and time">
+          {showModules && <ProfileSection {...row(MODULES_ID)} title="Modules" summary={modulesSummary ?? 'Features you can turn on or off for this client.'}>
+            <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')} supportSessionNote={false} embedded onSummary={setModulesSummary} />
+          </ProfileSection>}
+          {showTimeLock && <ProfileSection {...row(TIME_LOCK_ID)} title="Time lock" summary={timeLockSummary ?? 'When time has to be approved, and who can lock it.'}>
+            <TimeLockSettings key={companyId} embedded onSummary={setTimeLockSummary} />
+          </ProfileSection>}
+          {showSelfApproval && <ProfileSection {...row(SELF_APPROVAL_ID)} title="Approvers can approve their own time" impact="access" summary={selfApprovalSummary}>
+            <SelfApprovalSettings key={companyId} embedded onSummary={setSelfApprovalSummary} onForbidden={() => setSelfApprovalForbiddenFor(companyId)} />
+          </ProfileSection>}
+        </SectionGroup>}
+        {(layered || profile.history.length > 0) && <SectionGroup title="Firm defaults and past changes">
+          {layered && <ProfileSection {...row(FIRM_DEFAULTS_ID)} title="Firm defaults"
+            summary={layered.legacy_pinned ? 'This client keeps its own earlier settings, so the firm’s defaults don’t reach it.'
+              : firmOverrides ? `${firmOverrides} ${firmOverrides === 1 ? 'setting is' : 'settings are'} this client’s own. The rest follow the defaults.` : 'This client follows the defaults.'}>
+            {noticeFor(FIRM_DEFAULTS_ID)}
+            <FirmDefaultsBody layered={layered} companyId={companyId} canAdopt={canAdopt} onAdopt={() => setProvenanceChange({ kind: 'adopt' })} />
+          </ProfileSection>}
+          {profile.history.length > 0 && <ProfileSection {...row(HISTORY_ID)} title="Past changes"
+            summary={editingScheduled ? `The newest change starts ${formatDate(latest.effective_on)}.` : `These settings have been in effect since ${formatDate(latest.effective_on)}.`}>
+            <ol className="divide-y divide-neutral-200">
+              {profile.history.map((version) => (
+                <li key={version.version} className="py-3 first:pt-0 last:pb-0">
+                  <p className="text-sm font-semibold text-neutral-950">{version.ends_on ? formatDateRange(version.effective_on, version.ends_on) : `${formatDate(version.effective_on)} onwards`}</p>
+                  {version.reason && <p className="mt-1 break-words text-sm text-neutral-700">{version.reason}</p>}
+                  <p className="mt-1 text-sm text-neutral-600">Version {version.version}</p>
+                </li>
+              ))}
+            </ol>
+          </ProfileSection>}
+        </SectionGroup>}
       </div>
     </>
+  );
+}
+
+/** One section open at a time, named in the address so a link can open it. */
+function useOpenSection() {
+  const location = useLocation();
+  const list = useRef<HTMLDivElement>(null);
+  // The address bar knows the open part even when the router doesn't (toggle below), so a reload of the settings reopens it.
+  const [openId, setOpenId] = useState(() => sectionFromHash(location.hash || window.location.hash));
+  const [seenVisit, setSeenVisit] = useState(location.key + location.hash);
+  const visit = location.key + location.hash;
+  // A link to a section, from here or another page, opens it.
+  if (visit !== seenVisit) {
+    setSeenVisit(visit);
+    if (location.hash) setOpenId(sectionFromHash(location.hash));
+  }
+  const header = (id: string) => [...list.current?.querySelectorAll<HTMLElement>('[data-section-toggle]') ?? []].find((button) => button.dataset.sectionToggle === id);
+
+  useEffect(() => {
+    if (!location.hash) return;
+    const button = header(sectionFromHash(location.hash));
+    // The section, not the button: its scroll margin keeps the title clear of the sticky page header.
+    button?.closest('section')?.scrollIntoView?.({ block: 'start' });
+    button?.focus({ preventScroll: true });
+  }, [location.hash, location.key]);
+
+  // Closing the section above would push the pressed one out from under the pointer: keep it where it was.
+  const pressed = useRef<{ id: string; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const before = pressed.current;
+    pressed.current = null;
+    const top = before && header(before.id)?.getBoundingClientRect().top;
+    if (before && top != null && top !== before.top) appScroller().scrollTop += top - before.top;
+  }, [openId]);
+
+  const toggle = useCallback((id: string) => {
+    const top = header(id)?.getBoundingClientRect().top;
+    pressed.current = top == null ? null : { id, top };
+    setOpenId((current) => {
+      const next = current === id ? '' : id;
+      // Not a router move, which would scroll the page to the section.
+      window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}${next ? `#${next}` : ''}`);
+      return next;
+    });
+  }, []);
+
+  return { openId, toggle, list };
+}
+
+/** One section's form: its settings, when they start and why, and a Save that sends only them. */
+function SectionEditor({ id, title, changes, saving, profile, today, chosenDate, onDate, reason, onReason, modeBlocked, overtimeBlocked, error, reload, onSave, onCancel, children }: {
+  id: string; title: string; changes: Settings; saving: boolean; profile: OperatingProfileResponse; today: string;
+  chosenDate: string; onDate: (value: string) => void; reason: string; onReason: (value: string) => void;
+  modeBlocked: boolean; overtimeBlocked: boolean; error: { message: string; stale: boolean } | null;
+  reload: () => void; onSave: (effectiveOn: string) => void; onCancel: () => void; children: ReactNode;
+}) {
+  const reasonId = useId();
+  const dateHelpId = useId();
+  const form = useRef<HTMLFormElement>(null);
+  // Edit was replaced by this form, so move there instead of leaving focus nowhere.
+  useEffect(() => { form.current?.focus({ preventScroll: true }); }, []);
+
+  // Changes start with a draft pay period, except the few settings pay never reads, saved on their own.
+  const todayForward = profile.today_forward_keys ?? [];
+  const changedKeys = Object.keys(changes);
+  const canStartToday = changedKeys.length > 0 && changedKeys.every((key) => todayForward.includes(key));
+  const mixedWithToday = !canStartToday && changedKeys.some((key) => todayForward.includes(key));
+  const effectiveDates = canStartToday
+    ? [today, ...profile.available_effective_dates.filter((date) => date !== today)] : profile.available_effective_dates;
+  const startsOn = effectiveDates.includes(chosenDate) ? chosenDate : canStartToday ? today : '';
+  const earliestDate = profile.available_effective_dates[0];
+  const latest = profile.history[0];
+  const correctionDate = latest?.version > 1 && latest.effective_on > today ? latest.effective_on : null;
+  // With no draft open, say so only once there's a change to save.
+  const draftHelp = earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.`
+    : changedKeys.length ? 'These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.' : '';
+  const scheduled = profile.history.filter((version) => version.effective_on > today);
+  const scheduledHelp = scheduled.length > 1 ? ' The versions already scheduled get them too.'
+    : scheduled.length ? ` The version scheduled for ${formatDate(scheduled[0].effective_on)} gets them too.` : '';
+  const dateHelp = canStartToday
+    ? `These settings don’t affect pay, so they can start today.${startsOn === today ? scheduledHelp : ''}`
+    : [mixedWithToday && 'Phone sign-in, former employee access and the year-end contact can start today if you save them on their own.', draftHelp].filter(Boolean).join(' ');
+  const blocked = modeBlocked || overtimeBlocked;
+
+  return (
+    <form ref={form} tabIndex={-1} aria-label={`Edit ${title}`} className="space-y-5 focus-visible:outline-none" data-section-form={id}
+      onSubmit={(event) => { event.preventDefault(); if (!blocked && !error?.stale && reason.trim()) onSave(startsOn); }}>
+      <fieldset disabled={saving} className="min-w-0 space-y-5">
+        <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">{children}</div>
+        <div className="space-y-4 border-t border-neutral-200 pt-4">
+          <Select label="Starts on" required value={startsOn} className="min-h-11 text-base sm:max-w-xs sm:text-sm"
+            disabled={!effectiveDates.length} aria-describedby={dateHelp ? dateHelpId : undefined}
+            placeholder="Select a draft pay period" onChange={(event) => onDate(canStartToday && event.target.value === today ? TODAY : event.target.value)}>
+            {effectiveDates.map((date) => (
+              <option key={date} value={date}>{canStartToday && date === today ? `Today (${formatDate(date)})` : formatDate(date)}{date === correctionDate ? ' (correct scheduled version)' : ''}</option>
+            ))}
+          </Select>
+          {dateHelp && <p id={dateHelpId} className="text-sm text-neutral-600">{dateHelp}</p>}
+          <div className="space-y-1.5">
+            <Label htmlFor={reasonId}>Reason for change</Label>
+            <Textarea id={reasonId} className="text-base!" required value={reason} onChange={(event) => onReason(event.target.value)} />
+          </div>
+          {modeBlocked && <Alert tone="warning">Resolve the employee lifecycle preflight checks above before saving this mode change.</Alert>}
+          {overtimeBlocked && <Alert tone="warning" role="status">Warn if offset requires Source reports. Set Overtime calculation mode to Source reports, or set Workweek alignment policy to Aligned.</Alert>}
+          {error && <Alert tone="error" role="alert">{error.message}</Alert>}
+          <div className="flex flex-col gap-2 sm:flex-row">
+            {error?.stale
+              ? <Button type="button" variant="outline" className="min-h-11!" onClick={reload}>Reload and discard draft</Button>
+              : <Button type="submit" className="min-h-11!" disabled={saving || blocked || !reason.trim() || !startsOn || !changedKeys.length}>
+                {saving ? 'Saving…' : 'Save changes'}
+              </Button>}
+            <Button type="button" variant="outline" className="min-h-11!" onClick={onCancel}>Cancel</Button>
+          </div>
+        </div>
+      </fieldset>
+    </form>
   );
 }
 

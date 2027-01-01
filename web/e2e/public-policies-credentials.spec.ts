@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 
 const companyId = 1;
 const employeeId = 42;
@@ -432,6 +433,7 @@ for (const width of [390, 1280]) {
 
     // 1. Modules shows Credentials blocked with zero types and exposes pre-activation setup links.
     await page.goto(`/companies/${companyId}/operating-profile`);
+    await openPart(page, 'Modules');
     await expect(page.getByText('Add at least one active credential type before turning on Credentials.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Turn on Credentials' })).toHaveCount(0);
     await page.getByRole('link', { name: 'Set up credential types (not active yet)' }).click();

@@ -62,7 +62,9 @@ describe('CompanyModules plan and readiness states', () => {
     ]));
     render(<CompanyModules companyId={7} canManage />);
     const ready = within(await screen.findByRole('heading', { name: 'Staff checklists' }).then(() => row('Staff checklists')));
-    expect(ready.getByText(/Not in this client’s plan \(Portals & HR\)\. It can still be turned on because the plan isn’t enforced yet\./)).toBeTruthy();
+    expect(ready.getByText(/Not in this client’s plan \(Portals & HR\)/)).toBeTruthy();
+    // Why that's fine is said once, above the list.
+    expect(screen.getAllByText(/still work, and can be turned on, because the plan isn’t enforced yet\./)).toHaveLength(1);
     expect(ready.getByRole('button', { name: 'Turn on Staff checklists' })).toBeTruthy();
   });
 
@@ -84,7 +86,8 @@ describe('CompanyModules plan and readiness states', () => {
     render(<CompanyModules companyId={7} canManage />);
     await screen.findByRole('heading', { name: 'Staff checklists' });
     const active = within(row('Staff checklists'));
-    expect(active.getByText(/Not in this client’s plan \(Portals & HR\)\. It stays on because the plan isn’t enforced yet\./)).toBeTruthy();
+    expect(active.getByText(/Not in this client’s plan \(Portals & HR\)/)).toBeTruthy();
+    expect(screen.getAllByText(/still work, and can be turned on, because the plan isn’t enforced yet\./)).toHaveLength(1);
     expect(active.getByRole('button', { name: 'Turn off Staff checklists' })).toBeTruthy();
   });
 

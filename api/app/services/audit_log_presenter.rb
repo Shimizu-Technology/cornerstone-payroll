@@ -136,11 +136,27 @@ class AuditLogPresenter
     "create_correction_run" => "created a correction run for",
     "void_pay_period" => "voided payroll for",
     "reopen_unpaid" => "reopened unpaid payroll for",
-    "payroll_item#fit_override" => "changed final Guam income tax withholding for"
+    "payroll_item#fit_override" => "changed final Guam income tax withholding for",
+    "timekeeping_shift_review#decide" => "reviewed the time for",
+    "timekeeping_shift_review#auto_approve" => "automatically approved the time for",
+    "timekeeping_shift_review#correct" => "corrected the time for",
+    "timekeeping_shift#auto_close" => "closed a shift that was never clocked out for",
+    "timekeeping_shift#staff_assisted_clock_in" => "clocked in",
+    "timekeeping_shift#staff_assisted_clock_out" => "clocked out",
+    "timekeeping_shift#staff_assisted_break_start" => "started a break for",
+    "timekeeping_shift#staff_assisted_break_end" => "ended a break for",
+    "timekeeping_shift#staff_assisted_entry" => "entered time for",
+    "timekeeping_shift#request_change" => "asked for a time change for",
+    "timekeeping_period_lock#lock" => "locked the time for",
+    "timekeeping_period_lock#unlock" => "unlocked the time for",
+    "timekeeping_leave_request#submit" => "asked for time off for",
+    "timekeeping_leave_request#approve" => "approved time off for",
+    "timekeeping_leave_request#decline" => "declined time off for",
+    "timekeeping_leave_request#cancel" => "cancelled time off for"
   }.freeze
   # Forms events (W-4, W-9 and the forms tracker), so Activity never shows a
-  # raw key like "w4 invite sent". Any forms action missing here still reads
-  # "W-4"/"W-9" through form_fallback_verb.
+  # raw key like "w4 invite sent". Any forms action missing here falls back to
+  # its recorded words, with "W-4" and "W-9" spelled properly.
   FORM_VERBS = {
     "onboarding_form#w4_invite_sent" => "sent a W-4 invite to",
     "onboarding_form#w4_invite_skipped" => "made a W-4 invite without emailing it for",
@@ -182,7 +198,6 @@ class AuditLogPresenter
     "employee_w9#agency_copy" => "opened an agency W-9 copy for",
     "employee_w9#apply_tin_read" => "read the TIN to apply a W-9 for"
   }.freeze
-  FORM_ACTION_AREAS = %w[onboarding_form employee_w4 employee_w9].freeze
   # Headlines that are whole without a subject: "Jordan Kline downloaded their W-4 copy".
   SUBJECTLESS_ACTIONS = %w[employee_w4#employee_copy].freeze
 
@@ -209,7 +224,30 @@ class AuditLogPresenter
     "create" => "added", "update" => "updated", "destroy" => "deleted",
     "delete" => "deleted", "archive" => "archived", "restore" => "restored",
     "approve" => "approved", "reject" => "rejected", "cancel" => "cancelled",
-    "send" => "sent", "open" => "opened", "confirm" => "confirmed"
+    "send" => "sent", "open" => "opened", "confirm" => "confirmed",
+    "add" => "added", "apply" => "applied", "assign" => "assigned", "attach" => "attached", "clear" => "cleared",
+    "convert" => "converted", "copy" => "copied", "correct" => "corrected", "decline" => "declined",
+    "discard" => "discarded", "download" => "downloaded", "export" => "downloaded", "grant" => "granted",
+    "import" => "imported", "lock" => "locked", "mark" => "marked", "publish" => "published",
+    "receive" => "received", "refresh" => "refreshed", "remove" => "removed", "replace" => "replaced",
+    "resolve" => "resolved", "retry" => "retried", "reverse" => "reversed", "review" => "reviewed",
+    "revoke" => "removed", "save" => "saved", "submit" => "sent", "unarchive" => "restored",
+    "undo" => "undid", "unlock" => "unlocked", "verify" => "checked", "void" => "voided",
+    "waive" => "waived", "withdraw" => "withdrew"
+  }.freeze
+  # Actions named for what happened, with the verb last: "settings_updated".
+  # Each reads as that person's doing. Ones that don't, such as a failure, are
+  # left out and keep their own words.
+  PAST_ACTIONS = {
+    "added" => "added", "approved" => "approved", "archived" => "archived", "assigned" => "assigned",
+    "cancelled" => "cancelled", "changed" => "changed", "cleared" => "cleared", "configured" => "set up",
+    "confirmed" => "confirmed", "converted" => "converted", "corrected" => "corrected", "created" => "created",
+    "deactivated" => "turned off", "deleted" => "deleted", "disabled" => "turned off", "downloaded" => "downloaded",
+    "exported" => "downloaded", "granted" => "granted", "issued" => "issued", "paid" => "paid",
+    "published" => "published", "reactivated" => "turned back on", "recorded" => "recorded", "removed" => "removed",
+    "renewed" => "renewed", "renamed" => "renamed", "requested" => "asked for", "reversed" => "reversed",
+    "reviewed" => "reviewed", "revoked" => "removed", "saved" => "saved", "submitted" => "sent",
+    "unlocked" => "unlocked", "updated" => "updated", "withdrawn" => "withdrew"
   }.freeze
 
   def self.preload_pay_period_subjects(logs)
@@ -238,8 +276,22 @@ class AuditLogPresenter
       end
   end
 
-  # Older run rows stored only an employee ID. Names are read in one query,
-  # each within the row's own client.
+  # The one person an entry is about, when it kept only their ID. An entry
+  # that touched several people has no single subject.
+  def self.subject_employee_id(log)
+    metadata = log.metadata.is_a?(Hash) ? log.metadata : {}
+    return if metadata["employee_name"].present?
+
+    resolution = metadata["resolution"]
+    named = metadata["employee_id"] || (resolution["employee_id"] if resolution.is_a?(Hash))
+    return named if named.present?
+
+    ids = Array(metadata["record_changes"]).grep(Hash).map { |record| record["employee_id"] }
+    ids.first if ids.first.present? && ids.uniq.one?
+  end
+
+  # Rows that stored only an employee ID. Names are read in one query, each
+  # within the row's own client.
   def self.preload_employee_names(logs)
     return load_employee_names(logs) if TenantScope.current
 
@@ -250,11 +302,9 @@ class AuditLogPresenter
 
   def self.load_employee_names(logs)
     references = logs.filter_map do |log|
-      next unless (PayRunActivityPhrase.handles?(log.action) || log.action.in?(RecordActivityQuery::EMPLOYEE_FORM_ACTIONS)) &&
-        log.company_id.present?
-      next if log.subject_name.present? || log.metadata&.dig("employee_name").present?
+      next if log.company_id.blank? || log.subject_name.present?
 
-      employee_id = log.metadata&.dig("employee_id") || log.metadata&.dig("resolution", "employee_id")
+      employee_id = subject_employee_id(log)
       [ log.company_id, employee_id.to_i ] if employee_id.present?
     end.uniq
     return {} if references.empty?
@@ -347,14 +397,14 @@ class AuditLogPresenter
       "#{actor_name} #{phrase}"
     elsif report_action?
       report_headline
-    elsif log.action.in?(RecordActivityQuery::EMPLOYEE_FORM_ACTIONS)
+    elsif log.action.in?(RecordActivityQuery::EMPLOYEE_FORM_ACTIONS) && verb
       form_headline
     elsif log.action.in?(SUBJECTLESS_ACTIONS)
       "#{actor_name} #{verb}"
     elsif (phrase = settings_phrase)
       "#{actor_name} #{phrase}"
     elsif (known_verb = verb)
-      [ actor_name, known_verb, subject ].compact_blank.join(" ")
+      known_headline(known_verb)
     else
       fallback_headline
     end
@@ -365,7 +415,7 @@ class AuditLogPresenter
   end
 
   def verb
-    notice_outcome_verb || ein_reveal_verb || VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb
+    notice_outcome_verb || ein_reveal_verb || VERBS[log.action] || FORM_VERBS[log.action]
   end
 
   def ein_reveal_verb
@@ -390,18 +440,48 @@ class AuditLogPresenter
   # report reads "updated deposit plan", not "recorded “update deposit plan” for report".
   def fallback_headline
     action = log.action.to_s.split(/[.#]/).last.to_s
-    if (past = RECORD_ACTIONS[action])
-      return "#{actor_name} #{past} #{subject.presence || 'a record'}"
+    if (past = RECORD_ACTIONS[action] || PAST_ACTIONS[action])
+      return "#{actor_name} #{past} #{subject_in_sentence(past)}"
     end
 
-    named = ("for #{subject}" if subject.present? && !bare_type_subject?)
+    named = ("for #{subject_in_sentence}" if subject.present? && !bare_type_subject?)
     first, rest = action.split("_", 2)
     if rest.present? && (past = RECORD_ACTIONS[first])
-      return [ actor_name, past, rest.tr("_", " ").squish, named ].compact.join(" ")
+      return [ actor_name, past, plain_words(rest), named ].compact.join(" ")
     end
 
-    label = action.tr("_", " ").squish.presence || "activity"
+    rest, _, last = action.rpartition("_")
+    if rest.present? && (past = PAST_ACTIONS[last])
+      return [ actor_name, past, "the #{plain_words(rest)}", named ].compact.join(" ")
+    end
+
+    label = plain_words(action).presence || "activity"
     [ actor_name, "recorded “#{label}”", named ].compact.join(" ")
+  end
+
+  # "employee app switch", "W-4 invite".
+  def plain_words(text)
+    text.tr("_", " ").squish.gsub(/\bw([49])\b/i) { "W-#{Regexp.last_match(1)}" }
+  end
+
+  # A verb that ends in "for" reads whole without a name when none was kept.
+  def known_headline(known_verb)
+    return "#{actor_name} #{known_verb.delete_suffix(' for')}" if known_verb.end_with?(" for") && named_subject.blank? && subject_person.blank?
+
+    [ actor_name, known_verb, subject_in_sentence ].compact_blank.join(" ")
+  end
+
+  # A name as it was kept, or the kind of record: "the pay rate for Bo Tamura".
+  def subject_in_sentence(past = nil)
+    return subject if report_action? || named_subject.present?
+    return subject.presence || "a record" unless record_kind
+    return subject_person if subject_person && record_kind == "employee"
+
+    article = if !past.in?(%w[added created]) then "the"
+    elsif record_kind.match?(/\A[aeio]/i) then "an"
+    else "a"
+    end
+    [ article, record_kind, ("for #{subject_person}" if subject_person) ].compact.join(" ")
   end
 
   # "report" or "settings" alone, with no record behind it, names nothing.
@@ -421,13 +501,6 @@ class AuditLogPresenter
     notice = NOTICE_OUTCOME_VERBS[log.action] or return
     outcome = (log.metadata || {}).with_indifferent_access[:outcome].to_s
     "#{NOTICE_OUTCOME_PREFIXES.fetch(outcome, 'recorded')} #{notice}"
-  end
-
-  # An unlisted forms action: "w4 invite opened" reads "W-4 invite opened".
-  def form_fallback_verb
-    return unless log.action.to_s.split("#").first.in?(FORM_ACTION_AREAS)
-
-    fallback_verb.gsub(/\bw([49])\b/i) { "W-#{Regexp.last_match(1)}" }
   end
 
   # "Dana applied a Form W-4 for Jordan Kline"; a worker who signed their own
@@ -450,12 +523,18 @@ class AuditLogPresenter
     "#{name} signed a Form W-4 in person (assisted by #{actor_name})"
   end
 
-  def fallback_verb
-    action = log.action.to_s.split("#").last.to_s.tr("_", " ")
-    action.presence || "performed an action on"
+  # "pay rate", "W-4": the kind of record in the words used elsewhere on the
+  # page. Names that start with a form or an initialism keep their capitals.
+  def record_kind
+    return @record_kind if defined?(@record_kind)
+
+    kind = AuditChangeList.record_kind(log.record_type)
+    @record_kind = kind && (kind.match?(/\A[A-Z][a-z]/) ? kind.downcase_first : kind)
   end
 
   def fallback_subject
+    return record_kind if record_kind
+
     type = log.record_type.to_s.sub(/^client_/, "").underscore.tr("_", " ").singularize
     type = type.gsub(/\bw([49])\b/) { "W-#{Regexp.last_match(1)}" }
     return type if log.record_id.blank?
@@ -464,7 +543,24 @@ class AuditLogPresenter
   end
 
   def record_subject
-    log.subject_name.presence || (log.metadata || {})["title"].presence || (log.metadata || {})["employee_name"].presence || (log.metadata || {})["subject"].presence || resolved_pay_period_subject || fallback_subject
+    named_subject || ([ subject_person, (record_kind&.upcase_first unless record_kind == "employee") ].compact.join(" · ") if subject_person) || fallback_subject
+  end
+
+  def named_subject
+    return @named_subject if defined?(@named_subject)
+
+    metadata = log.metadata || {}
+    @named_subject = log.subject_name.presence || metadata["title"].presence || metadata["employee_name"].presence ||
+      metadata["subject"].presence || resolved_pay_period_subject
+  end
+
+  # Whose record it is, when the entry kept only their ID. Only a list that
+  # looked the names up in one query has them.
+  def subject_person
+    return if @employee_names.nil? || log.company_id.blank?
+
+    employee_id = self.class.subject_employee_id(log)
+    @employee_names[[ log.company_id, employee_id.to_i ]] if employee_id.present?
   end
 
   def resolved_pay_period_subject

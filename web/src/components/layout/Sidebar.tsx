@@ -12,7 +12,12 @@ import {
   Smartphone,
   Timer,
   FileText,
+  Ellipsis,
+  Landmark,
 } from 'lucide-react';
+import type { TaxPracticeContext } from '@/services/tax-practice';
+import { TAX_HOME_PATH } from '@/lib/tax-practice';
+import { DemoBadge } from '@/components/ui/demo-badge';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
@@ -28,6 +33,7 @@ import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
+import { clientLabels, organizationClients } from '@/lib/client-switch-labels';
 import { useMoreBelow } from './useMoreBelow';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { safeExternalUrl } from '@/lib/safe-url';
@@ -47,6 +53,8 @@ interface NavItem {
   hint?: string;
   /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
   matchesTab?: (tab: string | null) => boolean;
+  matchesSearch?: (params: URLSearchParams) => boolean;
+  current?: boolean;
   /** Alternate URLs that open the same page, so this sidebar item stays highlighted there too. */
   alsoAt?: string[];
 }
@@ -60,6 +68,8 @@ interface SidebarProps {
   w2cCorrectionsAvailable?: boolean;
   accountingHandoffAvailable?: boolean;
   remittanceQueueAvailable?: boolean;
+  taxContext?: TaxPracticeContext | null;
+  taxLetterDetail?: boolean;
 }
 
 const OPEN_GROUPS_KEY_PREFIX = 'sidebar-open-groups:';
@@ -117,7 +127,7 @@ function useOpenGroups(userId: number | string | null | undefined, pathname: str
 function matchesExactly(href: string): boolean {
   const path = href.split('?')[0];
   // Payments & check register has its own sidebar entry for Saved payees under it.
-  return path === '/app' || path === '/reports' || path === '/checks-payments' || path.endsWith('/employee-app');
+  return path === TAX_HOME_PATH || path === '/app' || path === '/reports' || path === '/checks-payments' || path.endsWith('/employee-app');
 }
 
 function hrefIsActive(href: string, pathname: string): boolean {
@@ -204,8 +214,10 @@ function CollapsedNavLink({
     (!end && locationPathname.startsWith(toPathname) && locationPathname.charAt(endSlashPosition) === '/');
   // Entries for one tab of a page share its path, so only the entry for the open tab is current.
   // Entries with `alsoAt` also stay current when visiting their alternate URLs.
-  const tabMatches = item.matchesTab?.(new URLSearchParams(location.search).get('tab')) ?? true;
-  const isCurrent = (pathMatches && tabMatches) || matchesAlsoAt(item.alsoAt, location.pathname);
+  const params = new URLSearchParams(location.search);
+  const tabMatches = item.matchesTab?.(params.get('tab')) ?? true;
+  const searchMatches = item.matchesSearch?.(params) ?? true;
+  const isCurrent = item.current ?? ((pathMatches && tabMatches && searchMatches) || matchesAlsoAt(item.alsoAt, location.pathname));
 
   return (
     <>
@@ -220,7 +232,8 @@ function CollapsedNavLink({
         onFocus={() => setTooltipVisible(true)}
         onBlur={() => setTooltipVisible(false)}
         className={cn(
-          'group relative flex min-h-[42px] items-center rounded-xl text-[15px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+          'group relative flex items-center rounded-xl text-[15px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+          item.href === TAX_HOME_PATH || item.href.startsWith('/tax/') ? 'min-h-11' : 'min-h-[42px]',
           collapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-2',
           isCurrent
             ? collapsed
@@ -245,7 +258,7 @@ function CollapsedNavLink({
   );
 }
 
-function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext): NavItem[] {
+function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext, taxLetterDetail?: boolean): NavItem[] {
   return group.entries.map((entry) => {
     const Icon = entry.icon;
     return {
@@ -255,6 +268,9 @@ function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext
       count: entry.count?.(navContext),
       hint: entry.hint,
       matchesTab: entry.matchesTab,
+      matchesSearch: entry.matchesSearch,
+      current: taxLetterDetail && (entry.id === 'tax-letters' || entry.id === 'tax-returns')
+        ? entry.id === 'tax-letters' : undefined,
       alsoAt: entry.alsoAt,
     };
   });
@@ -289,6 +305,18 @@ function NavGroup({
   );
 
   // The icon rail has no room for headings, so it lists every link under a divider.
+  if (collapsed && group.group.id === 'tax_more') {
+    return (
+      <div data-nav-group={group.group.id}>
+        <button type="button" aria-label={label} aria-expanded={open} aria-controls={open ? linksId : undefined}
+          title={label} onClick={onToggle}
+          className="flex min-h-11 w-full items-center justify-center rounded-xl text-neutral-700 hover:bg-primary-50 focus-visible:ring-2 focus-visible:ring-primary-300">
+          <Ellipsis className="size-5" aria-hidden="true" />
+        </button>
+        {open && links}
+      </div>
+    );
+  }
   if (collapsed) {
     return (
       <div data-nav-group={group.group.id} role="group" aria-label={label} className="border-t border-neutral-200 pt-2 first:border-t-0 first:pt-0">
@@ -334,19 +362,40 @@ function NavGroup({
   );
 }
 
-export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp }: SidebarProps) {
+// Tax's existing server-sent time links may use HTTP or HTTPS.
+function safeTaxTimeUrl(value: string | null | undefined): string | null {
+  if (!value?.trim()) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp, taxContext, taxLetterDetail }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAdmin, isAccountant, hasCapability } = useAuth();
   const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
   const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
+  const taxTimeUrl = taxContext && (safeTaxTimeUrl(user?.time_entry_url) ?? safeTaxTimeUrl(user?.employee_app_url));
   // Empty in a support view (AuthContext), so View-As never offers the switch.
   const taxPortals = user?.tax_portal_workspaces ?? [];
-  const { activeCompany, activeCompanyId, activeOrganizationId, activeOrganizationName, canViewClientManagement, companies } = useCompany();
+  const { activeCompany, activeCompanyId, activeOrganizationId, activeOrganizationName, canViewClientManagement, companies, organizations = [] } = useCompany();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isClient = user?.role === 'client';
-  const findLabel = isClient ? 'Find a page' : 'Find a page or client';
+  const taxOnly = user?.role === 'tax_only';
+  const taxPage = taxContext !== undefined;
+  const costingUrl = taxOnly ? null : timeEntryUrl;
+  const accountEmployeeAppUrl = taxPage && costingUrl === employeeAppUrl ? null : employeeAppUrl;
+  const sharedTaxTimeUrl = safeExternalUrl(taxTimeUrl);
+  const taxTimeLink = sharedTaxTimeUrl && (sharedTaxTimeUrl === accountEmployeeAppUrl || sharedTaxTimeUrl === costingUrl)
+    ? null : taxTimeUrl;
+  const canSwitchOrganization = user?.role === 'super_admin' && organizations.length > 1;
+  const taxRole = taxContext ? (taxContext.tax_role === 'admin' ? 'Tax admin' : 'Tax staff') : null;
+  const findLabel = isClient || taxOnly && !taxContext ? 'Find a page' : 'Find a page or client';
   const showWhatsNew = canViewReleaseNotes(user?.role);
   const { hasUnread: hasUnreadReleaseNotes } = useReleaseNotesUnread();
   const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
@@ -403,13 +452,18 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     remittanceQueueAvailable,
     supportSession,
     counts,
+    taxContext,
   });
   const navigationGroups = getVisibleNavigationGroups(navContext, { includeAccountMenu: true });
   const sidebarGroups = navigationGroups.filter(({ group }) => group.placement !== 'account_menu');
   const accountEntries = navigationGroups.find(({ group }) => group.placement === 'account_menu')?.entries ?? [];
+  const taxGroups = sidebarGroups.filter(({ group }) => group.section === 'tax');
   const allClientsGroups = sidebarGroups.filter(({ group }) => group.section === 'all_clients');
   const clientGroups = sidebarGroups.filter(({ group }) => group.section === 'client');
   const firmGroups = sidebarGroups.filter(({ group }) => group.section === 'firm');
+  const payrollClientLabel = taxPage && activeCompany
+    ? clientLabels(organizationClients(companies ?? [], activeOrganizationId)).clientLabel(activeCompany)
+    : 'Choose a client';
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -427,7 +481,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const handleSignOut = useSignOutToLogin();
 
   const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
-    const items = toNavItems(group, navContext);
+    const items = toNavItems(group, navContext, taxLetterDetail);
     const containsCurrentPage = items.some(
       (item) => hrefIsActive(item.href, location.pathname) || matchesAlsoAt(item.alsoAt, location.pathname),
     );
@@ -455,9 +509,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
       {/* Logo */}
       <div className="shrink-0 border-b border-neutral-200/70 px-3 py-3.5">
         <NavLink
-          to="/app"
+          to={taxOnly ? TAX_HOME_PATH : "/app"}
           onClick={onNavigate}
-          aria-label="Go to payroll home"
+          aria-label={taxOnly ? "Go to Tax Home" : "Go to payroll home"}
           className={cn(
             'flex items-center rounded-2xl transition-colors hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
             collapsed ? 'justify-center p-1' : 'gap-3 px-3 py-1'
@@ -474,24 +528,29 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
             </div>
           ) : (
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary-600 to-primary-800 text-white shadow-md shadow-primary-700/25">
-              {isClient ? <Building2 className="size-5" aria-hidden="true" /> : <span className="text-sm font-bold tracking-tight">CP</span>}
+              {taxOnly ? <Landmark className="size-5" aria-hidden="true" /> : isClient ? <Building2 className="size-5" aria-hidden="true" /> : <span className="text-sm font-bold tracking-tight">CP</span>}
             </div>
           )}
           {!collapsed && (
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold tracking-tight text-neutral-900">
-                {isClient ? (showClientBrand ? clientBrandName : activeOrganizationName?.trim() || 'Client portal') : 'Cornerstone Payroll'}
+                {isClient ? (showClientBrand ? clientBrandName : activeOrganizationName?.trim() || 'Client portal') : taxOnly ? 'Tax Practice' : 'Cornerstone Payroll'}
               </p>
               {isClient
                 ? (showClientBrand || activeOrganizationName?.trim()) && <p className="truncate text-xs font-semibold text-primary-700">Client portal</p>
-                : <p className="text-xs text-neutral-600">Payroll workspace</p>}
+                : taxPage ? (
+                  <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-600">
+                    <span className="truncate">{taxContext?.organization_name ?? activeOrganizationName ?? user?.organization_name}</span>
+                    {taxContext?.demo && <DemoBadge />}
+                  </span>
+                ) : <p className="text-xs text-neutral-600">Payroll workspace</p>}
             </div>
           )}
         </NavLink>
       </div>
 
       {/* Organization — hide when collapsed */}
-      {!collapsed && <OrganizationSwitcher onNavigate={onNavigate} />}
+      {!collapsed && !taxOnly && (!taxPage || canSwitchOrganization) && <OrganizationSwitcher onNavigate={onNavigate} />}
 
       {/* Show menu (icon rail) and Find a page or client */}
       <div className={cn('shrink-0 space-y-2 border-b border-neutral-200/70', collapsed ? 'px-2 py-2.5' : 'px-3 py-3')}>
@@ -547,9 +606,22 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
       {/* Nav: all clients, then the selected client's frame, then the firm */}
       {/* While "More below" shows, scroll-padding keeps a link keyboard focus scrolls to clear of it. */}
       <nav ref={navRef} aria-label="Main menu" className={cn('relative min-h-0 flex-1 overflow-y-auto', moreBelow && 'scroll-pb-24', collapsed ? 'space-y-2 px-2 pt-2' : 'px-3 pt-1')}>
+        {taxGroups.map((group) => renderGroup(group, 'section'))}
         {allClientsGroups.map((group) => renderGroup(group, 'section'))}
 
-        {clientGroups.length > 0 && (
+        {clientGroups.length > 0 && (taxPage && !collapsed ? (
+          <details data-nav-section="client" className="group/payroll mt-3 rounded-xl border border-amber-200 bg-amber-50/70">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 [&::-webkit-details-marker]:hidden">
+              <span className="shrink-0 text-xs font-semibold text-amber-800">Payroll client</span>
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-neutral-950">{payrollClientLabel}</span>
+              <ChevronDown className="size-4 shrink-0 text-neutral-700 group-open/payroll:rotate-180" aria-hidden="true" />
+            </summary>
+            <div className="px-1.5 pb-2">
+              <CompanySwitcher onNavigate={onNavigate} canAddClient={isAdmin} />
+              {clientGroups.map((group) => renderGroup(group, 'client'))}
+            </div>
+          </details>
+        ) : (
           <section
             data-nav-section="client"
             aria-label={activeCompany ? `Working on ${activeCompany.name}` : 'Selected client'}
@@ -565,7 +637,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
             )}
             {clientGroups.map((group) => renderGroup(group, 'client'))}
           </section>
-        )}
+        ))}
 
         {firmGroups.length > 0 && (
           <div className={cn(!collapsed && 'mt-3')}>
@@ -650,18 +722,24 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 );
               })}
               {/* View switch for a login with more than one role (p2.01). Each destination checks its own access. */}
-              {employeeAppUrl && (
+              {accountEmployeeAppUrl && (
                 <a
-                  href={employeeAppUrl}
+                  href={accountEmployeeAppUrl}
                   className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
                 >
                   <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
                   My employee app
                 </a>
               )}
-              {timeEntryUrl && (
+              {taxTimeLink && (
+                <a href={taxTimeLink} className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-sm text-neutral-800 hover:bg-neutral-50">
+                  <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  Log my time
+                </a>
+              )}
+              {costingUrl && (
                 <a
-                  href={timeEntryUrl}
+                  href={costingUrl}
                   title="Record time for client costing. It isn't paid time."
                   className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
                 >
@@ -691,7 +769,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 onClick={() => void handleSignOut()}
               >
                 <LogOut className="h-4 w-4" aria-hidden="true" />
-                Log out
+                {taxOnly ? 'Sign out' : 'Log out'}
               </button>
             </div>
           )}
@@ -719,7 +797,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               <div className="min-w-0 flex-1 text-left">
                 <p className="truncate text-sm font-semibold text-neutral-900">{user?.name || 'User'}</p>
                 <p className="truncate text-[13px] text-neutral-700">
-                  {isClient ? (user?.client_access_level === 'viewer' ? 'Client viewer' : 'Client manager') : roleLabel(user?.role)}
+                  {taxRole ?? (isClient ? (user?.client_access_level === 'viewer' ? 'Client viewer' : 'Client manager') : roleLabel(user?.role))}
                 </p>
               </div>
             )}

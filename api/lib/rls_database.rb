@@ -7,6 +7,7 @@ require_relative "../db/migrate/support/tax_practice_access_guards"
 require_relative "../db/migrate/support/tax_client_master_guards"
 require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/tax_return_workflow_guards"
+require_relative "../db/migrate/support/tax_return_review_guards"
 require_relative "../db/migrate/support/tax_compliance_template_guards"
 require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/legacy_tax_redirect_guards"
@@ -739,7 +740,7 @@ module RlsDatabase
         failures << "payroll_app must hold SELECT and INSERT only on #{table}"
       end
     end
-    failures + isolated_append_only_failures(connection)
+    failures + isolated_append_only_failures(connection) + TaxReturnReviewGuards.runtime_failures(connection)
   end
 
   # Both immutability triggers must stay enabled with their exact timing and

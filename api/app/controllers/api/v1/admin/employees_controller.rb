@@ -209,6 +209,11 @@ module Api
 
           w4_intake = W4IntakeCoordinator.new(company: current_company, actor: current_user, attributes: employee_params.to_h)
           attributes = w4_intake.employee_attributes
+          # Said here because a contractor still waiting on a W-9 skips the model's own check.
+          if attributes.key?(:contractor_ein) && attributes[:contractor_ein].nil? && (attributes[:contractor_type] || @employee.contractor_type) == "business"
+            return render json: { error: "Validation failed", details: { contractor_ein: [ "can't be removed from a business. Enter the right one instead." ] } },
+              status: :unprocessable_entity
+          end
           compensation = compensation_change_params
           validate_legacy_recurring_components!(@employee, attributes)
           require_ssn_confirmation!(@employee) if params.dig(:employee, :ssn).present? && params.dig(:employee, :ssn).to_s.gsub(/\D/, "") != @employee.ssn_digits
