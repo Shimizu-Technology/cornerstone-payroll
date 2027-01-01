@@ -122,6 +122,13 @@ export const supervisorTimekeepingTodayApi: TimekeepingTodayApi = {
 export const getClientWhosWorking = (): Promise<WhosWorkingBoardData> =>
   api.get<WhosWorkingBoardData>('/client/timekeeping_team/whos_working');
 
+/**
+ * Who's clocked in at the firm's own company, for Tax Home. The same read and the same access check as the
+ * review page's board: it refuses anyone who can't see that company there.
+ */
+export const getFirmWhosWorking = (companyId: number, signal?: AbortSignal): Promise<WhosWorkingBoardData> =>
+  api.get<WhosWorkingBoardData>('/admin/timekeeping_today/whos_working', undefined, { companyId, signal });
+
 /** Scheduled people who should be in by now, so "upcoming" later-today shifts don't count. */
 export function notInYetCount(data: WhosWorkingBoardData): number {
   return data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming').length;

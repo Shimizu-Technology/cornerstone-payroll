@@ -66,6 +66,33 @@ export function emptyStartDraft(userId: number): StartDraft {
   };
 }
 
+const BUSINESS_WORDS = /\b(llc|l\.l\.c|inc|corp|corporation|company|co|ltd|lp|llp|pllc|pc|dba|enterprises?|services?|restaurant|kitchen|store|shop|market|group)\b\.?/i;
+
+const capital = (words: string) => words.replace(/(^|[\s'-])(\p{Ll})/gu, (_, before: string, letter: string) => before + letter.toUpperCase())
+  .replace(/\b(llc|llp|pllc|lp|dba)\b/gi, (word) => word.toUpperCase());
+
+/**
+ * What someone typed to look for a client, as the start of a new one: a phone
+ * number, an email, a business, or a name as "First Last" or "Last, First".
+ * One word alone is the last name, since that's what Home suggests typing.
+ */
+export function typedClient(typed: string): Partial<StartDraft> {
+  const text = typed.trim().replace(/\s+/g, ' ');
+  if (!text) return {};
+  if (/^[+()\d.\s-]+$/.test(text)) return /\d{4}/.test(text.replace(/\D/g, '')) ? { phone: text } : {};
+  if (/^\S+@\S+$/.test(text)) return { email: text };
+  // A letter number (CP2000) isn't anybody's name.
+  if (/^[a-z]{1,4}[\s-]?\d+[a-z]?$/i.test(text)) return {};
+  const name = text === text.toLowerCase() ? capital(text) : text;
+  if (BUSINESS_WORDS.test(name) || /\d|&/.test(name)) return { client_type: 'business', business_name: name };
+  if (name.includes(',')) {
+    const [last, ...first] = name.split(',');
+    return { first_name: first.join(' ').trim(), last_name: last.trim() };
+  }
+  const words = name.split(' ');
+  return words.length === 1 ? { last_name: name } : { first_name: words.slice(0, -1).join(' '), last_name: words[words.length - 1] };
+}
+
 /** What's kept across a reload: everything typed except the birth date. */
 export function storedStartDraft(draft: StartDraft): string {
   return JSON.stringify({ ...draft, date_of_birth: undefined });

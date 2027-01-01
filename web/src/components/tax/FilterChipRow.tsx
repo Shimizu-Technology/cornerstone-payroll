@@ -1,4 +1,5 @@
 import { useId, useState, type ReactElement, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { SlidersHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -54,6 +55,24 @@ export function FilterChip({ label, active, onClick, count, disabled = false, do
         </span>
       )}
     </button>
+  );
+}
+
+/** A count that opens its own list: looks like a chip, and is a link. */
+export function FilterChipLink({ label, count, to, danger = false }: { label: string; count: number; to: string; danger?: boolean }): ReactElement {
+  return (
+    <Link
+      to={to}
+      className={cn(
+        'inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border bg-white px-3.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10 sm:pointer-coarse:min-h-11',
+        danger
+          ? 'border-danger-200 text-danger-700 hover:border-danger-300 hover:bg-danger-50'
+          : 'border-neutral-300 text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60',
+      )}
+    >
+      <span>{label}</span>{' '}
+      <span className={cn('font-medium tabular-nums', danger ? 'text-danger-700' : 'text-neutral-600')}>{count}</span>
+    </Link>
   );
 }
 

@@ -20,6 +20,7 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useTaxFind } from '@/hooks/useTaxFind';
 import { useSupportSession } from '@/lib/support-session';
 import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
@@ -29,7 +30,7 @@ import { cn } from '@/lib/utils';
 import { buildNavigationContext, canUseTaxNavigation, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
 import { taxClientPath, taxReturnPath } from '@/lib/tax-practice';
-import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
+import type { TaxPracticeContext } from '@/services/tax-practice';
 
 type CommandPaletteMode = 'all' | 'companies';
 
@@ -62,7 +63,6 @@ interface CommandItem {
 
 const MAX_COMMAND_RESULTS = 20;
 const RESERVED_CLIENT_SLOTS = 3;
-const TAX_RESULTS_PER_LIST = 5;
 
 const EMPTY_QUERY_PRIORITY: readonly string[] = [
   'client-inbox',
@@ -167,56 +167,33 @@ export function CommandPalette({
   const taxSearchAllowed = canUseTaxNavigation({ user, isClient, isSuperAdmin, activeOrganizationId, supportSession, taxContext });
   const [query, setQuery] = useState('');
   const typed = query.trim();
-  const taxQuery = typed.slice(0, 100);
   const searchOrganization = activeOrganizationId ?? user?.organization_id;
-  const taxRequest = useMemo(() => (
-    open && mode !== 'companies' && taxSearchAllowed && user?.id && taxQuery
-      ? { query: taxQuery, organization: searchOrganization, userId: user.id } : null
-  ), [mode, open, searchOrganization, taxSearchAllowed, taxQuery, user?.id]);
-  const [taxAnswer, setTaxAnswer] = useState<{ request: typeof taxRequest; items: CommandItem[]; failed?: boolean }>();
-  // An answer is only usable for the exact search that started it, including its firm and login.
-  const currentTaxAnswer = taxRequest && taxAnswer?.request === taxRequest ? taxAnswer : null;
-
-  useEffect(() => {
-    if (!taxRequest) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      const q = taxRequest.query;
-      Promise.all([
-        taxPracticeApi.listClients({ q, archived: 'all', per_page: TAX_RESULTS_PER_LIST }, controller.signal),
-        taxPracticeApi.listReturns({ q, state: 'all', per_page: TAX_RESULTS_PER_LIST }, controller.signal),
-      ]).then(([clients, returns]) => {
-        if (controller.signal.aborted) return;
-        const clientResults: CommandItem[] = clients.items.slice(0, TAX_RESULTS_PER_LIST).map((client) => ({
-          id: `tax-client-${client.id}`,
-          label: client.display_name,
-          group: 'Tax client',
-          description: [client.archived ? 'Archived' : null, client.phone].filter(Boolean).join(' · '),
-          icon: <Users className="h-4 w-4" />,
-          keywords: [],
-          kind: 'navigation',
-          href: taxClientPath(client.id),
-        }));
-        const returnResults: CommandItem[] = returns.items.slice(0, TAX_RESULTS_PER_LIST).map((item) => ({
-          id: `tax-return-${item.id}`,
-          label: item.client_display_name ?? 'Tax client',
-          group: item.return_type === 'notice' ? 'Tax letter' : 'Tax return',
-          description: [item.tax_year, (item.return_type === 'notice' && item.notice_number?.trim()) || item.form_type].filter(Boolean).join(' · '),
-          icon: item.return_type === 'notice' ? <Mail className="h-4 w-4" /> : <FileStack className="h-4 w-4" />,
-          keywords: [],
-          kind: 'navigation',
-          href: taxReturnPath(item.id),
-        }));
-        setTaxAnswer({ request: taxRequest, items: [...clientResults, ...returnResults] });
-      }).catch(() => {
-        if (!controller.signal.aborted) setTaxAnswer({ request: taxRequest, items: [], failed: true });
-      });
-    }, 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [taxRequest]);
+  const taxFind = useTaxFind({
+    typed: query, enabled: open && mode !== 'companies' && taxSearchAllowed, organization: searchOrganization, userId: user?.id,
+  });
+  const taxAnswer = taxFind.answer;
+  const taxItems = useMemo<CommandItem[]>(() => [
+    ...(taxAnswer?.clients ?? []).map((client): CommandItem => ({
+      id: `tax-client-${client.id}`,
+      label: client.display_name,
+      group: 'Tax client',
+      description: [client.archived ? 'Archived' : null, client.phone].filter(Boolean).join(' · '),
+      icon: <Users className="h-4 w-4" />,
+      keywords: [],
+      kind: 'navigation',
+      href: taxClientPath(client.id),
+    })),
+    ...(taxAnswer?.returns ?? []).map((item): CommandItem => ({
+      id: `tax-return-${item.id}`,
+      label: item.client_display_name ?? 'Tax client',
+      group: item.return_type === 'notice' ? 'Tax letter' : 'Tax return',
+      description: [item.tax_year, (item.return_type === 'notice' && item.notice_number?.trim()) || item.form_type].filter(Boolean).join(' · '),
+      icon: item.return_type === 'notice' ? <Mail className="h-4 w-4" /> : <FileStack className="h-4 w-4" />,
+      keywords: [],
+      kind: 'navigation',
+      href: taxReturnPath(item.id),
+    })),
+  ], [taxAnswer]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const commandButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -427,9 +404,10 @@ export function CommandPalette({
       .map((row) => row.command);
   }, [mode, query, visibleCommands]);
 
-  const filteredCommands = useMemo(() => currentTaxAnswer?.items.length
-    ? [...matchingCommands, ...currentTaxAnswer.items]
-    : matchingCommands, [currentTaxAnswer, matchingCommands]);
+  const filteredCommands = useMemo(
+    () => (taxItems.length ? [...matchingCommands, ...taxItems] : matchingCommands),
+    [matchingCommands, taxItems],
+  );
 
   const safeSelectedIndex = filteredCommands.length === 0
     ? -1
@@ -560,7 +538,7 @@ export function CommandPalette({
           </div>
 
           <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
-            {filteredCommands.length === 0 && (!taxRequest || currentTaxAnswer) ? (
+            {filteredCommands.length === 0 && !taxFind.searching ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>
                 <p className="mt-1 text-sm text-neutral-500">{emptyDescription}</p>
@@ -611,10 +589,10 @@ export function CommandPalette({
                 ))}
               </div>
             )}
-            {taxRequest && !currentTaxAnswer && (
+            {taxFind.searching && (
               <p role="status" className="px-3 py-2 text-sm text-neutral-600">Searching Tax Practice…</p>
             )}
-            {currentTaxAnswer?.failed && (
+            {taxAnswer?.failed && (
               <p role="status" className="px-3 py-2 text-sm text-neutral-600">Tax search couldn’t load.</p>
             )}
           </div>

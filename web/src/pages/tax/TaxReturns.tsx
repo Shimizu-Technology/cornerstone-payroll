@@ -14,6 +14,7 @@ import { TaxDialog } from '@/components/tax/TaxFormParts';
 import { PersonSelect } from '@/components/tax/TaxPickers';
 import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { TaxReturnRows } from '@/components/tax/TaxReturnRows';
+import { useLiveReturns } from '@/hooks/useLiveReturns';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { TaxReturnsBulkBar } from '@/components/tax/TaxReturnsBulkBar';
 import {
@@ -260,6 +261,17 @@ export function TaxReturns(): ReactElement {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [filterKey, page, attempt]);
+
+  // A change by somebody else shows by itself, without moving the list under whoever is using it.
+  const listRef = useRef<HTMLDivElement>(null);
+  const readAgain = useCallback((signal: AbortSignal) => taxPracticeApi.listReturns({
+    ...(JSON.parse(filterKey) as Omit<TaxReturnFilters, 'page' | 'per_page'>), counts: true, page, per_page: PER_PAGE, refresh: true,
+  }, signal), [filterKey, page]);
+  const live = useLiveReturns({
+    listRef, result, setResult, read: readAgain, listKey: `${page}:${filterKey}`, choosing: selectedIds.size > 0,
+    paused: loading || savingRowId !== null || bulkBusy || allMatching || params.has('new') || Boolean(reviewPrompt?.open) || Boolean(bulkConfirm?.open),
+    onRefused: () => setAttempt((value) => value + 1),
+  });
 
   const staffPeople = useTaxStaffPeople(context, { seedReturns: result?.items, skipReturnsFetch: true });
 
@@ -671,7 +683,7 @@ export function TaxReturns(): ReactElement {
   const finishedCount = counts?.finished ?? 0;
   const offerFinished = allOpen && finishedCount > 0;
   const showFinished = () => setParam({ ...NO_CHIPS, state: 'finished' });
-  const hasMessage = Boolean(inlineError || inlineNotice || selectionHint || bulkReport);
+  const hasMessage = Boolean(inlineError || inlineNotice || selectionHint || bulkReport || live.waiting || live.outOfDate);
   const narrowed = query !== '' || Boolean(clientId || year || reviewerParam || returnType || jurisdiction || payment);
 
   return (
@@ -866,7 +878,7 @@ export function TaxReturns(): ReactElement {
           )}
         </div>
       ) : result ? (
-        <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
+        <div ref={listRef} tabIndex={-1} className={cn('outline-none', loading && 'opacity-60 transition-opacity motion-reduce:transition-none')} aria-busy={loading || undefined}>
           <TaxReturnRows
             items={displayedItems}
             stages={stages}
@@ -922,6 +934,18 @@ export function TaxReturns(): ReactElement {
             </Alert>
           )}
           {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
+          {live.outOfDate && (
+            <Alert className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>We couldn’t check for changes, so this list may be out of date. We’ll keep trying.</span>
+              <Button type="button" variant="outline" loading={live.checking} onClick={live.checkNow}>Check now</Button>
+            </Alert>
+          )}
+          {live.waiting && !live.outOfDate && (
+            <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>The list changed while you were using it.</span>
+              <Button type="button" variant="outline" onClick={live.showLatest}>Show the latest</Button>
+            </Alert>
+          )}
           {selectionHint && <Alert tone="info" role="status">{selectionHint}</Alert>}
           {bulkReport && (
             <Alert tone={bulkReport.tone} className="space-y-2">

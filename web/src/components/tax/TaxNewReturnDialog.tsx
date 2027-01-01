@@ -42,6 +42,8 @@ interface TaxNewReturnDialogProps {
   clientId?: number | null;
   /** That client, once it has loaded. */
   client?: NewReturnClient;
+  /** Start with someone new, filled in from what was typed to look for them. Keep the same object while the form is open. */
+  typed?: Partial<StartDraft>;
   onClose: () => void;
   onStarted: (started: TaxReturnSummary) => void;
 }
@@ -153,7 +155,7 @@ function papersNote(draft: StartDraft): string {
 }
 
 /** New return: whoever it's for, the return, its fee and the papers to ask for, in one save. */
-export function TaxNewReturnDialog({ open, stages, people = [], clientId, client, onClose, onStarted }: TaxNewReturnDialogProps): ReactElement {
+export function TaxNewReturnDialog({ open, stages, people = [], clientId, client, typed, onClose, onStarted }: TaxNewReturnDialogProps): ReactElement {
   const context = useTaxPractice();
   const draftKey = startReturnDraftKey(context);
   const userId = context.user_id;
@@ -175,6 +177,12 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
     setFailure(undefined);
     setKnown(undefined);
     setSaved(undefined);
+    if (typed && Object.keys(typed).length > 0) {
+      // They just looked for this person, so an older unfinished form isn't about them.
+      setRestored(false);
+      setDraft({ ...emptyStartDraft(userId), ...typed });
+      return;
+    }
     let stored = readStartDraft(readTaxSession(draftKey), userId);
     // What was typed for someone else never carries over to this client.
     if (stored && clientId && (stored.who !== 'have' || stored.tax_client_id !== clientId)) {
@@ -183,7 +191,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
     }
     setRestored(Boolean(stored));
     setDraft(stored ?? { ...emptyStartDraft(userId), ...(clientId ? { who: 'have' as const, tax_client_id: clientId } : {}) });
-  }, [open, draftKey, userId, clientId]);
+  }, [open, draftKey, userId, clientId, typed]);
 
   // The client's name arrives after the form opens when it starts from the client's page.
   useEffect(() => {

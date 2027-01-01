@@ -69,6 +69,9 @@ export const dailyTaskDraftKey = (scope: TaxStorageScope, day: string) => storag
 /** The unsaved new-transmittal draft. It names its client, so it never reappears for another one. */
 export const newTransmittalDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-transmittal-draft');
 
+/** The returns this person put off on Tax Home, for this visit only. */
+export const skippedReturnsKey = (scope: TaxStorageScope) => storageKey(scope, 'home-skipped');
+
 export function readTaxSession(key: string): string | null {
   try {
     return globalThis.sessionStorage?.getItem(key) ?? null;
@@ -141,6 +144,16 @@ export function shortReturnTitle(item: ReturnNameParts): string {
 
 /** A stage's own color, or gray for a return with no stage or a stage with no color. */
 export const stageColor = (color?: string | null): string => color ?? '#64748B';
+
+/** A light wash of the stage's own color with text dark enough to read on it, whatever color the firm picked. */
+export function stageStyle(color?: string | null): { backgroundColor: string; borderColor: string; color: string } {
+  const own = stageColor(color);
+  return {
+    backgroundColor: `color-mix(in srgb, ${own} 14%, #fff)`,
+    borderColor: `color-mix(in srgb, ${own} 35%, #fff)`,
+    color: `color-mix(in srgb, ${own} 40%, #020617)`,
+  };
+}
 
 export const JURISDICTION_LABELS: Record<TaxJurisdiction | string, string> = {
   guam: 'Guam (DRT)', federal: 'Federal (IRS)', both: 'Guam and federal', other: 'Other agency',

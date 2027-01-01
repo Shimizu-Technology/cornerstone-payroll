@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkStartDraft, emptyStartDraft, readStartDraft, startDueDate, startForm, startInput, startLabel, startPapers, startStage, storedStartDraft,
-  usualDueDate, type StartDraft,
+  typedClient, usualDueDate, type StartDraft,
 } from './tax-new-return';
 import type { TaxWorkflowStage } from '@/services/tax-practice';
 
@@ -99,5 +99,26 @@ describe('the New return form', () => {
     expect(readStartDraft(stored, 3)).toEqual({ ...typed, date_of_birth: '' });
     expect(readStartDraft('not json', 3)).toBeNull();
     expect(readStartDraft('[]', 3)).toBeNull();
+  });
+});
+
+describe('someone new, from what was typed to look for them', () => {
+  it.each([
+    ['rosa quan', { first_name: 'Rosa', last_name: 'Quan' }],
+    ['Quan, Rosa Marie', { first_name: 'Rosa Marie', last_name: 'Quan' }],
+    ['Ana de la Cruz', { first_name: 'Ana de la', last_name: 'Cruz' }],
+    ['quan', { last_name: 'Quan' }],
+    ['MacArthur', { last_name: 'MacArthur' }],
+    ['  harbor  kitchen llc ', { client_type: 'business', business_name: 'Harbor Kitchen LLC' }],
+    ['Smith & Sons', { client_type: 'business', business_name: 'Smith & Sons' }],
+    ['671-555-0142', { phone: '671-555-0142' }],
+    ['rosa@example.com', { email: 'rosa@example.com' }],
+    ['0142', { phone: '0142' }],
+    ['12', {}],
+    ['CP2000', {}],
+    ['LT-11', {}],
+    ['', {}],
+  ])('reads “%s”', (typed, expected) => {
+    expect(typedClient(typed)).toEqual(expected);
   });
 });
