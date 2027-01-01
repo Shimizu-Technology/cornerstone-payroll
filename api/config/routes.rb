@@ -192,6 +192,7 @@ Rails.application.routes.draw do
           collection do
             get :options
             get :summary
+            get :board
             post :bulk
             # A client, their return, its fee and the papers to ask for, in one save.
             post :start, to: "tax_return_starts#create"
