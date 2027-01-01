@@ -141,11 +141,13 @@ module Api
           nil
         end
 
+        # A payment saved before its history entry kept its ID never asked to
+        # close anything, so it can't close the return now either.
         def moved_since?(payment)
           events = @tax_return.workflow_events
           recorded = events.where(event_type: "payment_updated")
             .where("tax_return_workflow_events.metadata @> ?", { payment_id: payment.id }.to_json).minimum(:id)
-          recorded.present? && events.where(event_type: "status_changed").exists?([ "tax_return_workflow_events.id > ?", recorded ])
+          recorded.nil? || events.where(event_type: "status_changed").exists?([ "tax_return_workflow_events.id > ?", recorded ])
         end
 
         def refuse_close(code, error)
