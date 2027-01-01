@@ -269,6 +269,7 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
           tax_return_id: record.id, linked: true, invoice_id: 401, invoice_number: 'INV-0042', status: 'draft', total: '250.0',
           amount_paid: '0.0', balance_due: '250.0', paid: false, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9,
         };
+        record.linked_invoice_id = state.invoice.invoice_id;
         return json({ invoice_link: state.invoice }, 201);
       }
       if (rest === '/invoice_link/sync_payment') {

@@ -253,7 +253,8 @@ export class SampleFirm {
     if (path === '/tax_practice/returns/71/bill') {
       if (request.method() === 'GET') return json({ preview: {
         method: 'portal', show_return: !this.returnShown, balance_cents: this.fee - this.paid,
-        skip_reason: null, skip_label: null, test_capture: false,
+        skip_reason: null, skip_label: null, test_capture: false, recipient_email: CLIENT.email,
+        confirmation_digest: 'example-confirmation',
       } });
       this.returnShown = true;
       this.billShown = true;

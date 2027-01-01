@@ -51,7 +51,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await checkPage(page, 'all-left-staff-bill');
       await page.getByRole('button', { name: 'Send the bill' }).click();
       await page.getByRole('dialog').getByRole('button', { name: 'Send the bill' }).click();
-      await expect(sharing.getByText(/can see this bill when they sign in/)).toBeVisible();
+      await expect(sharing.getByText('The client can see this bill online.')).toBeVisible();
       await page.goto('/tax/returns/71');
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await checkPage(page, 'all-left-staff-overview');
