@@ -26,7 +26,7 @@ for (const width of [1280, 390]) {
         else if (path.endsWith('/check_register')) result = { check_register: { rows: [{
           source_type: 'payroll_item', source_id: 42, status: 'prepared', payee: 'Avery Example',
           check_number: '8101', amount: '960.00', register_date: '2026-10-08', previous_check_numbers: [],
-        }], summary: {} } };
+        }], summary: { outstanding_count: 0, reconciled_count: 0, action_required_count: 0, by_status: {} } } };
         else if (path.endsWith('/payroll_liability_center')) result = { payroll_liability_center: null };
         await route.fulfill({ json: result });
       });
