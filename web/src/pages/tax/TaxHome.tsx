@@ -380,7 +380,11 @@ export function TaxHome(): ReactElement {
   const myTasks = data?.tasks ?? NO_TASKS;
   const tasks = useHeld(myTasks, myTasks.map((task) => task.id).join(','), tasksInUse && home?.fresh === false);
 
-  const shownTasks = useMemo(() => tasks.shown.map((task) => ticked.get(task.id) ?? task), [tasks.shown, ticked]);
+  // Held rows keep their order, but each shows its newest state: a tick made here, then the server's latest.
+  const shownTasks = useMemo(() => {
+    const newest = new Map(myTasks.map((task) => [task.id, task]));
+    return tasks.shown.map((task) => ticked.get(task.id) ?? newest.get(task.id) ?? task);
+  }, [tasks.shown, myTasks, ticked]);
 
   const staffPeople = useTaxStaffPeople(context, { skipReturnsFetch: true });
   const skipRequest = useRef<AbortController>(undefined);

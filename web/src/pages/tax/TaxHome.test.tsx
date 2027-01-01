@@ -427,6 +427,26 @@ describe('staying current', () => {
     expect(screen.getByText('New one')).toBeTruthy();
   });
 
+  it('keeps a tick when a refresh brings another task while the list is in use, and the next press undoes it', async () => {
+    renderHome();
+    const box = await screen.findByRole('checkbox', { name: 'Call about the extension' }) as HTMLInputElement;
+    box.matches = (selector: string) => selector === ':focus-visible' || Element.prototype.matches.call(box, selector);
+    act(() => { box.focus(); });
+    const done = task({ status: 'completed', done: true });
+    mocks.workApi.updateDailyTask.mockResolvedValue(done);
+    await act(async () => { fireEvent.click(box); });
+    mocks.taxApi.getHome.mockResolvedValue(homeOf({ tasks: [task({ id: 52, title: 'New one' }), done, task({ id: 51, title: 'Scan the W-2' })] }));
+    await aMinute();
+    expect(screen.getByText(/Your tasks changed\./)).toBeTruthy();
+    expect(screen.queryByText('New one')).toBeNull();
+    expect(box.checked).toBe(true);
+    expect(mocks.workApi.updateDailyTask).toHaveBeenCalledTimes(1);
+    mocks.workApi.updateDailyTask.mockResolvedValue(task({}));
+    await act(async () => { fireEvent.click(box); });
+    expect(box.checked).toBe(false);
+    expect(mocks.workApi.updateDailyTask).toHaveBeenLastCalledWith(50, { status: 'in_progress' });
+  });
+
   it('never undoes a tick that is being saved, or asks while a form is open', async () => {
     renderHome();
     const box = await screen.findByRole('checkbox', { name: 'Call about the extension' });
