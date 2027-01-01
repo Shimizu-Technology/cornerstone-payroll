@@ -62,7 +62,7 @@ module TaxReturns
         build(template, "Your tax return is ready for your review and signature", "Ready for your signature",
           [ "#{what.capitalize} is ready for you to review and sign. This is your e-file authorization " \
             "(Form 8879). We can file once it's signed." ],
-          office: office, portal_line: "Sign in to your client portal to review and sign.",
+          office: office, portal_line: "Sign in to your client portal to look it over. Then come by our office to sign, or call us to set a time.",
           office_line: "Please call us to set up a time to review and sign.")
       when "filing"
         build(template, "Your tax return has been sent for filing", "Your return is being filed",

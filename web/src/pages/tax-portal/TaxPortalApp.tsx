@@ -81,15 +81,15 @@ export default function TaxPortalApp({ host }: { host: TaxPortalHost }): ReactEl
 
   const firmName = branding.state === 'ready' ? branding.branding?.name ?? null : null;
   useEffect(() => {
-    document.title = firmName ? `${firmName} · Tax portal` : 'Tax portal';
+    document.title = firmName ? `${firmName} · Your taxes` : 'Your taxes';
   }, [firmName]);
 
   if (branding.state === 'loading') return <TaxPortalFrame firmName={null} busy />;
   if (branding.state === 'failed') {
-    return <TaxPortalUnavailable firmName={null} reason="The portal couldn’t be reached. Check your internet connection and try again." onRetry={() => setAttempt((value) => value + 1)} />;
+    return <TaxPortalUnavailable firmName={null} reason="This page couldn’t be reached. Check your internet connection and try again." onRetry={() => setAttempt((value) => value + 1)} />;
   }
   if (!branding.branding) {
-    return <TaxPortalUnavailable firmName={null} reason="This tax portal isn’t open. If you were sent this link, contact your tax preparer for the right one." />;
+    return <TaxPortalUnavailable firmName={null} reason="This page isn’t open. If you were sent this link, ask your tax office for the right one." />;
   }
 
   const firm = branding.branding;
@@ -99,7 +99,7 @@ export default function TaxPortalApp({ host }: { host: TaxPortalHost }): ReactEl
     </TaxPortalSessionProvider>
   );
   if (!clerkPubKey) {
-    return import.meta.env.DEV ? session(developmentAuth) : <TaxPortalUnavailable firmName={firm.name} reason="Sign-in isn’t set up for this portal yet. Contact your tax preparer." />;
+    return import.meta.env.DEV ? session(developmentAuth) : <TaxPortalUnavailable firmName={firm.name} reason="Sign-in isn’t set up here yet. Call our office." />;
   }
   return (
     <ClerkProvider

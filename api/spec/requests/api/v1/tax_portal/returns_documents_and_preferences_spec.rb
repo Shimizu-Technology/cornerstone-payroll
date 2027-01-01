@@ -3,7 +3,7 @@
 require "rails_helper"
 
 # p3.03 (#984): Tax Client Portal core APIs behind TaxPortal::BaseController:
-# published returns with stage progress and action items, clean-only document
+# published returns with their headline and steps, clean-only document
 # downloads, 50 MB portal uploads into quarantine scanning, and the acting
 # contact's own notification preference. The main flows run under the real
 # non-owner payroll_app role, so the tax_portal_* policies are proven too.
@@ -162,7 +162,7 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       allow(RlsContextGuard).to receive(:mode).and_return("raise")
     end
 
-    it "lists only published returns with stage progress, action items and clean-only document counts" do
+    it "lists only published returns with where each one stands, and only clean files" do
       available = clean_document!(published, visible: true)
       staff { TaxReturnWorkflowEvent.record!(published, admin, "sent_back", "Sent back: Internal review note") }
       clean_document!(published, visible: false)
@@ -176,23 +176,17 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       returns = response.parsed_body.fetch("returns")
       expect(returns.pluck("id")).to eq([ published.id, closed.id ])
       summary = returns.first
-      expect(summary).to include("tax_year" => 2026, "form_type" => "1040", "documents_enabled" => true,
-        "documents" => { "available_count" => 1, "processing_count" => 0, "blocked_count" => 0 })
-      expect(summary.fetch("current_stage")).to include("id" => stages.fetch("documents_pending").id,
-        "portal_action_kind" => "documents_needed")
-      progress = summary.fetch("progress")
-      expect(progress.size).to eq(8)
-      expect(progress.pluck("state").tally).to eq("complete" => 1, "current" => 1, "upcoming" => 6)
-      expect(summary.fetch("action_items")).to eq([ { "kind" => "documents_needed",
-        "message" => "Upload the documents your tax preparer asked for.", "upload_allowed" => true } ])
-      expect(returns.second.fetch("action_items")).to eq([])
+      expect(summary).to include("title" => "2026 tax return", "headline" => "We need papers from you", "action_needed" => true,
+        "documents_enabled" => true, "papers_needed" => "any")
+      expect(summary.fetch("steps").pluck("key", "state")).to eq([ %w[papers current], %w[preparing upcoming], %w[signing upcoming], %w[done upcoming] ])
+      expect(returns.second).to include("headline" => "We’re preparing your return", "action_needed" => false)
       expect(response.body).not_to include("Internal staff note", "Internal review note", "notes", "base_fee_cents",
         "assigned_to", "review_approval_event_id", "requires_review_before_entry", "self_approval_policy")
 
       get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("return", "id")).to eq(published.id)
-      expect(response.parsed_body.fetch("return")).not_to have_key("review")
+      expect(response.parsed_body.fetch("return")).to include("other_returns_count" => 1)
       expect(response.body).not_to include("Internal review note", "requires_review_before_entry")
 
       # A hidden return, another client's return and a missing ID are the same 404.
@@ -215,6 +209,87 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       expect(audit_entries).to all(have_attributes(actor_type: "tax_client"))
     end
 
+    # The whole of what a tax client is sent about a return. Add a field here
+    # only after asking whether its client may know it.
+    it "sends exactly these fields, and nothing only staff know" do
+      preparer = create(:user, organization: org, company: nil, role: :tax_only, name: "Private Preparer", clerk_id: "user_p286_preparer")
+      tax_grant!(preparer, org)
+      staff do
+        published.update!(assigned_to: preparer, due_on: Date.new(2029, 3, 9), base_fee_cents: 77_700, payment_notes: "Internal fee note",
+          stage: stages.fetch("documents_pending").tap { |stage| stage.update!(name: "Internal stage name", description: "Ask them on Friday.") })
+        TaxReturnWorkflowEvent.record!(published, admin, "sent_back", "Sent back: Internal review note")
+        TaxDocumentRequest.create!(organization: org, tax_client: client, tax_return: published, label: "W-2", category: "w2",
+          note: "From your employer", needed_by: Date.new(2027, 3, 10), asked_at: Time.current, asked_by: admin)
+      end
+      shared = clean_document!(published, visible: true)
+      staff_only = clean_document!(published, visible: false)
+      staff do
+        shared.update!(description: "Internal file note")
+        staff_only.update!(description: "Internal worksheet")
+      end
+      enforce_as_runtime_role!
+
+      get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
+      shown = response.parsed_body.fetch("return")
+      list_keys = %w[id title letter headline line office_words action_needed finished steps documents_enabled papers_needed
+        document_requests bill fee_for]
+      expect(shown.keys).to match_array(list_keys + %w[letter_about other_returns_count])
+      expect(shown.fetch("steps").flat_map(&:keys).uniq).to match_array(%w[key state])
+      expect(shown.fetch("document_requests").sole.keys).to match_array(%w[id label category note needed_by status ask_round ask_again_reason
+        file_problem received_at on_paper document_id])
+      expect(shown).to include("bill" => nil, "fee_for" => nil, "letter_about" => nil, "office_words" => "Ask them on Friday.")
+      private_facts = [ preparer.name, admin.name, "Internal", "2029", "777" ]
+      expect(response.body).not_to include(*private_facts)
+
+      get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)
+      expect(response.parsed_body.fetch("returns").map(&:keys)).to all(match_array(list_keys))
+      expect(response.body).not_to include(*private_facts)
+
+      get "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(taxpayer)
+      expect(response.parsed_body.fetch("documents").sole.keys).to match_array(%w[id tax_return_id category filename content_type byte_size
+        scan_status downloadable upload_source uploaded_by_you created_at])
+      expect(response.body).not_to include(*private_facts)
+
+      staff { published.reload.update!(bill_shared: true) }
+      get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
+      expect(response.parsed_body.dig("return", "bill").keys).to match_array(%w[status fee_cents paid_cents credit_cents overpaid_cents
+        balance_cents due_on how_to_pay])
+      expect(response.body).not_to include(preparer.name, admin.name, "Internal", "2029")
+    end
+
+    it "opens only for the people it belongs to" do
+      other_org = create(:organization, name: "Reef Tax Services")
+      outsider = create(:user, organization: other_org, company: nil, role: :tax_only, clerk_id: "user_p286_outsider")
+      payroll_only = create(:user, organization: org, company: company, role: :employee, clerk_id: "user_p286_payroll")
+      revoked = create(:user, organization: org, company: nil, role: :tax_only, clerk_id: "user_p286_revoked")
+      tax_grant!(outsider, other_org)
+      tax_grant!(revoked, org).tap do |grant|
+        TenantScope.as_system(reason: "Revoke a spec Tax grant") { grant.update!(status: "revoked", revoked_at: Time.current, revoked_by: admin) }
+      end
+      neighbor = create(:user, organization: org, company: nil, role: :tax_client, email: "synthetic.neighbor.p286@example.test", clerk_id: "user_p286_neighbor")
+      active_link!(neighbor, relationship: "self", tax_client: other_client)
+      enforce_as_runtime_role!
+
+      paths = [ "/api/v1/tax_portal/returns/#{published.id}", "/api/v1/tax_portal/returns/#{published.id}/documents" ]
+      paths.each do |path|
+        get path, headers: headers_for(taxpayer)
+        expect(response).to have_http_status(:ok), path
+        [ outsider, payroll_only, revoked, neighbor ].each do |user|
+          get path, headers: headers_for(user)
+          expect(response).to have_http_status(:not_found), "#{user.clerk_id} #{path}: #{response.body}"
+          expect(response.body).not_to include("2026 tax return", "We need")
+        end
+        get path, headers: { "Origin" => portal_origin }
+        expect(response).to have_http_status(:unauthorized)
+      end
+      [ outsider, payroll_only, revoked ].each do |user|
+        get "/api/v1/tax_portal/returns", headers: headers_for(user)
+        expect(response).to have_http_status(:not_found)
+      end
+      get "/api/v1/tax_portal/returns", headers: headers_for(neighbor)
+      expect(response.parsed_body.fetch("returns").pluck("id")).to eq([ other_return.id ])
+    end
+
     it "returns an empty list when nothing is published for the active profile" do
       staff { TaxReturn.where(tax_client_id: client.id).update_all(portal_visible: false) }
       enforce_as_runtime_role!
@@ -230,10 +305,8 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
 
       get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
       expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body.dig("return", "action_items")).to eq([ {
-        "kind" => "documents_received", "message" => "We received an upload for this return. Your tax preparer can tell you if anything else is needed.",
-        "upload_allowed" => true
-      } ])
+      expect(response.parsed_body.fetch("return")).to include("headline" => "We got what you sent", "action_needed" => false,
+        "line" => "We’re looking it over. If we need anything else, it will show here. Nothing for you to do right now.")
     end
 
     it "keeps asking for documents if the only portal uploads were blocked" do
@@ -244,8 +317,7 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
 
       get "/api/v1/tax_portal/returns/#{published.id}", headers: headers_for(taxpayer)
       expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body.dig("return", "action_items", 0, "kind")).to eq("documents_needed")
-      expect(response.parsed_body.dig("return", "documents", "blocked_count")).to eq(2)
+      expect(response.parsed_body.fetch("return")).to include("headline" => "We need papers from you", "papers_needed" => "any")
     end
 
     it "uploads into quarantine, scans, and serves a signed link only once the file is clean" do
@@ -351,7 +423,7 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
 
     get "/api/v1/tax_portal/returns", headers: headers_for(representative)
     expect(response).to have_http_status(:ok), response.body
-    expect(response.parsed_body.fetch("returns").first.fetch("action_items").first).to include("upload_allowed" => false)
+    expect(response.parsed_body.fetch("returns").first).to include("headline" => "We’re waiting for papers")
 
     post "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(representative), params: { file: upload_file }
     expect(response).to have_http_status(:forbidden)

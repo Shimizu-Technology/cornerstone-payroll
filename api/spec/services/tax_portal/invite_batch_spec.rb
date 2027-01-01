@@ -116,6 +116,10 @@ RSpec.describe TaxPortal::InviteBatch, :rls do
     moved_mail = sent.find { |payload| payload[:to] == legacy.email }
     expect(new_mail[:text]).to include("has set up a secure client portal for you", "https://batch-firm.portal.#{portal_domain}/invite#token=")
     expect(moved_mail[:text]).to include("has moved to a new secure client portal", "old portal password doesn't carry over")
+    # Returns aren't signed there, so neither says they are.
+    expect(new_mail[:text]).to include("You can follow your returns, see what we need from you and send papers from your phone or computer.")
+    expect(moved_mail[:text]).to include("You can follow your returns, see what we need from you and send papers there.")
+    expect(sent.map { |payload| "#{payload[:text]} #{payload[:html]}" }).to all(satisfy { |mail| mail !~ /sign forms/i })
 
     # The staged legacy link was converted in place, keeping its mark.
     expect(links_for(legacy).map(&:id)).to eq([ staged.id ])

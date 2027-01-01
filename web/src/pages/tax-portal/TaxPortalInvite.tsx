@@ -66,7 +66,7 @@ export function TaxPortalInvite(): ReactElement {
 
   let body: ReactElement;
   if (supportToken) {
-    body = <Alert tone="warning">Support views can’t accept a tax portal invitation.</Alert>;
+    body = <Alert tone="warning">Support views can’t accept a client’s invitation.</Alert>;
   } else if (!token) {
     body = <Alert tone="warning">This invitation link is incomplete. Open the link from your invitation email again, or ask your tax preparer to send a new one.</Alert>;
   } else if (!auth.loaded) {
@@ -80,12 +80,12 @@ export function TaxPortalInvite(): ReactElement {
       <div className="mx-auto max-w-xl space-y-4">
         <h1 className="font-display text-2xl font-extrabold text-neutral-950">Accept your invitation</h1>
         <p className="text-base leading-7 text-neutral-700">
-          {firmName ?? 'Your tax preparer'} invited you to their tax portal. Accepting adds this tax profile to your sign-in.
+          {firmName ?? 'Your tax preparer'} invited you to see your taxes online. Accepting adds this tax profile to your sign-in.
         </p>
         {step.kind === 'problem' && <Alert tone={step.openPortal ? 'info' : 'error'}>{step.message}</Alert>}
         <div className="flex flex-col gap-2 sm:flex-row">
           {step.kind === 'problem' && step.openPortal ? (
-            <Link to={PORTAL_RETURNS_PATH} className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800">Open your portal</Link>
+            <Link to={PORTAL_RETURNS_PATH} className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800">Open your taxes</Link>
           ) : step.kind === 'problem' && step.deadLink ? null : (
             <Button type="button" size="lg" loading={step.kind === 'redeeming'} loadingLabel="Accepting…" onClick={() => { void accept(); }}>Accept invitation</Button>
           )}

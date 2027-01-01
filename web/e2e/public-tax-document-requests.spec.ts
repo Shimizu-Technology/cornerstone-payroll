@@ -12,7 +12,7 @@ const VIEWPORTS = [
   { name: 'desktop', viewport: { width: 1280, height: 800 }, mobile: false },
 ] as const;
 
-const ALL_DONE = 'You’ve sent everything we asked for. Nothing else is needed from you right now.';
+const ALL_DONE = 'We’re looking them over. Nothing for you to do right now.';
 
 async function checkPage(page: Page, name?: string, fullPage = true): Promise<void> {
   const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
@@ -51,39 +51,36 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
       // The client's side of the same return.
       const client = await context.newPage();
-      await firm.openPortal(client, '/returns');
-      await expect(client.getByText('2 things are waiting for you to send.')).toBeVisible();
+      await firm.openPortal(client, '/returns?all=1');
+      await expect(client.getByRole('link', { name: /We need 2 papers from you/ })).toBeVisible();
       await checkPage(client, '3-client-returns');
-      await client.getByRole('link', { name: /2026 Individual return/ }).click();
-      const list = client.getByRole('list', { name: 'Documents we asked for' });
+      await client.getByRole('link', { name: /2026 tax return/ }).click();
+      const list = client.getByRole('list', { name: 'Papers we need' });
       await expect(list.getByRole('listitem')).toHaveCount(2);
       await expect(list.getByText('The one from Sample Bank')).toBeVisible();
-      await expect(client.getByText('Documents Pending')).toHaveCount(2);
-      await expect(client.getByText('We’re waiting for your documents.')).toBeVisible();
+      await expect(list.getByText('We need it by Jan 31')).toHaveCount(2);
+      await expect(client.getByRole('heading', { level: 1, name: 'We need 2 papers from you' })).toBeVisible();
       await checkPage(client, '4-client-what-is-needed');
 
-      const send = list.getByRole('button', { name: 'Send this: 1099-INT' });
-      if (mobile) await expectTouchTarget(send);
-      await send.click();
-      const form = client.getByRole('form', { name: 'Send “1099-INT”' });
-      await form.locator('input[type=file]').first().setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
+      const form = client.getByRole('form', { name: 'Send 1099-INT' });
+      await expectTouchTarget(form.getByRole('button', { name: 'Send 1099-INT' }));
+      await form.locator('input[type=file]').setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
       await checkPage(client, '5-client-sending');
-      await form.getByRole('button', { name: 'Send document' }).click();
-      await expect(client.getByText('Thanks, we got “1099-INT”. We’re checking the file for viruses now.')).toBeVisible();
-      await expect(client.getByText('1 thing is waiting for you to send.')).toBeVisible();
-      await expect(list.getByText(/^Thanks, we got it ·/)).toHaveCount(1);
+      await form.getByRole('button', { name: 'Send it' }).click();
+      await expect(client.getByText('Thanks, we got “1099-INT”. If there’s a problem with the file, it will say so here.')).toBeVisible();
+      await expect(client.getByRole('heading', { level: 1, name: 'We need one paper from you' })).toBeVisible();
+      await expect(list.getByRole('listitem')).toHaveCount(1);
+      await expect(client.getByRole('list', { name: 'Your papers' }).getByText('interest-form.pdf')).toBeVisible();
       expect(firm.uploads[0]).toContain('name="ask_round"');
       await checkPage(client, '6-client-after-sending');
 
-      await list.getByRole('button', { name: 'Send this: Photo ID' }).click();
-      const second = client.getByRole('form', { name: 'Send “Photo ID”' });
-      await second.locator('input[type=file]').last().setInputFiles({ name: 'photo-id.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('sample') });
-      await second.getByRole('button', { name: 'Send document' }).click();
+      const second = client.getByRole('form', { name: 'Send Photo ID' });
+      await second.locator('input[type=file]').setInputFiles({ name: 'photo-id.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('sample') });
+      await second.getByRole('button', { name: 'Send it' }).click();
+      await expect(client.getByRole('heading', { level: 1, name: 'We have your papers' })).toBeVisible();
       await expect(client.getByText(ALL_DONE)).toBeVisible();
-      // Nothing else on the page says otherwise.
-      await expect(client.getByText(/Documents Pending|Waiting for the client/)).toHaveCount(0);
-      await expect(client.getByText('We’re looking over what you sent.')).toBeVisible();
-      await expect(client.getByRole('form', { name: 'Send a document' })).toBeVisible();
+      await expect(list).toHaveCount(0);
+      await expect(client.getByRole('button', { name: 'Send another paper' })).toBeVisible();
       await checkPage(client, '7-client-all-done');
 
       // Staff see both land, and ask for one again.
@@ -166,16 +163,18 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       firm.verdict = 'infected';
       firm.add('1099-INT', '1099_int');
       await firm.openPortal(page, '/returns/71?profile=11');
-      await page.getByRole('button', { name: 'Send this: 1099-INT' }).press('Enter');
-      const form = page.getByRole('form', { name: 'Send “1099-INT”' });
-      await expect(form.getByRole('button', { name: 'Choose a file' }).first()).toBeFocused();
-      await form.locator('input[type=file]').first().setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
-      await form.getByRole('button', { name: 'Send document' }).press('Enter');
+      const start = page.getByRole('button', { name: 'Send 1099-INT' });
+      const chooser = page.waitForEvent('filechooser');
+      await start.press('Enter');
+      await (await chooser).setFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
+      const send = page.getByRole('button', { name: 'Send it' });
+      await expect(send).toBeFocused();
+      await send.press('Enter');
       await expect(page.getByText(ALL_DONE)).toBeVisible();
-      await expect(page.getByText('The file you sent has a virus in it, so we can’t open it. Please send a clean copy.')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText('The file sent for this has a virus in it, so we can’t open it. Please send a clean copy.')).toBeVisible({ timeout: 20_000 });
       await expect(page.getByText(ALL_DONE)).toHaveCount(0);
       await expect(page.getByText(/^Thanks, we got/)).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Send this: 1099-INT' })).toBeVisible();
+      await expect(start).toBeVisible();
       await checkPage(page, '10-client-file-refused');
     });
 
@@ -184,16 +183,15 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const item = firm.add('1099-INT', '1099_int');
       firm.duringUpload = () => { item.status = 'cancelled'; };
       await firm.openPortal(page, '/returns/71?profile=11');
-      await page.getByRole('button', { name: 'Send this: 1099-INT' }).click();
-      const form = page.getByRole('form', { name: 'Send “1099-INT”' });
-      await form.locator('input[type=file]').first().setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
-      await form.getByRole('button', { name: 'Send document' }).click();
-      const explained = page.getByText('Your file was sent. Your tax preparer no longer needs “1099-INT”, so there’s nothing more to do for it.');
-      await expect(page.getByRole('list', { name: 'Documents we asked for' })).toHaveCount(0);
+      const form = page.getByRole('form', { name: 'Send 1099-INT' });
+      await form.locator('input[type=file]').setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
+      await form.getByRole('button', { name: 'Send it' }).click();
+      const explained = page.getByText('Your file was sent. We don’t need “1099-INT” any more, so there’s nothing else to do for it.');
+      await expect(page.getByRole('list', { name: 'Papers we need' })).toHaveCount(0);
       await expect(explained).toBeVisible();
-      await expect(page.locator('#portal-request-message')).toBeFocused();
+      await expect(page.locator(':focus')).toHaveText(/^Your file was sent\. We don’t need “1099-INT” any more/);
       await expect(page.getByText('interest-form.pdf')).toBeVisible();
-      await expect(page.getByText(/Upload the documents your tax preparer asked for/)).toHaveCount(0);
+      await expect(page.getByRole('heading', { level: 1, name: 'We don’t need any papers right now' })).toBeVisible();
       await checkPage(page, '12-client-cancelled-while-sending');
     });
 
@@ -210,8 +208,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
       firm.viewOnly = true;
       await firm.openPortal(page, '/returns/71?profile=11');
-      await expect(page.getByText('1 thing is still needed from the taxpayer.')).toBeVisible();
-      await expect(page.getByRole('list', { name: 'Documents we asked for' }).getByText('1099-INT')).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: 'We’re waiting for one paper' })).toBeVisible();
+      await expect(page.getByRole('list', { name: 'Papers we need' }).getByText('1099-INT')).toBeVisible();
       await expect(page.getByRole('button', { name: /^Send/ })).toHaveCount(0);
       await checkPage(page);
     });
