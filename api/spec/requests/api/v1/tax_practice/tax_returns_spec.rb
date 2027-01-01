@@ -362,6 +362,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
     create_return!(form_type: "1040")
     outsider = create(:user, organization: other_org, company: nil, role: :tax_only, clerk_id: "user_tr_outsider")
     portal_client = create(:user, organization: organization, company: company, role: :client, clerk_id: "user_tr_client")
+    employee = create(:user, organization: organization, company: company, role: :employee, clerk_id: "user_tr_employee")
     tax_workspace_on!(other_org)
     tax_grant!(outsider, other_org)
 
@@ -374,7 +375,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch(key)).to be_empty
 
-      [ payroll_only, portal_client ].each do |user|
+      [ payroll_only, portal_client, employee ].each do |user|
         get path, headers: tax_sign_in(user), params: query
         expect(response).to have_http_status(:forbidden)
         expect(response.parsed_body).not_to have_key(key)
