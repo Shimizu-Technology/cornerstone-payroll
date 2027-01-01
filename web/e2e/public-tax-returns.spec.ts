@@ -241,6 +241,11 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
         Object.assign(record, { amount_paid_cents: paid, balance_due_cents: balance, payment_status: balance === 0 ? 'paid' : 'partially_paid' });
         return json({ ...state.paymentsFor(record), payment: state.payments.at(-1) }, 201);
       }
+      if (rest === '/document_requests' && method === 'GET') return json({
+        document_requests: [],
+        email: { will_email: false, subject: null, skip_reason: null, skip_label: null, hold_minutes: 5 },
+        portal: { portal_on: true, return_shown: false, uploads_on: true, client_has_login: true },
+      });
       if (rest === '/events') return json({ events: record.events });
       if (rest === '/documents' && method === 'GET') {
         return json({

@@ -115,7 +115,7 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
             <DetailItem label="Agency" value={returnAgency(taxReturn)} />
             <DetailItem label={isLetter ? "What the letter is about" : "Form"} value={taxReturn.form_type && taxReturn.form_type !== 'general' ? taxReturn.form_type : 'Not set'} />
             <DetailItem label="Priority" value={PRIORITY_LABELS[taxReturn.priority ?? 'normal']} />
-            <DetailItem label="Received" value={taxReturn.received_at ? formatGuamDate(taxReturn.received_at) : 'Not recorded'} />
+            {!isLetter && <DetailItem label="Received" value={taxReturn.received_at ? formatGuamDate(taxReturn.received_at) : 'Not recorded'} />}
             {taxReturn.completed_at && <DetailItem label="Finished" value={formatGuamDate(taxReturn.completed_at)} />}
             {isLetter && <>
               {taxReturn.notice_category && <DetailItem label="Kind of letter" value={NOTICE_CATEGORY_LABELS[taxReturn.notice_category]} />}
