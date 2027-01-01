@@ -23,7 +23,7 @@ function billPlan(preview: TaxBillPreview, name: string): string {
   const shared = preview.show_return ? ' This also shows them the return’s progress.' : '';
   const email = preview.skip_label ? ` No email will go out. ${preview.skip_label}.`
     : preview.test_capture ? ' This copy saves a test email. No email goes to the client.' : ' They’ll get an email in about 5 minutes.';
-  return `${name} can see the bill on their phone.${shared}${email}`;
+  return `The bill will be available in the client portal.${shared}${email}`;
 }
 
 type PendingBillRequest = { key: string; dueOn: string; plan: TaxBillConfirmation };
@@ -197,7 +197,8 @@ export function TaxBillSharing({ taxReturn, onSaved }: {
         ? <p className="text-sm text-neutral-700">The client can see this bill online.</p>
         : <p className="text-sm text-neutral-700">The client can’t see this bill online.</p>}
       {last?.changed && bill.balance_cents > 0 && <p className="text-sm text-neutral-700">
-        {shown ? 'The client can see the updated bill. Send it again to let them know.' : 'The bill changed. Send it again so the client has the new bill.'}
+        {taxReturn.bill_delivery?.test_capture ? 'The bill changed. Prepare another test bill to check it.'
+          : shown ? 'The client can see the updated bill. Send it again to let them know.' : 'The bill changed. Send it again so the client has the new bill.'}
       </p>}
       {dueDraft !== undefined && (
         <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); save({ bill_due_on: dueDraft || null }); }}>

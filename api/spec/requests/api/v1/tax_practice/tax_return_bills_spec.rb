@@ -316,7 +316,10 @@ RSpec.describe "Tax return bill delivery", type: :request do
 
   it "refuses archived clients before displaying a print option" do
     plan = preview
-    as_tax_staff(organization) { tax_client.update!(archived_at: Time.current, email: nil) }
+    as_tax_staff(organization) do
+      tax_client.update!(email: nil)
+      tax_client.archive!(preparer)
+    end
     get path, headers: tax_sign_in(preparer)
     expect(response.parsed_body).to include("code" => "bill_client_archived", "error" => /back from the archive/)
     send_bill(plan: plan)
@@ -332,10 +335,12 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(TaxReturns::StageNotice).not_to have_received(:schedule_deliveries)
   end
 
-  it "records a staged email as skipped when the delivery would include a PDF" do
-    allow(StagingOutboundPolicy).to receive(:staging?).and_return(true)
-    expect(preview).to include("skip_reason" => "bill_pdf_attachments_off")
+  it "refuses PDF attachments on a staged deployment, including an email already queued" do
     send_bill
+    allow(StagingOutboundPolicy).to receive(:staging?).and_return(true)
+    staged_plan = as_tax_staff(organization) { TaxReturns::BillDelivery.preview(tax_return, organization: organization) }
+    expect(staged_plan).to include(skip_reason: "bill_pdf_attachments_off")
+    expect(deliver(notices.sole)).to eq(:skipped)
     expect(notices.sole.skip_reason).to eq("bill_pdf_attachments_off")
     expect(PortalNotifications::Transport).not_to have_received(:deliver)
   end
@@ -477,7 +482,8 @@ RSpec.describe "Tax return bill delivery", type: :request do
     send_bill
     expect(response.parsed_body).to include("code" => "bill_invoice_unlinked", "error" => /delete the draft/)
     draft.archive!(actor: admin)
-    expect(as_tax_staff(organization) { TaxReturns::BillDelivery.detached_invoice_message(tax_return) }).to be_nil
+    get "#{path}/pdf", headers: tax_sign_in(preparer)
+    expect(response.media_type).to eq("application/pdf")
     draft.restore!(actor: admin)
     draft.issue!(actor: admin)
     send_bill

@@ -390,7 +390,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await shot(page, 'send-bill-portal-confirmed', width, card);
         await mockPortal(page, {
           status: 'due', fee_cents: 15_000, paid_cents: 0, credit_cents: 0, overpaid_cents: 0, balance_cents: 15_000,
-          due_on: state.record.bill_due_on, how_to_pay: PAY_AT_OFFICE,
+          due_on: typeof state.record.bill_due_on === 'string' ? state.record.bill_due_on : null, how_to_pay: PAY_AT_OFFICE,
         });
         await page.goto(`/returns/71?profile=11&portalHost=${PORTAL_HOST}`);
         const portalBill = page.getByRole('region', { name: 'Your bill' });
