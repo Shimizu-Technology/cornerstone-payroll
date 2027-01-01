@@ -78,6 +78,7 @@ class LettersFixture {
       });
     }
     if (path === '/admin/agency_notices/84') return json({ data: PAYROLL_DETAIL });
+    if (path === '/admin/agency_notices/linkable_amendments') return json({ data: { w2c_batches: [], form_941x_corrections: [] } });
     if (path.startsWith('/admin/agency_notices/')) return json({ data: [] });
     if (path === '/tax_practice/context') return json({ organization_id: 1, organization_name: 'Example Tax Firm', user_id: 3, grant_id: 4, demo: true, tax_role: 'admin' });
     if (path === '/tax_practice/staff_members') return json({ staff_members: STAFF });
@@ -88,7 +89,8 @@ class LettersFixture {
       const tab = url.searchParams.get('tab');
       const q = url.searchParams.get('q')?.toLowerCase();
       const rows = [...this.tax, ...(this.payroll && !url.searchParams.has('client') ? [PAYROLL] : [])].filter((row) =>
-        !q || row.client_name.toLowerCase().includes(q) || row.number.toLowerCase().includes(q));
+        !q || row.client_name.toLowerCase().includes(q) || row.number.toLowerCase().includes(q))
+        .sort((left, right) => (left.due_on ?? '').localeCompare(right.due_on ?? '') || left.kind.localeCompare(right.kind) || left.id - right.id);
       return json({
         letters: tab === 'mine' ? rows.filter((row) => row.assigned_to_id === 3) : tab === 'answered' ? [] : rows,
         counts: { to_answer: rows.length, mine: rows.filter((row) => row.assigned_to_id === 3).length, answered: 0 },
@@ -208,6 +210,7 @@ for (const viewport of VIEWPORTS) {
       await dialog.getByLabel('Date on the letter').fill('2027-01-10');
       await dialog.getByLabel('Who has it?').selectOption('7');
       await dialog.getByLabel('Scan or photo').setInputFiles(PDF);
+      await dialog.getByRole('radio', { name: 'Income tax or GRT' }).scrollIntoViewIfNeeded();
       await evidence(page, `after-form-${viewport.width}.png`);
       await dialog.getByRole('button', { name: 'Log the letter' }).click();
       await expect(dialog.getByRole('alert')).toContainText('Letter saved. The file didn’t upload.');
