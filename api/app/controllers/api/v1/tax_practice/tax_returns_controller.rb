@@ -18,20 +18,14 @@ module Api
       # with field names only. Bulk changes (POST /returns/bulk) apply the
       # same rules one return at a time and report each return's result.
       class TaxReturnsController < BaseController
+        include TaxReturnWrites
+
         PER_PAGE = 50
         MAX_PER_PAGE = 100
         MAX_EVENTS = 500
-        EDITABLE = %i[
-          tax_year return_type form_type jurisdiction priority due_on assigned_to_id reviewed_by_id filing_status filed_at
-          drt_confirmation irs_confirmation signature_status signed_at tax_outcome_status tax_outcome_amount_cents tax_outcome_notes
-          base_fee_cents discount_amount_cents discount_reason amount_paid_cents payment_status payment_notes
-          portal_visible documents_enabled bill_shared bill_due_on notes received_at notice_category notice_number notice_received_on
-          payroll_notice_reference related_tax_return_id
-        ].freeze
-        FEE_LINE_FIELDS = %i[label amount_cents notes].freeze
-        ID_FIELDS = %w[tax_client_id tax_workflow_stage_id assigned_to_id reviewed_by_id related_tax_return_id].freeze
         SUMMARY_PREVIEW = 10
-        SIGNATURE_REFUSAL = "signature_required_before_filing"
+        # What can be saved with a move: the signed form, or the filing.
+        MOVE_FACTS = %w[signature_status signed_at filing_status filed_at drt_confirmation irs_confirmation].freeze
 
         before_action :set_tax_return, only: %i[show update transition approve send_back events]
 
@@ -166,10 +160,7 @@ module Api
           return unless client
 
           @tax_audit_tax_client_id = client.id
-          if client.archived?
-            return render_tax_refused(code: "tax_client_archived", resource_type: "TaxReturn",
-              error: "Returns can't be added to an archived client")
-          end
+          return refuse_archived_client if client.archived?
 
           tax_return = TaxReturn.new(return_params.merge(organization: tax_organization, tax_client: client,
             tax_workflow_stage_id: tax_record_id(params.dig(:tax_return, :tax_workflow_stage_id))))
@@ -206,10 +197,15 @@ module Api
         end
 
         # POST /api/v1/tax_practice/returns/:id/transition
-        # { tax_workflow_stage_id }: the stage must be active and in this
-        # organization. Entering the stage the return is already in changes
-        # nothing and is logged as a read.
+        # { tax_workflow_stage_id, tax_return }: the stage must be active and
+        # in this organization. Entering the stage the return is already in
+        # changes nothing and is logged as a read. The optional tax_return
+        # holds the signature (signed or waived) or the filing details that go
+        # with the move (MOVE_FACTS): both are saved, or neither is.
         def transition
+          facts = move_facts
+          return if performed?
+
           stage = find_tax_record!(TaxWorkflowStage, params[:tax_workflow_stage_id])
           return unless stage
 
@@ -218,7 +214,7 @@ module Api
           client_email = nil
           # The client email is recorded in the move's transaction, under the
           # return's lock, so a stale concurrent move can't skip it.
-          after_record = -> { client_email = client_email_after_move(previous_stage_id) }
+          after_record = -> { client_email = client_email_after_move(previous_stage_id) unless unchanged }
           save_return!(@tax_return, stage_change: true, after_record: after_record) do
             @tax_return.lock!
             previous_stage_id = @tax_return.tax_workflow_stage_id
@@ -227,11 +223,15 @@ module Api
             locked_stage = TaxWorkflowStage.for_organization(tax_organization).lock("FOR SHARE").find(stage.id)
             unchanged = @tax_return.tax_workflow_stage_id == locked_stage.id
             @tax_return.stage = locked_stage
-            @tax_return.save! unless unchanged
+            @tax_return.assign_attributes(facts)
+            refuse_future_signing!
+            @tax_return.save! unless unchanged && facts.empty?
           end
           return if performed?
 
-          tax_audit("read", resource: @tax_return, metadata: { already_in_stage: true }) if unchanged
+          if unchanged && !@tax_return.saved_changes?
+            tax_audit("read", resource: @tax_return, metadata: { already_in_stage: true })
+          end
           render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id, client_email: client_email }
         end
 
@@ -275,127 +275,25 @@ module Api
           TaxReturns::Review.new(tax_return, actor: current_user, admin: current_tax_grant.admin?)
         end
 
-        # The client status email for the move (TaxReturns::StageNotice), or
-        # nil. skip_client_email: true records it as skipped by staff. It runs
-        # in one savepoint, so a failure is reported and never undoes the move.
-        def client_email_after_move(previous_stage_id)
-          notice = TaxReturn.transaction(requires_new: true) do
-            TaxReturns::StageNotice.enqueue_for(@tax_return, from: previous_stage_id, to: @tax_return.stage,
-              actor: current_user, skip: ActiveModel::Type::Boolean.new.cast(params[:skip_client_email]) == true)
-          end
-          notice && TaxReturns::StageNotice.payload(notice)
-        rescue StandardError => error
-          Rails.error.report(error, handled: true, context: { tax_return_id: @tax_return.id, area: "tax_stage_notice" })
-          nil
+        # The facts sent with a move, or a rendered refusal. Rails copies a
+        # plain { tax_workflow_stage_id } into tax_return, so that one is fine.
+        def move_facts
+          body = params[:tax_return]
+          return {} unless body.respond_to?(:permit)
+
+          unknown = body.keys - MOVE_FACTS - %w[tax_workflow_stage_id]
+          unknown << "signature_status" if body.key?(:signature_status) &&
+            TaxReturn::SIGNATURE_COMPLETE_STATUSES.exclude?(body[:signature_status])
+          return body.permit(*MOVE_FACTS) if unknown.empty?
+
+          render_tax_refused(code: "move_facts_invalid", resource_type: "TaxReturn",
+            error: "Only a signed or waived signature, or the filing details, can be saved with a move",
+            metadata: { tax_return_id: @tax_return.id, invalid_fields: unknown.first(10).sort })
         end
 
         def set_tax_return
           @tax_return = find_tax_record!(TaxReturn, params[:id])
           @tax_audit_tax_client_id = @tax_return&.tax_client_id
-        end
-
-        # Staff may say which day the taxpayer signed (a paper form is often
-        # recorded later). It never falls after today in Guam.
-        def refuse_future_signing!
-          return unless @tax_return.signed_at_changed? && @tax_return.signed_at.present?
-          return if @tax_return.signed_at <= Time.current.in_time_zone("Pacific/Guam").end_of_day
-
-          @tax_return.errors.add(:signed_at, "can't be in the future")
-          raise ActiveRecord::RecordInvalid, @tax_return
-        end
-
-        def return_params
-          permitted = params.require(:tax_return).permit(*EDITABLE, fee_line_items: FEE_LINE_FIELDS)
-          permitted[:fee_line_items] = [] if params[:tax_return].key?(:fee_line_items) && params[:tax_return][:fee_line_items].blank?
-          permitted
-        end
-
-        # The return's stage, locked FOR SHARE so an admin can't change its
-        # flags while the return is checked against them (the database
-        # trigger takes the same lock). A stage outside the organization isn't
-        # found and is left for validation to refuse.
-        def lock_stage_for_share!(tax_return)
-          return if tax_return.tax_workflow_stage_id.blank?
-
-          locked = TaxWorkflowStage.for_organization(tax_organization).lock("FOR SHARE").find_by(id: tax_return.tax_workflow_stage_id)
-          tax_return.stage = locked if locked
-        end
-
-        # fee_line_items, when sent, must be blank (clears them) or a list of
-        # objects; anything else is refused rather than ignored or emptied.
-        def valid_fee_line_items_shape?
-          body = params[:tax_return]
-          return true unless body.respond_to?(:key?) && body.key?(:fee_line_items)
-
-          raw = body[:fee_line_items]
-          return true if raw.nil? || raw == "" || raw == []
-          return true if raw.is_a?(Array) && raw.all? { |item| item.is_a?(ActionController::Parameters) || item.is_a?(Hash) }
-
-          render_tax_refused(code: "fee_line_items_invalid", resource_type: "TaxReturn",
-            error: "fee_line_items must be a list of objects with label and amount_cents",
-            metadata: { invalid_fields: %w[fee_line_items], tax_return_id: @tax_return&.id }.compact)
-          false
-        end
-
-        # IDs in the body must be positive bigints; a missing record is a
-        # validation error (or a logged 404 for the client).
-        def valid_reference_ids?
-          body = params[:tax_return]
-          return true unless body.respond_to?(:key?)
-
-          invalid = ID_FIELDS.select { |field| body.key?(field) && body[field].present? && tax_record_id(body[field]).nil? }
-          return true if invalid.empty?
-
-          render_tax_refused(code: "invalid_reference_id", resource_type: "TaxReturn", error: "Invalid record ID",
-            metadata: { invalid_fields: invalid })
-          false
-        end
-
-        # Runs the block in a transaction, then records the return's workflow
-        # events and the mutation, then after_record (still in the transaction).
-        # A refusal is logged and rendered as 422.
-        def save_return!(tax_return, stage_change: false, after_record: nil)
-          created = tax_return.new_record?
-          TaxReturn.transaction(requires_new: true) do
-            yield
-            next unless tax_return.saved_changes?
-
-            TaxReturnWorkflowEvent.record_return_changes!(tax_return, actor: current_user)
-            record_tax_audit!("mutation", resource: tax_return, tax_client_id: tax_return.tax_client_id, metadata: {
-              changed_fields: (tax_return.saved_changes.keys - %w[id updated_at created_at]).sort, created: created,
-              stage_id: (tax_return.tax_workflow_stage_id if stage_change || created)
-            }.compact)
-            after_record&.call
-          end
-        rescue TaxReturns::Review::Refusal => error
-          render_tax_refused(code: error.code, record: tax_return, error: error.message)
-        rescue ActiveRecord::RecordInvalid
-          if tax_return.signature_refused?
-            render_signature_refused(tax_return)
-          elsif (code = tax_return.review_refusal)
-            render_review_refused(tax_return, code)
-          else
-            render_tax_refused(code: "tax_return_invalid", record: tax_return)
-          end
-        rescue ActiveRecord::RecordNotUnique
-          tax_return.errors.add(:tax_year, "already has a return of this type and form for the client")
-          render_tax_refused(code: "tax_return_duplicate", record: tax_return)
-        rescue ActiveRecord::StatementInvalid => error
-          message = error.message
-          if message.include?(TaxReturnReviewGuards::EDIT_ERROR)
-            return render_review_refused(tax_return, TaxReturn::REVIEW_EDIT_BLOCKED)
-          end
-          if message.include?(TaxReturnReviewGuards::REVIEW_ERROR) || message.include?(TaxReturnReviewGuards::FILING_CHECK)
-            return render_review_refused(tax_return, TaxReturn::REVIEW_REQUIRED)
-          end
-          if message.include?(TaxReturnReviewGuards::APPROVAL_ERROR)
-            return render_tax_refused(code: "tax_review_stale", record: tax_return,
-              error: "This approval couldn’t be saved. Reload the return and review it again.")
-          end
-          raise unless signature_violation?(error)
-
-          tax_return.errors.add(:signature_status, TaxReturn::SIGNATURE_REQUIRED, message: "must be signed or waived first")
-          render_signature_refused(tax_return)
         end
 
         # amount_paid_cents is a total: once payments are listed one by one (or
@@ -424,22 +322,6 @@ module Api
           @tax_return.errors.add(:base, invoice.draft? ? "This return has a draft invoice. Unlink it under Invoice, then waive the fee." :
             "Void the invoice first, then waive the fee.")
           raise ActiveRecord::RecordInvalid, @tax_return
-        end
-
-        def render_review_refused(tax_return, code)
-          render_tax_refused(code: code.to_s, record: tax_return, error: TaxReturn::REVIEW_MESSAGES.fetch(code),
-            metadata: { stage_id: tax_return.tax_workflow_stage_id })
-        end
-
-        def render_signature_refused(tax_return)
-          render_tax_refused(code: SIGNATURE_REFUSAL, record: tax_return,
-            error: "The return needs a signed or waived signature before it can be filed or enter this stage",
-            metadata: { stage_id: tax_return.tax_workflow_stage_id })
-        end
-
-        def signature_violation?(error)
-          message = error.message.to_s
-          message.include?(TaxReturnWorkflowGuards::SIGNATURE_ERROR) || message.include?("tax_returns_signature_before_filing")
         end
 
         def detail(tax_return)

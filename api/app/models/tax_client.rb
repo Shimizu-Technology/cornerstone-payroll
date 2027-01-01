@@ -92,6 +92,27 @@ class TaxClient < ApplicationRecord
     names.or(where("regexp_replace(tax_clients.phone, '[^0-9]', '', 'g') LIKE ?", "%#{digits}%"))
   end
 
+  # Clients who may be the person or business being added: the same full name
+  # or business name in any case, or the same phone number however it was
+  # typed. A number saved without an area code matches on its last 7 digits.
+  def self.possible_matches(candidate)
+    found = none
+    if candidate.first_name.present? && candidate.last_name.present?
+      found = found.or(where("lower(tax_clients.first_name) = lower(?) AND lower(tax_clients.last_name) = lower(?)",
+        candidate.first_name, candidate.last_name))
+    end
+    if candidate.business_name.present?
+      found = found.or(where("lower(tax_clients.business_name) = lower(?)", candidate.business_name))
+    end
+    digits = candidate.phone.to_s.gsub(/\D/, "")
+    if digits.length >= 7
+      saved = "regexp_replace(tax_clients.phone, '[^0-9]', '', 'g')"
+      found = found.or(where("right(#{saved}, 7) = ? AND (length(#{saved}) < 10 OR ? < 10 OR right(#{saved}, 10) = ?)",
+        digits.last(7), digits.length, digits.last(10)))
+    end
+    where(system_kind: nil).merge(found)
+  end
+
   # The organization's internal firm client and whether this call created
   # it. Call it inside the organization's Tax staff scope. The savepoint keeps
   # a lost race on idx_tax_clients_one_internal_per_organization from aborting
@@ -129,6 +150,11 @@ class TaxClient < ApplicationRecord
     return business_name if business? && business_name.present?
 
     [ last_name, first_name ].compact_blank.join(", ")
+  end
+
+  # The name the way staff say it: "Mina Toves".
+  def spoken_name
+    individual? ? [ first_name, last_name ].compact_blank.join(" ") : display_name
   end
 
   # The internal firm client fails validation (and the database check).

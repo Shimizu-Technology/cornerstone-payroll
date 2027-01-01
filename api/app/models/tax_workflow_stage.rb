@@ -25,6 +25,7 @@ class TaxWorkflowStage < ApplicationRecord
   SLUG_FORMAT = /\A[a-z][a-z0-9_]{0,59}\z/
   BEHAVIOR_FLAGS = %w[requires_review_before_entry requires_signature_before_entry requests_signature_on_entry is_terminal portal_action_kind].freeze
   REVIEW_STAGE_KEY = "in_review"
+  FINISHED_STAGE_KEY = "complete"
   # The universal platform defaults an organization seeds from. Each seeded
   # stage keeps its platform_default_key, so seeding again adds only the
   # defaults the organization has never had, whatever it renamed.
@@ -91,6 +92,14 @@ class TaxWorkflowStage < ApplicationRecord
       next_position += 10
       create!(stage.merge(organization: organization, slug: slug, position: position))
     end
+  end
+
+  # The stage a closed return goes to: the seeded finished stage while it
+  # still is one, or the first finished stage of the firm's own. Locked FOR
+  # SHARE, so nobody turns it off while a return enters it. Nil if none is on.
+  def self.lock_finished(organization)
+    finished = for_organization(organization).active.where(is_terminal: true).ordered.lock("FOR SHARE").to_a
+    finished.find { |stage| stage.platform_default_key == FINISHED_STAGE_KEY } || finished.first
   end
 
   def self.unique_slug(slug, taken)
