@@ -706,14 +706,17 @@ RSpec.describe "Year-end checklist", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
-    context "for a user without access to the client" do
-      let(:other_company) { create(:company) }
-      let(:acting_user) { create(:user, company: other_company, organization: other_company.organization, role: "accountant") }
+    [ "same firm", "another firm" ].each do |boundary|
+      context "for a user from the #{boundary} without access to the client" do
+        let(:other_company) { create(:company, **(boundary == "same firm" ? { organization: company.organization } : {})) }
+        let(:acting_user) { create(:user, company: other_company, organization: other_company.organization, role: "accountant") }
 
-      it "refuses the checklist" do
-        get "/api/v1/admin/year_end/checklist", params: { year: 2026 }
+        it "refuses the checklist" do
+          get "/api/v1/admin/year_end/checklist", params: { year: 2026 }
 
-        expect(response).to have_http_status(:forbidden)
+          expect(response).to have_http_status(:forbidden)
+          expect(response.parsed_body).not_to have_key("data")
+        end
       end
     end
 

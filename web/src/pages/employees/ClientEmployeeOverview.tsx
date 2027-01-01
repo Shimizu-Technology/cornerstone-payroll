@@ -19,6 +19,8 @@ import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { WhoToCall } from '@/components/client-portal/WhoToCall';
+import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useFirmName } from '@/hooks/useFirmName';
 import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
@@ -77,6 +79,7 @@ export function ClientEmployeeOverview() {
   const [searchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
   const firmName = useFirmName();
+  const messageBlocked = useMessageFirmBlock();
   const viewOnly = useClientViewOnly();
   const { user } = useAuth();
   const timeClockApi = useMemo(() => (
@@ -209,9 +212,11 @@ export function ClientEmployeeOverview() {
             {employee.new_hire_approval_state === 'not_approved' && <p className="text-sm text-neutral-700">
               {FirmName} didn't approve this new hire. <Link to="/change-requests" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">See why in Change requests</Link>{viewOnly ? '.' : ', then fix it with Edit employee and save to send it again.'}
             </p>}
-            {showSomeoneLeft && <p className="text-sm text-neutral-700">
-              Someone left? <Link to="/messages" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">Message {firmName} with their last day.</Link>
-            </p>}
+            {showSomeoneLeft && (messageBlocked
+              ? <WhoToCall question="Need to report someone’s last day?" />
+              : <p className="text-sm text-neutral-700">
+                Someone left? <Link to="/messages" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">Message {firmName} with their last day.</Link>
+              </p>)}
             {peopleRequests && <ClientPeopleRequests
               key={`${companyId}:${employeeId}:people-requests`}
               employee={employee}

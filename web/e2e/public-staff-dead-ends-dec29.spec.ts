@@ -317,6 +317,8 @@ for (const viewport of VIEWPORTS) {
     await expect(editor.getByLabel('Name', { exact: true })).toBeFocused();
     expect(await editor.evaluate(node => node.closest('table') === null)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
+    // Measure with the same fonts before and after scrolling.
+    await page.evaluate(async () => { await document.fonts.ready; });
     const initialSave = await save.boundingBox();
     await expect(save).toBeInViewport({ ratio: 1 });
     await expect(cancel).toBeInViewport({ ratio: 1 });
