@@ -529,6 +529,32 @@ describe('PayRunWorkspace rehearsal checks', () => {
   });
 });
 
+describe('Paychecks tab order', () => {
+  afterEach(cleanup);
+  // First names and ids both run the other way from last names.
+  const people = [['Ana', 'Zabala'], ['ben', 'de leon'], ['Cai', 'Aguon'], ['Abe', 'De Leon'], ['Dee', 'Cruz']]
+    .map(([first, last], index) => ({ ...payrollItem, id: 31 + index, employee_id: 19 + index, employee_first_name: first, employee_last_name: last, employee_name: `${first} ${last}` }));
+  const shownNames = async (run: object): Promise<(string | null)[]> => {
+    vi.clearAllMocks();
+    apiMocks.activeCompany = { id: 7, payroll_environment: 'live', workspace_can_write: true };
+    apiMocks.getPayPeriod.mockResolvedValue({ pay_period: { ...payRun, parallel_run: false, payroll_items: people, ...run } });
+    apiMocks.printQueue.mockResolvedValue({ items: [] });
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/checks']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayRunWorkspace />} /></Routes></MemoryRouter>);
+    return (await screen.findAllByRole('group', { name: /^Payment record for/ })).map((card) => card.querySelector('a')!.textContent);
+  };
+
+  it('lists people by last name, then first name, before checks are numbered', async () => {
+    const byLastName = ['Cai Aguon', 'Dee Cruz', 'Abe De Leon', 'ben de leon', 'Ana Zabala'];
+    expect(await shownNames({})).toEqual(byLastName);
+    expect(screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('link')[0].textContent)).toEqual(byLastName);
+  });
+
+  it('keeps the order it had once checks are numbered', async () => {
+    expect(await shownNames({ status: 'committed', payroll_items: people.map((item, index) => ({ ...item, check_number: String(4401 + index) })) }))
+      .toEqual(['Abe De Leon', 'Ana Zabala', 'ben de leon', 'Cai Aguon', 'Dee Cruz']);
+  });
+});
+
 describe('PayRunWorkspace check status refresh', () => {
   afterEach(cleanup);
 

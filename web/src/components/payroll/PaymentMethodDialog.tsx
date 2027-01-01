@@ -95,7 +95,7 @@ export function PaymentMethodDialog({ payPeriod, item, readOnly = false, onClose
       return;
     }
     if (!activeRef.current || scopeRef.current !== savingScope) return;
-    notify({ tone: 'success', message: `${record.employee_name}: ${paymentMethodLabel(method)} for ${formatDate(payPeriod.pay_date)}. ${futureDefault ? 'They’re paid this way from now on too.' : 'How they’re paid from now on didn’t change.'} No bank transfer was sent.${payPeriod.status === 'approved' && saved.pay_period_status === 'calculated' ? ' Review and approve this payroll again.' : ''}` });
+    notify({ tone: 'success', message: `Saved. ${record.employee_name} will be paid by ${method === 'direct_deposit' ? 'direct deposit' : 'paper check'} for the ${formatDate(payPeriod.pay_date)} payday. ${futureDefault ? 'They’re paid this way from now on too.' : 'How they’re paid from now on didn’t change.'}${method === 'direct_deposit' ? ' The bank transfer is sent outside this app.' : ''}${payPeriod.status === 'approved' && saved.pay_period_status === 'calculated' ? ' Review and approve this payroll again.' : ''}` });
     const reapprovals = saved.payment_method_review?.reapproval_pay_period_ids || [];
     if (reapprovals.length) notify({ tone: 'warning', message: `Review and approve pay runs ${reapprovals.map(id => `#${id}`).join(', ')} again before processing. Their recorded delivery choices were preserved.` });
     setSaving(false);

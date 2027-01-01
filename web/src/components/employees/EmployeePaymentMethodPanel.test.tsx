@@ -21,7 +21,7 @@ describe('employee future payment default', () => {
     await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(19, { payment_delivery_method: 'direct_deposit' }, 6));
     expect(refresh).toHaveBeenCalledOnce();
-    expect(screen.getByText(/paid by direct deposit from now on/)).toBeTruthy();
+    expect(screen.getByText('Saved. Avery Example will be paid by direct deposit from now on. Payrolls already started keep the method they have.')).toBeTruthy();
   });
   it('says there are no bank numbers to enter, only for direct deposit', async () => {
     const user = userEvent.setup();

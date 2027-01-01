@@ -39,7 +39,7 @@ export function EmployeePaymentMethodPanel({ employee, onEmployeeReload }: { emp
       return;
     }
     if (!activeRef.current || scopeRef.current !== savingScope) return;
-    notify({ tone: 'success', message: `${[employee.first_name, employee.middle_name, employee.last_name].filter(Boolean).join(' ')}: paid by ${method === 'direct_deposit' ? 'direct deposit' : 'paper check'} from now on. Payrolls already started keep the method they have. No bank transfer was sent.` });
+    notify({ tone: 'success', message: `Saved. ${[employee.first_name, employee.middle_name, employee.last_name].filter(Boolean).join(' ')} will be paid by ${method === 'direct_deposit' ? 'direct deposit' : 'paper check'} from now on. Payrolls already started keep the method they have.` });
     const reapprovals = saved.payment_method_review?.reapproval_pay_period_ids || [];
     if (reapprovals.length) notify({ tone: 'warning', message: `The delivery choices were preserved. Review and approve pay runs ${reapprovals.map(id => `#${id}`).join(', ')} again before processing; their older payment-method snapshots were updated.` });
     setSaving(false);

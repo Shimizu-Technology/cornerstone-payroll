@@ -1,6 +1,7 @@
 
 
 import { paymentMethodLabel } from '@/lib/employee-payment-delivery';
+import { inCheckOrderUntilNumbered } from '@/lib/payroll-payment-label';
 
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -42,7 +43,7 @@ export function PayRunSupportingDetails({
           </div>
           <p className="mt-2 text-xs text-neutral-600">A change here affects this run only. Change the employee profile to set the default for future runs. Unreviewed profiles safely default to paper check.</p>
           <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-            {payableItems.map((item) => (
+            {inCheckOrderUntilNumbered(payableItems).map((item) => (
               <div key={item.id} className="flex min-w-0 flex-col items-stretch justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm sm:flex-row sm:items-center">
                 <span className="min-w-0 sm:flex-1">
                   <span className="block break-words font-medium text-neutral-950 sm:truncate">{item.employee_name}</span>
