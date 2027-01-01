@@ -20,6 +20,8 @@ const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded-fu
 /** A refused stage change, in plain English. */
 function stageProblem(error: unknown): string {
   switch (errorCode(error)) {
+    case 'stage_has_unapproved_returns':
+      return 'Returns in this stage still need approval. Move them back for review before turning on this rule.';
     case 'stage_has_unsigned_returns':
       return 'Some returns already in this stage don’t have a signed or waived signature yet, so it can’t start requiring one. Get those signatures, or move those returns back, then try again. Nothing was changed.';
     case 'workflow_stage_limit':
@@ -44,6 +46,7 @@ function StageFlags({ stage }: { stage: TaxWorkflowStage }): ReactElement {
   return (
     <span className="flex flex-wrap gap-1.5">
       {!stage.is_active && <Badge>Turned off</Badge>}
+      {stage.requires_review_before_entry && <Badge variant="warning">Approval needed first</Badge>}
       {stage.requires_signature_before_entry && <Badge variant="warning">Signature needed first</Badge>}
       {stage.requests_signature_on_entry && <Badge variant="info">Asks for a signature</Badge>}
       {stage.is_terminal && <Badge variant="success">Final stage</Badge>}
@@ -59,6 +62,7 @@ interface StageForm {
   description: string;
   color: string;
   notify_client: boolean;
+  requires_review_before_entry: boolean;
   requires_signature_before_entry: boolean;
   requests_signature_on_entry: boolean;
   is_terminal: boolean;
@@ -67,12 +71,13 @@ interface StageForm {
 
 const EMPTY_FORM: StageForm = {
   name: '', slug: '', description: '', color: '#3b82f6', notify_client: false, requires_signature_before_entry: false,
-  requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none',
+  requires_review_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none',
 };
 
 function formFrom(stage: TaxWorkflowStage): StageForm {
   return {
     name: stage.name, slug: stage.slug, description: stage.description ?? '', color: stage.color ?? '#3b82f6',
+    requires_review_before_entry: stage.requires_review_before_entry ?? false,
     notify_client: stage.notify_client, requires_signature_before_entry: stage.requires_signature_before_entry,
     requests_signature_on_entry: stage.requests_signature_on_entry, is_terminal: stage.is_terminal, portal_action_kind: stage.portal_action_kind,
   };
@@ -114,6 +119,7 @@ function StageDialog({ stage, nextPosition, onClose, onSaved }: StageDialogProps
       description: form.description.trim() || null,
       color: form.color || null,
       notify_client: form.notify_client,
+      requires_review_before_entry: form.requires_review_before_entry,
       requires_signature_before_entry: form.requires_signature_before_entry,
       requests_signature_on_entry: form.requests_signature_on_entry,
       is_terminal: form.is_terminal,
@@ -160,6 +166,12 @@ function StageDialog({ stage, nextPosition, onClose, onSaved }: StageDialogProps
           </div>
         </FieldGroup>
         <FieldGroup title="Rules this stage enforces">
+          <CheckboxRow
+            label="Needs a reviewer’s approval before a return can enter"
+            hint="Letters can still enter this stage without approval."
+            checked={form.requires_review_before_entry}
+            onChange={(value) => update({ requires_review_before_entry: value })}
+          />
           <CheckboxRow
             label="Needs the taxpayer’s signature before a return can enter"
             hint="Returns can’t move into this stage until their signature is marked Signed or Waived. Use it for filing and later stages."

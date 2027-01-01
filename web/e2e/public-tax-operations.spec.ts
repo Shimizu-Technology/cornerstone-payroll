@@ -301,6 +301,57 @@ async function expectStickyTable(page: Page, name: string): Promise<void> {
   expect(sticky).toEqual({ head: 'sticky', first: 'sticky' });
 }
 
+test('landscape printing includes every Daily tasks row and the final column', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Only Chromium exports print PDFs in Playwright');
+  await page.setViewportSize({ width: 1056, height: 816 });
+  const state = await mockApi(page);
+  const titles = Array.from({ length: 32 }, (_, index) => `Sample task ${String(index + 1).padStart(2, '0')}`);
+  state.daily = titles.map((title, index) => ({
+    id: index + 1, title, task_date: '2026-12-08', position: index,
+    priority: index === titles.length - 1 ? 'urgent' : 'normal', status: 'not_started', done: false,
+    assigned_to_name: 'Example Preparer', reviewed_by_name: 'Example Reviewer',
+  }));
+  await page.route('**/api/v1/release_notes/unread_count', (route) => route.fulfill({
+    json: { unread_count: 1, has_unread: true, major_note: { id: 1, title: 'Sample release banner', what_changed: 'Example update' } },
+  }));
+  await page.goto('/tax/daily-tasks?date=2026-12-08&scope=firm');
+  const table = page.getByRole('table', { name: 'Daily tasks' });
+  await expect(table.locator('tbody tr')).toHaveCount(titles.length);
+  const banner = page.getByTestId('major-release-banner');
+  await expect(banner).toBeVisible();
+
+  await page.emulateMedia({ media: 'print' });
+  const shell = page.getByTestId('app-shell');
+  const tableBox = await table.boundingBox();
+  const shellBox = await shell.boundingBox();
+  if (!tableBox || !shellBox) throw new Error('The Daily tasks table must be visible in print.');
+  expect(shellBox.y + shellBox.height).toBeGreaterThanOrEqual(tableBox.y + tableBox.height);
+  await expect(banner).toBeHidden();
+
+  const bytes = await page.pdf({ format: 'Letter', landscape: true });
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const loading = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
+  try {
+    const pdf = await loading.promise;
+    expect(pdf.numPages).toBeGreaterThan(1);
+    const content = [];
+    for (let index = 1; index <= pdf.numPages; index += 1) {
+      const printedPage = await pdf.getPage(index);
+      const viewport = printedPage.getViewport({ scale: 1 });
+      expect(viewport.width).toBeGreaterThan(viewport.height);
+      const text = await printedPage.getTextContent();
+      content.push(text.items.flatMap((item) => 'str' in item ? [item.str] : []).join(' '));
+    }
+    const printed = content.join(' ');
+    for (const title of titles) expect(printed).toContain(title);
+    expect(printed).toContain('Priority');
+    expect(printed).toContain('Urgent');
+    expect(printed).not.toContain('Sample release banner');
+  } finally {
+    await loading.destroy();
+  }
+});
+
 for (const viewport of VIEWPORTS) {
   const phone = viewport.width < 640;
 
@@ -313,7 +364,9 @@ for (const viewport of VIEWPORTS) {
       const state = await mockApi(page);
       await page.goto('/tax/operations?view=templates');
       await expect(page.getByRole('heading', { name: 'Recurring work', exact: true })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Recurring work/ })).toHaveAttribute('aria-current', 'page');
+      if (phone) await page.getByRole('button', { name: /open navigation/i }).click();
+      await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Recurring work', exact: true })).toHaveAttribute('aria-current', 'page');
+      if (phone) await page.getByRole('button', { name: 'Close navigation' }).click();
       await expect(page.getByText('Migrated history · read-only').first()).toBeVisible();
 
       await page.getByRole('button', { name: 'New template' }).click();
@@ -382,7 +435,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/daily-tasks?scope=firm');
       await expect(page.getByText(/All dates and times are Guam time\./)).toBeVisible();
       await expect(page.getByText('Board date', { exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /open navigation/i })).toHaveCount(phone ? 1 : 0);
       await page.getByRole('button', { name: 'Add a task' }).first().click();
       await expectFooterOnScreen(page, 'Add a task', 'Add task', viewport.height);
       const dialog = page.getByRole('dialog', { name: 'Add a task' });
@@ -475,10 +528,11 @@ for (const viewport of VIEWPORTS) {
     test('J3: Tax employees see no audit log tab and an admin-only notice, with no audit log request', async ({ page }) => {
       const state = await mockApi(page, { taxRole: 'employee' });
       await page.goto('/tax/transmittals');
-      const nav = page.getByRole('navigation', { name: 'Tax Practice', exact: true });
-      await expect(nav.getByRole('link', { name: 'Transmittals' })).toBeVisible();
-      await expect(nav.getByRole('link', { name: 'Audit log' })).toHaveCount(0);
-      await expect(nav.getByRole('link', { name: 'Settings' })).toHaveCount(0);
+      if (phone) await page.getByRole('button', { name: /open navigation/i }).click();
+      const more = page.getByRole('navigation', { name: 'Main menu' }).getByRole('group', { name: 'More', exact: true });
+      await expect(more.getByRole('link', { name: 'Transmittals' })).toBeVisible();
+      await expect(more.getByRole('link', { name: 'Audit log' })).toHaveCount(0);
+      await expect(more.getByRole('link', { name: 'Practice settings' })).toHaveCount(0);
       await page.goto('/tax/audit-logs');
       await expect(page.getByRole('heading', { name: 'This page is for Tax admins' })).toBeVisible();
       await expect(page.getByRole('button', { name: /Export/ })).toHaveCount(0);

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 import { mockPhoneLayoutApi } from './helpers/phone-layout-fixtures';
 import type { CompanyModule } from '../src/services/module-switches';
 import type { FinalPayRehearsal, SeparationPreview } from '../src/services/final-pay-rehearsals';
@@ -172,6 +173,7 @@ for (const viewport of VIEWPORTS) {
       });
 
       await page.goto('/companies/1/operating-profile');
+      await openPart(page, 'Modules');
       await expect(page.getByRole('heading', { name: 'Final pay rehearsal' })).toBeVisible();
       await page.getByRole('button', { name: 'Turn on Final pay rehearsal' }).click();
       await page.getByRole('button', { name: 'Confirm turn on' }).click();

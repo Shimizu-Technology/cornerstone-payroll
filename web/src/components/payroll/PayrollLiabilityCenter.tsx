@@ -7,6 +7,7 @@ import { AlertTriangle, CalendarClock, CheckCircle2, ReceiptText } from 'lucide-
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { LiabilityDueDateEditor } from './LiabilityDueDateEditor';
 import { formatCurrency } from '@/lib/utils';
 import { payrollLiabilityCenterApi } from '@/services/api';
@@ -16,6 +17,7 @@ import type {
   PayrollLiabilityCenterObligation,
   PayrollLiabilityObligationStatus,
 } from '@/types';
+import { AlreadyPaidButton } from './AlreadyPaidButton';
 import { RemittanceRecordingPanel } from './RecordPaymentDialog';
 import { OBLIGATION_STATUS, PAYMENT_STATUS, paymentLinkPath } from '@/components/checks/paymentStatus';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
@@ -28,7 +30,10 @@ interface Props {
   estimateSettingsPath?: string;
   paydayId?: number;
   error: string | null;
-  onPrepare: (obligations: PayrollLiabilityCenterObligation[]) => void;
+  /** View-only people see what is owed and paid, and nothing that changes it. */
+  readOnly?: boolean;
+  /** `paid`: the payment was already made outside the app, and is being recorded. */
+  onPrepare: (obligations: PayrollLiabilityCenterObligation[], options?: { paid?: boolean }) => void;
   onUpdated: (center: PayrollLiabilityCenterData) => void;
 }
 
@@ -62,10 +67,51 @@ const CATEGORY_LABELS: Record<string, string> = {
   other_payroll_liability: 'Other payroll liability',
 };
 
+/** One agency's payment for several paydays, before it is prepared. */
+interface Combining {
+  companyId: number;
+  authority: string;
+  /** The paydays and amounts as they were when the window opened. */
+  opened: string;
+}
+
+// What a payment would cover now: an unpaid payday with something not prepared yet.
+function preparable(obligations: PayrollLiabilityCenterObligation[]) {
+  return obligations.filter((item) => item.status !== 'paid' && item.unreserved_amount > 0);
+}
+
+function coverage(obligations: PayrollLiabilityCenterObligation[]): string {
+  return obligations.map((item) => `${item.key}=${Math.round(item.unreserved_amount * 100)}`).join('|');
+}
+
+/**
+ * Taxes owed, and the window that shows what a combined payment covers. The
+ * window keeps only the client and the agency: its paydays and amounts always
+ * come from the newest figures, and it closes once there is nothing to combine.
+ */
+export function PayrollLiabilityCenter(props: Props) {
+  const { center, selectedCompanyId, loading, error, readOnly = false, onPrepare } = props;
+  const [combining, setCombining] = useState<Combining | null>(null);
+  const covered = combining && center && !readOnly && !error && center.company_id === combining.companyId
+    && (selectedCompanyId === null || selectedCompanyId === combining.companyId)
+    ? preparable(unpaidByAgency(center).find((group) => group.authority === combining.authority)?.obligations ?? []) : [];
+  // Closed for good, so it can't come back by itself after a switch there and back.
+  if (combining && covered.length < 2) setCombining(null);
+  return <>
+    <LiabilityCenter {...props} onCombine={(authority, obligations) => {
+      if (center) setCombining({ companyId: center.company_id, authority, opened: coverage(obligations) });
+    }} />
+    {combining && covered.length > 1 && <CombinedPaymentDialog obligations={covered} checking={loading} changed={coverage(covered) !== combining.opened}
+      onClose={() => setCombining(null)} onContinue={() => { setCombining(null); onPrepare(covered); }} />}
+  </>;
+}
+
 // Every unpaid amount always shows, whatever its date, so last December's
 // taxes don't drop off on January 1. The date range narrows only the paid
 // history listed below them. Record payment always reads the whole center.
-export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, paydayId, loading, error, onPrepare, onUpdated }: Props) {
+function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, paydayId, loading, error, readOnly = false, onPrepare, onUpdated, onCombine }: Props & {
+  onCombine: (authority: string, obligations: PayrollLiabilityCenterObligation[]) => void;
+}) {
   const firm = useFirmName();
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -79,7 +125,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
     activeFirstPage?.rows.map(row => [`${row.pay_period_id}:${row.authority}`, row]),
   ), [activeFirstPage]);
 
-  const unpaidGroups = useMemo(() => groupByAuthority((center?.obligations ?? []).filter((obligation) => obligation.status !== 'paid')), [center]);
+  const unpaidGroups = useMemo(() => (center ? unpaidByAgency(center) : []), [center]);
   const unpaidByMonth = useMemo(() => {
     const months = new Map<string, number>();
     for (const { pay_date, outstanding_amount } of center?.obligations ?? []) {
@@ -135,8 +181,8 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
   const paydayObligations = paydayId === undefined ? [] : center.obligations.filter(row => row.pay_period_id === paydayId);
   return (
     <Card className="@container overflow-hidden">
-      <RemittanceRecordingPanel key={`remittance-recording-${center.company_id}`} center={center} onUpdated={onUpdated}>
-        {(recordAction) => <>
+      <RemittanceRecordingPanel key={`remittance-recording-${center.company_id}`} center={center} readOnly={readOnly} onUpdated={onUpdated}>
+        {(recordAction, recordingPending) => <>
       {paydayId !== undefined && (
         <section aria-labelledby="this-payday-taxes" className="space-y-3 border-b border-neutral-200 p-4 sm:p-6">
           <h2 id="this-payday-taxes" className="text-base font-semibold text-neutral-950">
@@ -175,13 +221,12 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
       </div>
 
       {showEstimates && (
-        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} onUpdated={onUpdated} onFirstPage={setFirstPage} />
+        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} readOnly={readOnly} onUpdated={onUpdated} onFirstPage={setFirstPage} />
       )}
 
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}
 
       <h2 className="px-4 pt-4 text-base font-semibold text-neutral-950 sm:px-6 sm:pt-6">Unpaid <span className="font-normal text-neutral-600">· every payroll, newest first</span></h2>
-      <p className="px-4 pt-1 text-sm leading-6 text-neutral-600 sm:px-6" data-testid="liability-due-date-owner">{sentenceStart(firm)} staff set each due date on its row. Estimates are shown separately from dates staff enter.</p>
       {unpaidGroups.length === 0 ? (
         <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">Nothing unpaid</p><p className="mt-2 text-sm text-neutral-500">{center.obligations.length === 0 ? 'Committed payrolls will appear here automatically.' : 'Every committed payroll’s taxes are paid.'}</p></div>
       ) : (
@@ -189,35 +234,38 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
           {unpaidGroups.map(({ authority, obligations }) => {
             const unreserved = obligations.reduce((sum, item) => sum + Math.max(item.unreserved_amount, 0), 0);
             const outstanding = obligations.reduce((sum, item) => sum + item.outstanding_amount, 0);
-            const preparable = obligations.filter((item) => item.unreserved_amount > 0);
+            const combinable = preparable(obligations);
             return (
               <section key={authority} className="p-4 sm:p-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                   <div>
                     <h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3>
                     <p className="mt-2 text-sm text-neutral-600">{balanceText(outstanding)} across all unpaid paydays.</p>
-                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} hasMoreEstimates={activeFirstPage?.pagination.next_page != null} asOf={center.as_of} />
+                    <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} hasMoreEstimates={activeFirstPage?.pagination.next_page != null} asOf={center.as_of}
+                      firm={sentenceStart(firm)} settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} />
                   </div>
-                  {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
+                  {!readOnly && combinable.length > 1 && <Button type="button" wrap className="lg:shrink-0" onClick={() => onCombine(authority, combinable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
 
                 <div className="@container mt-4 overflow-hidden rounded-xl border border-neutral-200">
                   {obligations.map((obligation) => {
                     return (
-                      <div key={obligation.key} className="grid grid-cols-3 gap-4 border-t border-neutral-100 bg-white p-4 first:border-t-0 @min-[64rem]:grid-cols-[minmax(12rem,1.2fr)_minmax(13rem,1.3fr)_repeat(3,minmax(5rem,.55fr))_minmax(14rem,.9fr)] @min-[64rem]:items-center">
-                        <div className="col-span-full @min-[64rem]:col-span-1"><p className="font-semibold text-neutral-950">{formatDateRange(obligation.period_start, obligation.period_end)}</p><p className="mt-2 text-xs text-neutral-600">Payday {formatDate(obligation.pay_date)}</p><Badge className={`mt-2 ${STATUS_CLASS[obligation.status]}`}>{OBLIGATION_STATUS[obligation.status].label}</Badge></div>
-                        <div className="col-span-full @min-[64rem]:col-span-1"><p className="text-xs font-semibold text-neutral-600">What this includes</p><div className="mt-2 flex flex-wrap gap-2">{obligation.categories.map((category) => <span key={category.category} className="rounded-lg bg-neutral-100 px-2 py-1 text-xs text-neutral-700">{CATEGORY_LABELS[category.category] || category.category.replaceAll('_', ' ')} · {formatCurrency(category.amount)}</span>)}</div></div>
+                      <div key={obligation.key} className="grid grid-cols-3 gap-x-4 gap-y-3 border-t border-neutral-100 bg-white p-4 first:border-t-0 @min-[72rem]:grid-cols-[minmax(12rem,1.2fr)_minmax(13rem,1.3fr)_repeat(3,minmax(7.5rem,.55fr))_minmax(14rem,.9fr)] @min-[72rem]:items-center">
+                        <div className="col-span-full @min-[72rem]:col-span-1"><p className="font-semibold text-neutral-950">{formatDateRange(obligation.period_start, obligation.period_end)}</p><p className="mt-2 text-xs text-neutral-600">Payday {formatDate(obligation.pay_date)}</p><Badge className={`mt-2 ${STATUS_CLASS[obligation.status]}`}>{OBLIGATION_STATUS[obligation.status].label}</Badge>{obligation.status === 'overdue' && obligation.due_date && <span className="ml-2 text-sm font-medium text-danger-700">Was due {formatDate(obligation.due_date)}</span>}</div>
+                        <div className="col-span-full @min-[72rem]:col-span-1"><p className="text-xs font-semibold text-neutral-600">What this includes</p><div className="mt-2 flex flex-wrap gap-2">{obligation.categories.map((category) => <span key={category.category} className="rounded-lg bg-neutral-100 px-2 py-1 text-xs text-neutral-700">{CATEGORY_LABELS[category.category] || category.category.replaceAll('_', ' ')} · <span className="whitespace-nowrap">{formatCurrency(category.amount)}</span></span>)}</div></div>
                         <Amount label="Calculated" value={obligation.calculated_amount} />
                         <Amount label="Paid" value={obligation.paid_amount} tone="success" />
                         <Amount label={obligation.outstanding_amount < 0 ? 'Overpaid by' : 'Still owed'} value={Math.abs(obligation.outstanding_amount)} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
-                        <div className="col-span-full @min-[64rem]:col-span-1">
+                        <div className="col-span-full @min-[72rem]:col-span-1">
                           <LiabilityDueDateEditor key={center.company_id} companyId={center.company_id}
                             obligation={obligation} displayEstimate={estimateByObligation.get(`${obligation.pay_period_id}:${obligation.authority}`)}
-                            settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} firm={sentenceStart(firm)}
+                            readOnly={readOnly}
                             saving={savingKey === obligation.key} disabled={savingKey !== null}
                             onSave={(date, reason, estimateShown) => saveDueDate(obligation, date, reason, estimateShown)} />
-                          {obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
-                          {obligation.outstanding_amount > 0 && recordAction?.(obligation)}
+                          {!readOnly && obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
+                          {!readOnly && obligation.outstanding_amount > 0 && (recordAction?.(obligation)
+                            // Where this client doesn't record payments here, a payment already made is saved and marked paid on Payments.
+                            || (!recordingPending && obligation.unreserved_amount > 0 && <AlreadyPaidButton onClick={() => onPrepare([obligation], { paid: true })} />))}
                           {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared on Payments; mark it paid only after it is actually issued.</p>}
                         </div>
                         <LinkedPayments obligation={obligation} />
@@ -267,23 +315,25 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
 
         </>}
       </RemittanceRecordingPanel>
-      <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Due dates are set and checked by {firm} staff. Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
+      <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
     </Card>
   );
 }
 
 function Summary({ label, detail, value, valueLabel, tone = 'default' }: { label: string; detail: string; value: number; valueLabel?: string; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
   const valueClass = { default: 'text-neutral-950', success: 'text-success-700', warning: 'text-warning-800', danger: 'text-danger-700' }[tone];
-  return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p>{valueLabel && <p className="mt-2 text-xs text-neutral-600">{valueLabel}</p>}<p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-600">{detail}</p></div>;
+  return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p>{valueLabel && <p className="mt-2 text-xs text-neutral-600">{valueLabel}</p>}<p className={`mt-1 whitespace-nowrap font-display text-lg font-bold tabular-nums ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-600">{detail}</p></div>;
 }
 
 const paydayMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
 
-function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, asOf }: {
+function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, asOf, firm, settingsPath }: {
   obligations: PayrollLiabilityCenterObligation[];
   estimateByObligation: Map<string, RemittanceEstimateRow>;
   hasMoreEstimates: boolean;
   asOf: string;
+  firm: string;
+  settingsPath?: string;
 }): ReactElement | null {
   if (obligations.every(row => row.outstanding_amount <= 0)) return null;
 
@@ -292,6 +342,7 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
   const draftDates: string[] = [];
   let hasDraft = false;
   let missingEstimates = false;
+  let undated = 0;
   for (const row of obligations) {
     if (row.outstanding_amount <= 0) continue;
     const estimate = estimateByObligation.get(`${row.pay_period_id}:${row.authority}`);
@@ -301,6 +352,7 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
       typedDates.push(row.due_date);
       continue;
     }
+    undated += 1;
     if (hasMoreEstimates && !estimate) missingEstimates = true;
     if (deposit?.draft) {
       hasDraft = true;
@@ -315,7 +367,7 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
   estimatedDates.sort();
   const nextTyped = typedDates.find(date => date >= asOf);
   const nextEstimated = estimatedDates.find(date => date >= asOf);
-  const overdue = typedDates.find(date => date < asOf);
+  const late = typedDates.filter(date => date < asOf);
   const pastEstimates = estimatedDates.filter(date => date < asOf);
   const useEstimate = nextEstimated && (!nextTyped || nextEstimated < nextTyped);
   const nextDate = useEstimate ? nextEstimated : nextTyped;
@@ -324,12 +376,16 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
     {nextDate && <p className="mt-1 text-sm font-medium text-neutral-950">
       {useEstimate ? 'Next estimated due date' : 'Next due date'} {formatDate(nextDate)}
     </p>}
-    {overdue && <p className="mt-1 text-sm font-medium text-warning-900">Earliest overdue date {formatDate(overdue)}</p>}
+    {late.length > 0 && <p className="mt-1 text-sm font-semibold text-danger-700">
+      {late.length === 1 ? `1 payday is late. It was due ${formatDate(late[0])}.` : `${late.length} paydays are late. The earliest was due ${formatDate(late[0])}.`}
+    </p>}
     {pastEstimates.length > 0 && <p className="mt-1 text-sm text-neutral-700">
       {pastEstimates.length > 1 ? 'Earliest estimated due date' : 'The estimated due date of'} {formatDate(pastEstimates[0])} has passed.
     </p>}
-    {typedDates.length === 0 &&
-      <p className="mt-1 text-sm font-medium text-neutral-950">No staff-entered due date</p>}
+    {undated > 0 && <p className="mt-1 text-sm text-neutral-700">
+      {typedDates.length === 0 ? 'No due date entered.' : `No due date entered for ${undated} payday${undated === 1 ? '' : 's'}.`} {firm} staff set it on each payday below.
+      {settingsPath && <> <Link to={settingsPath} className="font-semibold text-primary-700 underline">Set up Remittance estimates in Modules</Link>.</>}
+    </p>}
     {hasDraft && <p className="mt-1 text-sm text-warning-900">
       {draft ? `Draft due date ${formatDate(draft)}. ` : ''}Guam DRT hasn’t confirmed the draft rule yet.
     </p>}
@@ -337,8 +393,56 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
   </>;
 }
 
+/** What one combined payment covers, before anything is prepared. */
+function CombinedPaymentDialog({ obligations, checking, changed, onClose, onContinue }: {
+  obligations: PayrollLiabilityCenterObligation[];
+  /** The figures are loading again: nothing continues until they are in. */
+  checking: boolean;
+  /** The paydays or amounts are not the ones the window opened with. */
+  changed: boolean;
+  onClose: () => void;
+  onContinue: () => void;
+}) {
+  const total = obligations.reduce((sum, item) => sum + item.unreserved_amount, 0);
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>One payment for {obligations.length} paydays</DialogTitle>
+          <DialogDescription>To {obligations[0].authority}. Nothing is saved yet; the next step opens the payment to check.</DialogDescription>
+        </DialogHeader>
+        {changed && <p role="alert" className="mt-4 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900">
+          The taxes owed changed while this was open. These are the new paydays and amounts. Check them before you continue.
+        </p>}
+        <ul aria-label="Paydays covered" className="mt-4 divide-y divide-neutral-200 rounded-xl border border-neutral-200 text-sm">
+          {obligations.map((item) => (
+            <li key={item.key} className="flex items-baseline justify-between gap-4 px-4 py-3">
+              <span>
+                <span className="font-medium text-neutral-950">Payday {formatDate(item.pay_date)}</span>
+                <span className="block text-neutral-600">{formatDateRange(item.period_start, item.period_end)}</span>
+                {item.status === 'overdue' && item.due_date && <span className="block font-medium text-danger-700">Late. Was due {formatDate(item.due_date)}</span>}
+              </span>
+              <span className="whitespace-nowrap font-semibold tabular-nums text-neutral-950">{formatCurrency(item.unreserved_amount)}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 flex justify-between gap-4 px-4 text-base font-semibold text-neutral-950"><span>Total</span><span className="whitespace-nowrap tabular-nums">{formatCurrency(total)}</span></p>
+        <DialogFooter className="mt-4">
+          <Button type="button" variant="outline" onClick={onClose}>Not now</Button>
+          <Button type="button" onClick={onContinue} loading={checking} loadingLabel="Checking the amounts…">{changed ? 'Continue with the new amounts' : 'Continue to the payment'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function balanceText(amount: number): string {
   return amount < 0 ? `Overpaid by ${formatCurrency(-amount)}` : `Still owed ${formatCurrency(amount)}`;
+}
+
+/** Everything not fully paid, by agency. */
+function unpaidByAgency(center: PayrollLiabilityCenterData) {
+  return groupByAuthority(center.obligations.filter((obligation) => obligation.status !== 'paid'));
 }
 
 /** Each agency's unpaid payrolls, newest payday first. */
@@ -374,5 +478,6 @@ function LinkedPayments({ obligation, compact = false }: { obligation: PayrollLi
 
 function Amount({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'success' | 'danger' }) {
   const valueClass = { default: 'text-neutral-950', success: 'text-success-700', danger: 'text-danger-700' }[tone];
-  return <div className="@min-[64rem]:text-right"><p className="text-xs font-semibold text-neutral-600">{label}</p><p className={`mt-2 font-display text-lg font-bold wrap-anywhere ${valueClass}`}>{formatCurrency(value)}</p></div>;
+  // On a phone each amount has a line of its own, so a six-figure one never breaks.
+  return <div className="col-span-full flex items-baseline justify-between gap-4 @min-[36rem]:col-span-1 @min-[36rem]:block @min-[72rem]:text-right"><p className="text-xs font-semibold text-neutral-600">{label}</p><p className={`whitespace-nowrap font-display text-lg font-bold tabular-nums @min-[36rem]:mt-2 ${valueClass}`}>{formatCurrency(value)}</p></div>;
 }

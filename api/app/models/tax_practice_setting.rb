@@ -27,7 +27,7 @@ class TaxPracticeSetting < ApplicationRecord
     default_consent_expiry_days return_retention_years archive_retention_years consent_retention_years
     audit_log_retention_years intake_unconverted_retention_days intake_rejected_retention_days
     public_intake_abandon_hours backup_object_lock_days infected_file_policy
-    contractor_notice_version contractor_notice_acknowledged_at
+    contractor_notice_version contractor_notice_acknowledged_at self_approval_policy
   ].freeze
   MAX_SEQUENCE = 999_999
   MAX_FOOTER_LENGTH = 300
@@ -36,6 +36,7 @@ class TaxPracticeSetting < ApplicationRecord
   before_validation :normalize_fields
 
   validates :organization_id, uniqueness: true
+  validates :self_approval_policy, inclusion: { in: TaxReturnReviewGuards::POLICIES }
   validates :transmittal_prefix, format: { with: PREFIX_FORMAT, message: "must be 1-10 capital letters or digits, starting with a letter" }
   validates :firm_name, length: { maximum: 200 }
   validates :firm_address, length: { maximum: 500 }

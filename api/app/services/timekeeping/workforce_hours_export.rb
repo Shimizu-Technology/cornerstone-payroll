@@ -73,6 +73,17 @@ module Timekeeping
     end
 
     NO_GROUP_NAME = "No review group"
+    MISSING_CLOCK_OUT_LABEL = "Clock-out missing, estimated"
+
+    def self.clock_out_total_note(rows, include_denied: false)
+      missing = rows.select { |row| row["clock_out_missing"] }
+      counted = missing.any? { |row| row["counted"] }
+      denied = include_denied && missing.any? { |row| !row["counted"] }
+      return "Counted and denied hours: #{MISSING_CLOCK_OUT_LABEL}" if counted && denied
+      return "Denied hours: #{MISSING_CLOCK_OUT_LABEL}" if denied
+
+      MISSING_CLOCK_OUT_LABEL if counted
+    end
 
     def initialize(company:, review_groups:, from_date:, to_date:, employee_id: nil, include_unassigned: false,
       now: Time.current.floor(6), review: ShiftReview.new)
@@ -463,6 +474,9 @@ module Timekeeping
         "Hours are rounded to two decimals per shift and per total. The seconds columns are exact and add up to the totals."
       ]
       list << "Open shifts are not counted until the worker clocks out." if open_shifts.any?
+      if rows.any? { |row| row["clock_out_missing"] }
+        list << "When a clock-out is missing, the clock estimates the end time and hours. Totals marked as estimated include this time."
+      end
       unassigned = (rows + open_shifts).count { |row| row.dig("review_group", "id").nil? }
       if unassigned.positive?
         list << "#{unassigned} shift#{'s' unless unassigned == 1} in this export #{unassigned == 1 ? 'has' : 'have'} no review group. " \

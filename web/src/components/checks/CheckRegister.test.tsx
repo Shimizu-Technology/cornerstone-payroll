@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -260,14 +260,14 @@ describe('CheckRegister', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a paid catch-up check with no number as paid and not reconcilable', async () => {
+  it('shows a paid catch-up check with no number as paid, with no number to match', async () => {
     apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [{ ...register.rows[0], source_type: 'non_employee_check', source_id: 50,
       check_number: null as unknown as string, payee: 'Treasurer of Guam', status: 'not_reconcilable', reconciliation_status: 'not_reconcilable',
       issuance_method: 'catch_up' }] } });
     render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
     expect(await screen.findByText('No number')).toBeTruthy();
     expect(screen.getByText('Paid')).toBeTruthy();
-    expect(screen.getAllByText('No check number — not reconcilable').some((element) => element.tagName === 'SPAN')).toBe(true);
+    expect(screen.getAllByText('No check number to match to the bank').some((element) => element.tagName === 'SPAN')).toBe(true);
     expect(screen.queryByRole('button', { name: 'Mark Cleared' })).toBeNull();
   });
 
@@ -370,6 +370,94 @@ describe('CheckRegister', () => {
     await user.click(screen.getByRole('button', { name: 'Save Evidence' }));
     await waitFor(() => expect(apiMocks.recordEvent).toHaveBeenCalledTimes(2));
     expect(apiMocks.recordEvent.mock.calls.map(([payload]) => payload.idempotency_key)).toEqual(['event-key-1', 'event-key-1']);
+  });
+
+  describe('which dates it covers', () => {
+    const today = guamBusinessDate();
+    const ninetyBack = new Date(Date.parse(`${today}T00:00:00Z`) - 90 * 86_400_000).toISOString().slice(0, 10);
+    // As the server does, answer with the dates it was asked for.
+    const answer = (rows: CheckRegisterData['rows'] = register.rows) => apiMocks.get.mockImplementation(async ({ from, to }: { from: string; to: string }) =>
+      ({ check_register: { ...register, from, to, rows, summary: rows.length ? register.summary : { ...register.summary, count: 0, amount: '0.0', active_amount: '0.0', outstanding_count: 0 } } }));
+
+    it('opens on the last 90 days and says so beside the totals', async () => {
+      answer();
+      render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+      await screen.findByText('Mo Shimizu');
+      expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ from: ninetyBack, to: today }));
+      const totals = screen.getByRole('region', { name: 'Check totals' });
+      expect(totals.textContent).toContain(`Checks dated from ${formatDate(ninetyBack)} through ${formatDate(today)}`);
+      expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
+    });
+
+    it('looks for a check number on every date, and goes back to the chosen dates for a payee', async () => {
+      const user = userEvent.setup();
+      answer();
+      render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+      await screen.findByText('Mo Shimizu');
+      const search = screen.getByRole('searchbox', { name: 'Search the register' });
+      await user.type(search, '3145');
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ q: '3145', from: '1900-01-01', to: '9999-12-31' })));
+      expect(await screen.findByText('A check number search looks at every date.')).toBeTruthy();
+      expect(screen.getByRole('region', { name: 'Check totals' }).textContent).toContain('Checks on any date');
+
+      await user.clear(search);
+      await user.type(search, 'Harbor');
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'Harbor', from: ninetyBack, to: today })));
+      expect(screen.queryByText('A check number search looks at every date.')).toBeNull();
+    });
+
+    it('counts as outstanding only the checks “Outstanding checks, any date” lists', async () => {
+      const none = { count: 0, amount: '0.0' };
+      apiMocks.get.mockResolvedValue({ check_register: { ...register, summary: { ...register.summary, count: 3, outstanding_count: 3,
+        by_status: { ...register.summary.by_status, unprepared: { ...none, count: 1 }, prepared: { ...none, count: 1 }, issued: { ...none, count: 1 } } } } });
+      render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+      await screen.findByText('Mo Shimizu');
+      expect(within(screen.getByRole('region', { name: 'Check totals' })).getByText('Outstanding').parentElement!.textContent).toBe('1Outstanding');
+    });
+
+    it('shows every outstanding check, however old, in one press, and goes back in another', async () => {
+      const user = userEvent.setup();
+      answer();
+      render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+      await screen.findByText('Mo Shimizu');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Which checks' }), 'payroll_item');
+      await user.type(screen.getByRole('searchbox', { name: 'Search the register' }), 'Harbor');
+      const button = screen.getByRole('button', { name: 'Outstanding checks, any date' });
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+      await user.click(button);
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(
+        { from: '1900-01-01', to: '9999-12-31', status: 'issued', q: undefined, source: undefined, page: 1, per_page: 25 }));
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      expect((await screen.findByRole('region', { name: 'Check totals' })).textContent).toContain('Checks on any date');
+      expect(screen.getByText(/checks? on any date/, { selector: 'p' }).textContent).not.toContain('Includes checks not issued yet');
+      // A check printed but never marked issued isn't among them, so the page says where it is.
+      await user.click(screen.getByRole('button', { name: 'Show checks not marked issued' }));
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ from: '1900-01-01', status: 'prepared' })));
+
+      await user.click(button);
+      await user.click(button);
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ from: ninetyBack, to: today, status: undefined })));
+    });
+
+    it('offers every date when nothing is found in these', async () => {
+      const user = userEvent.setup();
+      answer([]);
+      render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+      await user.click(await screen.findByRole('button', { name: 'Search all dates' }));
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ from: '1900-01-01', to: '9999-12-31' })));
+      expect(await screen.findByText('No paper checks on any date.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Search all dates' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Filter · 1 set' })).toBeTruthy();
+    });
+  });
+
+  it('shows a view-only person the register with nothing to change', async () => {
+    const cleared = { ...register.rows[0], source_id: 23, check_number: '8201', payee: 'Ana Demo', status: 'cleared' as const, reconciliation_status: 'reconciled' as const };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [register.rows[0], cleared] } });
+    render(<MemoryRouter><CheckRegister companyId={7} readOnly /></MemoryRouter>);
+    expect(await screen.findByText('Ana Demo')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Mark Cleared|Needs Replacement|Correct Clearing|Lost check/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Export CSV/ })).toBeTruthy();
   });
 });
 

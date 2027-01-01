@@ -243,7 +243,11 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
 
     it "doesn't say nothing else is needed when the return is waiting for a signature" do
       request!(status: "received", received_at: Time.current, received_via: "paper")
-      staff { published.update!(stage: stages.fetch("ready_to_sign")) }
+      staff do
+        ready_to_sign = stages.fetch("ready_to_sign")
+        ready_to_sign.update!(requires_review_before_entry: false)
+        published.update!(stage: ready_to_sign)
+      end
       enforce_as_runtime_role!
       item = portal_return
       expect(item.fetch("action_items").pluck("kind")).to eq(%w[ready_to_sign all_documents_received])

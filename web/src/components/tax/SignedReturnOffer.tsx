@@ -18,7 +18,7 @@ export function SignedReturnOffer({ filename, returnId, onSaved, onClose }: {
   const [signedOn, setSignedOn] = useState(guamToday());
   const [problem, setProblem] = useState<string>();
   const [failure, setFailure] = useState<string>();
-  const [marked, setMarked] = useState<string>();
+  const [marked, setMarked] = useState<{ on: string; reviewNeeded: boolean }>();
   const [busy, run] = useSingleFlight();
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -35,8 +35,9 @@ export function SignedReturnOffer({ filename, returnId, onSaved, onClose }: {
       setProblem(undefined);
       setFailure(undefined);
       try {
-        onSaved(await taxPracticeApi.updateReturn(returnId, { signature_status: 'signed', signed_at: guamDayStart(signedOn) }));
-        setMarked(signedOn);
+        const saved = await taxPracticeApi.updateReturn(returnId, { signature_status: 'signed', signed_at: guamDayStart(signedOn) });
+        onSaved(saved);
+        setMarked({ on: signedOn, reviewNeeded: saved.return_type !== 'notice' && Boolean(saved.review && !saved.review.approved_at && !saved.review.before_rule) });
       } catch (error) {
         setFailure(`${validationMessage(error, 'The signature couldn’t be recorded.')} The return isn’t marked as signed.`);
       }
@@ -46,10 +47,13 @@ export function SignedReturnOffer({ filename, returnId, onSaved, onClose }: {
   return (
     <div ref={box} tabIndex={-1} role="group" aria-label="Signed form added" className="rounded-xl focus:outline-none">
       {marked ? (
-        <Alert tone="success">The return is marked signed on {formatDate(marked)}. It can be moved to filing now.</Alert>
+        <Alert tone="success">
+          The return is marked signed on {formatDate(marked.on)}.
+          {marked.reviewNeeded ? ' A reviewer needs to approve it before filing.' : ' It can be moved to filing now.'}
+        </Alert>
       ) : (
         <Alert tone="info" className="space-y-3">
-          <p><strong className="font-semibold">{filename} is added.</strong> Is the client’s signature on it? Mark the return signed too, so it can be filed.</p>
+          <p><strong className="font-semibold">{filename} is added.</strong> Is the client’s signature on it? Mark the return signed too.</p>
           <div className="sm:w-60"><Input label="Day they signed" type="date" max={guamToday()} value={signedOn} error={problem} onChange={(event) => setSignedOn(event.target.value)} /></div>
           {failure && <p role="alert" className="font-semibold text-danger-800">{failure}</p>}
           <div className="flex flex-col gap-2 sm:flex-row">

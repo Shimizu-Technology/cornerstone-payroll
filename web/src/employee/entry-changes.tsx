@@ -186,7 +186,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
     <form onSubmit={submit} className="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-label="Request a change">
       <p className="text-sm font-semibold text-neutral-900">Request a change</p>
       <p className="text-xs text-neutral-600">
-        Your shift stays as it is until a reviewer approves the change. Times are Guam time (ChST).
+        Your shift stays as it is until a reviewer approves the change. Times are in Guam time.
       </p>
       <div className="grid grid-cols-2 gap-2">
         <label className="block text-xs font-medium text-neutral-700">

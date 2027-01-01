@@ -38,6 +38,7 @@ import { employeesApi, payrollItemsApi, payPeriodsApi } from '@/services/api';
 import type { Employee, PayPeriod, PayrollItem } from '@/types';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { payrollTaxSummary, type PayrollComponentDisclosure } from '@/lib/payroll-tax-summary';
+import { hoursSourceLabel } from '@/lib/importSources';
 import { GUAM_INCOME_TAX } from '@/lib/payrollLabels';
 import { payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { PayrollResultBreakdown, PaycheckRetirementContext, PaycheckWithholdingContext } from '@/components/payroll/PayrollResultBreakdown';
@@ -153,8 +154,8 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
   const taxes = payrollTaxSummary(payrollItem).total;
   const disclosure = (payrollItem as PayrollItem & { component_disclosure?: PayrollComponentDisclosure }).component_disclosure;
   const inputSource = payrollItem.period_pay_evidence?.source_type === 'mosa_change_workbook'
-    ? 'Revel hours + change workbook'
-    : (payrollItem.import_source || payrollItem.timekeeping_source || 'manual').replaceAll('_', ' ');
+    ? hoursSourceLabel('mosa_revel')
+    : hoursSourceLabel(payrollItem.import_source || payrollItem.timekeeping_source);
   const importedComponents = (payrollItem.payroll_field_entries || []).filter((entry) => entry.source === 'import' && entry.active !== false);
   const isDirectDeposit = payrollItem.effective_payment_delivery_method === 'direct_deposit';
   const bankConfirmation = payrollItem.payment_confirmation;

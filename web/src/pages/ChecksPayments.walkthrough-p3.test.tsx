@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { NonEmployeeCheck } from '@/types';
 import { ChecksPayments } from './ChecksPayments';
+import { rowAction, rowActionNames } from '@/test-support/rowActions';
 
 // Walkthrough fixes on the Payments list: catch-up payments, landing on a new
 // payment, and the payment a link opened. Fictional demo payments only.
@@ -78,9 +79,9 @@ it('offers Void but not Delete on a payment with catch-up history, even after th
   renderPage();
   const plain = (await screen.findByText('Harbor Supply Demo')).closest('[data-payment-id]') as HTMLElement;
   const reversed = screen.getByText('Reef Repairs Demo').closest('[data-payment-id]') as HTMLElement;
-  expect(within(plain).getByRole('button', { name: 'Delete payment' })).toBeTruthy();
-  expect(within(reversed).queryByRole('button', { name: 'Delete payment' })).toBeNull();
-  expect(within(reversed).getByRole('button', { name: 'Void' })).toBeTruthy();
+  expect(rowActionNames(plain)).toContain('Delete');
+  expect(rowActionNames(reversed)).not.toContain('Delete');
+  expect(rowActionNames(reversed)).toContain('Void');
 });
 
 it('does not offer Mark Printed on a payment caught up as issued outside the app', async () => {
@@ -92,8 +93,8 @@ it('does not offer Mark Printed on a payment caught up as issued outside the app
   renderPage();
   const plain = (await screen.findByText('Harbor Supply Demo')).closest('[data-payment-id]') as HTMLElement;
   const outside = screen.getByText('Reef Repairs Demo').closest('[data-payment-id]') as HTMLElement;
-  expect(within(plain).getByRole('button', { name: 'Mark Printed' })).toBeTruthy();
-  expect(within(outside).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+  expect(rowActionNames(plain)).toContain('Mark Printed');
+  expect(rowActionNames(outside)).not.toContain('Mark Printed');
 });
 
 it('lands on a new payment after Create Payment, outlined, even when it is not on this page of the list', async () => {
@@ -108,10 +109,11 @@ it('lands on a new payment after Create Payment, outlined, even when it is not o
   const user = userEvent.setup();
   renderPage('/checks-payments', <Location />);
   await screen.findByText('Harbor Supply Demo');
-  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.click(screen.getByRole('button', { name: 'New payment' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'What is this payment for?' }), 'grt');
   await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Lagoon Paper Demo');
   await user.type(screen.getByRole('textbox', { name: 'Amount' }), '127');
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
 
   const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
   expect(within(pinned).getByText(/Your new payment\. It isn’t on this page of the list\./)).toBeTruthy();
@@ -145,15 +147,16 @@ it('puts a saved change on the linked payment’s card before its first read ans
   };
   const user = userEvent.setup();
   renderPage('/checks-payments?tab=payments&payment=3');
-  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed'));
 
   // Neither read has answered, and the card already shows the printed copy.
   const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
-  expect(within(pinned).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+  expect(rowActionNames(pinned)).toContain('Mark Paid');
+  expect(rowActionNames(pinned)).not.toContain('Mark Printed');
   await act(async () => { firstRead.resolve(json({ non_employee_check: draft })); });
-  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+  expect(rowActionNames(screen.getByRole('region', { name: 'Payment from a link' }))).not.toContain('Mark Printed');
   await act(async () => { laterRead.resolve(json({ non_employee_check: afterPrint })); });
-  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+  expect(rowActionNames(screen.getByRole('region', { name: 'Payment from a link' }))).not.toContain('Mark Printed');
 });
 
 it('reads the payment linked now, not the one linked when a refused change started', async () => {
@@ -174,7 +177,7 @@ it('reads the payment linked now, not the one linked when a refused change start
   renderPage('/checks-payments?tab=payments&payment=9', <Link to="/checks-payments?tab=payments&payment=10">Open the other payment</Link>);
   await screen.findByRole('region', { name: 'Payment from a link' });
   const listed = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed', listed));
 
   // The link changes while Mark Printed is on its way.
   await user.click(screen.getByRole('link', { name: 'Open the other payment' }));
@@ -192,10 +195,11 @@ it('reads the payment linked now, not the one linked when a refused change start
 });
 
 async function createPayment(user: ReturnType<typeof userEvent.setup>, payee: string) {
-  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.click(screen.getByRole('button', { name: 'New payment' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'What is this payment for?' }), 'grt');
   await user.type(screen.getByRole('textbox', { name: 'Payable to' }), payee);
   await user.type(screen.getByRole('textbox', { name: 'Amount' }), '127');
-  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.click(screen.getByRole('button', { name: 'Create payment' }));
 }
 
 it('waits for the list before saying a new payment isn’t on this page, so one on page 1 never flashes that banner', async () => {
@@ -344,10 +348,11 @@ it('sends one create for a double click, and lands on that payment', async () =>
   const user = userEvent.setup();
   renderPage('/checks-payments', <Location />);
   await screen.findByText('Harbor Supply Demo');
-  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.click(screen.getByRole('button', { name: 'New payment' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'What is this payment for?' }), 'grt');
   await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Lagoon Paper Demo');
   await user.type(screen.getByRole('textbox', { name: 'Amount' }), '127');
-  const create = screen.getByRole('button', { name: 'Create Payment' });
+  const create = screen.getByRole('button', { name: 'Create payment' });
   // Both clicks before React renders the disabled button.
   act(() => { create.click(); create.click(); });
   await settle();
@@ -375,9 +380,10 @@ it('leaves the next client’s open form alone, and reloads nothing, when the la
     // The next client, with its own payment being typed.
     switchTo(8);
     await settle();
-    await user.click(screen.getByRole('button', { name: 'New Payment' }));
+    await user.click(screen.getByRole('button', { name: 'New payment' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'What is this payment for?' }), 'grt');
     await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Coral Office Demo');
-    const create = screen.getByRole<HTMLButtonElement>('button', { name: 'Create Payment' });
+    const create = screen.getByRole<HTMLButtonElement>('button', { name: 'Create payment' });
     expect(create.disabled).toBe(false);
     const reloadsBefore = reloads();
     // Whatever this harness already shows (a mocked side load may fail) stays as it was.
@@ -392,7 +398,7 @@ it('leaves the next client’s open form alone, and reloads nothing, when the la
 
     // The form is as the person left it, still open and ready to save.
     expect((screen.getByRole('textbox', { name: 'Payable to' }) as HTMLInputElement).value).toBe('Coral Office Demo');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create Payment' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create payment' }).disabled).toBe(false);
     expect(reloads()).toBe(reloadsBefore);
     expect(screen.queryByText(/looks wrong for the last client/)).toBeNull();
     expect(screen.queryAllByRole('alert').map((alert) => alert.textContent)).toEqual(alertsBefore);
@@ -420,9 +426,10 @@ it('lands nowhere when the client switches away and back before the create answe
   switchTo(7);
   await settle();
   // Back on the first client, a new form can be saved: the old create is not this view's.
-  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.click(screen.getByRole('button', { name: 'New payment' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'What is this payment for?' }), 'grt');
   await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Coral Office Demo');
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create Payment' }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create payment' }).disabled).toBe(false);
   const reloadsBefore = reloads();
 
   await act(async () => { answer.resolve(json({ non_employee_check: payment(77, 'Lagoon Paper Demo') }, 201)); });
@@ -476,7 +483,7 @@ it('closes the link, and never reads or calls missing, a linked payment that was
   renderPage('/checks-payments?payment=94', <Location />);
   const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
   const readsBefore = reads.length;
-  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/, card));
   const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
   await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
 
@@ -508,7 +515,7 @@ it('keeps the new payment’s card when another change’s reload runs before th
   const user = userEvent.setup();
   renderPage('/checks-payments?tab=payments', <Location />);
   const listed = (await screen.findByText('Harbor Supply Demo')).closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed', listed));
   await createPayment(user, 'Lagoon Paper Demo');
 
   // Both answers land before React renders the new link: the print's reload
@@ -540,7 +547,7 @@ it('keeps the other query params when the deleted payment’s link closes', asyn
   const user = userEvent.setup();
   renderPage('/checks-payments?tab=payments&payment=94', <Location />);
   const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/, card));
   const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
   await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
 
@@ -566,7 +573,7 @@ it('keeps the open link when a different payment is deleted', async () => {
   renderPage('/checks-payments?tab=payments&payment=94', <Location />);
   await screen.findByRole('region', { name: 'Payment from a link' });
   const card = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/, card));
   const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Harbor Supply Demo?' });
   await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
 
@@ -586,7 +593,7 @@ it('keeps the link and the URL when deleting the linked payment fails', async ()
   const user = userEvent.setup();
   renderPage('/checks-payments?tab=payments&payment=94', <Location />);
   const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/, card));
   const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
   await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
 
@@ -609,7 +616,7 @@ it('drops a first read of the linked payment still on its way when that payment 
   const user = userEvent.setup();
   renderPage('/checks-payments?tab=payments&payment=94', <Location />);
   const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/, card));
   const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
   await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
   await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('payment='));
@@ -669,7 +676,7 @@ it('keeps the new payment’s card when the urgent render after Create Payment f
   renderPage('/checks-payments?tab=payments&payment=9', <Location />, gate.wrap);
   await screen.findByRole('region', { name: 'Payment from a link' });
   const listed = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed', listed));
   await createPayment(user, 'Lagoon Paper Demo');
   const readsBefore = reads.length;
 
@@ -715,8 +722,8 @@ it('reads nothing for a deleted linked payment when the urgent render after the 
   renderPage('/checks-payments?tab=payments&payment=94', <Location />, gate.wrap);
   const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
   const listed = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
-  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
-  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction('Mark Printed', listed));
+  await user.click(await rowAction(/^Delete the payment/, card));
   const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
   await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
   const readsBefore = reads.length;

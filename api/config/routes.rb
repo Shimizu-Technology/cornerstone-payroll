@@ -194,6 +194,8 @@ Rails.application.routes.draw do
           end
           member do
             post :transition
+            post :approve
+            post :send_back
             get :events
           end
           # Payments on the return, and what was paid before they were listed (p2.57).
@@ -1211,7 +1213,7 @@ Rails.application.routes.draw do
           end
           resources :messages, only: [ :create ], controller: :portal_messages
         end
-        resources :portal_file_requests, only: [ :create ] do
+        resources :portal_file_requests, only: [ :index, :create ] do
           member do
             post :accept
             post :ask_again

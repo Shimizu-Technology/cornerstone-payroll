@@ -73,6 +73,13 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       return!(client_b, due_on: today + 30, tax_workflow_stage_id: stages.fetch("in_review").id, reviewed_by_id: preparer.id,
         fee_line_items: [ { label: "Schedule C", amount_cents: 5_000 } ])
     end
+    before do
+      # This firm's stage and balance filters work even when it turns review off for pickup and completion.
+      as_tax_staff(organization) do
+        %w[ready_for_pickup complete].each { |key| stages.fetch(key).update!(requires_review_before_entry: false) }
+      end
+    end
+
     let!(:pickup) do
       return!(client_b, tax_year: 2025, signature_status: "signed", tax_workflow_stage_id: stages.fetch("ready_for_pickup").id,
         base_fee_cents: 9_000, payment_status: "waived")
@@ -192,6 +199,8 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       end
 
       it "asks the database the same number of times for one return as for many" do
+        # The elapsed setup time must not add a cold RLS check to one measurement.
+        stub_const("RlsDatabase::ISOLATED_RUNTIME_TTL", 1.hour)
         queries = lambda do |path|
           seen = 0
           counter = ->(*, payload) { seen += 1 unless payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name]) }
@@ -259,6 +268,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
     end
 
     it "moves stages one by one and reports the signature refusal for the return that isn't signed" do
+      as_tax_staff(organization) { stages.fetch("filing").update!(requires_review_before_entry: false) }
       body = bulk!(bulk_action: "move_stage", value: stages.fetch("filing").id, ids: [ first.id, signed.id ])
       results = body.dig("run", "results").index_by { |row| row.fetch("id") }
       expect(results.dig(first.id, "outcome")).to eq("failed")
@@ -269,6 +279,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
     end
 
     it "keeps refusal counts in the audit summary, including signature refusals" do
+      as_tax_staff(organization) { stages.fetch("filing").update!(requires_review_before_entry: false) }
       before_count = tax_audit_entries.size
       bulk!(bulk_action: "move_stage", value: stages.fetch("filing").id, ids: [ first.id, third.id, signed.id ])
       summary = tax_audit_entries.drop(before_count).find { |entry| entry.metadata["bulk_summary"] }
@@ -768,6 +779,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
             created_at: now, updated_at: now }
         end
         client_ids = TaxClient.insert_all!(client_rows, returning: %w[id]).rows.flatten
+        stages.fetch("ready_to_sign").update!(requires_review_before_entry: false)
         open_stages = %w[intake_received documents_pending in_preparation in_review ready_to_sign].map { |key| stages.fetch(key).id }
         rows = []
         client_ids.each_with_index do |client_id, index|
@@ -787,6 +799,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
     end
 
     it "serves the summary and list with a fixed number of queries, and notes the timings" do
+      stub_const("RlsDatabase::ISOLATED_RUNTIME_TTL", 1.hour)
       headers = tax_sign_in(preparer)
       get "#{returns_path}/summary", headers: headers # warm up
       summary_queries = nil

@@ -32,7 +32,7 @@ RSpec.describe "Activity log before and after values", type: :request do
       rate = create(:employee_wage_rate, employee: employee, label: "Regular", rate: 15)
       send_json(:patch, "employee_wage_rates/#{rate.id}", employee_wage_rate: { rate: 16, compensation_revision: EmployeeCompensationChangeService.revision(employee.reload) })
 
-      expect(AuditLog.all.flat_map { |log| activity_changes(log.action, id: log.id) }).to include("Pay rate: 15.00 → 16.00")
+      expect(AuditLog.all.flat_map { |log| activity_changes(log.action, id: log.id) }).to include("Pay rate: $15.00 → $16.00")
       expect(AuditLog.where(company: company)).to all(have_attributes(user_id: admin.id, actor_name: "Robin Sample", ip_address: "127.0.0.1",
         user_agent: "Spec browser", request_id: be_present, created_at: be_within(1.minute).of(Time.current)))
     end
@@ -86,7 +86,7 @@ RSpec.describe "Activity log before and after values", type: :request do
         { id: kept.id, payroll_field_definition_id: rent.id, amount: 30, active: true }, { payroll_field_definition_id: dues.id, amount: 10, active: true }
       ])
 
-      expect(activity_changes("employee_payroll_fields#bulk_update")).to include("Amount: 25.00 → 30.00", "Amount: 10.00", "Pay item: Dues")
+      expect(activity_changes("employee_payroll_fields#bulk_update")).to include("Amount: $25.00 → $30.00", "Amount: $10.00", "Pay item: Dues")
       expect(collected(entry("employee_payroll_fields#bulk_update")).pluck("employee_id").uniq).to eq([ employee.id ])
     end
 
@@ -147,7 +147,7 @@ RSpec.describe "Activity log before and after values", type: :request do
         AuditLog.record!(user: admin, company_id: company.id, action: "employee_loans#update", record_type: "EmployeeLoan", record_id: loan.id,
           metadata: { changed_fields: %w[notes payment_amount], before_values: loan.saved_changes.except("updated_at").transform_values(&:first), after_values: loan.saved_changes.except("updated_at").transform_values(&:last) })
       end
-      expect(activity_changes("employee_loans#update", id: log.id)).to include("Notes changed", a_string_matching(/\APayment amount: .* → 30\.00\z/))
+      expect(activity_changes("employee_loans#update", id: log.id)).to include("Notes changed", a_string_matching(/\APayment amount: .* → \$30\.00\z/))
       get "/api/v1/admin/audit_logs", headers: headers
       expect(response.body).to include("Payment amount").and(satisfy { |text| text.exclude?("Typed") })
     end
@@ -162,7 +162,7 @@ RSpec.describe "Activity log before and after values", type: :request do
       check = NonEmployeeCheck.create!(company: company, created_by: admin, payable_to: "Spec Vendor", amount: 100, check_type: "vendor")
       send_json(:delete, "non_employee_checks/#{check.id}")
       log = AuditLog.where("action like 'non_employee_checks%'").order(:id).last
-      expect(activity_changes(log.action)).to include("Pay to: Spec Vendor", "Amount: 100.00")
+      expect(activity_changes(log.action)).to include("Pay to: Spec Vendor", "Amount: $100.00")
     end
   end
 
@@ -429,12 +429,12 @@ RSpec.describe "Activity log before and after values", type: :request do
       row = response.parsed_body["data"].find { |data| data["id"] == log.id }
       expect(row["ip_address"]).to eq("192.0.2.7")
       expect(row.dig("changes", "groups")).to eq([ { "record" => "Employee Ada Example", "event" => "Changed",
-        "changes" => [ { "label" => "Pay rate", "before" => "15.00", "after" => "16.00", "hidden" => false } ] } ])
+        "changes" => [ { "label" => "Pay rate", "before" => "$15.00", "after" => "$16.00", "hidden" => false } ] } ])
       expect(row["metadata"]).not_to have_key("record_changes")
 
       get "/api/v1/admin/audit_logs/export", headers: headers
       line = CSV.parse(response.body, headers: true).find { |data| data["Record ID"] == employee.id.to_s }
-      expect(line.to_h).to include("Before" => "Employee Ada Example – Pay rate: 15.00", "After" => "Employee Ada Example – Pay rate: 16.00", "IP address" => "192.0.2.7")
+      expect(line.to_h).to include("Before" => "Employee Ada Example – Pay rate: $15.00", "After" => "Employee Ada Example – Pay rate: $16.00", "IP address" => "192.0.2.7")
     end
 
     it "never lets a cell run as a formula, whatever comes before the sign" do

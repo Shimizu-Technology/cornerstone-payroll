@@ -94,19 +94,20 @@ describe.each([
 
     const view = render(<MemoryRouter><Reports /></MemoryRouter>);
     let favorites = screen.getByRole('region', { name: 'Favorite reports' });
-    expect(within(favorites).getByRole('heading', { name: 'Paycheck History', level: 3 })).toBeTruthy();
-    expect(within(favorites).queryByRole('heading', { name: 'W-2GU Annual Report', level: 3 })).toBeNull();
-    expect(within(favorites).getByRole('button', { name: 'Paycheck History' })).toBeTruthy();
+    expect(within(favorites).getByRole('heading', { name: 'Payments & check register', level: 4 })).toBeTruthy();
+    expect(within(favorites).queryByRole('heading', { name: 'W-2GU Annual Report', level: 4 })).toBeNull();
+    const lately = () => within(screen.getByRole('group', { name: 'Opened lately' }));
+    expect(lately().getByRole('button', { name: 'Payments & check register' })).toBeTruthy();
 
     companyScope.activeCompanyId = 43;
     view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
     favorites = screen.getByRole('region', { name: 'Favorite reports' });
-    expect(within(favorites).getByRole('heading', { name: 'Employee Pay History', level: 3 })).toBeTruthy();
-    expect(within(favorites).queryByRole('heading', { name: 'Paycheck History', level: 3 })).toBeNull();
-    expect(within(favorites).getByRole('button', { name: 'Quarterly Compliance Packet' })).toBeTruthy();
-    fireEvent.click(within(favorites).getByRole('button', { name: 'Remove from favorites' }));
+    expect(within(favorites).getByRole('heading', { name: 'Employee Pay History', level: 4 })).toBeTruthy();
+    expect(within(favorites).queryByRole('heading', { name: 'Payments & check register', level: 4 })).toBeNull();
+    expect(lately().getByRole('button', { name: 'Quarterly Compliance Packet' })).toBeTruthy();
+    fireEvent.click(within(favorites).getByRole('button', { name: /^Remove .* from favorites$/ }));
     expect(JSON.parse(localStorage.getItem(favorite43) || 'null')).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Review checks' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Payments & check register' }));
     expect(JSON.parse(localStorage.getItem(recent43) || 'null')).toEqual(['checks-payments-register', 'quarterly-compliance-packet']);
     expect(JSON.parse(localStorage.getItem(favorite42) || 'null')).toEqual(['checks-payments-register']);
     expect(JSON.parse(localStorage.getItem(recent42) || 'null')).toEqual(['checks-payments-register']);
@@ -115,9 +116,9 @@ describe.each([
     companyScope.activeCompanyId = 42;
     view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
     favorites = screen.getByRole('region', { name: 'Favorite reports' });
-    expect(within(favorites).getByRole('heading', { name: 'Paycheck History', level: 3 })).toBeTruthy();
-    expect(within(favorites).getByRole('button', { name: 'Remove from favorites' })).toBeTruthy();
-    expect(within(favorites).queryByRole('button', { name: 'Quarterly Compliance Packet' })).toBeNull();
+    expect(within(favorites).getByRole('heading', { name: 'Payments & check register', level: 4 })).toBeTruthy();
+    expect(within(favorites).getByRole('button', { name: /^Remove .* from favorites$/ })).toBeTruthy();
+    expect(lately().queryByRole('button', { name: 'Quarterly Compliance Packet' })).toBeNull();
     expect(companyScope.authCompanyId).toBe(companyId);
   });
 });
@@ -125,14 +126,34 @@ describe.each([
 describe('Reports library navigation', () => {
   afterEach(cleanup);
 
-  it('moves focus to the selected report so it is discoverable below the library', async () => {
+  it('opens the report above the list and moves focus to it', async () => {
     render(<MemoryRouter><Reports /></MemoryRouter>);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Review checks' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Payments & check register' }));
 
-    const section = await screen.findByRole('region', { name: 'Paycheck History' });
+    const section = await screen.findByRole('region', { name: 'Payments & check register' });
     await waitFor(() => expect(document.activeElement).toBe(section));
     expect(section.querySelector('a[href="/checks-payments"]')).toBeTruthy();
+  });
+
+  it('groups reports the way the client’s own page does, with the firm’s own pages apart', () => {
+    companyScope.capabilities = ['manage_client_administration'];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    const library = within(screen.getByRole('region', { name: 'Report library' }));
+    expect(library.getAllByRole('heading', { level: 3 }).map(heading => heading.textContent)).toEqual([
+      'One payday', 'A year, or any dates', 'One employee', 'Tax and accounting reports',
+    ]);
+    const firm = within(screen.getByRole('region', { name: 'About all your clients' }));
+    expect(firm.getByRole('link', { name: /Rules skipped, and who allowed it/ }).getAttribute('href')).toBe('/reports/overrides');
+    expect(library.queryByRole('link', { name: /Rules skipped/ })).toBeNull();
+  });
+
+  it('finds a report by the name it had before', () => {
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search reports' }), { target: { value: 'paycheck history' } });
+    expect(screen.getByRole('button', { name: 'Open Payments & check register' })).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search reports' }), { target: { value: 'zzz' } });
+    expect(screen.getByRole('heading', { name: 'No reports found' })).toBeTruthy();
   });
 
   it('links to client profitability only for people who can see it', () => {
@@ -147,13 +168,14 @@ describe('Reports library navigation', () => {
 
   it('returns focus to a report when its already selected library card is chosen again', async () => {
     render(<MemoryRouter><Reports /></MemoryRouter>);
-    const openChecks = screen.getByRole('button', { name: 'Review checks' });
+    const openChecks = screen.getByRole('button', { name: 'Open Payments & check register' });
     fireEvent.click(openChecks);
-    const section = await screen.findByRole('region', { name: 'Paycheck History' });
+    const section = await screen.findByRole('region', { name: 'Payments & check register' });
     await waitFor(() => expect(document.activeElement).toBe(section));
 
-    openChecks.focus();
-    fireEvent.click(openChecks);
+    const openNow = screen.getByRole('button', { name: 'Payments & check register is open' });
+    openNow.focus();
+    fireEvent.click(openNow);
     await waitFor(() => expect(document.activeElement).toBe(section));
   });
 });
@@ -563,7 +585,7 @@ describe('Tax Withholding Summary', () => {
       employee_count: 1,
     } });
     renderReportPanel(<Reports />);
-    fireEvent.click(screen.getByRole('button', { name: 'Review taxes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tax Withholding Summary' }));
     expect(screen.getByText('Quarterly tax withholding totals for filing preparation — all committed pay periods in range.')).toBeTruthy();
     expect(screen.queryByText(/Imported QuickBooks/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'View Report' }));
@@ -660,7 +682,7 @@ describe('report date defaults', () => {
     apiMocks.taxSummary.mockClear();
     apiMocks.taxSummary.mockReturnValue(new Promise(() => {}));
     renderReportPanel(<Reports />);
-    fireEvent.click(screen.getByRole('button', { name: 'Review taxes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tax Withholding Summary' }));
     fireEvent.click(screen.getByRole('button', { name: 'View Report' }));
 
     await waitFor(() => expect(apiMocks.taxSummary).toHaveBeenCalledWith({ year: 2026, quarter: undefined }));

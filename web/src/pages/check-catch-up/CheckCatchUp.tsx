@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
-import { Link, Navigate } from 'react-router';
+import { Link, Navigate, useSearchParams } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -14,7 +14,7 @@ import { CatchUpHistory } from './CatchUpHistory';
 import { ReviewTable, type Edit } from './ReviewTable';
 import { useCatchUpCompany } from './useCatchUpCompany';
 import {
-  catchUps, earliest, failure, initialChoice, missingDecision, paidDateWords, selectable, total, validDate,
+  catchUps, earliest, exclusionReason, failure, initialChoice, missingDecision, paidDateWords, paymentLink, savedCheckChoice, selectable, total, validDate,
   type Confirmation, type Draft, type Receipt, type Saved,
 } from './catchUps';
 
@@ -31,6 +31,11 @@ const hint = 'text-sm leading-6 text-neutral-600';
 function Workflow({ companyId }: { companyId: number }) {
   const today = guamBusinessDate();
   const [cutoff, setCutoff] = useState(today);
+  // A check saved on Payments a moment ago, already handed over: it starts picked.
+  const [searchParams, setSearchParams] = useSearchParams();
+  // The link names its client, so it says nothing once another one is chosen.
+  const linkedCompany = searchParams.get('company');
+  const savedCheckId = linkedCompany && linkedCompany !== String(companyId) ? null : Number(searchParams.get('payment')) || null;
   const [draft, setDraft] = useState<Draft>();
   const [edits, setEdits] = useState<Record<number, Edit>>({});
   const [saved, setSaved] = useState<Saved>();
@@ -73,7 +78,7 @@ function Workflow({ companyId }: { companyId: number }) {
       setDraft(preview);
       setSaved(undefined);
       setEdits(Object.fromEntries(preview.rows.filter(selectable).map(row => [
-        row.id, { selected: false, choice: initialChoice(row) },
+        row.id, row.id === savedCheckId ? { selected: true, choice: savedCheckChoice(row, today) } : { selected: false, choice: initialChoice(row) },
       ])));
     });
   }
@@ -85,7 +90,9 @@ function Workflow({ companyId }: { companyId: number }) {
     setProblem(undefined);
   }
 
-  const eligible = draft?.rows.filter(selectable) ?? [];
+  const savedFirst = (a: { id: number }, b: { id: number }) => Number(b.id === savedCheckId) - Number(a.id === savedCheckId);
+  const eligible = (draft?.rows.filter(selectable) ?? []).sort(savedFirst);
+  const savedCheck = draft?.rows.find(row => row.id === savedCheckId);
   const excluded = draft?.rows.filter(row => !selectable(row)) ?? [];
   const selected = eligible.filter(row => edits[row.id].selected);
   const incomplete = selected.filter(row => missingDecision(row, edits[row.id].choice, today));
@@ -120,9 +127,16 @@ function Workflow({ companyId }: { companyId: number }) {
               setDraft(undefined);
               setSaved(undefined);
               setEdits({});
+              if (searchParams.size) setSearchParams({}, { replace: true });
             })} />
         ) : draft ? (
           <>
+            {savedCheckId && !(savedCheck && selectable(savedCheck)) && (
+              <div role="alert" className="space-y-1 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
+                <p className="font-semibold">The check you just saved can’t be marked paid here.</p>
+                <p>{savedCheck ? exclusionReason(savedCheck) : 'It isn’t in this preview. Change the cutoff to today and build it again.'} <Link className="font-semibold underline" to={paymentLink(savedCheckId)}>Open the payment</Link></p>
+              </div>
+            )}
             <Card>
               <div className="space-y-2 p-4 sm:p-5">
                 <h2 ref={headingRef} tabIndex={-1} className={heading}>2 of 3 · Review through {formatDate(draft.cutoff)}</h2>
@@ -161,6 +175,9 @@ function Workflow({ companyId }: { companyId: number }) {
         ) : (
           <Card className="space-y-3 p-4 sm:p-5">
             <h2 ref={headingRef} tabIndex={-1} className={heading}>1 of 3 · Choose a cutoff</h2>
+            {savedCheckId && <p role="status" className="rounded-xl border border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950">
+              Your check is saved. Keep today’s date and build the preview. The check will be at the top, already selected, with the date you entered.
+            </p>}
             <p className={hint}>Preview payments created on or before this date in Guam. You’ll review the checks before anything is marked paid.</p>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
               <Input type="date" label="Cutoff date (Guam)" value={cutoff} min={earliest} max={today} disabled={busy}

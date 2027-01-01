@@ -42,6 +42,8 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
     RlsDatabase.reset_isolated_runtime_cache!
     tax_grant!(preparer, organization)
     as_tax_staff(organization) do
+      # Exercise delivery in a firm that has turned off approval for these email stages.
+      stages.values_at("ready_to_sign", "ready_for_pickup").each { |stage| stage.update!(requires_review_before_entry: false) }
       TaxPracticeSetting.create!(organization: organization, firm_name: "Example Tax Office", firm_phone: "671-555-0100",
         firm_hours: "Mon–Fri, 8am to 5pm", firm_email: "office@example.test")
     end
