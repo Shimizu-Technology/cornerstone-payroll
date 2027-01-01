@@ -83,7 +83,8 @@ RSpec.describe "Pay period detail read", type: :request do
     period = build_detail_read_period(ordinary_rows: 4, status: :draft, branches: false)
     before = detail(period).dig("pay_period", "payroll_items").pluck("id")
 
-    # Postgres moves a saved row, so reading without an order lists it last.
+    # Postgres moves a saved row, so reading the table without an order lists it last.
+    %w[enable_indexscan enable_bitmapscan].each { |plan| ActiveRecord::Base.connection.execute("SET LOCAL #{plan} = off") }
     PayrollItem.find(before.first).update_columns(updated_at: 1.minute.from_now)
 
     expect(detail(period).dig("pay_period", "payroll_items").pluck("id")).to eq(before)
