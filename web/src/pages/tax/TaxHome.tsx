@@ -327,7 +327,13 @@ export function TaxHome(): ReactElement {
     company.timekeeping_practice_company === true && company.phone_clock_on === true && company.organization_id === context.organization_id
   ))?.id;
   const [whosIn, setWhosIn] = useState<{ companyId: number; board: WhosWorkingBoardData | null; stale: boolean }>();
-  const loadWhosIn = useCallback(async (companyId: number, signal: AbortSignal) => {
+  const whosInRequest = useRef<AbortController>(undefined);
+  const loadWhosIn = useCallback(async (companyId: number) => {
+    // Only the newest request counts, so a slow earlier one never replaces its answer.
+    whosInRequest.current?.abort();
+    const controller = new AbortController();
+    whosInRequest.current = controller;
+    const { signal } = controller;
     try {
       const board = await getFirmWhosWorking(companyId, signal);
       if (signal.aborted) return;
@@ -339,15 +345,12 @@ export function TaxHome(): ReactElement {
       setWhosIn((current) => (refused(error) || current?.companyId !== companyId ? { companyId, board: null, stale: false } : { ...current, stale: true }));
     }
   }, []);
-  const whosInSignal = useRef<AbortSignal>(undefined);
   const refreshes = useRef(0);
   useEffect(() => {
     if (!firmCompanyId) return;
-    const controller = new AbortController();
-    whosInSignal.current = controller.signal;
     refreshes.current = 0;
-    void loadWhosIn(firmCompanyId, controller.signal);
-    return () => controller.abort();
+    void loadWhosIn(firmCompanyId);
+    return () => whosInRequest.current?.abort();
   }, [firmCompanyId, loadWhosIn, attempt]);
   const whosInBoard = firmCompanyId && whosIn?.companyId === firmCompanyId ? whosIn.board : null;
 
@@ -358,9 +361,7 @@ export function TaxHome(): ReactElement {
     onRefresh: async (signal) => {
       refreshes.current += 1;
       // Beside the page's own read, never instead of it or in its way.
-      if (whosInBoard && firmCompanyId && whosInSignal.current && refreshes.current % WHOS_IN_EVERY === 0) {
-        void loadWhosIn(firmCompanyId, whosInSignal.current);
-      }
+      if (whosInBoard && firmCompanyId && refreshes.current % WHOS_IN_EVERY === 0) void loadWhosIn(firmCompanyId);
       await load(signal, { refresh: true, fresh: false });
     },
     onError: (error) => {

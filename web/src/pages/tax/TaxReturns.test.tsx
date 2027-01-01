@@ -922,6 +922,21 @@ describe('staying current', () => {
     expect(screen.getByText('Selected 1 of 1')).toBeTruthy();
   });
 
+  it('unticks a return that left while the list couldn’t load', async () => {
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    fireEvent.click(within(table).getByLabelText('Select Cruz, Ben 2026 Individual · Form 1040'));
+    mocks.api.updateReturn.mockResolvedValue({ ...summary(), assigned_to: null });
+    mocks.api.listReturns.mockRejectedValueOnce(new ApiError('Down', 503));
+    await act(async () => { fireEvent.change(within(table).getByLabelText('Person assigned to Sample Taxpayer, 2026 1040'), { target: { value: '' } }); });
+    mocks.api.listReturns.mockResolvedValue(page(summary({ assigned_to: null }), ana));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await screen.findByRole('table', { name: 'Returns' });
+    expect(names()).toEqual(['Sample Taxpayer', 'Ada, Ana']);
+    expect(screen.queryByText(/^Selected/)).toBeNull();
+    expect(screen.getByText('A return you’d selected left this page, so it isn’t selected now.')).toBeTruthy();
+  });
+
   it('never undoes a change that is being saved', async () => {
     renderList();
     await screen.findByRole('table', { name: 'Returns' });

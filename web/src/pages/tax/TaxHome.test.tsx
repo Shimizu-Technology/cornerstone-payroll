@@ -525,6 +525,25 @@ describe('who’s in', () => {
     await aMinute(0);
     expect(calls()).toEqual([6, 2]);
   });
+
+  it('keeps the newest answer when an earlier one comes late, and stops asking when the page closes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.companies = [firm];
+    mocks.whosWorking.mockResolvedValueOnce(board);
+    const view = renderHome();
+    await screen.findByText('Joel Ada');
+    const answers: { resolve: (value: unknown) => void; reject: (error: Error) => void; signal: AbortSignal }[] = [];
+    mocks.whosWorking.mockImplementation((_id: number, signal: AbortSignal) => new Promise((resolve, reject) => { answers.push({ resolve, reject, signal }); }));
+    await aMinute(61_000 * 6);
+    expect(answers.map(({ signal }) => signal.aborted)).toEqual([true, false]);
+    await act(async () => { answers[1].resolve({ ...board, working: [board.working[1]] }); });
+    await act(async () => { answers[0].reject(new ApiError('Timed out', 0)); });
+    expect(screen.queryByText('Joel Ada')).toBeNull();
+    expect(screen.queryByText('This may be out of date. We’ll keep trying.')).toBeNull();
+    await aMinute(61_000 * 3);
+    view.unmount();
+    expect(answers[2].signal.aborted).toBe(true);
+  });
 });
 
 it('keeps the people to invite, with who can send the invitation', async () => {

@@ -29,7 +29,7 @@ import { addClientPath, employeesPath, newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { buildNavigationContext, canUseTaxNavigation, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
-import { taxClientPath, taxReturnPath } from '@/lib/tax-practice';
+import { hasTaxNumber, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
 import type { TaxPracticeContext } from '@/services/tax-practice';
 
 type CommandPaletteMode = 'all' | 'companies';
@@ -463,16 +463,18 @@ export function CommandPalette({
 
   const isCompanyMode = mode === 'companies';
   const findLabel = isClient || taxOnly && !taxSearchAllowed ? 'Find a page' : 'Find a page or client';
-  const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
+  // For everyone, with Tax access or not: a tax number never goes in a web address.
+  const taxNumber = !isCompanyMode && hasTaxNumber(typed);
+  const emptyTitle = isCompanyMode ? 'No matching clients' : taxNumber ? NO_TAX_NUMBERS : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
-    : taxFind.taxNumber ? NO_TAX_NUMBERS
+    : taxNumber ? ''
     : taxSearchAllowed ? 'Try a page, a client name, a phone number, or a letter number.'
       : taxOnly ? 'Try a different page name.'
         : isClient ? 'Try another word, like payroll, W-2, or deadline.'
           : 'Find looks for pages and clients, not people. Try another word, like payroll, printer, W-2, or a client name.';
   // Find never searches people. Staff looking for one go to the client's Employees list, searched for what they typed.
-  const employeeSearchPath = !isCompanyMode && !isClient && !taxOnly && activeCompanyId && typed && !taxFind.taxNumber
+  const employeeSearchPath = !isCompanyMode && !isClient && !taxOnly && activeCompanyId && typed && !taxNumber
     ? employeesPath(activeCompanyId, new URLSearchParams({ search: typed }).toString())
     : null;
   const normalizedQuery = normalize(query);
@@ -542,7 +544,7 @@ export function CommandPalette({
             {filteredCommands.length === 0 && !taxFind.searching ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>
-                <p className="mt-1 text-sm text-neutral-500">{emptyDescription}</p>
+                {emptyDescription && <p className="mt-1 text-sm text-neutral-500">{emptyDescription}</p>}
                 {employeeSearchPath && (
                   <button
                     type="button"
@@ -593,7 +595,7 @@ export function CommandPalette({
             {taxFind.searching && (
               <p role="status" className="px-3 py-2 text-sm text-neutral-600">Searching Tax Practice…</p>
             )}
-            {taxFind.taxNumber && filteredCommands.length > 0 && (
+            {taxNumber && !taxFind.searching && filteredCommands.length > 0 && (
               <p role="status" className="px-3 py-2 text-sm text-neutral-600">{NO_TAX_NUMBERS}</p>
             )}
             {taxAnswer?.failed && (

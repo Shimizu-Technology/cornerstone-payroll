@@ -249,9 +249,11 @@ export function TaxReturns(): ReactElement {
   const shownPage = useRef<TaxReturnPage>(undefined);
   useLayoutEffect(() => { ticked.current = selectedIds; }, [selectedIds]);
   useLayoutEffect(() => {
+    // A failed load shows nothing; the one after it is compared with the last page that did show.
+    if (!result) return;
     const before = shownPage.current;
     shownPage.current = result;
-    if (!before || !result || before.page !== result.page) return;
+    if (!before || before.page !== result.page) return;
     const now = new Set(result.items.map((item) => item.id));
     const gone = before.items.filter((item) => !now.has(item.id) && ticked.current.has(item.id)).map((item) => item.id);
     if (gone.length === 0) return;

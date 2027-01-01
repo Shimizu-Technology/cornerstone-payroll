@@ -652,8 +652,8 @@ export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Ent
 export const SHARE_BILL: TaxReturnInput = { bill_shared: true, portal_visible: true };
 
 const DIGIT_RUN = /\d(?:[\s.\u2010-\u2015\u2212-]*\d)*/g;
-// 123-45-6789 as far as it has been typed (no phone number starts that way), or 12-3456789, inside a longer run of digits.
-const TAX_NUMBER_SHAPE = /(?<!\d)(?:\d{3}[\s.\u2010-\u2015\u2212-]+\d{2}[\s.\u2010-\u2015\u2212-]+(?:\d{4}(?!\d)|\d{1,3}$)|\d{2}[\s.\u2010-\u2015\u2212-]+\d{7}(?!\d)|\d{9}(?!\d))/;
+// 123-45-6789 or 12-3456789 as far as it has been typed (no phone number is written that way), inside a longer run of digits.
+const TAX_NUMBER_SHAPE = /(?<!\d)(?:\d{3}[\s.\u2010-\u2015\u2212-]+\d{2}[\s.\u2010-\u2015\u2212-]+(?:\d{4}(?!\d)|\d{1,3}$)|\d{2}[\s.\u2010-\u2015\u2212-]+(?:\d{7}(?!\d)|\d{5,6}$)|\d{9}(?!\d))/;
 
 /**
  * Whether text has an SSN, ITIN or EIN in it, however it's spaced: nine digits
