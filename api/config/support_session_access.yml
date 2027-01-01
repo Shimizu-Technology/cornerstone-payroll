@@ -66,6 +66,12 @@ refused:
   api/v1/admin/timekeeping_time_only_grants:
     message: access
     actions: [create, revoke]
+  api/v1/admin/books/entries:
+    message: signing
+    actions: [sign]
+  api/v1/admin/books/signed_entries:
+    message: signing
+    actions: [withdraw]
   api/v1/admin/certified_payroll/certifying_officials:
     message: access
     actions: [create, destroy]
@@ -248,6 +254,8 @@ allowed:
     - api/v1/admin/aire_payroll_calendars
     - api/v1/admin/aire_payroll_cockpits
     - api/v1/admin/annual_retirement_limits
+    - api/v1/admin/books/accounts
+    - api/v1/admin/books/choices
     - api/v1/admin/certified_payroll/classifications
     - api/v1/admin/certified_payroll/deductions
     - api/v1/admin/certified_payroll/portal_mappings
@@ -351,7 +359,7 @@ allowed:
     - api/v1/admin/employee_w4_paper_entries
     - api/v1/admin/employee_work_profile_reviews
     - api/v1/admin/employee_work_profiles
-    - api/v1/admin/employees
+    - api/v1/admin/employees # includes reveal_tax_id, which refuses when activity can't name the real person
     - api/v1/admin/w9_intake_contractors
     - api/v1/client/departments
     - api/v1/client/employee_change_requests

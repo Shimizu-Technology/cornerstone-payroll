@@ -19,6 +19,7 @@ import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeS
 import { EmployeeWorkProfilePanel } from '@/components/employees/EmployeeWorkProfilePanel';
 import { EmployeeNotesLink, EmployeeNotesPanel, type EmployeeNotesCount } from '@/components/employees/EmployeeNotesPanel';
 import { RowConflictBanner } from '@/components/employees/ContactEditor';
+import { SavedTaxIdField } from '@/components/employees/SavedTaxIdField';
 import { W4ScanFields } from '@/components/employees/W4ScanFields';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { signedFormUploadsApi, validateSignedFormFileClientSide } from '@/services/signed-form-uploads';
@@ -283,7 +284,6 @@ export function EmployeeForm() {
   const firmName = activeCompany?.organization_name || 'your payroll team';
   const firm = useFirmName();
   const verifyItemId = !isClient && isEditing ? parsePositiveRouteId(searchParams.get('verify_item_id') ?? undefined) : undefined;
-  const maskTaxIds = isClient || Boolean(verifyItemId);
   const taxIdInputType = clientManaged || verifyItemId ? 'password' : 'text';
   const queuePath = `/companies/${companyId}/verifications`;
   const formReturnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
@@ -332,12 +332,14 @@ export function EmployeeForm() {
   const canSaveFix = !verifyItemId || Boolean(fixItem && canManageClientConfiguration);
   // Mark inactive and reactivate are open to all payroll staff; terminate is not.
   const canChangeEmployeeStatus = useSelectedCompanyCapability('manage_employee_status', loadedEmployee?.company_id ?? activeCompanyId) && canWriteCompany(activeCompany, 'manage_employee_status');
-  const [initialSsn, setInitialSsn] = useState('');
-  const [showSavedSsn, setShowSavedSsn] = useState(false);
   // Raw while typing so long references aren't rewritten mid-entry; masked otherwise.
   const [w4SourceFocused, setW4SourceFocused] = useState(false);
   const [storedSsnLastFour, setStoredSsnLastFour] = useState<string | null>(null);
   const [storedEinLastFour, setStoredEinLastFour] = useState<string | null>(null);
+  // Staff pressed Change on a saved number: an empty box for the new one.
+  const [changingTaxId, setChangingTaxId] = useState({ ssn: false, contractor_ein: false });
+  // The EIN box is only for a business, so an individual's saved EIN is removed on purpose, never by a blank box.
+  const [removeSavedEin, setRemoveSavedEin] = useState(false);
   const [initialEmploymentType, setInitialEmploymentType] = useState<EmploymentType>('hourly');
   const [departments, setDepartments] = useState<Department[]>([]);
   const [payItemPending, setPayItemPending] = useState(false);
@@ -442,7 +444,7 @@ export function EmployeeForm() {
     try {
       const response = isClient
         ? await clientEmployeesApi.get(parseInt(id, 10))
-        : maskTaxIds
+        : verifyItemId
           ? await staffEmployeeLifecycleApi.employeeForFix(requestedCompanyId, Number(id))
           : await employeesApi.get(parseInt(id, 10));
       if (!isCurrentRequest()) return;
@@ -454,14 +456,14 @@ export function EmployeeForm() {
       setContactConflict(null);
       setPayChangeTiming(emptyPayChangeEffectiveDate());
 
-      const loadedSsn = maskTaxIds ? '' : formatSSN(employee.ssn || '');
       const nextForm = {
         first_name: employee.first_name,
         middle_name: employee.middle_name || '',
         name_suffix: employee.name_suffix || '',
         last_name: employee.last_name,
         job_title: employee.job_title || '',
-        ssn: loadedSsn,
+        // Only the last four load. Leaving a tax ID blank keeps the saved number.
+        ssn: '',
         ssn_confirmation: '',
         date_of_birth: employee.date_of_birth || '',
         hire_date: employee.hire_date || '',
@@ -487,8 +489,7 @@ export function EmployeeForm() {
         employer_roth_match_rate: toNumberOrZero(employee.employer_roth_match_rate),
         department_id: employee.department_id ?? undefined,
         business_name: employee.business_name || '',
-        // Masked edits receive only the EIN's last four. Leaving the field blank keeps it.
-        contractor_ein: maskTaxIds ? '' : (employee.contractor_ein || ''),
+        contractor_ein: '',
         contractor_type: employee.contractor_type || 'individual',
         contractor_pay_type: employee.contractor_pay_type || 'flat_fee',
         w9_on_file: toBoolean(employee.w9_on_file),
@@ -502,10 +503,10 @@ export function EmployeeForm() {
       const loadedForm = normalizeEmployeeMonetaryFields(nextForm);
       loadedProfileRef.current = { form: loadedForm, revision: revisionOf(loadedContact) };
       setForm(loadedForm);
-      setInitialSsn(loadedSsn);
-      setStoredSsnLastFour(employee.ssn_last_four || loadedSsn.slice(-4) || null);
-      setShowSavedSsn(false);
-      setStoredEinLastFour(maskTaxIds ? (employee.contractor_ein_last_four || null) : null);
+      setStoredSsnLastFour(employee.ssn_last_four || null);
+      setStoredEinLastFour(employee.contractor_ein_last_four || null);
+      setChangingTaxId({ ssn: false, contractor_ein: false });
+      setRemoveSavedEin(false);
       setInitialEmploymentType(employee.employment_type);
       setW4ChangeReason('');
       setW4ElectionReceived(false);
@@ -555,7 +556,7 @@ export function EmployeeForm() {
     } finally {
       if (isCurrentRequest()) setIsLoading(false);
     }
-  }, [companyId, id, isClient, maskTaxIds, setGeneralError]);
+  }, [companyId, id, isClient, verifyItemId, setGeneralError]);
 
   const handleDocumentReadinessChange = useCallback((readiness: EmployeeDocumentReadinessResponse['readiness'] | undefined): void => {
     if (companyIdRef.current !== companyId) return;
@@ -601,9 +602,10 @@ export function EmployeeForm() {
       ...initialFormData,
       ...(!isEditing ? { first_name: aireFirstName, last_name: aireLastName } : {}),
     });
-    setInitialSsn('');
     setStoredSsnLastFour(null);
-    setShowSavedSsn(false);
+    setStoredEinLastFour(null);
+    setChangingTaxId({ ssn: false, contractor_ein: false });
+    setRemoveSavedEin(false);
     setInitialEmploymentType('hourly');
     setPayItemPending(false);
     setPayItemRefreshVersion(0);
@@ -1087,12 +1089,11 @@ export function EmployeeForm() {
     if (readinessGatedEdit) {
       if (field === 'withholding_election') return leavingWithholdingBlank;
       if (field === 'business_name') return !loadedEmployee?.business_name?.trim();
-      if (field === 'contractor_ein') return !storedEinLastFour && !loadedEmployee?.contractor_ein?.trim();
+      if (field === 'contractor_ein') return !storedEinLastFour;
     }
     if (isEditing && deferredEditFields.includes(field)) {
-      const storedValue = loadedEmployee?.[field as keyof Employee];
-      const hasStoredSsn = field === 'ssn' && Boolean(storedSsnLastFour);
-      return !hasStoredSsn && !String(storedValue ?? '').trim();
+      if (field === 'ssn') return !storedSsnLastFour;
+      return !String(loadedEmployee?.[field as keyof Employee] ?? '').trim();
     }
     return importedProfileAllowsBlank(loadedEmployee, field)
       || intakeAllowsBlank(loadedEmployee, field, !isEditing && Boolean(intake.settings?.enabled));
@@ -1102,8 +1103,7 @@ export function EmployeeForm() {
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
     const usesSsn = form.employment_type !== 'contractor' || form.contractor_type !== 'business';
-    const ssnChanged = canonicalSsn(form.ssn) !== canonicalSsn(initialSsn);
-    const storedSsnCanRemain = maskTaxIds && isEditing && Boolean(storedSsnLastFour) && !form.ssn?.trim();
+    const storedSsnCanRemain = isEditing && Boolean(storedSsnLastFour) && !form.ssn?.trim();
 
     if (!form.first_name.trim()) {
       newErrors.first_name = ['First name is required'];
@@ -1136,7 +1136,7 @@ export function EmployeeForm() {
     } else if (usesSsn && form.ssn && !/^\d{3}-\d{2}-\d{4}$/.test(form.ssn)) {
       newErrors.ssn = ['SSN must be in format XXX-XX-XXXX'];
     }
-    if (usesSsn && Boolean(form.ssn?.trim()) && (!isEditing || ssnChanged)) {
+    if (usesSsn && Boolean(form.ssn?.trim())) {
       if (!form.ssn_confirmation?.trim()) {
         newErrors.ssn_confirmation = ['Re-enter the Social Security Number'];
       } else if (canonicalSsn(form.ssn_confirmation) !== canonicalSsn(form.ssn)) {
@@ -1164,7 +1164,7 @@ export function EmployeeForm() {
     if (hireDateInput.current?.validity.badInput) newErrors.hire_date = [INCOMPLETE_HIRE_DATE];
     if (form.employment_type === 'contractor' && form.contractor_type === 'business') {
       if (businessNameRequired && !form.business_name?.trim()) newErrors.business_name = ['Legal business name is required'];
-      const storedEinCanRemain = maskTaxIds && isEditing && Boolean(storedEinLastFour);
+      const storedEinCanRemain = isEditing && Boolean(storedEinLastFour);
       if (!form.contractor_ein?.trim() && !storedEinCanRemain && !allowsUnverifiedBlank('contractor_ein')) {
         newErrors.contractor_ein = ['EIN is required'];
       } else if (form.contractor_ein?.trim() && !/^\d{2}-\d{7}$/.test(form.contractor_ein)) {
@@ -1417,9 +1417,11 @@ export function EmployeeForm() {
               w9_on_file: undefined,
             }
           : {}),
-        ...(maskTaxIds && !form.contractor_ein?.trim()
+        // The EIN box shows only for a business, so what was typed before a switch isn't sent.
+        ...(form.contractor_type !== 'business' || !form.contractor_ein?.trim()
           ? { contractor_ein: undefined }
           : {}),
+        ...(individualEinSaved && removeSavedEin ? { remove_contractor_ein: true } : {}),
         pay_rate: supportsMultipleHourlyRates
           ? (primaryRate ? roundCurrencyValue(Number(primaryRate.rate) || 0) : roundCurrencyValue(form.pay_rate))
           : roundCurrencyValue(form.pay_rate),
@@ -1515,7 +1517,6 @@ export function EmployeeForm() {
           if (!isCurrentSubmission()) return;
           fallbackRevision = fallbackRates.compensation_revision;
         }
-        // Don't send SSN if it's empty (user didn't update it)
         // Recurring items save through their own endpoints. A stale profile must
         // not restore a legacy allowance another operator has already converted.
         // Contact/address fields follow the same rule: only send fields edited
@@ -1580,20 +1581,18 @@ export function EmployeeForm() {
             compensation_acknowledged_payroll_ids: payChangeDates ? payChangeTiming.acknowledgedPayrollIds : undefined,
           } : {}),
         };
+        // An empty box means the saved number wasn't touched.
         if (!updateData.ssn) {
           delete updateData.ssn;
+          delete updateData.ssn_confirmation;
         }
         // A response that left the birth date out isn't an employee without one.
         if (!updateData.date_of_birth && loadedEmployee?.date_of_birth === undefined) {
           delete updateData.date_of_birth;
         }
-        if (canonicalSsn(updateData.ssn) === canonicalSsn(initialSsn)) {
-          delete updateData.ssn;
-          delete updateData.ssn_confirmation;
-        }
         if (contactRequest && hasContactChanges) {
           const loadedProfile = loadedProfileRef.current;
-          let hasProfileEdits = false;
+          let hasProfileEdits = Boolean(updateData.remove_contractor_ein);
           if (loadedProfile) {
             const submitsElection = w4HasChanged || w4ElectionReceived || paperEntryActive;
             for (const field of Object.keys(loadedProfile.form) as Array<keyof EmployeeFormData>) {
@@ -1631,10 +1630,7 @@ export function EmployeeForm() {
           lifecycleWarnings = response.warnings || [];
           contactWarnings = response.contact_warnings || [];
         } else {
-          const response = await employeesApi.update(parseInt(id, 10), {
-            ...updateData,
-            ...(maskTaxIds ? { mask_tax_ids: true } : {}),
-          }, requestedCompanyId);
+          const response = await employeesApi.update(parseInt(id, 10), updateData, requestedCompanyId);
           savedEmployeeId = response.data.id;
           paperW4Rejected = response.w4_paper_status === 'rejected';
           compensationWarnings = response.compensation_warnings || [];
@@ -1905,15 +1901,21 @@ export function EmployeeForm() {
   const employeeDisplayName = [form.first_name, form.last_name].filter(Boolean).join(' ') || 'this employee';
   const savedEmployeeName = loadedEmployee && [loadedEmployee.first_name, loadedEmployee.middle_name, loadedEmployee.last_name, loadedEmployee.name_suffix].filter(Boolean).join(' ');
   const staffEdit = !isClient && isEditing;
-  const staffSeesSavedSsn = staffEdit && !maskTaxIds && Boolean(initialSsn);
-  // Once the number is being changed it stays in view: the saved last four would hide what gets saved.
-  const canShowSavedSsn = staffSeesSavedSsn && canonicalSsn(form.ssn) === canonicalSsn(initialSsn);
-  const savedSsnMasked = canShowSavedSsn && !showSavedSsn && Boolean(storedSsnLastFour);
+  // Staff see the saved last four until they press Change. What they type then stays in view:
+  // the saved last four would hide what gets saved.
+  const savedSsnKept = staffEdit && Boolean(storedSsnLastFour) && !changingTaxId.ssn;
+  const individualEinSaved = staffEdit && form.employment_type === 'contractor' && form.contractor_type !== 'business' && Boolean(storedEinLastFour);
+  const savedEinKept = staffEdit && Boolean(storedEinLastFour) && !changingTaxId.contractor_ein;
+  const setTaxIdChanging = (field: 'ssn' | 'contractor_ein', changing: boolean): void => {
+    setChangingTaxId((previous) => ({ ...previous, [field]: changing }));
+    handleChange(field, '');
+    if (field === 'ssn') handleChange('ssn_confirmation', '');
+    requestAnimationFrame(() => document.getElementById(field === 'ssn' ? 'employee-field-4' : 'employee-field-15')?.focus());
+  };
   const isW2Employee = form.employment_type !== 'contractor';
   const dateOfBirthError = getFieldError('date_of_birth');
   const taxIdUsesSsn = isW2Employee || form.contractor_type !== 'business';
-  const ssnConfirmationRequired = taxIdUsesSsn && Boolean(form.ssn?.trim())
-    && (!isEditing || canonicalSsn(form.ssn) !== canonicalSsn(initialSsn));
+  const ssnConfirmationRequired = taxIdUsesSsn && Boolean(form.ssn?.trim());
   const ssnDigits = (form.ssn || '').replace(/\D/g, '');
   const ssnConfirmationDigits = (form.ssn_confirmation || '').replace(/\D/g, '');
   const ssnComparisonReady = ssnDigits.length === 9 && ssnConfirmationDigits.length === 9;
@@ -2139,28 +2141,33 @@ export function EmployeeForm() {
             <div className={`mt-4 grid grid-cols-1 gap-4 ${taxIdUsesSsn ? 'md:grid-cols-3' : ''}`}>
               {taxIdUsesSsn && (
                 <>
-                  <div>
+                  <div className={savedSsnKept ? 'md:col-span-2' : ''}>
                     <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="employee-field-4">
                       Social Security Number {!allowsUnverifiedBlank('ssn') && <span className="text-danger-600">*</span>}
                     </label>
-                    <div className="flex items-start gap-2 [&>div]:min-w-0 [&>div]:flex-1">
+                    {savedSsnKept && loadedEmployee ? (
+                      <SavedTaxIdField key={`${companyId}:${loadedEmployee.id}`} id="employee-field-4" field="ssn" name="Social Security number"
+                        employeeId={loadedEmployee.id} companyId={companyId} lastFour={storedSsnLastFour || ''}
+                        format={formatSSN} saveError={getFieldError('ssn')} onChange={() => setTaxIdChanging('ssn', true)} />
+                    ) : (
                       <Input id="employee-field-4"
                         name="ssn"
-                        type={staffSeesSavedSsn ? 'text' : taxIdInputType}
-                        required={!allowsUnverifiedBlank('ssn') && !(maskTaxIds && storedSsnLastFour && !form.ssn)}
-                        placeholder={maskTaxIds && storedSsnLastFour ? `Saved ending in ${storedSsnLastFour} — enter replacement` : 'XXX-XX-XXXX'}
-                        value={savedSsnMasked ? `•••-••-${storedSsnLastFour}` : form.ssn || ''}
-                        readOnly={savedSsnMasked}
+                        type={taxIdInputType}
+                        required={!allowsUnverifiedBlank('ssn') && !(isEditing && storedSsnLastFour && !form.ssn)}
+                        placeholder={isEditing && storedSsnLastFour ? `Saved ending in ${storedSsnLastFour} — enter replacement` : 'XXX-XX-XXXX'}
+                        value={form.ssn || ''}
                         onChange={(e) => handleChange('ssn', formatSSN(e.target.value))}
                         error={getFieldError('ssn')}
                         inputMode="numeric"
                         autoComplete="off"
                       />
-                      {canShowSavedSsn && <Button type="button" variant="outline" className="min-h-11 shrink-0"
-                        aria-controls="employee-field-4" aria-label={`${showSavedSsn ? 'Hide' : 'Show'} Social Security number`}
-                        onClick={() => setShowSavedSsn((shown) => !shown)}>{showSavedSsn ? 'Hide' : 'Show'}</Button>}
-                    </div>
-                    {maskTaxIds && storedSsnLastFour && !form.ssn && (
+                    )}
+                    {staffEdit && changingTaxId.ssn && (
+                      <Button type="button" variant="outline" className="mt-2 min-h-11" onClick={() => setTaxIdChanging('ssn', false)}>
+                        Keep the saved number
+                      </Button>
+                    )}
+                    {isEditing && storedSsnLastFour && !savedSsnKept && !form.ssn && (
                       <p className="mt-1 text-xs text-gray-500">
                         Saved SSN ending in {storedSsnLastFour}. {clientManaged
                           ? 'Enter and confirm the new number to replace it.'
@@ -2171,14 +2178,14 @@ export function EmployeeForm() {
                   {clientManaged && isEditing && ssnConfirmationRequired && <Alert className="md:col-span-3">
                     If this employee has already been paid, {firm} may need to review a corrected W-2 (W-2c) or other tax filings.
                   </Alert>}
-                  <div>
+                  {!savedSsnKept && <div>
                     <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="employee-field-5">
                       Re-enter Social Security Number
                       {ssnConfirmationRequired && <span className="text-danger-600"> *</span>}
                     </label>
                     <Input id="employee-field-5"
                       name="ssn_confirmation"
-                      type={savedSsnMasked ? 'password' : taxIdInputType}
+                      type={taxIdInputType}
                       required={ssnConfirmationRequired}
                       placeholder="XXX-XX-XXXX"
                       value={form.ssn_confirmation || ''}
@@ -2200,7 +2207,7 @@ export function EmployeeForm() {
                     {isEditing && !ssnConfirmationRequired && !form.ssn_confirmation && (
                       <p className="mt-1 text-xs text-gray-500">Re-enter only when changing the saved Social Security Number.</p>
                     )}
-                  </div>
+                  </div>}
                 </>
               )}
               <div>
@@ -2665,6 +2672,24 @@ export function EmployeeForm() {
                 </div>
               </div>
 
+              {individualEinSaved && (
+                <label className="mt-4 flex min-h-11 cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={removeSavedEin}
+                    onChange={(e) => setRemoveSavedEin(e.target.checked)}
+                    aria-describedby="remove-saved-ein-help"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-primary-600 rounded border-gray-300 focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
+                  />
+                  <span className="text-sm text-gray-700">
+                    Remove the saved EIN ending in {storedEinLastFour}
+                    <span id="remove-saved-ein-help" className="mt-1 block text-xs text-gray-500">
+                      Tick this if the EIN isn’t theirs. If no Social Security number is saved, their 1099 uses this EIN.
+                    </span>
+                  </span>
+                </label>
+              )}
+
               {form.contractor_type === 'business' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
                   <div>
@@ -2684,16 +2709,27 @@ export function EmployeeForm() {
                     <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="employee-field-15">
                       EIN (Employer Identification Number) {!allowsUnverifiedBlank('contractor_ein') && <span className="text-danger-600">*</span>}
                     </label>
-                    <Input id="employee-field-15"
-                      name="contractor_ein"
-                      type={taxIdInputType}
-                      required={!allowsUnverifiedBlank('contractor_ein') && !(maskTaxIds && storedEinLastFour && !form.contractor_ein)}
-                      value={form.contractor_ein || ''}
-                      onChange={(e) => handleChange('contractor_ein', formatEIN(e.target.value))}
-                      placeholder={maskTaxIds && storedEinLastFour ? `Saved ending in ${storedEinLastFour} — enter replacement` : 'XX-XXXXXXX'}
-                      error={getFieldError('contractor_ein')}
-                    />
-                    {maskTaxIds && storedEinLastFour && !form.contractor_ein && (
+                    {savedEinKept && loadedEmployee ? (
+                      <SavedTaxIdField key={`${companyId}:${loadedEmployee.id}`} id="employee-field-15" field="contractor_ein" name="EIN"
+                        employeeId={loadedEmployee.id} companyId={companyId} lastFour={storedEinLastFour || ''}
+                        format={formatEIN} saveError={getFieldError('contractor_ein')} onChange={() => setTaxIdChanging('contractor_ein', true)} />
+                    ) : (
+                      <Input id="employee-field-15"
+                        name="contractor_ein"
+                        type={taxIdInputType}
+                        required={!allowsUnverifiedBlank('contractor_ein') && !(isEditing && storedEinLastFour && !form.contractor_ein)}
+                        value={form.contractor_ein || ''}
+                        onChange={(e) => handleChange('contractor_ein', formatEIN(e.target.value))}
+                        placeholder={isEditing && storedEinLastFour ? `Saved ending in ${storedEinLastFour} — enter replacement` : 'XX-XXXXXXX'}
+                        error={getFieldError('contractor_ein')}
+                      />
+                    )}
+                    {staffEdit && changingTaxId.contractor_ein && (
+                      <Button type="button" variant="outline" className="mt-2 min-h-11" onClick={() => setTaxIdChanging('contractor_ein', false)}>
+                        Keep the saved number
+                      </Button>
+                    )}
+                    {isEditing && storedEinLastFour && !savedEinKept && !form.contractor_ein && (
                       <p className="mt-1 text-xs text-gray-500">
                         Saved EIN ending in {storedEinLastFour}. {clientManaged
                           ? 'Enter the new number to replace it.'

@@ -139,7 +139,8 @@ module Parity
           index create update destroy deactivate reactivate terminate
           cancel_scheduled_compensation resolve_configuration_review_item
           review_intake_exception transition_tax_classification
-        ]
+        ],
+        "Shows one saved tax ID, recorded in the activity history; no paycheck figures" => %w[reveal_tax_id]
       }),
       exempt_actions("app/controllers/api/v1/admin/pay_periods_controller.rb", {
         "Pay period list, lifecycle transitions, draft mutations, and correction/approval workflows (committed figures covered via #show)" => %w[

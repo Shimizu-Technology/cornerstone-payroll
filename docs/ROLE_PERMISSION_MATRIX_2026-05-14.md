@@ -75,7 +75,7 @@ Read access remains narrower than a mutation response suggests:
 - Accountants may read client configuration needed to process payroll, but configuration mutations are rejected.
 - Managers may inspect non-secret time-source metadata for imports, but only organization admins may create, test, rotate, or deactivate the secret-bearing integration.
 - Client users never enter the staff namespace, and staff users do not enter the client namespace. Every `/api/v1/client/*` endpoint returns 403 for a staff role (`ClientPortalAccess`), so staff edits are always validated and audited as staff actions.
-- Client responses mask tax identifiers to the last four digits (`ssn_last_four`, `contractor_ein_last_four`). Full SSNs and EINs are encrypted at rest and returned only to staff.
+- Staff and client employee responses carry only the last four digits of a tax identifier (`ssn_last_four`, `contractor_ein_last_four`). Full SSNs and EINs are encrypted at rest. Staff who can open the employee, in any staff role, can press Show to load one full number. Each view is recorded before the number is sent, and the number isn't sent if the record can't be saved. Clients and employees can't show it. Official forms and filings keep their own access rules.
 
 ## Segregation and audit limits
 

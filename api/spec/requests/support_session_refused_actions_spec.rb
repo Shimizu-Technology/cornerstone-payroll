@@ -77,8 +77,9 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
       CompanyAssignment.create!(user: manager_client, company: company, granted_by: root)
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: root, expected_id: nil)
       enable_w9_digital!(company, root)
-      # Certified payroll turns on for demo companies only until release.
+      # Certified payroll and accounting entries turn on for demo companies only until release.
       CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::CERTIFIED_PAYROLL_KEY, turned_on_at: Time.current, turned_on_by: root)
+      CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::ACCOUNTING_ENTRIES_KEY, turned_on_at: Time.current, turned_on_by: root)
       enable_signed_form_uploads!(company, root)
       assignments = Timekeeping::Assignments.new
       @site = assignments.create_site!(company: company, params: { name: "Harbor Yard", code: "HY" }, authorize: auth)[:id]
@@ -179,6 +180,8 @@ RSpec.describe "Each action refused during Sign in as", type: :request do
       "api/v1/admin/timekeeping_time_only_grants#create" => [ :post, "/api/v1/admin/timekeeping_time_only_grants", :staff,
         { user_id: accountant.id } ],
       "api/v1/admin/timekeeping_time_only_grants#revoke" => [ :post, "/api/v1/admin/timekeeping_time_only_grants/1/revoke", :staff ],
+      "api/v1/admin/books/entries#sign" => [ :post, "/api/v1/admin/books/entries/1/sign", :staff, { kind: "payday", source_id: 1, fingerprint: "0" * 64 } ],
+      "api/v1/admin/books/signed_entries#withdraw" => [ :post, "/api/v1/admin/books/signed_entries/1/withdraw", :staff, { reason: "Wrong account" } ],
       "api/v1/admin/certified_payroll/certifying_officials#create" => [ :post, "/api/v1/admin/certified_payroll/certifying_officials", :staff,
         { user_id: accountant.id, title: "Payroll Manager", phone: "(555) 555-0100", email: "official@example.test" } ],
       "api/v1/admin/certified_payroll/certifying_officials#destroy" => [ :delete, "/api/v1/admin/certified_payroll/certifying_officials/1", :staff ],

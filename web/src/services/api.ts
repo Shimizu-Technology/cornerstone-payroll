@@ -889,6 +889,8 @@ import type {
 } from '@/types';
 
 // Employees (Admin API)
+export type RevealableTaxId = 'ssn' | 'contractor_ein';
+
 export const employeesApi = {
   hoursEvidence: (id: number, params: Record<string, string | number | undefined>) =>
     api.get<import('@/lib/employee-hours-evidence').EmployeeHoursEvidence>(`/admin/employees/${id}/hours_evidence`, params),
@@ -919,12 +921,17 @@ export const employeesApi = {
     not_paid_recently?: true;
   }, signal?: AbortSignal): Promise<{ data: Employee[]; meta: PaginationMeta }> =>
     api.get<{ data: Employee[]; meta: PaginationMeta }>('/admin/employees', params, { signal }),
-  get: (id: number, companyId?: number, statusEffectiveDate?: string, options: { maskTaxIds?: boolean } = {}): Promise<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }> =>
-    api.get<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }>(`/admin/employees/${id}`, { status_effective_date: statusEffectiveDate, mask_tax_ids: options.maskTaxIds }, { companyId }),
+  // mask_tax_ids: answers carry only the last four of a tax ID. An API from before that
+  // rule still needs to be asked, so a new page never gets a full number while a deploy finishes.
+  get: (id: number, companyId?: number, statusEffectiveDate?: string): Promise<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }> =>
+    api.get<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }>(`/admin/employees/${id}`, { status_effective_date: statusEffectiveDate, mask_tax_ids: true }, { companyId }),
+  /** The full number. The server records who looked before it answers. */
+  revealTaxId: (id: number, field: RevealableTaxId, companyId: number, signal?: AbortSignal) =>
+    api.post<{ data: { field: RevealableTaxId; tax_id: string } }>(`/admin/employees/${id}/reveal_tax_id`, { field }, { companyId, signal }),
   create: (data: EmployeeFormData & { company_id: number }) =>
     api.post<{ data: Employee; contact_warnings?: import('@/types').EmployeeContactWarning[] }>('/admin/employees', { employee: data }),
   update: (id: number, data: Partial<EmployeeFormData>, companyId?: number) => {
-    const { confirm_same_person_email, row_revision, baseline_values, response_view, mask_tax_ids, ...employeePayload } = data;
+    const { confirm_same_person_email, row_revision, baseline_values, response_view, ...employeePayload } = data;
     return api.patch<{
       data: Employee;
       payment_method_review?: { reapproval_pay_period_ids: number[] };
@@ -939,7 +946,7 @@ export const employeesApi = {
         ...(row_revision ? { row_revision } : {}),
         ...(baseline_values ? { baseline_values } : {}),
         ...(response_view ? { response_view } : {}),
-        ...(mask_tax_ids ? { mask_tax_ids: true } : {}),
+        mask_tax_ids: true,
       },
       { companyId },
     );

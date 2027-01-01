@@ -7,6 +7,9 @@ module ModuleSwitch
   # docs/certified-payroll/BUILD_PLAN.md CP-2.2. Child of certified payroll:
   # per-project portal code mappings and the CSV export of a weekly report.
   CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY = "payroll.certified_payroll.portal_exports"
+  # Books step 1. Accounts, account choices and signed payroll entries for a
+  # client's own books (Books::Write). Demo-only until its page ships.
+  ACCOUNTING_ENTRIES_KEY = "payroll.accounting_entries"
   FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
   FIRM_OPS_KEY = "payroll.firm_ops"
   # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8. A general client feature, so
@@ -98,6 +101,7 @@ module ModuleSwitch
     timekeeping.clock_rules
     timekeeping.final_pay_rehearsal
     payroll.certified_payroll.portal_exports
+    payroll.accounting_entries
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -140,7 +144,7 @@ module ModuleSwitch
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
     "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll",
     "Timekeeping cutoff notices & reminders", "Clock rules, hours alerts & review batches",
-    "Final pay rehearsal", "Certified payroll portal exports"
+    "Final pay rehearsal", "Certified payroll portal exports", "Payroll accounting entries"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -150,7 +154,8 @@ module ModuleSwitch
   # #validate_turn_on_prerequisites!.
   DEMO_ONLY_KEY_BLOCKERS = {
     CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release.",
-    CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY => "Certified payroll portal exports are available for demo companies only until release."
+    CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY => "Certified payroll portal exports are available for demo companies only until release.",
+    ACCOUNTING_ENTRIES_KEY => "Payroll accounting entries are available for demo companies only until release."
   }.freeze
   DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
   DEMO_SETUP_REASON = "Demo company setup"
@@ -172,7 +177,8 @@ module ModuleSwitch
   NOTES = {
     LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases.",
     CERTIFIED_PAYROLL_KEY => "Not usable yet: screens arrive in follow-up releases.",
-    CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY => "Custom CSV only for now: LCPtracker and eMars layouts arrive once sample files are confirmed."
+    CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY => "Custom CSV only for now: LCPtracker and eMars layouts arrive once sample files are confirmed.",
+    ACCOUNTING_ENTRIES_KEY => "Not usable yet: the page arrives in a follow-up release."
   }.freeze
 
   PHONE_CLOCK_GO_LIVE_CHECK_KEYS = %w[workweek_and_breaks walkthrough].freeze
