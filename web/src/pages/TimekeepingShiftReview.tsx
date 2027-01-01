@@ -2233,6 +2233,7 @@ function TimekeepingShiftReviewContent({
               <Card>
                 <CardContent className="space-y-2 p-4">
                   <h2 className="text-sm font-semibold">Weekly overtime</h2>
+                  <p className="text-xs text-neutral-600">Weekly totals can include estimated time from shifts missing a clock-out.</p>
                   <ul className="space-y-2 text-sm">
                     {Array.from(overtimeWeeks, ([key, week]) => (
                       <li key={key}>
