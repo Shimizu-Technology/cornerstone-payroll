@@ -167,10 +167,9 @@ module Api
             .order(Arel.sql("tax_returns.tax_client_id, tax_returns.tax_year DESC, tax_returns.id DESC"))
             .includes(:stage).to_a
             .to_h do |tax_return|
-              late = tax_return.due_on.present? && !tax_return.stage&.is_terminal && tax_return.due_on < today
               [ tax_return.tax_client_id, {
                 id: tax_return.id, tax_year: tax_return.tax_year, return_type: tax_return.return_type,
-                due_on: tax_return.due_on&.iso8601, late: late, stage: TaxReturnPayload.stage_reference(tax_return.stage)
+                due_on: tax_return.due_on&.iso8601, late: tax_return.late?(today), stage: TaxReturnPayload.stage_reference(tax_return.stage)
               } ]
             end
         end

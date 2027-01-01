@@ -1,39 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { AlertTriangle, ChevronLeft, ChevronRight, ClipboardCheck, FilePlus2, Mail, Search, Settings2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Mail, Plus, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { PayrollAgencyLettersLink } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
 import { PersonSelect } from '@/components/tax/TaxPickers';
 import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
+import { TaxReturnRows } from '@/components/tax/TaxReturnRows';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { TaxReturnsBulkBar } from '@/components/tax/TaxReturnsBulkBar';
 import {
-  errorCode, formatCents, guamDueLabel, guamToday, isInReviewStage,
-  isReturnLate, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS,
-  RETURN_TYPE_LABELS, returnListReturnKey, SIGNATURE_STATUS_LABELS, signatureComplete,
-  TAX_STAGES_PATH, taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
+  errorCode, guamToday, isInReviewStage, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
+  returnListReturnKey, returnTitle, stageColor, TAX_STAGES_PATH, taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
-import { formatDate } from '@/lib/display-date';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  taxPracticeApi, type Paged, type TaxBulkAction, type TaxBulkRun, type TaxBulkSelection, type TaxPaymentStatus,
-  type TaxReturnFilters, type TaxReturnSummary, type TaxWorkflowStage,
+  taxPracticeApi, type TaxBulkAction, type TaxBulkRun, type TaxBulkSelection, type TaxPaymentStatus,
+  type TaxReturnChipCounts, type TaxReturnFilters, type TaxReturnPage, type TaxReturnSummary, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 
 const PER_PAGE = 50;
-const STATE_CHOICES: { value: StateFilter; label: string }[] = [
-  { value: 'open', label: 'Open' }, { value: 'finished', label: 'Finished' }, { value: 'all', label: 'All' },
-];
 
 function positiveId(value: string | null): number | undefined {
   const id = Number(value);
@@ -47,27 +40,39 @@ function oneOf<T extends string>(value: string | null, allowed: readonly T[]): T
 const RETURN_TYPES = Object.keys(RETURN_TYPE_LABELS);
 const JURISDICTIONS = Object.keys(JURISDICTION_LABELS);
 const PAYMENT_STATUSES = Object.keys(PAYMENT_STATUS_LABELS) as TaxPaymentStatus[];
-const DUE_FILTERS = ['late', 'week'] as const;
+const DUE_FILTERS = ['late', 'week', 'three_weeks'] as const;
 const STATE_FILTERS = ['open', 'finished', 'all'] as const;
 type StateFilter = typeof STATE_FILTERS[number];
 const QUICK_FILTERS = ['in_review', 'ready_for_pickup'] as const;
 
 const SIGNATURE_REFUSAL = 'signature_required_before_filing';
+const REVIEW_REFUSAL = 'tax_review_required';
 
-const inlineSelectClass = 'min-h-10 w-full min-w-[9.5rem] rounded-xl border border-neutral-300 bg-white px-2.5 py-1.5 text-sm font-medium text-neutral-900 transition-colors hover:border-neutral-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200 disabled:cursor-not-allowed disabled:bg-neutral-100 disabled:opacity-60';
-
-function returnTitle(item: TaxReturnSummary): string {
-  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · Form ${item.form_type}` : ''}`;
+// The chips that pick which work to show. Each one replaces the others, and
+// its count is the number of returns the list then holds.
+type WorkKey = 'due' | 'assigned' | 'review' | 'balance';
+interface WorkChip {
+  label: string;
+  param: WorkKey;
+  value: string;
+  count: Exclude<keyof TaxReturnChipCounts, 'by_stage'>;
+  /** Money owed is shown for every return, finished ones too, as on Tax Home. */
+  state?: 'all';
+  danger?: boolean;
+  empty: string;
 }
-
-function StageBadge({ item }: { item: TaxReturnSummary }): ReactElement {
-  return <Badge variant={item.stage?.is_terminal ? 'success' : item.stage ? 'info' : 'default'}>{item.stage?.name ?? 'No stage yet'}</Badge>;
-}
-
-function SignatureBadge({ item }: { item: TaxReturnSummary }): ReactElement | null {
-  if (!item.signature_status || item.signature_status === 'not_needed') return null;
-  return <Badge variant={signatureComplete(item.signature_status) ? 'success' : 'warning'}>{SIGNATURE_STATUS_LABELS[item.signature_status]}</Badge>;
-}
+const WORK_CHIPS: WorkChip[] = [
+  { label: 'Late', param: 'due', value: 'late', count: 'late', danger: true, empty: 'Nothing is late' },
+  { label: 'Due in 3 weeks', param: 'due', value: 'three_weeks', count: 'due_three_weeks', empty: 'Nothing is due in the next 3 weeks' },
+  { label: 'Mine', param: 'assigned', value: 'me', count: 'mine', empty: 'Nothing is assigned to you' },
+  { label: 'To review', param: 'review', value: 'me', count: 'to_review', empty: 'Nothing is waiting for your review' },
+  { label: 'Nobody has it', param: 'assigned', value: 'none', count: 'nobody', empty: 'Every open return has someone working on it' },
+  { label: 'Owes us', param: 'balance', value: 'unpaid', count: 'unpaid', state: 'all', empty: 'Nobody owes you for a return' },
+];
+// What picking a chip starts from: every chip's filter cleared.
+const NO_CHIPS: Record<string, string | null> = {
+  due: null, assigned: null, review: null, balance: null, quick: null, stage: null, state: null, page: null,
+};
 
 interface BulkReport {
   tone: 'success' | 'error' | 'info';
@@ -96,51 +101,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function SelectBox({ checked, indeterminate = false, label, onChange, disabled = false }: {
-  checked: boolean;
-  indeterminate?: boolean;
-  label: string;
-  onChange: () => void;
-  disabled?: boolean;
-}): ReactElement {
-  return (
-    <label className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg focus-within:ring-2 focus-within:ring-primary-300 sm:min-h-9 sm:min-w-9">
-      <input
-        type="checkbox"
-        aria-label={label}
-        className="h-5 w-5 cursor-pointer rounded border-neutral-400 text-primary-700 focus:outline-none"
-        checked={checked}
-        disabled={disabled}
-        ref={(element) => { if (element) element.indeterminate = indeterminate; }}
-        onChange={onChange}
-      />
-    </label>
-  );
-}
-
-function QuickChip({ active, danger = false, onClick, children }: {
-  active: boolean;
-  danger?: boolean;
-  onClick: () => void;
-  children: ReactElement | ReactElement[] | string;
-}): ReactElement {
+function RemovableChip({ label, onRemove }: { label: string; onRemove: () => void }): ReactElement {
   return (
     <button
       type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className={cn(
-        'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10 sm:pointer-coarse:min-h-11',
-        active
-          ? danger
-            ? 'border-danger-700 bg-danger-700 text-white'
-            : 'border-primary-700 bg-primary-700 text-white'
-          : danger
-            ? 'border-danger-300 bg-danger-50/60 text-danger-800 hover:border-danger-400 hover:bg-danger-50'
-            : 'border-neutral-300 bg-white text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60',
-      )}
+      onClick={onRemove}
+      aria-label={`Remove filter: ${label}`}
+      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-primary-300 bg-primary-50 px-3.5 text-sm font-semibold text-primary-800 hover:bg-primary-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10 sm:pointer-coarse:min-h-11"
     >
-      {children}
+      {label}<X aria-hidden="true" className="h-3.5 w-3.5" />
     </button>
   );
 }
@@ -149,7 +118,6 @@ export function TaxReturns(): ReactElement {
   const context = useTaxPractice();
   const navigate = useNavigate();
   const location = useLocation();
-  const today = guamToday();
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
   const year = positiveId(params.get('year'));
@@ -157,7 +125,7 @@ export function TaxReturns(): ReactElement {
   const returnType = oneOf(params.get('type'), RETURN_TYPES);
   const jurisdiction = oneOf(params.get('agency'), JURISDICTIONS);
   const payment = oneOf(params.get('payment'), PAYMENT_STATUSES);
-  const mine = params.get('assigned') === 'me';
+  const assigned = oneOf(params.get('assigned'), ['me', 'none'] as const);
   const reviewMine = params.get('review') === 'me';
   const dueFilter = oneOf(params.get('due'), DUE_FILTERS);
   const rawState = oneOf(params.get('state'), STATE_FILTERS);
@@ -168,8 +136,9 @@ export function TaxReturns(): ReactElement {
   const page = positiveId(params.get('page')) ?? 1;
   const creating = params.get('new') === 'return' || params.get('new') === 'notice';
   const [searchText, setSearchText] = useState(query);
-  const [result, setResult] = useState<Paged<TaxReturnSummary>>();
-  const [finishedTotal, setFinishedTotal] = useState(0);
+  const [result, setResult] = useState<TaxReturnPage>();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const chipsRef = useRef<HTMLFieldSetElement>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [allMatching, setAllMatching] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -195,6 +164,13 @@ export function TaxReturns(): ReactElement {
   const [inlineNotice, setInlineNotice] = useState<string>();
   const [reviewPrompt, setReviewPrompt] = useState<{ item: TaxReturnSummary; stage: TaxWorkflowStage; open: boolean }>();
   const [promptReviewerId, setPromptReviewerId] = useState('');
+
+  // A message that something worked has done its job after a few seconds.
+  useEffect(() => {
+    if (!inlineNotice) return;
+    const timer = globalThis.setTimeout(() => setInlineNotice(undefined), 8000);
+    return () => globalThis.clearTimeout(timer);
+  }, [inlineNotice]);
 
   // Filters live in the URL, so back, reload and a shared link land on the same list (UX-05).
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
@@ -248,10 +224,10 @@ export function TaxReturns(): ReactElement {
   // Every filter runs on the server, so the list, its pages and its total stay right at any size.
   const serverFilters = useMemo<Omit<TaxReturnFilters, 'page' | 'per_page'>>(() => ({
     q: query || undefined, tax_year: year, tax_workflow_stage_id: stageId, return_type: returnType, jurisdiction,
-    payment_status: payment, assigned_to_id: mine ? context.user_id : undefined, tax_client_id: clientId,
+    payment_status: payment, assigned_to_id: assigned === 'me' ? context.user_id : assigned, tax_client_id: clientId,
     state: effectiveState, due: dueFilter, balance: unpaidOnly ? 'unpaid' : undefined, quick: quickStage,
     review: reviewMine ? 'me' : undefined, reviewed_by_id: reviewerFilter,
-  }), [query, year, stageId, returnType, jurisdiction, payment, mine, clientId, effectiveState, dueFilter, unpaidOnly,
+  }), [query, year, stageId, returnType, jurisdiction, payment, assigned, clientId, effectiveState, dueFilter, unpaidOnly,
     quickStage, reviewMine, reviewerFilter, context.user_id]);
   const filterKey = JSON.stringify(serverFilters);
 
@@ -262,7 +238,7 @@ export function TaxReturns(): ReactElement {
   }, [filterKey]);
 
   const filtered = query !== '' || Boolean(
-    year || stageId || returnType || jurisdiction || payment || mine || clientId
+    year || stageId || returnType || jurisdiction || payment || assigned || clientId
     || reviewMine || dueFilter || reviewerParam || unpaidOnly || quickStage
     || (rawState && rawState !== 'open'),
   );
@@ -272,17 +248,8 @@ export function TaxReturns(): ReactElement {
     setLoading(true);
     setLoadError(undefined);
     const filters = JSON.parse(filterKey) as Omit<TaxReturnFilters, 'page' | 'per_page'>;
-    // The default open list also says how many finished returns it hides.
-    const finishedReq = filters.state === 'open' && !filtered
-      ? taxPracticeApi.listReturns({ state: 'finished', per_page: 1 }, controller.signal).then((next) => next.total).catch(() => 0)
-      : Promise.resolve(0);
-
-    Promise.all([taxPracticeApi.listReturns({ ...filters, page, per_page: PER_PAGE }, controller.signal), finishedReq])
-      .then(([paged, finished]) => {
-        if (controller.signal.aborted) return;
-        setResult(paged);
-        setFinishedTotal(finished);
-      })
+    taxPracticeApi.listReturns({ ...filters, counts: true, page, per_page: PER_PAGE }, controller.signal)
+      .then((paged) => { if (!controller.signal.aborted) setResult(paged); })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setResult(undefined);
@@ -292,7 +259,7 @@ export function TaxReturns(): ReactElement {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [filterKey, filtered, page, attempt]);
+  }, [filterKey, page, attempt]);
 
   const staffPeople = useTaxStaffPeople(context, { seedReturns: result?.items, skipReturnsFetch: true });
 
@@ -305,7 +272,54 @@ export function TaxReturns(): ReactElement {
     [staffPeople, context.user_id],
   );
 
-  const activeStages = useMemo(() => stages.filter((stage) => stage.is_active), [stages]);
+  const counts = result?.counts;
+  // Every stage in use, plus one that was turned off while returns are still in it.
+  const stageChips = useMemo(() => {
+    const byStage = new Map(counts?.by_stage.map((row) => [row.stage_id, row.count]));
+    return stages
+      .map((stage) => ({ stage, count: counts ? byStage.get(stage.id) ?? 0 : undefined }))
+      .filter(({ stage, count }) => stage.is_active || Boolean(count) || stage.id === stageId);
+  }, [stages, counts, stageId]);
+  const workValues: Record<WorkKey, string | undefined> = {
+    due: dueFilter, assigned, review: reviewMine ? 'me' : undefined, balance: unpaidOnly ? 'unpaid' : undefined,
+  };
+  const workCount = Object.values(workValues).filter(Boolean).length;
+  const pickedChip = WORK_CHIPS.find((chip) => workValues[chip.param] === chip.value);
+  // A saved link can mix filters no single chip stands for. The chip still
+  // shows as picked, without a count, since its count is for the chip alone.
+  const exactChip = pickedChip && workCount === 1 && !quickStage && (rawState ?? 'open') === (pickedChip.state ?? 'open') ? pickedChip : undefined;
+  const allOpen = workCount === 0 && !stageId && !quickStage && effectiveState === 'open';
+
+  function pickWork(chip: WorkChip): void {
+    const off = exactChip === chip && !stageId;
+    setParam({ ...NO_CHIPS, ...(off ? {} : { [chip.param]: chip.value, state: chip.state ?? null }) });
+  }
+
+  function pickStage(id: number): void {
+    setParam({ stage: id === stageId ? null : String(id), quick: null, state: unpaidOnly ? 'all' : null, page: null });
+  }
+
+  // Bring the picked chip into view when a link or the back button picked one off screen. Counts make
+  // the chips wider when they arrive, so look again then.
+  const pickedKey = `${exactChip?.label ?? pickedChip?.label ?? ''}:${stageId ?? ''}:${stageChips.length}:${Boolean(counts)}`;
+  useEffect(() => {
+    const row = chipsRef.current?.querySelector<HTMLElement>('[data-scroll-row]');
+    const picked = Array.from(row?.querySelectorAll<HTMLElement>('[aria-pressed="true"]') ?? []).pop();
+    if (!row || !picked) return;
+    const left = picked.offsetLeft - row.offsetLeft;
+    if (left < row.scrollLeft || left + picked.offsetWidth > row.scrollLeft + row.clientWidth - 32) row.scrollLeft = Math.max(0, left - 48);
+  }, [pickedKey]);
+
+  // Saving turns the pickers off for a moment, which drops keyboard focus: put it back on the one just used.
+  const lastPicker = useRef<string | null>(null);
+  useEffect(() => {
+    if (savingRowId !== null || loading || !lastPicker.current) return;
+    const name = lastPicker.current;
+    lastPicker.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    Array.from(document.querySelectorAll<HTMLElement>(`[data-return-picker="${name}"]`))
+      .find((element) => element.offsetParent !== null)?.focus({ preventScroll: true });
+  }, [savingRowId, loading]);
 
   const displayedItems = useMemo(() => result?.items ?? [], [result?.items]);
   const totalMatching = result?.total ?? 0;
@@ -502,7 +516,7 @@ export function TaxReturns(): ReactElement {
     }
   }
 
-  const activeMoreCount = [year, stageId, reviewerParam, returnType, jurisdiction, payment].filter(Boolean).length;
+  const activeMoreCount = [year, reviewerParam, returnType, jurisdiction, payment, effectiveState !== 'open' && !stageId && exactChip?.state !== effectiveState].filter(Boolean).length;
   const clearFilters = () => {
     setSearchText('');
     setParams(new URLSearchParams(), { replace: true });
@@ -511,6 +525,7 @@ export function TaxReturns(): ReactElement {
   async function handleInlineStageChange(item: TaxReturnSummary, nextStageValue: string): Promise<void> {
     const nextStageId = Number(nextStageValue);
     if (!nextStageId || nextStageId === item.stage?.id || savingRef.current) return;
+    lastPicker.current = `status-${item.id}`;
     const targetStage = stages.find((stage) => stage.id === nextStageId);
     // Same as Send for review on the return: with no reviewer yet, ask who first.
     if (targetStage && isInReviewStage(targetStage) && !item.reviewed_by?.id) {
@@ -556,8 +571,8 @@ export function TaxReturns(): ReactElement {
           items: current.items.map((row) => (row.id === item.id ? {
             ...row,
             stage: saved.stage,
-            signature_status: saved.signature_status ?? row.signature_status,
-            completed_at: saved.completed_at ?? row.completed_at,
+            late: saved.late,
+            next_step: saved.next_step,
           } : row)),
         };
       });
@@ -573,7 +588,7 @@ export function TaxReturns(): ReactElement {
         if (!removed) {
           setResult((current) => (current ? {
             ...current,
-            items: current.items.map((row) => (row.id === item.id ? { ...row, reviewed_by: updated.reviewed_by } : row)),
+            items: current.items.map((row) => (row.id === item.id ? { ...row, reviewed_by: updated.reviewed_by, next_step: updated.next_step } : row)),
           } : current));
         }
         setInlineNotice(updated.reviewed_by?.name
@@ -593,7 +608,8 @@ export function TaxReturns(): ReactElement {
         });
       } else {
         setInlineError({
-          message: `${validationMessage(error, 'The stage couldn’t be changed.')} ${item.client_display_name ?? 'The return'} stayed in ${item.stage?.name ?? 'its current stage'}.`,
+          returnId: errorCode(error) === REVIEW_REFUSAL ? item.id : undefined,
+          message: `${validationMessage(error, 'The status couldn’t be changed.')} ${item.client_display_name ?? 'The return'} stayed in ${item.stage?.name ?? 'its current status'}.`,
         });
       }
     } finally {
@@ -622,6 +638,7 @@ export function TaxReturns(): ReactElement {
   async function handleInlinePreparerChange(item: TaxReturnSummary, nextValue: string): Promise<void> {
     const nextId = nextValue ? Number(nextValue) : null;
     if (nextId === (item.assigned_to?.id ?? null) || savingRef.current) return;
+    lastPicker.current = `person-${item.id}`;
     savingRef.current = true;
     setSavingRowId(item.id);
     setInlineError(undefined);
@@ -632,17 +649,17 @@ export function TaxReturns(): ReactElement {
         if (!current) return current;
         return {
           ...current,
-          items: current.items.map((row) => (row.id === item.id ? { ...row, assigned_to: saved.assigned_to } : row)),
+          items: current.items.map((row) => (row.id === item.id ? { ...row, assigned_to: saved.assigned_to, next_step: saved.next_step } : row)),
         };
       });
       deselect(item.id);
       setAttempt((current) => current + 1);
       setInlineNotice(saved.assigned_to?.name
         ? `${item.client_display_name ?? 'Return'} assigned to ${saved.assigned_to.name}.`
-        : `${item.client_display_name ?? 'Return'} unassigned.`);
+        : `Nobody is assigned to ${item.client_display_name ?? 'the return'} now.`);
     } catch (error) {
       setInlineError({
-        message: `${validationMessage(error, 'Preparer couldn’t be updated.')} Nothing was changed.`,
+        message: `${validationMessage(error, 'The person couldn’t be changed.')} Nothing was changed.`,
       });
     } finally {
       savingRef.current = false;
@@ -650,26 +667,36 @@ export function TaxReturns(): ReactElement {
     }
   }
 
-  const hiddenFinishedCount = effectiveState === 'open' && !filtered ? finishedTotal : 0;
+  // Finished returns the same search and "More filters" would also find.
+  const finishedCount = counts?.finished ?? 0;
+  const offerFinished = allOpen && finishedCount > 0;
+  const showFinished = () => setParam({ ...NO_CHIPS, state: 'finished' });
+  const hasMessage = Boolean(inlineError || inlineNotice || selectionHint || bulkReport);
+  const narrowed = query !== '' || Boolean(clientId || year || reviewerParam || returnType || jurisdiction || payment);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Returns</h1>
-          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
-            Every tax return and notice response in your practice, with where it stands and what’s owed. All dates and times are Guam time.
-            {returnType === 'notice' && <> <PayrollAgencyLettersLink /></>}
-          </p>
-        </div>
-        <div className="flex flex-col-reverse gap-2 sm:flex-row">
-          <Button type="button" variant="outline" onClick={() => setParam({ new: 'notice' }, false)}>
-            <Mail aria-hidden="true" className="mr-2 h-4 w-4" />New notice response
+    <div className="mx-auto max-w-7xl space-y-3">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <h1 className="mr-auto font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950">Returns</h1>
+        {/* Search and filters stay put while a change runs, so its result matches the list on screen. */}
+        <fieldset disabled={bulkBusy} className="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto">
+          <legend className="sr-only">Search and filter returns</legend>
+          <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-neutral-500" />
+            <Input aria-label="Search returns" type="search" placeholder="Name, business or phone" className="rounded-full pl-10" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
+          </div>
+          <Button type="button" variant="outline" aria-label={activeMoreCount > 0 ? `More filters, ${activeMoreCount} active` : 'More filters'} aria-expanded={moreOpen} aria-controls="returns-more-filters" className={cn('shrink-0 px-3', activeMoreCount > 0 && 'border-primary-300 bg-primary-50 text-primary-800')} onClick={() => setMoreOpen((open) => !open)}>
+            <SlidersHorizontal aria-hidden="true" className="h-4 w-4" />
+            <span className="ml-2 hidden sm:inline">More filters</span>
+            {activeMoreCount > 0 && <span className="ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary-700 px-1.5 text-xs font-bold text-white">{activeMoreCount}</span>}
           </Button>
-          <Button type="button" onClick={() => setParam({ new: 'return' }, false)}>
-            <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
-          </Button>
-        </div>
+        </fieldset>
+        <Button type="button" variant="outline" aria-label="New notice response" title="New notice response" className="px-3" onClick={() => setParam({ new: 'notice' }, false)}>
+          <Mail aria-hidden="true" className="h-4 w-4" /><span className="ml-2 hidden sm:inline">New letter</span>
+        </Button>
+        <Button type="button" onClick={() => setParam({ new: 'return' }, false)}>
+          <Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />New return
+        </Button>
       </div>
 
       {clientId && (
@@ -682,164 +709,99 @@ export function TaxReturns(): ReactElement {
         </Alert>
       )}
 
-      {/* Filters stay put while a change runs, so its result matches the list on screen. */}
-      <fieldset disabled={bulkBusy} aria-label="Filter returns" className="m-0 min-w-0 space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 disabled:opacity-80 sm:p-4">
-        <div className="relative">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-          <Input aria-label="Search returns" type="search" placeholder="Search by client, form or notice number" className="pl-10" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
-        </div>
+      {returnType === 'notice' && <p className="text-sm text-neutral-700">Letters about your clients’ tax returns. <PayrollAgencyLettersLink /></p>}
 
-        <FilterChipRow
-          ariaLabel="Quick return filters"
-          activeMoreCount={activeMoreCount}
-          moreFilters={(
-            <>
-              <div className="grid min-w-0 grid-cols-2 gap-3 sm:contents">
-                <div className="min-w-0 sm:w-36">
-                  <Select label="Tax year" value={year ? String(year) : ''} onChange={(event) => setParam({ year: event.target.value || null, page: null })}>
-                    <option value="">All years</option>
-                    {years.map((value) => <option key={value} value={value}>{value}</option>)}
-                  </Select>
-                </div>
-                <div className="min-w-0 sm:w-48">
-                  <Select label="Stage" value={stageId ? String(stageId) : ''} onChange={(event) => setParam({ stage: event.target.value || null, quick: null, page: null })}>
-                    <option value="">All stages</option>
-                    {stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}{stage.is_active ? '' : ' (turned off)'}</option>)}
-                  </Select>
-                </div>
-                <div className="min-w-0 sm:w-48">
-                  <Select label="Reviewer" value={reviewerParam} onChange={(event) => setParam({ reviewer: event.target.value || null, page: null })}>
-                    <option value="">Any reviewer</option>
-                    <option value="me">{meName ? `${meName} (Me)` : 'Me'}</option>
-                    <option value="unassigned">Unassigned</option>
-                    {otherPeople.map((person) => <option key={person.id} value={String(person.id)}>{person.name}</option>)}
-                  </Select>
-                </div>
-                <div className="min-w-0 sm:w-44">
-                  <Select label="Type" value={returnType ?? ''} onChange={(event) => setParam({ type: event.target.value || null, page: null })}>
-                    <option value="">All types</option>
-                    {RETURN_TYPES.map((value) => <option key={value} value={value}>{RETURN_TYPE_LABELS[value]}</option>)}
-                  </Select>
-                </div>
-                <div className="min-w-0 sm:w-44">
-                  <Select label="Agency" value={jurisdiction ?? ''} onChange={(event) => setParam({ agency: event.target.value || null, page: null })}>
-                    <option value="">All agencies</option>
-                    {JURISDICTIONS.map((value) => <option key={value} value={value}>{JURISDICTION_LABELS[value]}</option>)}
-                  </Select>
-                </div>
-                <div className="min-w-0 sm:w-44">
-                  <Select label="Payment" value={payment ?? ''} onChange={(event) => setParam({ payment: event.target.value || null, page: null })}>
-                    <option value="">Any payment</option>
-                    {PAYMENT_STATUSES.map((value) => <option key={value} value={value}>{PAYMENT_STATUS_LABELS[value]}</option>)}
-                  </Select>
-                </div>
-              </div>
-              <Link to={TAX_STAGES_PATH} className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-full px-4 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10 sm:self-end">
-                <Settings2 aria-hidden="true" className="h-4 w-4" />How stages work
-              </Link>
-            </>
-          )}
-        >
-          {STATE_CHOICES.map((choice) => (
-            <FilterChip
-              key={choice.value}
-              label={choice.label}
-              active={effectiveState === choice.value}
-              onClick={() => setParam({ state: choice.value === 'open' ? null : choice.value, page: null })}
-            />
-          ))}
-          <FilterChipDivider />
-          <QuickChip
-            active={reviewMine}
-            onClick={() => setParam({ review: reviewMine ? null : 'me', page: null })}
-          >
-            <ClipboardCheck aria-hidden="true" className="h-4 w-4" />
-            <span>Waiting for my review</span>
-          </QuickChip>
-          <QuickChip
-            active={dueFilter === 'late'}
-            danger
-            onClick={() => setParam({ due: dueFilter === 'late' ? null : 'late', page: null })}
-          >
-            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
-            <span>Late</span>
-          </QuickChip>
-          <FilterChip label="Assigned to me" active={mine} onClick={() => setParam({ assigned: mine ? null : 'me', page: null })} />
-          {dueFilter === 'week' && (
-            <QuickChip active onClick={() => setParam({ due: null, page: null })}>
-              <span>Due in 7 days</span>
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
-            </QuickChip>
-          )}
-          {unpaidOnly && (
-            <QuickChip active onClick={() => setParam({ balance: null, page: null })}>
-              <span>Unpaid balance</span>
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
-            </QuickChip>
-          )}
-          {quickStage && (
-            <QuickChip active onClick={() => setParam({ quick: null, page: null })}>
-              <span>{quickStage === 'in_review' ? 'In review' : 'Ready for pickup'}</span>
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
-            </QuickChip>
-          )}
+      <fieldset ref={chipsRef} disabled={bulkBusy} aria-label="Filter returns" className="min-w-0 space-y-3 disabled:opacity-80">
+        {moreOpen && (
+          <div id="returns-more-filters" className="grid min-w-0 grid-cols-2 gap-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex sm:flex-wrap sm:items-end sm:p-4">
+            <div className="min-w-0 sm:w-32">
+              <Select label="Tax year" value={year ? String(year) : ''} onChange={(event) => setParam({ year: event.target.value || null, page: null })}>
+                <option value="">All years</option>
+                {years.map((value) => <option key={value} value={value}>{value}</option>)}
+              </Select>
+            </div>
+            <div className="min-w-0 sm:w-40">
+              <Select label="Open or finished" value={effectiveState} onChange={(event) => setParam({ state: event.target.value === 'open' && !selectedStage?.is_terminal ? null : event.target.value, page: null })}>
+                <option value="open">Open</option>
+                <option value="finished">Finished</option>
+                <option value="all">Open and finished</option>
+              </Select>
+            </div>
+            <div className="min-w-0 sm:w-44">
+              <Select label="Status" value={stageId ? String(stageId) : ''} onChange={(event) => setParam({ stage: event.target.value || null, quick: null, state: unpaidOnly ? 'all' : null, page: null })}>
+                <option value="">Any status</option>
+                {stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}{stage.is_active ? '' : ' (turned off)'}</option>)}
+              </Select>
+            </div>
+            <div className="min-w-0 sm:w-44">
+              <Select label="Reviewer" value={reviewerParam} onChange={(event) => setParam({ reviewer: event.target.value || null, page: null })}>
+                <option value="">Any reviewer</option>
+                <option value="me">{meName ? `${meName} (Me)` : 'Me'}</option>
+                <option value="unassigned">Nobody yet</option>
+                {otherPeople.map((person) => <option key={person.id} value={String(person.id)}>{person.name}</option>)}
+              </Select>
+            </div>
+            <div className="min-w-0 sm:w-44">
+              <Select label="Type" value={returnType ?? ''} onChange={(event) => setParam({ type: event.target.value || null, page: null })}>
+                <option value="">All types</option>
+                {RETURN_TYPES.map((value) => <option key={value} value={value}>{RETURN_TYPE_LABELS[value]}</option>)}
+              </Select>
+            </div>
+            <div className="min-w-0 sm:w-40">
+              <Select label="Agency" value={jurisdiction ?? ''} onChange={(event) => setParam({ agency: event.target.value || null, page: null })}>
+                <option value="">All agencies</option>
+                {JURISDICTIONS.map((value) => <option key={value} value={value}>{JURISDICTION_LABELS[value]}</option>)}
+              </Select>
+            </div>
+            <div className="min-w-0 sm:w-40">
+              <Select label="Payment" value={payment ?? ''} onChange={(event) => setParam({ payment: event.target.value || null, page: null })}>
+                <option value="">Any payment</option>
+                {PAYMENT_STATUSES.map((value) => <option key={value} value={value}>{PAYMENT_STATUS_LABELS[value]}</option>)}
+              </Select>
+            </div>
+            <Link to={TAX_STAGES_PATH} className="col-span-2 inline-flex min-h-11 items-center gap-2 justify-self-start rounded-full px-2 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+              <Settings2 aria-hidden="true" className="h-4 w-4" />How stages work
+            </Link>
+          </div>
+        )}
+        <FilterChipRow ariaLabel="Which returns to show" onPage className="-mr-3 sm:mr-0">
+          <FilterChip plainCount label="All open" active={allOpen} count={counts?.open} onClick={() => setParam({ ...NO_CHIPS })} />
+          {WORK_CHIPS.map((chip) => {
+            const picked = workValues[chip.param] === chip.value;
+            return (
+              <FilterChip
+                key={chip.label}
+                plainCount
+                label={chip.label}
+                danger={chip.danger}
+                active={picked}
+                count={picked && exactChip !== chip ? undefined : counts?.[chip.count]}
+                onClick={() => pickWork(chip)}
+              />
+            );
+          })}
+          {dueFilter === 'week' && <RemovableChip label="Due in 7 days" onRemove={() => setParam({ due: null, page: null })} />}
+          {quickStage && <RemovableChip label={quickStage === 'in_review' ? 'In review' : 'Ready for pickup'} onRemove={() => setParam({ quick: null, page: null })} />}
+          {rawState === 'finished' && <RemovableChip label="Finished" onRemove={() => setParam({ state: null, page: null })} />}
           {filtered && (
             <button type="button" onClick={clearFilters} className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
               <X aria-hidden="true" className="h-4 w-4" />Clear filters
             </button>
           )}
+          <FilterChipDivider />
+          {stageChips.map(({ stage, count }) => (
+            <FilterChip
+              key={stage.id}
+              plainCount
+              dot={stageColor(stage.color)}
+              label={stage.is_active ? stage.name : `${stage.name} (turned off)`}
+              active={stageId === stage.id}
+              count={stageId === stage.id && rawState && !unpaidOnly ? undefined : count}
+              onClick={() => pickStage(stage.id)}
+            />
+          ))}
         </FilterChipRow>
       </fieldset>
-
-      <div aria-live="polite" className="space-y-2">
-        {inlineError && (
-          <Alert tone="error" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <span>{inlineError.message}</span>
-            <span className="flex items-center gap-2">
-              {inlineError.returnId && (
-                <Link to={taxReturnPath(inlineError.returnId)} className="inline-flex min-h-10 items-center rounded-full border border-danger-300 bg-white px-3.5 text-sm font-semibold text-danger-800 hover:bg-danger-50">
-                  Open return
-                </Link>
-              )}
-              <Button type="button" variant="ghost" onClick={() => setInlineError(undefined)}>Dismiss</Button>
-            </span>
-          </Alert>
-        )}
-        {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
-        {selectionHint && <Alert tone="info" role="status">{selectionHint}</Alert>}
-        {bulkReport && (
-          <Alert tone={bulkReport.tone} className="space-y-2">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-              <span>{bulkReport.message}</span>
-              <span className="flex flex-col gap-2 sm:flex-row">
-                {bulkReport.retryIds && (
-                  <Button type="button" variant="outline" disabled={selectionLocked} onClick={() => selectForRetry(bulkReport.retryIds ?? [])}>
-                    Select the {bulkReport.retryIds.length} that didn’t change
-                  </Button>
-                )}
-                {bulkReport.pendingToken && (
-                  <Button type="button" variant="outline" disabled={bulkBusy} onClick={() => { void checkPendingRun(bulkReport.pendingToken ?? '', bulkReport.label ?? 'Change'); }}>
-                    Check again
-                  </Button>
-                )}
-                {!bulkReport.pendingToken && (
-                  <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
-                )}
-              </span>
-            </div>
-            {bulkReport.failures.length > 0 && (
-              <ul aria-label="Returns that couldn’t change" className="space-y-1 text-sm">
-                {bulkReport.failures.slice(0, 20).map((failure) => (
-                  <li key={failure.id}>
-                    <Link to={taxReturnPath(failure.id)} className="font-semibold underline underline-offset-4">{failure.name}</Link>: {failure.message}
-                  </li>
-                ))}
-                {bulkReport.failures.length > 20 && <li>…and {bulkReport.failures.length - 20} more.</li>}
-              </ul>
-            )}
-          </Alert>
-        )}
-      </div>
 
       <div aria-live="polite" className="sr-only">{!loading && result ? `${result.total} returns` : ''}</div>
 
@@ -853,7 +815,7 @@ export function TaxReturns(): ReactElement {
         </Alert>
       ) : loading && !result ? (
         <div className="space-y-2" role="status" aria-label="Loading returns">
-          {[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-14 w-full rounded-xl" />)}
+          {[0, 1, 2, 3, 4, 5].map((row) => <Skeleton key={row} className="h-11 w-full rounded-xl" />)}
         </div>
       ) : result && displayedItems.length === 0 ? (
         <div className="space-y-3">
@@ -863,18 +825,23 @@ export function TaxReturns(): ReactElement {
                 <h2 className="text-base font-bold text-neutral-950">This page is past the end of the list</h2>
                 <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ page: null })}>Back to page 1</Button>
               </>
-            ) : hiddenFinishedCount > 0 && !filtered ? (
+            ) : offerFinished ? (
               <>
-                <h2 className="text-base font-bold text-neutral-950">No open returns right now</h2>
-                <p className="mt-1 text-sm text-neutral-600">
-                  {hiddenFinishedCount === 1 ? '1 finished return is hidden.' : `${hiddenFinishedCount} finished returns are hidden.`} Switch to Finished or All to view them.
-                </p>
-                <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ state: 'all' })}>Show all returns</Button>
+                <h2 className="text-base font-bold text-neutral-950">{narrowed ? 'No open returns match' : 'No open returns right now'}</h2>
+                <p className="mt-1 text-sm text-neutral-700">{narrowed
+                  ? finishedCount === 1 ? '1 finished return does.' : `${finishedCount} finished returns do.`
+                  : finishedCount === 1 ? '1 return is finished.' : `${finishedCount} returns are finished.`}</p>
+                <Button type="button" variant="outline" className="mt-4" onClick={showFinished}>Show {finishedCount} finished</Button>
+              </>
+            ) : exactChip && !narrowed && !stageId ? (
+              <>
+                <h2 className="text-base font-bold text-neutral-950">{exactChip.empty}</h2>
+                <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ ...NO_CHIPS })}>Show all open returns</Button>
               </>
             ) : filtered ? (
               <>
                 <h2 className="text-base font-bold text-neutral-950">No returns match</h2>
-                <p className="mt-1 text-sm text-neutral-600">Try another search, or clear the filters.</p>
+                <p className="mt-1 text-sm text-neutral-700">Try another search, or clear the filters.</p>
                 <Button type="button" variant="outline" className="mt-4" onClick={clearFilters}>Clear filters</Button>
               </>
             ) : (
@@ -882,7 +849,7 @@ export function TaxReturns(): ReactElement {
                 <h2 className="text-base font-bold text-neutral-950">No returns yet</h2>
                 <p className="mt-1 text-sm text-neutral-600">Create a return or a notice response for one of your clients.</p>
                 <Button type="button" className="mt-4" onClick={() => setParam({ new: 'return' }, false)}>
-                  <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
+                  <Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />New return
                 </Button>
               </>
             )}
@@ -900,169 +867,28 @@ export function TaxReturns(): ReactElement {
         </div>
       ) : result ? (
         <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
-          <div className="mb-2 flex items-center gap-1 sm:hidden">
-            <SelectBox
-              checked={pageFullySelected}
-              indeterminate={pagePartlySelected}
-              label="Select every return on this page"
-              disabled={selectionLocked}
-              onChange={togglePage}
-            />
-            <span className="text-sm text-neutral-700">Select this page</span>
-          </div>
-          <ul className="space-y-2 sm:hidden" aria-label="Returns">
-            {displayedItems.map((item) => {
-              const late = isReturnLate(item, today);
-              const checked = allMatching || selectedIds.has(item.id);
-              return (
-                <li key={item.id} className={cn('flex items-start gap-1 rounded-2xl border bg-white pl-1', checked ? 'border-primary-400 bg-primary-50/40' : 'border-neutral-200')}>
-                  <span className="pt-2">
-                    <SelectBox
-                      checked={checked}
-                      label={`Select ${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`}
-                      disabled={selectionLocked}
-                      onChange={() => toggleRow(item.id)}
-                    />
-                  </span>
-                  <Link to={taxReturnPath(item.id)} className="block min-w-0 flex-1 rounded-2xl py-4 pr-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                    <span className="flex items-start justify-between gap-3">
-                      <span className="min-w-0">
-                        <span className="block truncate font-semibold text-neutral-950">{item.client_display_name ?? 'Tax client'}</span>
-                        <span className="block truncate text-sm text-neutral-700">{returnTitle(item)}</span>
-                      </span>
-                      <StageBadge item={item} />
-                    </span>
-                    <span className="mt-2 flex flex-wrap items-center gap-2 text-sm text-neutral-600">
-                      <span>Due {guamDueLabel(item.due_on)}</span>
-                      {late && <Badge variant="danger">Late</Badge>}
-                    </span>
-                    <span className="mt-2 flex flex-wrap gap-x-2 text-sm text-neutral-600" data-testid="return-card-people">
-                      <span className="min-w-0 wrap-anywhere">Preparer: <span className="font-medium text-neutral-800">{item.assigned_to?.name ?? 'Nobody yet'}</span></span>
-                      {' '}<span aria-hidden="true">·</span>{' '}
-                      <span className="min-w-0 wrap-anywhere">Reviewer: <span className="font-medium text-neutral-800">{item.reviewed_by?.name ?? 'Nobody yet'}</span></span>
-                    </span>
-                    <span className="mt-2 flex flex-wrap gap-1.5">
-                      <SignatureBadge item={item} />
-                      {item.payment_status && <Badge variant={item.payment_status === 'paid' || item.payment_status === 'waived' ? 'success' : 'outline'}>{PAYMENT_STATUS_LABELS[item.payment_status]}</Badge>}
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="hidden overflow-hidden rounded-2xl border border-neutral-200 bg-white sm:block">
-            <Table stickyHeader containerClassName="max-h-[calc(100dvh-22rem)] min-h-64" aria-label="Returns">
-              <TableHeader>
-                <TableRow>
-                  <TableHead stickyLeft className="z-30 min-w-64 bg-neutral-50">
-                    <span className="flex items-center gap-2">
-                      <SelectBox
-                        checked={pageFullySelected}
-                        indeterminate={pagePartlySelected}
-                        label="Select every return on this page"
-                        disabled={selectionLocked}
-                        onChange={togglePage}
-                      />
-                      Client and return
-                    </span>
-                  </TableHead>
-                  <TableHead className="min-w-44 bg-neutral-50">Stage</TableHead>
-                  <TableHead className="whitespace-nowrap bg-neutral-50">Due</TableHead>
-                  <TableHead className="min-w-44 bg-neutral-50">Preparer</TableHead>
-                  <TableHead className="bg-neutral-50">Reviewer</TableHead>
-                  <TableHead className="bg-neutral-50">Agency</TableHead>
-                  <TableHead className="bg-neutral-50">Signature</TableHead>
-                  <TableHead className="bg-neutral-50">Payment</TableHead>
-                  <TableHead className="whitespace-nowrap bg-neutral-50 text-right">Balance due</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody className="bg-white">
-                {displayedItems.map((item) => {
-                  const late = isReturnLate(item, today);
-                  const anyRowBusy = savingRowId !== null || bulkBusy;
-                  const rowChecked = allMatching || selectedIds.has(item.id);
-                  const stageMissingFromActive = Boolean(item.stage && !activeStages.some((stage) => stage.id === item.stage?.id));
-                  const preparerOptions = [
-                    ...(item.assigned_to?.id && item.assigned_to.id !== context.user_id && !otherPeople.some((person) => person.id === item.assigned_to?.id)
-                      ? [item.assigned_to]
-                      : []),
-                    ...otherPeople,
-                  ];
-                  return (
-                    <TableRow key={item.id} className={rowChecked ? 'bg-primary-50/40' : 'bg-white'}>
-                      <TableCell stickyLeft className={cn('py-3', rowChecked ? 'bg-primary-50' : 'bg-white')}>
-                        <span className="flex items-center gap-2">
-                          <SelectBox
-                            checked={rowChecked}
-                            label={`Select ${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`}
-                            disabled={selectionLocked}
-                            onChange={() => toggleRow(item.id)}
-                          />
-                          <Link to={taxReturnPath(item.id)} className="block min-h-10 min-w-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                            <span className="block max-w-[16rem] truncate font-semibold text-primary-800 underline-offset-4 hover:underline">{item.client_display_name ?? 'Tax client'}</span>
-                            <span className="block max-w-[16rem] truncate text-xs text-neutral-600">{returnTitle(item)}</span>
-                          </Link>
-                        </span>
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        {activeStages.length > 0 ? (
-                          <select
-                            aria-label={`Stage for ${item.client_display_name ?? 'Tax client'} ${item.tax_year}`}
-                            className={inlineSelectClass}
-                            value={item.stage ? String(item.stage.id) : ''}
-                            disabled={anyRowBusy}
-                            onChange={(event) => { void handleInlineStageChange(item, event.target.value); }}
-                          >
-                            {!item.stage && <option value="">No stage yet</option>}
-                            {stageMissingFromActive && item.stage && (
-                              <option value={item.stage.id}>{item.stage.name}</option>
-                            )}
-                            {activeStages.map((stage) => (
-                              <option key={stage.id} value={stage.id}>{stage.name}</option>
-                            ))}
-                          </select>
-                        ) : (
-                          <StageBadge item={item} />
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-3 text-neutral-700">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className={late ? 'font-semibold text-danger-700' : undefined}>{item.due_on ? formatDate(item.due_on) : '—'}</span>
-                          {late && <Badge variant="danger">Late</Badge>}
-                        </span>
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <select
-                          aria-label={`Preparer for ${item.client_display_name ?? 'Tax client'} ${item.tax_year}`}
-                          className={inlineSelectClass}
-                          value={item.assigned_to?.id ? String(item.assigned_to.id) : ''}
-                          disabled={anyRowBusy}
-                          onChange={(event) => { void handleInlinePreparerChange(item, event.target.value); }}
-                        >
-                          <option value="">Nobody yet</option>
-                          <option value={context.user_id}>{meName ? `${meName} (Me)` : 'Me'}</option>
-                          {preparerOptions.map((person) => (
-                            <option key={person.id} value={person.id ?? ''}>{person.name}</option>
-                          ))}
-                        </select>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap py-3 text-neutral-700">{item.reviewed_by?.name ?? '—'}</TableCell>
-                      <TableCell className="whitespace-nowrap py-3 text-neutral-700">{JURISDICTION_LABELS[item.jurisdiction] ?? 'Agency'}</TableCell>
-                      <TableCell className="py-3"><SignatureBadge item={item} /></TableCell>
-                      <TableCell className="whitespace-nowrap py-3 text-neutral-700">{item.payment_status ? PAYMENT_STATUS_LABELS[item.payment_status] : '—'}</TableCell>
-                      <TableCell className="whitespace-nowrap py-3 text-right tabular-nums text-neutral-900">{formatCents(item.balance_due_cents)}</TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
+          <TaxReturnRows
+            items={displayedItems}
+            stages={stages}
+            people={staffPeople}
+            userId={context.user_id}
+            busy={savingRowId !== null || bulkBusy}
+            selectionLocked={selectionLocked}
+            isSelected={(id) => allMatching || selectedIds.has(id)}
+            pageFullySelected={pageFullySelected}
+            pagePartlySelected={pagePartlySelected}
+            onToggle={toggleRow}
+            onTogglePage={togglePage}
+            onStage={(item, value) => { void handleInlineStageChange(item, value); }}
+            onPerson={(item, value) => { void handleInlinePreparerChange(item, value); }}
+          />
           <nav aria-label="Return pages" className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-neutral-600">
             <span>
-              {range}
-              {hiddenFinishedCount > 0 && (
-                <> · <button type="button" onClick={() => setParam({ state: 'all' })} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0">Show {hiddenFinishedCount} finished</button></>
+              <span>{range}</span>
+              {offerFinished && (
+                <> · <button type="button" onClick={showFinished} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0">Show {finishedCount} finished</button></>
               )}
+              {' · '}Dates are Guam time.
             </span>
             {pageCount > 1 && (
               <span className="flex gap-2">
@@ -1075,28 +901,80 @@ export function TaxReturns(): ReactElement {
               </span>
             )}
           </nav>
-          {(selectedCount > 0 || bulkBusy) && (
-            <div className="sticky bottom-0 z-30 mt-3">
-              <TaxReturnsBulkBar
-                selectedCount={selectedCount}
-                totalMatching={totalMatching}
-                pageFullySelected={pageFullySelected}
-                allMatching={allMatching}
-                busy={bulkBusy}
-                disabled={loading || Boolean(unfinishedRun)}
-                notice={unfinishedRun ? 'Check on your earlier change before starting another.' : undefined}
-                progress={bulkProgress}
-                stages={stages}
-                people={staffPeople}
-                userId={context.user_id}
-                onSelectAllMatching={() => setAllMatching(true)}
-                onClear={clearSelection}
-                onApply={requestBulk}
-              />
-            </div>
-          )}
         </div>
       ) : null}
+
+      {/* Messages and the bar for chosen returns sit at the bottom of the screen, in
+          view wherever the change was made, so no row moves when one appears. */}
+      <div className="sticky bottom-0 z-30 space-y-2">
+        <div aria-live="polite" className={cn('space-y-2 *:shadow-lg', hasMessage && 'pb-3')}>
+          {inlineError && (
+            <Alert tone="error" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>{inlineError.message}</span>
+              <span className="flex items-center gap-2">
+                {inlineError.returnId && (
+                  <Link to={taxReturnPath(inlineError.returnId)} className="inline-flex min-h-11 items-center rounded-full border border-danger-300 bg-white px-3.5 text-sm font-semibold text-danger-800 hover:bg-danger-50">
+                    Open return
+                  </Link>
+                )}
+                <Button type="button" variant="ghost" onClick={() => setInlineError(undefined)}>Dismiss</Button>
+              </span>
+            </Alert>
+          )}
+          {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
+          {selectionHint && <Alert tone="info" role="status">{selectionHint}</Alert>}
+          {bulkReport && (
+            <Alert tone={bulkReport.tone} className="space-y-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                <span>{bulkReport.message}</span>
+                <span className="flex flex-col gap-2 sm:flex-row">
+                  {bulkReport.retryIds && (
+                    <Button type="button" variant="outline" disabled={selectionLocked} onClick={() => selectForRetry(bulkReport.retryIds ?? [])}>
+                      Select the {bulkReport.retryIds.length} that didn’t change
+                    </Button>
+                  )}
+                  {bulkReport.pendingToken && (
+                    <Button type="button" variant="outline" disabled={bulkBusy} onClick={() => { void checkPendingRun(bulkReport.pendingToken ?? '', bulkReport.label ?? 'Change'); }}>
+                      Check again
+                    </Button>
+                  )}
+                  {!bulkReport.pendingToken && (
+                    <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
+                  )}
+                </span>
+              </div>
+              {bulkReport.failures.length > 0 && (
+                <ul aria-label="Returns that couldn’t change" className="max-h-[40dvh] space-y-1 overflow-y-auto text-sm">
+                  {bulkReport.failures.slice(0, 20).map((failure) => (
+                    <li key={failure.id}>
+                      <Link to={taxReturnPath(failure.id)} className="font-semibold underline underline-offset-4">{failure.name}</Link>: {failure.message}
+                    </li>
+                  ))}
+                  {bulkReport.failures.length > 20 && <li>…and {bulkReport.failures.length - 20} more.</li>}
+                </ul>
+              )}
+            </Alert>
+          )}
+        </div>
+        {(selectedCount > 0 || bulkBusy) && !loadError && displayedItems.length > 0 && (
+          <TaxReturnsBulkBar
+            selectedCount={selectedCount}
+            totalMatching={totalMatching}
+            pageFullySelected={pageFullySelected}
+            allMatching={allMatching}
+            busy={bulkBusy}
+            disabled={loading || Boolean(unfinishedRun)}
+            notice={unfinishedRun ? 'Check on your earlier change before starting another.' : undefined}
+            progress={bulkProgress}
+            stages={stages}
+            people={staffPeople}
+            userId={context.user_id}
+            onSelectAllMatching={() => setAllMatching(true)}
+            onClear={clearSelection}
+            onApply={requestBulk}
+          />
+        )}
+      </div>
 
       <TaxDialog
         open={Boolean(bulkConfirm?.open)}

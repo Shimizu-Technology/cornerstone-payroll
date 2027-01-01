@@ -45,13 +45,14 @@ module Api
           return unless scope
 
           total = scope.count
-          returns = list_query.ordered(TaxReturns::BillSql.with_bill(scope).includes(:tax_client, :stage, :assigned_to, :reviewed_by), params)
-            .offset((page - 1) * per_page).limit(per_page).to_a
+          returns = load_rows(list_query.ordered(scope, params).offset((page - 1) * per_page).limit(per_page))
           # The search text may hold a name, so only whether one was sent is logged.
           tax_audit("read", metadata: { result_count: returns.size, total: total, searched: params[:q].present?,
             filters: applied_filters })
-          render json: { returns: returns.map { |tax_return| TaxReturnPayload.summary(tax_return) },
-            meta: { page: page, per_page: per_page, total: total } }
+          meta = { page: page, per_page: per_page, total: total }
+          # What each chip above the list would show, read with the list itself.
+          meta[:counts] = list_query.chip_counts(params) if ActiveModel::Type::Boolean.new.cast(params[:counts])
+          render json: { returns: summaries(returns), meta: meta }
         end
 
         # GET /api/v1/tax_practice/returns/summary
@@ -60,15 +61,13 @@ module Api
         def summary
           query = list_query
           counts = query.counts
-          late = TaxReturns::BillSql.with_bill(query.late(query.base)).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
-            .order(due_on: :asc, id: :asc).limit(SUMMARY_PREVIEW).to_a
-          waiting = TaxReturns::BillSql.with_bill(query.waiting_for_my_review(query.base)).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
-            .order(Arel.sql("tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC")).limit(SUMMARY_PREVIEW).to_a
+          late = load_rows(query.late(query.base).order(due_on: :asc, id: :asc).limit(SUMMARY_PREVIEW))
+          waiting = load_rows(query.waiting_for_my_review(query.base)
+            .order(Arel.sql("tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC")).limit(SUMMARY_PREVIEW))
           tax_audit("read", metadata: { summary: true, total: counts[:total], result_count: late.size + waiting.size })
           render json: {
             counts: counts.except(:by_stage), by_stage: counts[:by_stage], today: query.today.iso8601,
-            late_returns: late.map { |tax_return| TaxReturnPayload.summary(tax_return) },
-            waiting_for_my_review: waiting.map { |tax_return| TaxReturnPayload.summary(tax_return) }
+            late_returns: summaries(late), waiting_for_my_review: summaries(waiting)
           }
         end
 
@@ -446,7 +445,30 @@ module Api
           tax_return.reload if tax_return.saved_changes?
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,
-            document_count: tax_return.documents.for_organization(tax_organization).live.count).merge(review: review(tax_return).payload)
+            document_count: tax_return.documents.for_organization(tax_organization).live.count, steps: next_steps).merge(review: review(tax_return).payload)
+        end
+
+        # The returns with their bill, client, stage and people. Preparers and
+        # reviewers are read together, so the number of queries never depends
+        # on who is on the page.
+        def load_rows(scope)
+          returns = TaxReturns::BillSql.with_bill(scope).includes(:tax_client, :stage).to_a
+          people = User.where(id: returns.flat_map { |row| [ row.assigned_to_id, row.reviewed_by_id ] }.compact.uniq).index_by(&:id)
+          returns.each do |row|
+            row.association(:assigned_to).target = people[row.assigned_to_id]
+            row.association(:reviewed_by).target = people[row.reviewed_by_id]
+          end
+        end
+
+        def summaries(returns)
+          steps = next_steps.for(returns)
+          returns.map { |tax_return| TaxReturnPayload.summary(tax_return, next_step: steps.fetch(tax_return.id)) }
+        end
+
+        # What each return needs next, for the signed-in person.
+        def next_steps
+          TaxReturns::NextStep.new(organization: tax_organization, actor: current_user, admin: current_tax_grant.admin?,
+            stages: @list_query&.stages)
         end
 
         def list_query

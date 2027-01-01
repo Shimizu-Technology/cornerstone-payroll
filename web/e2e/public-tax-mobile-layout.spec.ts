@@ -136,7 +136,7 @@ test.describe('Tax lists at 390px', () => {
   test.use({ viewport: PHONE, hasTouch: true, isMobile: true });
 
   const LISTS = [
-    { path: '/tax/returns', group: 'Quick return filters', ready: 'Returns' },
+    { path: '/tax/returns', group: 'Which returns to show', ready: 'Returns' },
     { path: '/tax/clients', group: 'Which clients', ready: 'Tax clients' },
     { path: '/tax/operations', group: 'Whose tasks', ready: 'Recurring work' },
     { path: '/tax/transmittals', group: 'Which transmittals', ready: 'Transmittals' },
@@ -158,13 +158,13 @@ test.describe('Tax lists at 390px', () => {
     });
   }
 
-  test('Returns hides its six dropdowns behind More filters until asked', async ({ page }) => {
+  test('Returns hides its dropdowns behind More filters until asked', async ({ page }) => {
     await mockApi(page);
     await page.goto('/tax/returns');
     await expect(page.getByRole('heading', { level: 1, name: 'Returns' })).toBeVisible();
     await expect(page.getByLabel('Tax year')).toHaveCount(0);
     await page.getByRole('button', { name: /More filters/ }).click();
-    for (const label of ['Tax year', 'Stage', 'Reviewer', 'Type', 'Agency', 'Payment']) await expect(page.getByLabel(label, { exact: true })).toBeVisible();
+    for (const label of ['Tax year', 'Open or finished', 'Status', 'Reviewer', 'Type', 'Agency', 'Payment']) await expect(page.getByLabel(label, { exact: true })).toBeVisible();
     await expectNoSidewaysScroll(page);
   });
 
