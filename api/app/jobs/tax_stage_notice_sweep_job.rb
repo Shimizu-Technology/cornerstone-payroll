@@ -33,7 +33,7 @@ class TaxStageNoticeSweepJob < ApplicationJob
   private
 
   def client_emails
-    [ TaxReturns::StageNotice, TaxReturns::DocumentRequestNotice ].map do |source|
+    [ TaxReturns::StageNotice, TaxReturns::DocumentRequestNotice, TaxReturns::BillDelivery ].map do |source|
       TaxPracticeNotification.where(kind: source::KIND).where("dedupe_key LIKE ?", "#{source::DEDUPE_PREFIX}%")
     end.reduce(:or)
   end

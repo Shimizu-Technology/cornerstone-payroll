@@ -14,7 +14,7 @@
 class TaxPracticeNotification < ApplicationRecord
   include TaxPracticeRecord
 
-  KINDS = %w[general transmittal_sent transmittal_acknowledged return_update document_request reminder].freeze
+  KINDS = %w[general transmittal_sent transmittal_acknowledged return_update document_request bill_delivery reminder].freeze
   CHANNELS = %w[email in_app manual].freeze
   STATUSES = %w[pending sent failed read dismissed skipped].freeze
   TRANSITIONS = {

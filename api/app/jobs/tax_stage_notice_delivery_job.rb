@@ -35,6 +35,6 @@ class TaxStageNoticeDeliveryJob < ApplicationJob
       notice = TaxPracticeNotification.for_organization(organization_id).find_by(id: notice_id, status: "pending")
       [ notice&.deliver_after, notice&.next_attempt_at ].compact.max
     end
-    self.class.set(wait_until: due).perform_later(organization_id, notice_id) if due
+    self.class.set(wait_until: [ due, 1.second.from_now ].max).perform_later(organization_id, notice_id) if due
   end
 end

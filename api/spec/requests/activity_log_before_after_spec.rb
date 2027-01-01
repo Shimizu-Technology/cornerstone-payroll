@@ -468,7 +468,8 @@ RSpec.describe "Activity log before and after values", type: :request do
       get "/api/v1/admin/record_activities/employees/#{employee.id}", headers: headers
       row = response.parsed_body["data"].find { |data| data["id"] == log.id }
       expect(row.keys).not_to include("changes", "written_from", "ip_address")
-      expect(row.to_json).not_to include("16.0", "192.0.2.7")
+      # Without its time, which can hold "16.0" too (20:14:16.068).
+      expect(row.except("created_at").to_json).not_to include("16.0", "192.0.2.7")
     end
 
     it "shows nothing to another firm, another client's staff or a client's own login" do

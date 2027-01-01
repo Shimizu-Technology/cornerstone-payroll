@@ -408,9 +408,46 @@ module Api
 
         def detail(tax_return)
           tax_return.reload if tax_return.saved_changes?
+          bill = TaxReturns::Bill.for(tax_return)
+          bill_delivery = TaxReturns::BillDelivery.payload(tax_return, TaxReturns::BillDelivery.latest(tax_return),
+            organization: tax_organization, bill: bill)
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,
-            document_count: tax_return.documents.for_organization(tax_organization).live.count, steps: next_steps).merge(review: review(tax_return).payload)
+            document_count: tax_return.documents.for_organization(tax_organization).live.count, steps: next_steps,
+            bill: bill).merge(review: review(tax_return).payload, bill_delivery: bill_delivery)
+        end
+
+        def lane_payload(lane, steps)
+          {
+            stage_id: lane.stage&.id, name: lane.stage&.name, color: lane.stage&.color, is_active: lane.stage.nil? || lane.stage.is_active,
+            total: lane.total, waiting_on_me: lane.own,
+            returns: lane.cards.map do |card|
+              TaxReturnPayload.summary(card.tax_return, next_step: steps.fetch(card.tax_return.id))
+                .merge(new_paper: card.new_paper, days_in_stage: card.days_in_stage)
+            end
+          }
+        end
+
+        # show as { stage ID or nil => how many }.
+        def lane_sizes
+          pairs = params[:show].to_s.split(",").map do |part|
+            id, size = part.split(":", 2)
+            [ id == "none" ? nil : tax_record_id(id) || :invalid, bounded_integer(size, 1, TaxReturns::Board::MAX_PER_LANE) ]
+          end
+          return pairs.to_h if pairs.size <= MAX_LANES && pairs.none? { |id, size| id == :invalid || size.nil? }
+
+          refuse_filter(:show)
+        end
+
+        # The one lane asked for, as a list of stage IDs, or nil for every lane.
+        def board_lane
+          return if performed? || params[:lane].blank?
+          return [ nil ] if params[:lane] == "none"
+
+          id = tax_record_id(params[:lane])
+          return [ id ] if id && list_query.stages.any? { |stage| stage.id == id && !stage.is_terminal }
+
+          refuse_filter(:lane)
         end
 
         def lane_payload(lane, steps)

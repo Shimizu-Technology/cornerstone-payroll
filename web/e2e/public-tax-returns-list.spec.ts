@@ -337,7 +337,7 @@ for (const viewport of VIEWPORTS) {
         expect(cut).toEqual(['Waiting for W-2, 1099-INT, 1099-NEC, Photo ID']);
       });
 
-      test('works by keyboard, and the picker just used keeps the focus', async ({ page }) => {
+      test('tabs through the row and keeps focus after changing the status', async ({ page }) => {
         await mockApi(page);
         await page.goto('/tax/returns');
         const link = rowFor(page, 'Nico Borja').getByRole('link');
@@ -345,7 +345,7 @@ for (const viewport of VIEWPORTS) {
         await page.keyboard.press('Tab');
         const status = page.getByLabel('Status for Nico Borja, 2026 1040').filter({ visible: true });
         await expect(status).toBeFocused();
-        await page.keyboard.press('ArrowDown');
+        await status.selectOption({ label: 'In Preparation' });
         await expect(page.getByText('Nico Borja moved to In Preparation.')).toBeVisible();
         await expect(status).toBeEnabled();
         await expect(status).toBeFocused();

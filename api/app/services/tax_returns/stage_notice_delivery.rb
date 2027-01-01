@@ -18,6 +18,7 @@ module TaxReturns
   # never an address or the email's words.
   class StageNoticeDelivery
     Prepared = Data.define(:notice_id, :organization_id, :tax_client_id, :email, :payload, :portal_link)
+    BillTurn = Data.define(:return_id)
 
     # :sent, :skipped, :failed, :retry, :waiting or :gone.
     def self.run!(organization_id:, notice_id:, now: Time.current)
@@ -44,41 +45,81 @@ module TaxReturns
       return :gone unless organization
 
       prepared = scoped("tax_stage_notice_prepare") { prepare(organization) }
+      if prepared.is_a?(BillTurn)
+        return BillDelivery.with_delivery_lock(prepared.return_id) do
+          bill = scoped("tax_stage_notice_prepare") { prepare(organization, bill_locked: true) }
+          bill.is_a?(Symbol) ? bill : deliver(organization, bill)
+        rescue BillPdf::RenderError => error
+          retry_or_fail(error)
+        end
+      end
       return prepared if prepared.is_a?(Symbol)
 
       deliver(organization, prepared)
+    rescue DedicatedAdvisoryLock::Unavailable
+      :waiting
     end
 
     private
 
-    def prepare(organization)
+    def prepare(organization, bill_locked: false)
       notice = TaxPracticeNotification.for_organization(@organization_id).lock.find_by(id: @notice_id)
       return :gone unless notice && notice.status == "pending" && StageNotice.client_email?(notice)
       return :waiting if notice.deliver_after&.>(@now) || notice.next_attempt_at&.>(@now)
 
+      billing = BillDelivery.notice?(notice)
+      return BillTurn.new(return_id: notice.tax_return_id) if billing && !bill_locked
+
       tax_return = notice.tax_return
       stage = tax_return&.stage
       asking = DocumentRequestNotice.notice?(notice)
-      reason = (asking ? asking_skip_reason(tax_return) : currency_skip_reason(notice, tax_return, stage)) ||
-        StageNotice.recipient_skip_reason(tax_return, tax_return.tax_client,
-          client_must_act: asking || StageNotice.client_must_act?(stage)) ||
+      client = tax_return&.tax_client
+      bill = Bill.from_return(tax_return, source: "return") if billing && tax_return && !tax_return.linked_invoice_id
+      portal_url = if billing
+        BillDelivery.portal_url(tax_return, organization) if tax_return && notice.metadata["method"] == "portal"
+      elsif client
+        portal_url_for(organization, client, tax_return)
+      end
+
+      reason = currency_reason(notice, tax_return, stage, asking: asking, billing: billing, bill: bill, portal_url: portal_url) ||
+        StageNotice.recipient_skip_reason(tax_return, client,
+          client_must_act: billing || asking || StageNotice.client_must_act?(stage)) ||
         delivery_skip_reason(organization, notice)
       if reason
         notice.update!(status: "skipped", skip_reason: reason)
         return :skipped
       end
 
-      client = tax_return.tax_client
-      portal_url = portal_url_for(organization, client, tax_return)
+      template = if billing
+        BillDelivery::TEMPLATE
+      elsif asking
+        DocumentRequestNotice::TEMPLATE
+      else
+        StageNoticeEmail.template_for(stage)
+      end
       office = office_for(organization).with(portal_url: portal_url)
-      content = StageNoticeEmail.content(asking ? DocumentRequestNotice::TEMPLATE : StageNoticeEmail.template_for(stage),
-        tax_return: tax_return, stage_name: stage&.name, office: office)
+      content = StageNoticeEmail.content(template, tax_return: tax_return, stage_name: stage&.name, office: office)
       message = StageNoticeEmail.message(content, office: office)
-      # A pending notice follows the client's current address.
-      notice.update!(recipient_email: client.email, subject: content.subject,
+      # A bill stays with the address that was on file at confirmation.
+      notice.update!(recipient_email: billing ? notice.recipient_email : client.email, subject: content.subject,
         body_preview: content.paragraphs.join("\n").first(2_000))
+      payload = message.payload(to: notice.recipient_email)
+      if billing && notice.metadata["method"] == "pdf"
+        pdf = BillPdf.new(tax_return, organization: organization, bill: bill, created_at: notice.created_at).render
+        payload[:attachments] = [ { filename: BillPdf::FILENAME, content: pdf.bytes } ]
+      end
       Prepared.new(notice_id: notice.id, organization_id: @organization_id, tax_client_id: client.id, email: notice.recipient_email,
-        payload: message.payload(to: notice.recipient_email), portal_link: portal_url.present?)
+        payload: payload, portal_link: portal_url.present?)
+    end
+
+    def currency_reason(notice, tax_return, stage, asking:, billing:, bill:, portal_url:)
+      if billing
+        BillDelivery.delivery_skip_reason(notice, tax_return, bill: bill, portal_url: portal_url)
+      elsif asking
+        asking_skip_reason(tax_return)
+      else
+        currency_skip_reason(notice, tax_return, stage)
+      end
     end
 
     def deliver(organization, prepared)
@@ -86,14 +127,14 @@ module TaxReturns
         PortalNotifications::Transport.deliver(prepared.payload, idempotency_key: "tax-stage-notice-#{prepared.notice_id}")
       end
       if response["suppressed"]
-        return record(prepared, "tax_stage_notice_skipped") do |notice|
+        return record("tax_stage_notice_skipped") do |notice|
           notice.update!(status: "skipped", skip_reason: "not_delivered_here")
           :skipped
         end
       end
 
-      captured = response["captured"] || response["staging_captured"] ? true : nil
-      record(prepared, "tax_stage_notice_sent") do |notice|
+      captured = response["captured"] || response["staging_captured"] || response["local_captured"] ? true : nil
+      record("tax_stage_notice_sent") do |notice|
         notice.update!(status: "sent", failure_reason: nil, next_attempt_at: nil,
           metadata: notice.metadata.merge("portal_link" => prepared.portal_link, "captured" => captured).compact)
         :sent
@@ -101,11 +142,11 @@ module TaxReturns
     rescue StandardError => error
       PayrollTelemetry.log(:warn, "tax_stage_notice_delivery_failed", organization_id: @organization_id,
         tax_practice_notification_id: @notice_id, error_class: error.class.name)
-      retry_or_fail(prepared, error)
+      retry_or_fail(error)
     end
 
-    def retry_or_fail(prepared, error)
-      record(prepared, "tax_stage_notice_attempt_failed") do |notice|
+    def retry_or_fail(error)
+      record("tax_stage_notice_attempt_failed") do |notice|
         attempts = notice.attempts + 1
         reason = "Delivery failed (#{error.class.name.first(120)})"
         if attempts >= StageNotice::MAX_ATTEMPTS
@@ -120,9 +161,9 @@ module TaxReturns
 
     # Writes the outcome to the notice, if it is still pending, under a fresh
     # lock. Returns the block's outcome, or :gone.
-    def record(prepared, action)
+    def record(action)
       scoped(action) do
-        notice = TaxPracticeNotification.for_organization(@organization_id).lock.find_by(id: prepared.notice_id)
+        notice = TaxPracticeNotification.for_organization(@organization_id).lock.find_by(id: @notice_id)
         next :gone unless notice&.status == "pending"
 
         yield notice

@@ -1,8 +1,9 @@
 import { ApiError } from '@/services/api';
 import { formatDate } from '@/lib/display-date';
+import { formatGuamDate } from '@/lib/utils';
 import type {
   TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
-  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnFilingStatus, TaxReturnInput, TaxReturnType,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentMethod, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnBill, TaxReturnDetail, TaxReturnFilingStatus, TaxReturnType,
   TaxScanStatus, TaxSignatureStatus,
 } from '@/services/tax-practice';
 
@@ -39,6 +40,8 @@ export function newTransmittalPath(clientId: number, returnId?: number): string 
   return `${TAX_TRANSMITTALS_PATH}?${params.toString()}`;
 }
 export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
+export const taxInvoicePath = (invoiceId: number, bookId: number, organizationId: number) =>
+  `/tools/invoices?invoice=${invoiceId}&finance_book_id=${bookId}&organization_id=${organizationId}`;
 /** The return's Documents tab with "Ask for a document" open. */
 export const askForDocumentPath = (id: number) => `${taxReturnPath(id, 'documents')}?ask=1`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
@@ -496,14 +499,42 @@ export function billOf(source: {
   };
 }
 
-/**
- * Whether the client would get a bill if staff chose to show one, the rule the
- * portal uses (TaxPortal::BillPresenter): never from a voided invoice, and
- * otherwise a fee or a waiver.
- */
-export function hasBillToShow(source: Parameters<typeof billOf>[0] & { payment_status?: string }): boolean {
-  const bill = billOf(source);
-  return bill.source !== 'voided_invoice' && (bill.fee_cents > 0 || source.payment_status === 'waived');
+export function billAction(taxReturn: TaxReturnDetail): string | undefined {
+  const bill = billOf(taxReturn);
+  if (bill.source === 'voided_invoice') return undefined;
+  if (taxReturn.linked_invoice_id) return 'Open the invoice';
+  if (bill.balance_cents <= 0 || taxReturn.bill_delivery?.blocked_by_invoice) return undefined;
+  const last = taxReturn.bill_delivery?.last;
+  if (last?.status === 'pending' && !last.changed) return undefined;
+  if (taxReturn.bill_delivery?.test_capture) return last ? 'Prepare another test bill' : 'Prepare the test bill';
+  return last ? 'Send it again' : 'Send the bill';
+}
+
+export const billClientName = (taxReturn: TaxReturnDetail): string =>
+  taxReturn.client?.short_name ?? taxReturn.client_display_name ?? 'the client';
+
+export function billResult(taxReturn: TaxReturnDetail): string | undefined {
+  const delivery = taxReturn.bill_delivery;
+  const last = delivery?.last;
+  if (!last) return undefined;
+  const name = billClientName(taxReturn);
+  const date = formatGuamDate(last.at, { month: 'short', day: 'numeric' });
+  const shown = last.method === 'portal' && delivery.portal_shown;
+  switch (last.status) {
+    case 'sent':
+      if (!last.test_capture) return `Bill sent to ${name} on ${date}.`;
+      return 'Test email recorded.';
+    case 'printed': return `Printed on ${date}.`;
+    case 'pending':
+      if (last.test_capture) return shown ? `Shown to ${name}. Test email queued.` : 'Test bill email queued.';
+      return shown ? `Shown to ${name}. Email queued.` : `Bill email to ${name} queued.`;
+    case 'captured': return shown ? `Shown to ${name}, no email sent. Test email captured.` : 'Test email captured. No email sent to the client.';
+    default: {
+      const result = shown ? `Shown to ${name}, no email sent.` : 'No bill email sent.';
+      const reason = last.skip_label ?? (last.status === 'failed' ? 'The email couldn’t be delivered' : undefined);
+      return reason ? `${result} ${reason}.` : result;
+    }
+  }
 }
 
 export const INVOICE_VOIDED = 'This invoice was voided. Unlink it or make a new one.';
@@ -757,9 +788,6 @@ export const AUDIT_OUTCOME_LABELS: Record<string, string> = { success: 'Allowed'
 
 /** Said once wherever staff look for a place to type the number. */
 export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Enter the number in your tax software; the client’s own papers, like a W-2, go under Documents on their return.';
-
-/** Shows the bill to the client. A bill sits on its return, so the return has to be in their portal too. */
-export const SHARE_BILL: TaxReturnInput = { bill_shared: true, portal_visible: true };
 
 const DIGIT_RUN = /\d(?:[\s.\u2010-\u2015\u2212-]*\d)*/g;
 // 123-45-6789 or 12-3456789 as far as it has been typed (no phone number is written that way), inside a longer run of digits.

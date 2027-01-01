@@ -451,6 +451,7 @@ export interface TaxClientEmail {
   sent_at: string | null;
   skipped_at: string | null;
   created_at: string;
+  test_capture?: boolean;
 }
 
 export interface TaxClientEmailState {
@@ -535,6 +536,7 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   /** Whether the client sees "Your bill" on this return in the client portal. */
   bill_shared?: boolean;
   bill_due_on?: string | null;
+  bill_delivery?: TaxBillDelivery;
   notes: string | null;
   notice_number: string | null;
   notice_received_on: string | null;
@@ -545,6 +547,43 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   /** Live (not deleted) documents on the return, in any scan state. */
   document_count?: number | null;
 }
+
+export interface TaxBillPreview {
+  method: 'portal' | 'pdf' | 'print';
+  skip_reason: string | null;
+  skip_label: string | null;
+  show_return: boolean;
+  balance_cents: number;
+  test_capture: boolean;
+  recipient_email: string | null;
+  confirmation_digest: string;
+  /** Whether Tax settings say how clients pay. */
+  payment_instructions_set?: boolean;
+}
+
+export type TaxBillConfirmation = Omit<TaxBillPreview, 'recipient_email' | 'skip_label' | 'payment_instructions_set'>;
+
+export interface TaxBillDelivery {
+  portal_shown: boolean;
+  test_capture?: boolean;
+  billed_directly?: boolean;
+  blocked_by_invoice?: boolean;
+  invoice_message?: string | null;
+  last: {
+    id: number;
+    method: TaxBillPreview['method'];
+    status: 'pending' | 'sent' | 'captured' | 'failed' | 'skipped' | 'printed';
+    at: string;
+    deliver_after: string | null;
+    skip_label: string | null;
+    changed: boolean;
+    test_capture?: boolean;
+  } | null;
+}
+
+type TaxBillSave = Pick<TaxReturnDetail, 'bill' | 'bill_due_on' | 'bill_shared' | 'portal_visible' | 'bill_delivery'> & {
+  pdf_base64?: string;
+};
 
 /**
  * What the client owes. An issued linked invoice is the bill, with its own amounts; a draft isn't yet, so the
@@ -1126,6 +1165,16 @@ export const taxPracticeApi = {
       .then((response) => response.run),
   getReturn: (id: number, signal?: AbortSignal) =>
     api.get<{ return: TaxReturnDetail }>(returnPath(id), undefined, { signal }).then((response) => response.return),
+  previewBill: (id: number, signal?: AbortSignal) =>
+    api.get<{ preview: TaxBillPreview }>(`${returnPath(id)}/bill`, undefined, { signal }).then((response) => response.preview),
+  sendBill: (id: number, dueOn: string | null, key: string, preview: TaxBillConfirmation) =>
+    api.post<TaxBillSave>(`${returnPath(id)}/bill`, {
+      due_on: dueOn, request_key: key, method: preview.method, skip_reason: preview.skip_reason,
+      show_return: preview.show_return, balance_cents: preview.balance_cents, test_capture: preview.test_capture,
+      confirmation_digest: preview.confirmation_digest,
+    }),
+  billPdf: (id: number, purpose: 'preview' | 'print') =>
+    api.getBlobWithParams(`${returnPath(id)}/bill/pdf`, { purpose }),
   createReturn: (input: TaxReturnCreateInput) =>
     api.post<{ return: TaxReturnDetail }>(`${base}/returns`, { tax_return: input }).then((response) => response.return),
   /** Someone new or a client we have, their return, its fee and the papers to ask for, in one save. */

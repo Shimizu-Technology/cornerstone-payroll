@@ -16,7 +16,7 @@ module TaxReturns
     # email, and any other stage sends the plain "update" one.
     TEMPLATE_KEYS = %w[intake_received documents_pending ready_to_sign filing ready_for_pickup update].freeze
     # Emails that aren't about a stage: staff asked for a document.
-    OTHER_TEMPLATE_KEYS = %w[documents_requested].freeze
+    OTHER_TEMPLATE_KEYS = %w[documents_requested bill_ready].freeze
     PORTAL_ACTION_TEMPLATES = {
       "documents_needed" => "documents_pending", "ready_to_sign" => "ready_to_sign", "ready_for_pickup" => "ready_for_pickup"
     }.freeze
@@ -42,6 +42,10 @@ module TaxReturns
     def content(template, tax_return:, stage_name:, office:)
       what = return_label(tax_return)
       case template
+      when BillDelivery::TEMPLATE
+        paragraphs = office&.portal_url.present? ? [ "Your bill is ready." ] : [ "Your bill is attached as a PDF." ]
+        build(template, BillDelivery::SUBJECT, BillDelivery::SUBJECT, paragraphs,
+          office: office, portal_line: "Sign in to see your bill.")
       when "intake_received"
         build(template, "We received your documents", "We have your documents",
           [ "Thanks for sending what we need for #{what}. We'll get in touch if we need anything else." ],
