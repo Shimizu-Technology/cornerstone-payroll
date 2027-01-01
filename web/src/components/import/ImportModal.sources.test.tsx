@@ -154,7 +154,7 @@ it('lists hand-entered hours that Revel would replace and asks first', async () 
   expect(within(section).queryByText(/overtime/)).toBeNull();
   expect(applyButton().disabled).toBe(true);
 
-  fireEvent.click(within(section).getByLabelText('Replace the hand-entered hours with the Revel hours above.'));
+  fireEvent.click(screen.getByLabelText('Replace the hand-entered hours with the Revel hours above.'));
   expect(applyButton().disabled).toBe(false);
   fireEvent.click(applyButton());
   await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ confirm_hours_overwrite: true }), expect.any(Function)));

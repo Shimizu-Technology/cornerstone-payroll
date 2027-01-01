@@ -43,6 +43,25 @@ interface PayRunPaymentDisplay {
   canChange: boolean;
 }
 
+/**
+ * The order checks are numbered in: last name, then first name, in lower case,
+ * then the paycheck's id. Same rule as Company#assign_check_numbers! on the
+ * server, which compares letters plainly, so this does too.
+ */
+function byCheckOrder(a: PayrollItem, b: PayrollItem): number {
+  const keys = (item: PayrollItem): string[] => [item.employee_last_name, item.employee_first_name].map((name) => (name ?? '').toLowerCase());
+  const [aLast, aFirst] = keys(a);
+  const [bLast, bFirst] = keys(b);
+  if (aLast !== bLast) return aLast < bLast ? -1 : 1;
+  if (aFirst !== bFirst) return aFirst < bFirst ? -1 : 1;
+  return a.id - b.id;
+}
+
+/** Until checks are numbered, the Paychecks tab lists people in the order their checks will be numbered. */
+export function inCheckOrderUntilNumbered(items: PayrollItem[]): PayrollItem[] {
+  return items.some((item) => item.check_number) ? items : [...items].sort(byCheckOrder);
+}
+
 export function payRunPaymentDisplay(item: PayrollItem, options: { committed: boolean; rehearsal: boolean; canPreview: boolean }): PayRunPaymentDisplay {
   const deposit = item.effective_payment_delivery_method === 'direct_deposit';
   const method = deposit ? 'Direct deposit' : 'Paper check';

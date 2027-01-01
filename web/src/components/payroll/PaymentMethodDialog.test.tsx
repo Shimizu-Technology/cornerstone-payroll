@@ -32,7 +32,7 @@ describe('scoped payment method changes', () => {
     await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(12, 31, 'direct_deposit', expect.objectContaining({ confirm_not_paid: true, update_employee_default: true, expected_check_number: '2000' }), 6));
     expect(refresh).toHaveBeenCalledOnce();
-    expect(screen.getByText(/They’re paid this way from now on too/)).toBeTruthy();
+    expect(screen.getByText('Saved. Avery Example will be paid by direct deposit for the Oct 8, 2026 payday. They’re paid this way from now on too. The bank transfer is sent outside this app.')).toBeTruthy();
   });
   it('sends an explicit empty check identity before commitment', async () => {
     const { user } = setup({ ...item, check_number: null, payment_method_change: { ...item.payment_method_change!, requires_unpaid_confirmation: false } }, { ...period, status: 'approved' });
@@ -40,6 +40,12 @@ describe('scoped payment method changes', () => {
     await user.click(screen.getByRole('button', { name: 'Save payment method' }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(12, 31, 'direct_deposit', expect.objectContaining({ expected_check_number: null }), 6));
     expect(mocks.save.mock.calls[0][3]).not.toHaveProperty('confirm_not_paid');
+  });
+  it('says a change to paper check is saved, without mentioning a bank transfer', async () => {
+    const { user } = setup({ ...item, check_number: null, effective_payment_delivery_method: 'direct_deposit', payment_method_change: { ...item.payment_method_change!, requires_unpaid_confirmation: false } }, { ...period, status: 'draft' });
+    await screen.findByText(/Current method:/);
+    await user.click(screen.getByRole('button', { name: 'Save payment method' }));
+    expect(await screen.findByText('Saved. Avery Example will be paid by paper check for the Oct 8, 2026 payday. How they’re paid from now on didn’t change.')).toBeTruthy();
   });
   it('uses fresh committed eligibility when the outer workspace is still approved', async () => {
     const { user } = setup(item, { ...period, status: 'approved' });

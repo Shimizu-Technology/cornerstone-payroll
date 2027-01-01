@@ -57,7 +57,7 @@ interface ImportModalProps {
 
 type Step = 'upload' | 'preview' | 'applying' | 'done';
 type EditableSourceRow = MosaSourceRow;
-// The boxes staff tick before Apply. The line beside a grey Apply quotes the same words.
+// The boxes staff tick before Apply. They sit in the bar that holds Apply, so it's clear what it waits for.
 const OVERWRITE_TICK = 'Replace existing hours, tips and direct loan deductions';
 const HAND_EDITED_TICK = 'Replace the hand-entered hours with the Revel hours above.';
 const MATCHES_TICK = 'I reviewed these suggestions and they point to the correct employees.';
@@ -995,19 +995,14 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const replacing = Boolean(currentPackage) && newRoles.length > 0 && (!currentOpen || newRoles.some((role) => currentRoles.has(role)));
   const replacementReady = !replacing || replacementReason.trim().length > 0;
 
-  // What still blocks Apply, in plain words, with a way to jump to each item. The long
-  // review list can put the cause far from the Apply button on a phone.
+  // What still blocks Apply, in plain words, with a way to jump to each item. The boxes to
+  // tick are in the bar beside Apply; the button for one goes to what it's about.
   const unresolvedRows = [...incompleteSourceRows, ...includedBlockingRows.filter((row) => !incompleteSourceRows.includes(row))];
-  const jumpToSection = (name: string) => {
-    const section = reviewRef.current?.querySelector<HTMLElement>(`[data-attention="${name}"]`);
-    section?.scrollIntoView?.({ block: 'center' });
-    section?.focus();
+  const goTo = (target: HTMLElement | null | undefined, block: ScrollLogicalPosition = 'center') => {
+    target?.scrollIntoView?.({ block });
+    target?.focus({ preventScroll: true });
   };
-  const goTo = (target: HTMLElement | null | undefined) => {
-    target?.scrollIntoView?.({ block: 'center' });
-    target?.focus();
-  };
-  const jumpToTick = (name: string) => goTo(reviewRef.current?.querySelector<HTMLElement>(`[data-tick="${name}"]`));
+  const jumpToSection = (name: string, block?: ScrollLogicalPosition) => goTo(reviewRef.current?.querySelector<HTMLElement>(`[data-attention="${name}"]`), block);
   // The box that is still empty on that change, or the first one staff can use.
   const jumpToClientChange = (changeIndex: number) => {
     const row = reviewRef.current?.querySelector<HTMLElement>(`[data-client-change="${changeIndex}"]`);
@@ -1028,7 +1023,15 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     target?.focus();
   };
   const clientChangesTick = `${clientChanges.length > 0 ? 'I checked the pay, hours and vacation from the client’s changes, including any edits above.' : 'I checked the hours listed above.'}${removals > 0 ? ' Remove these hours from this payroll.' : ''}${changedPaidLeave.length > 0 ? ' I’ll check the listed paychecks myself.' : ''}`;
-  const attention: { key: string; label: string; reason: string; jump: () => void }[] = [];
+  const overwriteTick = `${OVERWRITE_TICK} with the reviewed source values for ${overwriteRows.length > 3 ? `the ${overwriteRows.length} people listed above` : overwriteRows.map((row) => row.employee_name).join(', ')}.`;
+  const ticks = [
+    { key: 'client-changes', needed: reviewClientChanges, words: clientChangesTick, checked: reviewedClientChanges, disabled: clientChangesInvalid, set: (checked: boolean) => setConfirmedClientChangeList(checked ? removalListKey : null) },
+    { key: 'suggested-matches', needed: suggestedMatchCount > 0, words: MATCHES_TICK, checked: reviewedSuggestedMatches, disabled: false, set: setReviewedSuggestedMatches },
+    { key: 'overwrite', needed: overwriteRows.length > 0, words: overwriteTick, checked: reviewedOverwrite, disabled: false, set: setReviewedOverwrite },
+    { key: 'hand-edited', needed: handEditedRows.length > 0, words: HAND_EDITED_TICK, checked: confirmHoursOverwrite, disabled: false, set: setConfirmHoursOverwrite },
+  ].filter((tick) => tick.needed);
+  // No reason means the only thing left for that item is its box beside Apply.
+  const attention: { key: string; label: string; reason?: string; jump: () => void }[] = [];
   if (missingSources.length > 0) {
     const labels = missingSources.map((source) => source.label).join(' and ');
     const waivable = !waiverBlockedReason && missingSources.every((source) => source.waiver_label);
@@ -1044,8 +1047,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       label: 'Review the client’s amounts and hours',
       reason: unanswered
         ? `the client’s change for ${unanswered.employee_name || 'a missing employee'} still needs an answer`
-        : `“${clientChangesTick}” isn’t ticked`,
-      jump: () => (unanswered ? jumpToClientChange(unanswered.change_index) : jumpToTick('client-changes')),
+        : undefined,
+      jump: () => (unanswered ? jumpToClientChange(unanswered.change_index) : jumpToSection('client-changes', 'start')),
     });
   }
   if (missingPeriodPay.length > 0) {
@@ -1061,13 +1064,13 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     attention.push({ key: 'rows', label: `Next row needing attention (${count})`, reason: `${count} source row${count === 1 ? ' needs' : 's need'} an outcome`, jump: jumpToNextRow });
   }
   if (suggestedMatchCount > 0 && !reviewedSuggestedMatches) {
-    attention.push({ key: 'matches', label: `Confirm ${suggestedMatchCount} name match${suggestedMatchCount === 1 ? '' : 'es'}`, reason: `“${MATCHES_TICK}” isn’t ticked`, jump: () => jumpToTick('suggested-matches') });
+    attention.push({ key: 'matches', label: `Confirm ${suggestedMatchCount} name match${suggestedMatchCount === 1 ? '' : 'es'}`, jump: () => jumpToSection('suggested-matches', 'start') });
   }
   if (overwriteRows.length > 0 && !reviewedOverwrite) {
-    attention.push({ key: 'overwrite', label: 'Confirm replacing saved entries', reason: `“${OVERWRITE_TICK}” isn’t ticked`, jump: () => jumpToTick('overwrite') });
+    attention.push({ key: 'overwrite', label: 'Confirm replacing saved entries', jump: () => jumpToSection('overwrite', 'start') });
   }
   if (handEditedRows.length > 0 && !confirmHoursOverwrite) {
-    attention.push({ key: 'hand-edited', label: 'Confirm replacing hand-entered hours', reason: `“${HAND_EDITED_TICK}” isn’t ticked`, jump: () => jumpToTick('hand-edited') });
+    attention.push({ key: 'hand-edited', label: 'Confirm replacing hand-entered hours', jump: () => jumpToSection('hand-edited', 'start') });
   }
   // Notices that do not block Apply are grouped and collapsed to one line each.
   const sourceNotices = (previewData?.preview.source_warnings || []).filter((warning) => !(warning.code === 'missing_workbook' && packageSources.length > 0));
@@ -1085,8 +1088,11 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
     }] : []),
     ...(activeChangePrefill?.manual_review_warnings || []).map((message) => ({ key: `review-${message}`, title: noticeTitle(undefined, message), message })),
   ];
+  const tickIsNext = attention.length > 0 && !attention[0].reason;
+  const emptyBoxes = attention.filter((item) => !item.reason).length;
+  const leftAfterFirst = attention.length - (tickIsNext ? emptyBoxes : 1);
   const applyBlockedReason = canApply ? null : attention.length > 0
-    ? `Apply is off: ${attention[0].reason}${attention.length > 1 ? `, and ${attention.length - 1} more to do after that` : ''}.` : 'Apply is off until the items marked in this review are finished.';
+    ? `Apply is off${tickIsNext ? ` until you tick the ${emptyBoxes === 1 ? 'box' : `${emptyBoxes} empty boxes`} below` : `: ${attention[0].reason}`}${leftAfterFirst > 0 ? `, and ${leftAfterFirst} more to do after that` : ''}.` : 'Apply is off until the items marked in this review are finished.';
 
   const rateChoiceControl = (row: ImportPreviewRow): ReactElement | null => row.wage_rate_options?.length ? (
     <div className="mt-2 min-w-0 max-w-xs space-y-1 whitespace-normal text-left">
@@ -1659,7 +1665,6 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   {change.kind !== 'paid_leave' && <p className="text-xs text-neutral-600">{change.kind === 'owner_pay' ? 'This person only · from the client’s changes' : `${change.wage_rate_label || 'Missing job'} · $${change.wage_rate || '?'} /hr · ${extraState?.mode === 'workweek' ? 'recomputed with 40-hour workweek overtime' : extraState?.mode === 'straight_time' ? 'added as straight-time hours' : 'added to matching regular and overtime buckets'}`}</p>}
                 </div>;
               })}
-              <label className="flex min-h-11 items-start gap-2 text-sm font-medium"><input type="checkbox" data-tick="client-changes" className={cn('mt-1 shrink-0', TICK_FOCUS)} disabled={clientChangesInvalid} checked={reviewedClientChanges} onChange={event => setConfirmedClientChangeList(event.target.checked ? removalListKey : null)} /><span>{clientChangesTick}</span></label>
             </section>}
             {missingPeriodPay.length > 0 && (
               <section role="alert" aria-label="Pay needed" data-attention="missing-pay" tabIndex={-1} className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
@@ -1694,10 +1699,11 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               </section>
             )}
             {overwriteRows.length > 0 && (
-              <label data-attention="overwrite" tabIndex={-1} className="flex items-start gap-2 rounded-lg border border-warning-200 bg-warning-50 p-4 text-xs text-warning-900">
-                <input type="checkbox" data-tick="overwrite" checked={reviewedOverwrite} onChange={(event) => setReviewedOverwrite(event.target.checked)} className={cn('shrink-0 self-start', TICK_FOCUS)} />
-                <span>{OVERWRITE_TICK} with the reviewed source values for {overwriteRows.map((row) => row.employee_name).join(', ')}. {clientChanges.some(change => change.kind === 'owner_pay') ? 'Confirmed owner-pay changes replace the named owners’ period pay. Other saved period pay and manually entered bonuses are kept.' : 'Saved period pay and manually entered bonuses are kept.'}</span>
-              </label>
+              <section data-attention="overwrite" tabIndex={-1} aria-label="Saved entries this import replaces" className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
+                <p className="font-semibold">Saved entries this import replaces ({overwriteRows.length})</p>
+                <p className="mt-1 break-words">{overwriteRows.map((row) => row.employee_name).join(', ')}</p>
+                <p className="mt-1">{clientChanges.some(change => change.kind === 'owner_pay') ? 'Confirmed owner-pay changes replace the named owners’ period pay. Other saved period pay and manually entered bonuses are kept.' : 'Saved period pay and manually entered bonuses are kept.'}</p>
+              </section>
             )}
             {handEditedRows.length > 0 && (
               <section data-attention="hand-edited" tabIndex={-1} aria-label="Hours entered by hand" className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-950">
@@ -1715,10 +1721,6 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                     );
                   })}
                 </ul>
-                <label className="mt-3 flex min-h-11 items-start gap-2 font-medium">
-                  <input type="checkbox" data-tick="hand-edited" className={cn('mt-1 shrink-0', TICK_FOCUS)} checked={confirmHoursOverwrite} onChange={(event) => setConfirmHoursOverwrite(event.target.checked)} />
-                  <span>{HAND_EDITED_TICK}</span>
-                </label>
               </section>
             )}
             {unresolvedCount > 0 && (
@@ -1775,16 +1777,6 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                     </li>
                   ))}
                 </ul>
-                <label className="mt-3 flex items-start gap-2 font-medium">
-                  <input
-                    type="checkbox"
-                    data-tick="suggested-matches"
-                    checked={reviewedSuggestedMatches}
-                    onChange={(event) => setReviewedSuggestedMatches(event.target.checked)}
-                    className={cn('mt-0.5 rounded border-amber-300', TICK_FOCUS)}
-                  />
-                  <span>{MATCHES_TICK}</span>
-                </label>
               </div>
             )}
 
@@ -2013,11 +2005,21 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         <div className={(step === 'preview' || step === 'applying') ? 'sticky -bottom-4 z-10 -mx-4 border-t border-neutral-200 bg-white px-4 pb-4 sm:-bottom-6 sm:-mx-6 sm:px-6 sm:pb-6' : undefined}>
           {step === 'preview' && applyBlockedReason && (
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pt-3">
-              <p id="apply-blocked-reason" role="status" className="min-w-0 flex-1 basis-64 text-sm font-medium text-amber-900">{applyBlockedReason}</p>
-              {attention.length > 0 && <Button type="button" variant="outline" className="min-h-11 shrink-0" aria-label={`Go to it: ${attention[0].label}`} onClick={attention[0].jump}>Go to it</Button>}
+              <p id="apply-blocked-reason" role="status" className={cn('min-w-0 flex-1 text-sm font-medium text-amber-900', tickIsNext ? 'basis-40' : 'basis-64')}>{applyBlockedReason}</p>
+              {attention.length > 0 && <Button type="button" variant="outline" className="min-h-11 shrink-0" aria-label={`${tickIsNext ? 'What to check' : 'Go to it'}: ${attention[0].label}`} onClick={attention[0].jump}>{tickIsNext ? 'What to check' : 'Go to it'}</Button>}
             </div>
           )}
           <BusyStatus className={step === 'preview' && applyBlockedReason ? 'sr-only' : 'pt-3'} busy={step === 'applying'}>Importing payroll data and calculating taxes…</BusyStatus>
+          {(step === 'preview' || step === 'applying') && ticks.length > 0 && (
+            <fieldset disabled={step === 'applying'} aria-label="Confirm before you apply" className="max-h-[35dvh] overflow-y-auto px-1.5 pt-2">
+              {ticks.map((tick) => (
+                <label key={tick.key} className="flex min-h-11 items-start gap-2 py-1.5 text-sm font-medium text-neutral-900">
+                  <input type="checkbox" className={cn('mt-0.5 h-4 w-4 shrink-0', TICK_FOCUS)} disabled={tick.disabled} checked={tick.checked} onChange={(event) => tick.set(event.target.checked)} />
+                  <span>{tick.words}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           <DialogFooter>
             {step === 'upload' && (
               <>

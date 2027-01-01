@@ -15,6 +15,9 @@ import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { PayItemEditor } from './PayItemEditor';
 import type { EmployeePayrollField, PayrollFieldDefinition, PayrollFieldKind } from '@/types';
 
+// This page doesn't know which payrolls are calculated, so the words hold either way.
+const RECALCULATE_IF_NEEDED = 'If an unfinished payroll was already calculated, recalculate it to include this change.';
+
 interface Props {
   employeeId: number;
   companyId: number;
@@ -200,7 +203,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
         updateLocal(response.employee_payroll_field, response.payroll_field);
       }
       clearDraft();
-      setSuccess(`Saved ${draft.name.trim()} for ${employeeName}. Recalculate any unfinished payroll to include the saved setup.`);
+      setSuccess(`Saved. ${draft.name.trim()} is set up for ${employeeName}. ${RECALCULATE_IF_NEEDED}`);
     } catch (failure) {
       if (mountedRef.current && scopeRef.current === scope) setError(failure instanceof Error ? failure.message : 'Could not save this item. Your entries are kept; try again.');
     } finally {
@@ -225,7 +228,7 @@ export function EmployeePayItemsPanel({ employeeId, companyId, employeeName, com
         if (!mountedRef.current || scopeRef.current !== scope) return;
         updateLocal(response.employee_payroll_field, response.payroll_field);
       }
-      setSuccess(`${row.active ? 'Stopped' : 'Reactivated'} ${field.name} for ${employeeName}. Recalculate unfinished payroll to apply the change.`);
+      setSuccess(`Saved. ${field.name} is ${row.active ? 'stopped' : 'active again'} for ${employeeName}. ${RECALCULATE_IF_NEEDED}`);
       if (row.active) { setShowStopped(true); setStoppedRow(row.id); }
     } catch (failure) {
       if (mountedRef.current && scopeRef.current === scope) setError(failure instanceof Error ? failure.message : 'Could not change this item.');

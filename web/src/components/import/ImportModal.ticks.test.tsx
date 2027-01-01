@@ -41,39 +41,59 @@ const goToIt = () => screen.getByRole('button', { name: /^Go to it/ });
 beforeEach(() => { vi.clearAllMocks(); });
 afterEach(cleanup);
 
-it('takes staff to each box that keeps Apply grey, one after the other', () => {
+it('keeps the boxes Apply waits for right beside it, and shows what each one is about', () => {
   const data = preview();
   data.preview.matched = [avery];
   data.preview.low_confidence_matches = [{ source: 'Revel hours', source_name: 'Server, Avery', employee_id: 1, employee_name: 'Avery Server', confidence: 0.85 }];
   open(data);
-  for (const [words, more] of [
-    ['I reviewed these suggestions and they point to the correct employees.', ', and 2 more to do after that'],
-    ['Replace existing hours, tips and direct loan deductions', ', and 1 more to do after that'],
-    ['Replace the hand-entered hours with the Revel hours above.', ''],
-  ]) {
+  const boxes = within(screen.getByRole('group', { name: 'Confirm before you apply' }));
+  // The boxes share the bar that holds Apply, in the order they're asked for.
+  expect(screen.getByRole('group', { name: 'Confirm before you apply' }).parentElement!.contains(apply())).toBe(true);
+  expect(boxes.getAllByRole('checkbox').map((box) => box.closest('label')!.textContent)).toEqual([
+    'I reviewed these suggestions and they point to the correct employees.',
+    'Replace existing hours, tips and direct loan deductions with the reviewed source values for Avery Server.',
+    'Replace the hand-entered hours with the Revel hours above.',
+  ]);
+  for (const [index, [reason, about]] of [
+    ['Apply is off until you tick the 3 empty boxes below.', 'Review 1 suggested name match'],
+    ['Apply is off until you tick the 2 empty boxes below.', 'Saved entries this import replaces (1)'],
+    ['Apply is off until you tick the box below.', 'Revel hours will replace hours entered by hand (1)'],
+  ].entries()) {
     expect(apply().disabled).toBe(true);
-    expect(screen.getByText(`Apply is off: “${words}” isn’t ticked${more}.`)).toBeTruthy();
-    fireEvent.click(goToIt());
-    const box = document.activeElement as HTMLInputElement;
-    expect(box.type).toBe('checkbox');
-    expect(box.closest('label')!.textContent).toContain(words);
-    fireEvent.click(box);
+    expect(screen.getByText(reason)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^What to check/ }));
+    expect(document.activeElement!.textContent).toContain(about);
+    fireEvent.click(boxes.getAllByRole('checkbox')[index]);
   }
   expect(apply().disabled).toBe(false);
-  expect(screen.queryByRole('button', { name: /^Go to it/ })).toBeNull();
+  expect(screen.queryByText(/^Apply is off/)).toBeNull();
+  // A ticked box stays where it was, so it can be taken back.
+  fireEvent.click(boxes.getAllByRole('checkbox')[0]);
+  expect(apply().disabled).toBe(true);
+});
+
+it('counts the people a replacement covers when there are too many to name beside Apply', () => {
+  const data = preview();
+  const names = ['Avery Server', 'Blake Cook', 'Casey Host', 'Devon Baker'];
+  data.preview.matched = names.map((name, index) => ({ ...avery, source_row_id: index + 1, employee_id: index + 1, employee_name: name, hand_edited_hours: undefined }));
+  data.preview.source_rows = names.map((name, index) => ({ id: index + 1, position: index + 1, source_employee_name: name, employee_id: index + 1, row_kind: 'matched', disposition: 'pending', errors: [], warnings: [] }));
+  open(data);
+  expect(screen.getByLabelText('Replace existing hours, tips and direct loan deductions with the reviewed source values for the 4 people listed above.')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Saved entries this import replaces' })).getByText(names.join(', '))).toBeTruthy();
 });
 
 it('goes to the client’s change that still needs an answer before the box can be ticked', () => {
   open(preview({ client_change_prefill: { submission_id: 20, revision: 2, rows: [ownerPay] } }));
-  expect(screen.getByText('Apply is off: “I checked the pay, hours and vacation from the client’s changes, including any edits above.” isn’t ticked.')).toBeTruthy();
+  const tick = screen.getByLabelText('I checked the pay, hours and vacation from the client’s changes, including any edits above.') as HTMLInputElement;
+  expect(screen.getByText('Apply is off until you tick the box below.')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Pay for Morgan Owner this period'), { target: { value: '' } });
   expect(screen.getByText('Apply is off: the client’s change for Morgan Owner still needs an answer.')).toBeTruthy();
   fireEvent.click(goToIt());
   expect((document.activeElement as HTMLInputElement).value).toBe('');
   expect(document.activeElement?.closest('[data-client-change="0"]')).toBeTruthy();
+  expect(tick.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Pay for Morgan Owner this period'), { target: { value: '4000.00' } });
-  fireEvent.click(goToIt());
-  fireEvent.click(document.activeElement!);
+  fireEvent.click(tick);
   expect(apply().disabled).toBe(false);
 });
 

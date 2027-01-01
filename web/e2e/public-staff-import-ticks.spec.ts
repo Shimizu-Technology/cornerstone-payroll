@@ -1,8 +1,8 @@
 import { expect, test, type Locator } from '@playwright/test';
 
 // Staff import review at phone and computer widths, every API call mocked with
-// made-up people and pay: Apply is grey, the line beside it says what to tick,
-// the button goes there, and Apply works once each is ticked.
+// made-up people and pay: Apply is grey, the boxes it waits for sit right above
+// it, a button shows what each is about, and Apply works once all are ticked.
 // EVIDENCE_DIR=<folder> also saves a picture of each step there.
 const names = ['Ana Reyes', 'Ben Cruz', 'Cai Torres', 'Dee Santos', 'Eli Perez', 'Fay Duenas', 'Gio Flores', 'Hana Lujan', 'Ira Blas', 'Jo Camacho', 'Kai Aguon', 'Lea Quinata'];
 const preview = {
@@ -53,22 +53,32 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await shot('import-wording', files);
 
     const apply = dialog.getByRole('button', { name: /Apply Import/ });
-    const goToIt = dialog.getByRole('button', { name: /^Go to it/ });
-    for (const [index, words] of ['I checked the pay, hours and vacation from the client’s changes, including any edits above.',
-      'I reviewed these suggestions and they point to the correct employees.', 'Replace existing hours, tips and direct loan deductions'].entries()) {
+    const boxes = dialog.getByRole('group', { name: 'Confirm before you apply' });
+    if (process.env.BEFORE === '1') { await shot('apply-grey'); return; }
+    for (const [index, [words, about]] of [
+      ['I checked the pay, hours and vacation from the client’s changes, including any edits above.', 'From the client\'s changes'],
+      ['I reviewed these suggestions and they point to the correct employees.', 'Review 1 suggested name match'],
+      ['Replace existing hours, tips and direct loan deductions', 'Saved entries this import replaces (1)'],
+    ].entries()) {
       await expect(apply).toBeDisabled();
-      await expect(dialog.locator('#apply-blocked-reason')).toContainText(`“${words}” isn’t ticked`);
+      await expect(dialog.locator('#apply-blocked-reason')).toHaveText(`Apply is off until you tick the ${index === 2 ? 'box' : `${3 - index} empty boxes`} below.`);
+      // Every box is on screen with Apply, without scrolling.
+      for (const box of await boxes.getByRole('checkbox').all()) await expect(box).toBeInViewport({ ratio: 1 });
+      await expect(apply).toBeInViewport({ ratio: 1 });
       if (!index) await shot('apply-grey');
-      await goToIt.click();
-      const box = dialog.locator('input[type="checkbox"]:focus');
-      await expect(box).toBeInViewport();
-      // Not hidden behind the bar that holds Apply.
-      expect(await box.evaluate(element => { const at = element.getBoundingClientRect(); return document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2) === element; })).toBe(true);
-      expect(await box.evaluate(element => element.closest('label')!.textContent)).toContain(words);
-      if (!index) await shot('apply-jumped');
-      await page.keyboard.press('Space');
+      await dialog.getByRole('button', { name: /^What to check/ }).click();
+      const section = index === 1 ? dialog.getByText(about) : dialog.getByRole('region', { name: index ? 'Saved entries this import replaces' : about });
+      await expect(section).toBeInViewport();
+      if (!index) await shot('what-to-check');
+      const box = boxes.getByLabel(words);
+      const at = (await box.boundingBox())!.y;
+      await box.check();
+      // The line above may go; the box and Apply stay under the finger.
+      expect(Math.abs((await box.boundingBox())!.y - at)).toBeLessThan(2);
     }
-    await expect(goToIt).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: /^(What to check|Go to it)/ })).toHaveCount(0);
+    await expect(apply).toBeEnabled();
+    await shot('apply-ready');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const request = page.waitForRequest(sent => sent.url().endsWith('/apply_import'));
     await apply.click();
