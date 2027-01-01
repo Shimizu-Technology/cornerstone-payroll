@@ -60,7 +60,10 @@ module TaxReturnPayload
       letter = tax_return.workflow_events.where(event_type: "return_created").order(:id).pick(:metadata)&.fetch("letter", nil)
       if letter
         payload[:notice_routing] = payload.fetch(:notice_routing).merge(
-          letter: letter.merge("received_on" => payload[:notice_received_on], "number" => payload[:notice_number], "answer_by" => payload[:due_on])
+          letter: letter.merge(
+            "agency" => (letter["agency"] == "ssa" && tax_return.jurisdiction == "federal" ? "ssa" : tax_return.jurisdiction),
+            "received_on" => payload[:notice_received_on], "number" => payload[:notice_number], "answer_by" => payload[:due_on]
+          )
         )
       end
     end

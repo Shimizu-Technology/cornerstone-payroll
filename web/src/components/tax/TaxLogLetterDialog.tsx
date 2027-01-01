@@ -6,9 +6,10 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
+import { useAuth } from '@/contexts/AuthContext';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
-  errorCode, guamToday, LETTER_AGENCIES, PAYROLL_LETTERS_PATH, TAX_LETTER_ROUTING, validationMessage,
+  canOpenPayrollLetters, errorCode, guamToday, LETTER_AGENCIES, PAYROLL_LETTERS_PATH, TAX_LETTER_ROUTING, validationMessage,
 } from '@/lib/tax-practice';
 import { emptyStartDraft, newClientName, startClientInput, type StartDraft } from '@/lib/tax-new-return';
 import { ApiError } from '@/services/api';
@@ -19,7 +20,6 @@ import { CheckboxRow, Segmented, TaxDialog } from './TaxFormParts';
 import type { NewReturnClient } from './TaxNewReturnDialog';
 import { ClientPicker, KnownClients, PersonSelect } from './TaxPickers';
 import { useTaxPractice } from './TaxPracticeContext';
-import { useCanOpenPayrollLetters } from './TaxNoticeRoutingCue';
 import { useSingleFlight } from './useSingleFlight';
 
 const FORM_ID = 'tax-log-letter-form';
@@ -65,7 +65,8 @@ export function TaxLogLetterDialog({ open, ...props }: Props): ReactElement | nu
 function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Props, 'open'>): ReactElement {
   const context = useTaxPractice();
   const people = useTaxStaffPeople(context, { skipReturnsFetch: true });
-  const canUsePayroll = useCanOpenPayrollLetters();
+  const { user } = useAuth();
+  const canUsePayroll = user?.organization_id === context.organization_id && canOpenPayrollLetters(user);
   const canOpenPayroll = payroll?.canOpen ?? canUsePayroll;
   const canLogPayroll = payroll?.canLog ?? canUsePayroll;
   const [route, setRoute] = useState<'tax' | 'payroll'>('tax');
@@ -85,6 +86,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
   const form = useRef<HTMLFormElement>(null);
   const formProblem = useRef<HTMLDivElement>(null);
   const [focusRequest, setFocusRequest] = useState(0);
+  const lastFocused = useRef(0);
 
   useEffect(() => {
     if (client?.id === clientId && client?.name) {
@@ -93,9 +95,10 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
   }, [client, clientId]);
 
   useEffect(() => {
-    if (focusRequest === 0) return;
+    if (busy || lastFocused.current === focusRequest) return;
+    lastFocused.current = focusRequest;
     (form.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? formProblem.current)?.focus();
-  }, [focusRequest]);
+  }, [busy, focusRequest]);
 
   function change<K extends keyof Details>(field: K, value: Details[K]) {
     setDetails((current) => ({ ...current, [field]: value }));
@@ -163,7 +166,6 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
             notice_category: details.category,
             notice_number: details.number.trim() || null,
             notice_received_on: details.receivedOn,
-            received_at: `${details.receivedOn}T00:00:00+10:00`,
             due_on: details.noAnswerBy ? null : details.answerBy,
             assigned_to_id: Number(details.assignedTo) || null,
             notes: details.note.trim() || null,
@@ -289,7 +291,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
                   {(['guam_drt', 'irs', 'ssa', 'other'] as const).map((agency) => <option key={agency} value={agency}>{LETTER_AGENCIES[agency]}</option>)}
                 </Select>
                 <Input label="Letter number" placeholder="Optional" maxLength={100} value={details.number} onChange={(event) => change('number', event.target.value)} />
-                <div className="sm:col-span-2"><Input label="What is it about?" maxLength={200} value={details.subject} error={errors.subject}
+                <div className="sm:col-span-2"><Input label="What the letter is about" maxLength={200} value={details.subject} error={errors.subject}
                   onChange={(event) => change('subject', event.target.value)} /></div>
                 <Input label="Date on the letter" type="date" value={details.printedOn} error={errors.printedOn} onChange={(event) => change('printedOn', event.target.value)} />
                 <Input label="Day it came in" type="date" value={details.receivedOn} error={errors.receivedOn} onChange={(event) => change('receivedOn', event.target.value)} />

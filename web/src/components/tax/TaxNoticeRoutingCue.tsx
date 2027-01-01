@@ -2,19 +2,15 @@ import type { ReactElement } from 'react';
 import { Link } from 'react-router';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatDate } from '@/lib/display-date';
-import { LETTER_AGENCIES, PAYROLL_LETTERS_PATH } from '@/lib/tax-practice';
+import { canOpenPayrollLetters, LETTER_AGENCIES, PAYROLL_LETTERS_PATH } from '@/lib/tax-practice';
 import type { TaxNoticeRouting } from '@/services/tax-practice';
-
-export function useCanOpenPayrollLetters(): boolean {
-  const { user } = useAuth();
-  return user?.role !== 'tax_only' && user?.role !== 'client' && user?.capabilities.includes('payroll_operations') === true;
-}
 
 export function TaxNoticeRoutingCue({ routing, where = 'form' }: {
   routing?: TaxNoticeRouting;
   where?: 'form' | 'page';
 }): ReactElement {
-  const canOpen = useCanOpenPayrollLetters();
+  const { user } = useAuth();
+  const canOpen = canOpenPayrollLetters(user);
   const destination = canOpen
     ? <Link to={PAYROLL_LETTERS_PATH} target={where === 'form' ? '_blank' : undefined} rel={where === 'form' ? 'noopener noreferrer' : undefined} className="font-semibold underline underline-offset-4">Tax agency letters</Link>
     : 'Tax agency letters';

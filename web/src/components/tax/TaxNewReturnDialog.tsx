@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Link } from 'react-router';
 import { Check, Plus } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -9,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import {
   CLIENT_TYPE_LABELS, DOCUMENT_ASK_SUGGESTIONS, errorCode, guamToday, JURISDICTION_LABELS, PRIORITY_LABELS, readTaxSession,
-  RETURN_TYPE_LABELS, startReturnDraftKey, taxClientPath, validationMessage, writeTaxSession,
+  RETURN_TYPE_LABELS, startReturnDraftKey, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import {
   checkStartDraft, emptyStartDraft, MAX_PAPERS, newClientName, OTHER_FORM, OTHER_RETURN_TYPES, readStartDraft, START_FORMS, startDueDate,

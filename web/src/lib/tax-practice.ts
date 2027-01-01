@@ -13,6 +13,10 @@ export const TAX_SETUP_PATH = '/settings/tax-practice';
 export const TAX_RETURNS_PATH = '/tax/returns';
 export const TAX_LETTERS_PATH = '/tax/letters';
 export const PAYROLL_LETTERS_PATH = '/app/agency-notices';
+export function canOpenPayrollLetters(user?: { role: string; capabilities: readonly string[] } | null): boolean {
+  return user?.role !== 'tax_only' && user?.role !== 'client' && user?.capabilities.includes('payroll_operations') === true;
+}
+
 export const TAX_LETTER_ROUTING = 'If one letter covers both, log each part where it belongs and add the payroll letter reference here.';
 
 export const LETTER_AGENCIES: Record<string, string> = {

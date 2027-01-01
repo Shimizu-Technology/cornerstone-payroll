@@ -9,9 +9,11 @@ class TaxLetterListQuery
 
   TABS = %w[to_answer mine answered].freeze
   ORDER = Arel.sql("due_on ASC NULLS FIRST, kind ASC, id ASC")
-  ROW_COLUMNS = <<~SQL.squish.freeze
-    kind text, id bigint, client_name text, agency text, number text,
-    subject text, assigned_to_id bigint, assignee_name text, due_on date, answered boolean
+  PAYROLL_CANDIDATES = <<~SQL.squish.freeze
+    jsonb_to_recordset(?::jsonb) AS payroll_candidates(
+      kind text, id bigint, client_name text, agency text, number text,
+      subject text, assigned_to_id bigint, assignee_name text, due_on date, answered boolean
+    )
   SQL
   EMPTY_COUNTS = TABS.index_with(0).freeze
 
@@ -54,7 +56,7 @@ class TaxLetterListQuery
       tax_rows = page(filtered)
       rows = combined_page(tax_rows, payroll&.fetch(:rows))
       last = rows.first(@limit).last
-      {
+      payload = {
         letters: rows.first(@limit),
         counts: tax_counts.merge(payroll ? payroll.fetch(:counts) : EMPTY_COUNTS) { |_tab, tax, wages| tax + wages },
         meta: {
@@ -64,6 +66,7 @@ class TaxLetterListQuery
           can_log_payroll: payroll&.fetch(:can_log) == true
         }
       }
+      [ payload, tax_counts.fetch(@tab) ]
     end
   end
 
@@ -88,7 +91,8 @@ class TaxLetterListQuery
         'tax'::text AS kind, tax_returns.id,
         CASE WHEN tax_clients.client_type = 'business' THEN tax_clients.business_name
              ELSE concat_ws(' ', tax_clients.first_name, tax_clients.last_name) END AS client_name,
-        COALESCE(letter.details ->> 'agency', tax_returns.jurisdiction) AS agency, tax_returns.notice_number AS number,
+        CASE WHEN letter.details ->> 'agency' = 'ssa' AND tax_returns.jurisdiction = 'federal' THEN 'ssa'
+             ELSE tax_returns.jurisdiction END AS agency, tax_returns.notice_number AS number,
         COALESCE(letter.details ->> 'subject', NULLIF(tax_returns.form_type, 'general'), 'Letter to read') AS subject,
         tax_returns.assigned_to_id, users.name AS assignee_name, tax_returns.due_on,
         COALESCE(tax_workflow_stages.is_terminal, FALSE) AS answered
@@ -131,16 +135,14 @@ class TaxLetterListQuery
   def combined_page(tax_rows, payroll_rows)
     return tax_rows.to_a.map(&:attributes) if payroll_rows.blank?
 
-    bind = ActiveRecord::Relation::QueryAttribute.new("payroll_candidates", payroll_rows.map(&:attributes).to_json, ActiveRecord::Type::String.new)
-    # Both projections have the same column order. The input parameter contains
-    # only already-authorized rows from the payroll snapshot above.
-    ApplicationRecord.connection.exec_query(<<~SQL, "Tax letters page", [ bind ]).to_a
-      SELECT * FROM (#{tax_rows.to_sql}) AS tax_candidates
-      UNION ALL
-      SELECT * FROM jsonb_to_recordset($1::jsonb) AS payroll_candidates(#{ROW_COLUMNS})
-      ORDER BY due_on ASC NULLS FIRST, kind ASC, id ASC
-      LIMIT #{Integer(@limit + 1)}
-    SQL
+    # The projections have the same column order. Use a bound value for the
+    # payroll candidates already authorized by the separate payroll snapshot.
+    tax = Arel::SelectManager.new(tax_rows.arel.as("tax_candidates")).project(Arel.star)
+    payroll_source = Arel.sql(PAYROLL_CANDIDATES, payroll_rows.map(&:attributes).to_json)
+    payroll = Arel::SelectManager.new(payroll_source).project(Arel.star)
+    union = Arel::Nodes::TableAlias.new(tax.union(:all, payroll), "letter_page")
+    combined = Arel::SelectManager.new(union).project(Arel.star).order(ORDER).take(@limit + 1)
+    ApplicationRecord.connection.select_all(combined, "Tax letters page").to_a
   end
 
   def encode_cursor(row)

@@ -104,8 +104,13 @@ RSpec.describe "Tax Practice Letters", type: :request do
     workspace = create(:company, organization: organization, payroll_environment: "migration_rehearsal",
       migration_source_company: company, migration_rehearsal_status: "ready", test_workspace_purpose: "sandbox",
       test_workspace_expires_at: 2.days.from_now)
-    create(:company_assignment, company: workspace, user: payroll_user)
-    payroll_letter(workspace, code: "DEMO-PRACTICE")
+    create(:company_assignment, company: workspace, user: payroll_user, workspace_access_level: "operator")
+    # A historical row in a company later restricted as a practice copy.
+    author = create(:user, organization: organization, company: company, role: :org_admin)
+    TenantScope.as_system(reason: "Spec historical payroll letter") do
+      AgencyNotice.insert_all!([ { company_id: workspace.id, created_by_id: author.id, agency: "irs",
+        notice_code: "DEMO-PRACTICE", title: "Example practice letter", notice_date: today, received_on: today } ])
+    end
     first = tax_letter
     headers = tax_sign_in(payroll_user)
 

@@ -354,7 +354,7 @@ export interface TaxLetterStartInput {
 
 export interface TaxNoticeRouting {
   letter?: {
-    agency: LetterAgency;
+    agency: string;
     subject: string;
     printed_on: string | null;
     received_on: string | null;

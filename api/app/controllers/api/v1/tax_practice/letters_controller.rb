@@ -10,20 +10,29 @@ module Api
 
         def index
           client_id = tax_record_id(params[:client])
-          return render_tax_denied(:bad_request, reason: "Invalid client filter") if params[:client].present? && !client_id
+          return invalid_filter("Invalid client filter") if params[:client].present? && !client_id
 
           query = TaxLetterListQuery.new(organization: tax_organization, user: current_user, params: params, client_id: client_id)
           payroll = query.payroll_snapshot
           TenantScope.with_tax_staff(tax_organization.id) do
-            payload = query.tax_page(payroll)
-            tax_audit("read", resource_type: "TaxReturn", metadata: {
-              letters: true, searched: params[:q].present?, client_filtered: client_id.present?,
+            payload, tax_total = query.tax_page(payroll)
+            record_tax_audit!("read", resource_type: "TaxReturn", http_status: 200, metadata: {
+              letters: true, total: tax_total, searched: params[:q].present?, client_filtered: client_id.present?,
               result_count: payload.fetch(:letters).count { |letter| letter.fetch("kind") == "tax" }
             })
             render json: payload
           end
         rescue TaxLetterListQuery::InvalidCursor
-          render_tax_denied(:bad_request, reason: "Invalid letters page")
+          invalid_filter("Invalid letters page")
+        end
+
+        private
+
+        def invalid_filter(message)
+          TenantScope.with_tax_staff(tax_organization.id) do
+            record_tax_audit!("read", outcome: "error", http_status: 422, resource_type: "TaxReturn", reason: message)
+            render json: { error: message }, status: :unprocessable_content
+          end
         end
       end
     end

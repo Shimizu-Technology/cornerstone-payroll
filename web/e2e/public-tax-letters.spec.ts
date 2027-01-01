@@ -14,6 +14,12 @@ const PAYROLL = {
   ...TAX, kind: 'payroll', id: 84, client_name: 'Imaginary Harbor Bakery', agency: 'irs',
   number: 'DEMO-941', subject: 'Verify a payroll record', due_on: '2027-01-10',
 };
+const PAYROLL_DETAIL = {
+  id: PAYROLL.id, company_id: 2, company_name: PAYROLL.client_name, module_enabled: true, is_demo: false,
+  agency: 'irs', agency_label: 'IRS', notice_code: PAYROLL.number, title: PAYROLL.subject,
+  notice_date: '2027-01-08', received_on: '2027-01-09', response_due_on: PAYROLL.due_on, status: 'open',
+  overdue: true, lock_version: 0, events: [], documents: [], proof_history_documents: [],
+};
 const PDF = { name: 'example-letter.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% Fictional example\n%%EOF') };
 const STAFF = [{ id: 3, name: 'Example Preparer' }, { id: 7, name: 'Example Reviewer' }];
 
@@ -64,6 +70,15 @@ class LettersFixture {
       });
     }
     if (path === '/companies') return json({ companies: [], can_switch_company: false });
+    if (path === '/admin/agency_notices') {
+      const companies = [{ id: 2, name: PAYROLL.client_name }];
+      return json({
+        data: [PAYROLL_DETAIL], summary: { overdue_count: 1, due_soon_count: 0, open_count: 1, demo_open_count: 0 },
+        meta: { eligible_companies: companies, filter_companies: companies, filter_assignees: [], total_count: 1, page: 1, per_page: 50 },
+      });
+    }
+    if (path === '/admin/agency_notices/84') return json({ data: PAYROLL_DETAIL });
+    if (path.startsWith('/admin/agency_notices/')) return json({ data: [] });
     if (path === '/tax_practice/context') return json({ organization_id: 1, organization_name: 'Example Tax Firm', user_id: 3, grant_id: 4, demo: true, tax_role: 'admin' });
     if (path === '/tax_practice/staff_members') return json({ staff_members: STAFF });
     if (path === '/tax_practice/workflow_stages') return json({ workflow_stages: [] });
@@ -150,11 +165,16 @@ for (const viewport of VIEWPORTS) {
       await expect(row).toContainText(LONG_NAME);
       await expect(row).toContainText('No answer-by date yet');
       const select = row.getByRole('combobox');
-      await select.focus();
-      await page.keyboard.press('End');
+      await row.getByRole('link').focus();
+      await page.keyboard.press('Tab');
+      await expect(select).toBeFocused();
+      await select.selectOption('7');
       await expect.poll(() => firm.updates).toContainEqual({ assigned_to_id: 7 });
       const date = row.getByRole('button', { name: /Change answer-by date/ });
-      await date.focus();
+      await row.getByRole('link').focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await expect(date).toBeFocused();
       await page.keyboard.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Answer by' });
       await dialog.getByLabel('Answer by').fill('2027-01-15');
@@ -180,7 +200,7 @@ for (const viewport of VIEWPORTS) {
       await dialog.getByRole('searchbox', { name: 'Client' }).fill('555-0125');
       await dialog.getByRole('button', { name: new RegExp(LONG_NAME) }).click();
       await dialog.getByLabel('Letter number').fill('DEMO-TEST');
-      await dialog.getByLabel('What is it about?', { exact: true }).fill('Review a missing form');
+      await dialog.getByRole('textbox', { name: 'What the letter is about' }).fill('Review a missing form');
       await dialog.getByRole('button', { name: 'Log the letter' }).click();
       await expect(dialog.getByLabel('Answer by')).toBeFocused();
       await expect(dialog.getByLabel('Letter number')).toHaveValue('DEMO-TEST');
@@ -197,6 +217,7 @@ for (const viewport of VIEWPORTS) {
       expect(firm.starts).toHaveLength(1);
       expect(firm.starts[0]).toMatchObject({ tax_return: { due_on: '2027-01-15', assigned_to_id: 7 }, letter: { printed_on: '2027-01-10' } });
       expect(firm.uploads).toBe(2);
+      if (viewport.width === 390) await page.getByRole('button', { name: /^Open navigation/ }).click();
       await expect(page.getByRole('link', { name: 'Letters', exact: true })).toHaveAttribute('aria-current', 'page');
       await page.getByRole('link', { name: 'Letters', exact: true }).click();
       await expect(page.getByRole('link', { name: /DEMO-TEST/ })).toBeVisible();
@@ -220,10 +241,12 @@ for (const viewport of VIEWPORTS) {
       await new LettersFixture(true).open(page, '/tax/letters');
       await page.getByRole('link', { name: /Imaginary Harbor Bakery/ }).click();
       await expect(page).toHaveURL(/\/app\/agency-notices\?notice=84$/);
+      await expect(page.getByRole('dialog', { name: /IRS DEMO-941/ })).toBeVisible();
       await page.goBack();
       await page.getByRole('button', { name: 'Log a letter' }).click();
       await page.getByRole('radio', { name: 'Payroll' }).click();
-      await expect(page.getByRole('link', { name: 'Open payroll letter form' })).toHaveAttribute('href', '/app/agency-notices?new=1');
+      await page.getByRole('link', { name: 'Open payroll letter form' }).click();
+      await expect(page.getByRole('dialog', { name: 'Log Agency Notice' })).toBeVisible();
     });
   });
 }
