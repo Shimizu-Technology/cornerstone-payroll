@@ -9,6 +9,8 @@ export interface StatementRequest {
   employee_id: string;
   full_name: string;
   source: 'kiosk';
+  /** What the time clock told the worker they'd get. */
+  asked_for?: 'latest';
   status: 'open' | 'fulfilled' | 'dismissed';
   requested_at: string;
   resolved_at: string | null;
