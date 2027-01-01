@@ -215,7 +215,7 @@ for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     await baseRoutes(page, inboxRoutes);
     await page.goto('/app/client-inbox');
-    await expect(page.getByText('No messages, files or requests are waiting on staff.')).toBeVisible();
+    await expect(page.getByText('You’re caught up. No messages, files or requests are waiting on staff.')).toBeVisible();
     await check(page.getByText('1 unread item is already handled, so “Waiting on staff” doesn’t list it.')).toBeVisible();
     const waiting = page.getByRole('button', { name: /Payroll Dec 21, 2026 – Jan 3, 2027/ });
     await check(waiting).toBeVisible();
