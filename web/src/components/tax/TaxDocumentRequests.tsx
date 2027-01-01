@@ -7,7 +7,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
-import { useLiveRefresh } from '@/hooks/useLiveRefresh';
+import { useRefreshMark } from '@/hooks/useRefreshMark';
 import {
   askCategory, DOCUMENT_ASK_SUGGESTIONS, DOCUMENT_CATEGORY_LABELS, errorCode, guamDueLabel, guamToday, validationMessage,
 } from '@/lib/tax-practice';
@@ -20,8 +20,6 @@ import { ShowToClient } from './ShowToClient';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
-/** How often the list looks for what the client has sent, while something is still waiting. */
-const REFRESH_MS = 60_000;
 const MAX_PER_ASK = 20;
 
 const STATUS: Record<TaxDocumentRequest['status'], { label: string; variant: 'warning' | 'success' | 'outline' }> = {
@@ -489,7 +487,7 @@ function PortalNotice({ portal, busy, onTurnOn }: {
  * show the file. receiveId opens "mark received" for that request (staff
  * deleted a duplicate below and kept another copy).
  */
-export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, onRequests, receiveId, receiveAny = false, onReceiveOpened, onReturnSaved, onChanged, onAddFile, refreshKey = 0 }: {
+export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, onRequests, receiveId, receiveAny = false, onReceiveOpened, onReturnSaved, onChanged, onAddFile, refreshKey = 0, papersVersion }: {
   returnId: number;
   asking: boolean;
   onAskingChange: (asking: boolean) => void;
@@ -507,6 +505,8 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   onReturnSaved?: (saved: TaxReturnDetail) => void;
   /** A new value loads the list again (a file below was deleted, which puts what it answered back). */
   refreshKey?: number;
+  /** Changes when any of the return's papers did, so the list is read again. */
+  papersVersion?: string;
 }): ReactElement {
   const [state, setState] = useState<TaxDocumentRequestState>();
   const [failed, setFailed] = useState(false);
@@ -516,12 +516,14 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   const [cancelProblem, setCancelProblem] = useState<string>();
   const [focusId, setFocusId] = useState<number>();
   const [busy, run] = useSingleFlight();
+  const byItself = useRefreshMark(state !== undefined, `${attempt}:${refreshKey}`);
   const seenFiles = useRef<Set<number>>(undefined);
   const section = useRef<HTMLElement>(null);
   // Counts changes made here, so a refresh that started before one never puts the old list back.
   const changes = useRef(0);
 
-  const show = useCallback((raw: unknown) => {
+  // byPage: the whole page was read again, so it has the file already.
+  const show = useCallback((raw: unknown, byPage = false) => {
     const next = usable(raw);
     if (!next) return false;
     setState(next);
@@ -529,22 +531,23 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     const files = next.document_requests.flatMap((item) => (item.received_via === 'portal' && item.document ? [item.document.id] : []));
     const before = seenFiles.current;
     seenFiles.current = new Set(files);
-    if (before && files.some((id) => !before.has(id))) onClientFile?.();
+    if (!byPage && before && files.some((id) => !before.has(id))) onClientFile?.();
     return true;
   }, [onClientFile, onRequests]);
 
   useEffect(() => {
     const controller = new AbortController();
     const started = changes.current;
+    const refresh = byItself();
     setFailed(false);
-    Promise.resolve(taxPracticeApi.listDocumentRequests(returnId, controller.signal))
+    Promise.resolve(taxPracticeApi.listDocumentRequests(returnId, controller.signal, refresh))
       .then((next) => {
         if (controller.signal.aborted || changes.current !== started) return;
-        if (!show(next)) setFailed(true);
+        if (!show(next, refresh)) setFailed(true);
       })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [returnId, attempt, refreshKey, show]);
+  }, [returnId, attempt, refreshKey, papersVersion, byItself, show]);
 
   // Asked from the vault below, whose delete may have just changed this list, so it is read again first.
   useEffect(() => {
@@ -572,19 +575,6 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   }, [returnId, receiveId, receiveAny, onReceiveOpened, show]);
 
   const waiting = state?.document_requests.filter((item) => item.status === 'needed').length ?? 0;
-  // A file that fails its virus check puts its request back, so the list isn't finished until the checks are.
-  const checking = state?.document_requests.some((item) => item.status === 'received' && (item.document?.scan_status === 'pending' || item.document?.scan_status === 'not_scanned')) ?? false;
-  useLiveRefresh({
-    intervalMs: REFRESH_MS,
-    enabled: waiting > 0 || checking,
-    paused: asking || open !== undefined || busy,
-    resetKey: returnId,
-    onRefresh: async (signal) => {
-      const started = changes.current;
-      const next = await taxPracticeApi.listDocumentRequests(returnId, signal);
-      if (!signal.aborted && changes.current === started) show(next);
-    },
-  });
 
   // The button that opened a dialog may be gone once its request has changed, so the row takes the focus.
   useEffect(() => {
@@ -656,12 +646,13 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
         </p>
       )}
       <div aria-live="polite">{notice && <Alert tone={notice.tone}>{notice.text}</Alert>}</div>
-      {failed && !state ? (
+      {failed && (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>What you asked the client for couldn’t be loaded.</span>
+          <span>{state ? 'The latest of what you asked for couldn’t be loaded.' : 'What you asked the client for couldn’t be loaded.'}</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
-      ) : !state ? (
+      )}
+      {!state ? !failed && (
         <WorkspaceLoader label="Loading what you asked for" minHeightClassName="min-h-12" />
       ) : (
         <>

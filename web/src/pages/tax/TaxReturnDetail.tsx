@@ -9,7 +9,9 @@ import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnAlsoFor } from '@/components/tax/TaxReturnAlsoFor';
 import { TaxReturnBilling } from '@/components/tax/TaxReturnBilling';
 import { TaxReturnClientView } from '@/components/tax/TaxReturnClientView';
-import { FilingDialog, TaxReturnFiling, WaiveSignatureDialog } from '@/components/tax/TaxReturnFiling';
+import { finishedStage, canClose, stagesAhead } from '@/components/tax/returnStages';
+import { SignedFormDialog } from '@/components/tax/SignedFormDialog';
+import { FilingDialog, RecordFilingDialog, TaxReturnFiling, WaiveSignatureDialog } from '@/components/tax/TaxReturnFiling';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { ReturnBackLink, TaxReturnHeader } from '@/components/tax/TaxReturnHeader';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
@@ -17,16 +19,18 @@ import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources'
 import { TaxReturnMoveDialog } from '@/components/tax/TaxReturnMoveDialog';
 import { ReturnMessages, TaxReturnNextStep, type StepForms } from '@/components/tax/TaxReturnNextStep';
 import { TaxReturnNotes } from '@/components/tax/TaxReturnNotes';
-import { TaxReturnPapers, type AddingPaper } from '@/components/tax/TaxReturnPapers';
+import { TaxReturnPapers } from '@/components/tax/TaxReturnPapers';
 import { TaxReturnProgress } from '@/components/tax/TaxReturnProgress';
 import { ReviewDialog } from '@/components/tax/TaxReturnReview';
 import { RETURN_PARTS, useHasRoom, useLandOnPart, type ReturnPart } from '@/components/tax/useReturnPart';
 import { useReturnMove } from '@/components/tax/useReturnMove';
+import { useLiveReturn } from '@/hooks/useLiveReturn';
+import { ReadByItself } from '@/hooks/useRefreshMark';
 import { useTaxReturnRecord, type TaxReturnRecordState } from '@/hooks/useTaxReturnRecord';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { isInReviewStage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
-import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxReturnReview, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxDocument, type TaxReturnDetail as TaxReturnRecord, type TaxReturnReview, type TaxWorkflowStage } from '@/services/tax-practice';
 
 /** Two columns from here up, measured on the page itself, so an open sidebar counts. */
 const TWO_COLUMNS = 864;
@@ -111,11 +115,14 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
   const [params, setParams] = useSearchParams();
   const people = useTaxStaffPeople(useTaxPractice(), { extras: [taxReturn.assigned_to, taxReturn.reviewed_by] });
   const move = useReturnMove({ taxReturn, onSaved: saved });
-  const [adding, setAdding] = useState<AddingPaper>();
+  const [adding, setAdding] = useState(false);
   const [receiving, setReceiving] = useState(false);
   const [waiting, setWaiting] = useState(0);
   const [filing, setFiling] = useState<'record' | 'change'>();
   const [waiving, setWaiving] = useState(false);
+  // The client's signed form: its file, or one that just went up with the other papers.
+  const [signing, setSigning] = useState<{ document?: TaxDocument }>();
+  const [added, setAdded] = useState<TaxDocument>();
   // The review as it was when its button was pressed: the answer is for that version, even if the page gets a newer one.
   const [reviewing, setReviewing] = useState<{ action: 'approve' | 'send_back'; review: TaxReturnReview }>();
   const [recordingPayment, setRecordingPayment] = useState(false);
@@ -127,6 +134,11 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
   const page = useRef<HTMLDivElement>(null);
   const wide = useHasRoom(page, TWO_COLUMNS, true);
   useLandOnPart(page, taxReturn.id, part);
+  const { outOfDate } = useLiveReturn({
+    page, taxReturn, record,
+    // What was said about a stage it has left is old news.
+    onChanged: (next) => { if (next.stage?.id !== taxReturn.stage?.id) move.say(undefined); },
+  });
 
   const changedElsewhere = useCallback(() => { setChanges((value) => value + 1); refresh(); }, [refresh]);
   const receivingDone = useCallback(() => setReceiving(false), []);
@@ -139,11 +151,16 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
     if (taxReturn.review) setReviewing({ action, review: taxReturn.review });
   };
   const reviewStage = stages.find((stage) => stage.is_active && isInReviewStage(stage) && stage.id !== taxReturn.stage?.id);
+  const sendForReview = reviewStage && (() => { setFiling(undefined); setWaiving(false); setSigning(undefined); move.start(reviewStage); });
+  const ahead = stagesAhead(taxReturn, stages);
+  // A move refused for its signature goes where it was going.
+  const signedTo = move.blocked?.reason === 'signature' ? move.blocked.stage : ahead.toFile;
+  const done = finishedStage(stages);
 
   const forms: StepForms = {
     ask: () => setAsking(true),
     receive: waiting > 0 ? () => setReceiving(true) : undefined,
-    addSignedForm: () => setAdding('signed'),
+    addSignedForm: () => setSigning({}),
     waiveSignature: () => setWaiving(true),
     recordFiling: () => setFiling('record'),
     recordPayment: () => setRecordingPayment(true),
@@ -168,13 +185,14 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
         asking={params.get('ask') === '1'} onAskingChange={setAsking}
         adding={adding} onAddingChange={setAdding}
         receiving={receiving} onReceivingDone={receivingDone} onWaiting={setWaiting}
-        onSaved={saved} onSigned={savedWith} onDocumentsChanged={documentsChanged} onChanged={changedElsewhere}
+        onSaved={saved} onSignedForm={(document) => setSigning({ document })} added={added} onDocumentsChanged={documentsChanged} onChanged={changedElsewhere}
       />
     ),
     fees: (
       <TaxReturnBilling
         taxReturn={taxReturn} onSaved={saved} onReload={reload}
         recording={recordingPayment} onRecordingChange={setRecordingPayment}
+        closing={{ stage: canClose(taxReturn, done) ? done : undefined, recordFiling: forms.recordFiling, addSignedForm: forms.addSignedForm, sendForReview }}
         billNow={part === 'fees'} invoiceAsked={invoiceAsked} onGoToInvoice={goToInvoice}
         onRecorded={(text) => { say(text); return true; }}
       />
@@ -200,6 +218,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
   const order: readonly CardName[] = wide ? [...LEFT, ...RIGHT] : ONE_COLUMN;
 
   return (
+    <ReadByItself.Provider value={record.byItself}>
     <div ref={page} className="mx-auto max-w-6xl space-y-4">
       <div>
         <ReturnBackLink />
@@ -207,7 +226,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
       </div>
       <TaxReturnNextStep taxReturn={taxReturn} stages={stages} people={people} move={move} forms={forms} onSaved={saved} />
       <ReturnMessages taxReturn={taxReturn} stages={stages} move={move} forms={forms}>
-        {loadError && (
+        {(loadError || outOfDate) && (
           <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <span>The latest changes couldn’t be loaded. What you see may be out of date.</span>
             <Button type="button" variant="outline" onClick={reload}>Try again</Button>
@@ -227,16 +246,34 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
       </div>
 
       <TaxReturnMoveDialog taxReturn={taxReturn} move={move} people={people} />
-      {filing && (
-        <FilingDialog
-          taxReturn={taxReturn}
-          recording={filing === 'record'}
+      {filing === 'record' && taxReturn.return_type !== 'notice' ? (
+        <RecordFilingDialog
+          taxReturn={taxReturn} stage={ahead.toPickup} onLatest={saved} onSendForReview={sendForReview}
           onClose={() => setFiling(undefined)}
           onSaved={(next, text) => { setFiling(undefined); savedWith(next, text); }}
-          onSendForReview={reviewStage && (() => { setFiling(undefined); move.start(reviewStage); })}
+        />
+      ) : filing && (
+        <FilingDialog
+          taxReturn={taxReturn} recording={filing === 'record'} onLatest={saved} onSendForReview={sendForReview}
+          onClose={() => setFiling(undefined)}
+          onSaved={(next, text) => { setFiling(undefined); savedWith(next, text); }}
         />
       )}
-      {waiving && <WaiveSignatureDialog taxReturn={taxReturn} onClose={() => setWaiving(false)} onSaved={(next, text) => { setWaiving(false); savedWith(next, text); }} />}
+      {waiving && (
+        <WaiveSignatureDialog
+          taxReturn={taxReturn} stage={signedTo} onLatest={saved} onSendForReview={sendForReview}
+          onClose={() => setWaiving(false)}
+          onSaved={(next, text) => { setWaiving(false); savedWith(next, text); }}
+        />
+      )}
+      {signing && (
+        <SignedFormDialog
+          taxReturn={taxReturn} stage={signedTo} document={signing.document} onLatest={saved} onSendForReview={sendForReview}
+          onUploaded={(document) => { setAdded(document); documentsChanged(1); }}
+          onClose={() => setSigning(undefined)}
+          onSaved={(next, text) => { setSigning(undefined); savedWith(next, text); }}
+        />
+      )}
       {reviewing && (
         <ReviewDialog
           taxReturn={taxReturn} review={reviewing.review} action={reviewing.action}
@@ -254,5 +291,6 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
         onSaved={(next) => { savedWith(next, 'Changes saved.'); closeEdit(); }}
       />
     </div>
+    </ReadByItself.Provider>
   );
 }

@@ -11,7 +11,7 @@ import { TaxReturnDetail } from './TaxReturnDetail';
 
 const mocks = vi.hoisted(() => ({
   api: {
-    getReturn: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
+    getReturn: vi.fn(), refreshReturn: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
     listReturns: vi.fn(),
     createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(), uploadDocument: vi.fn(), deleteDocument: vi.fn(), downloadPreparerPacket: vi.fn(),
     listConsentsWithForms: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(), listPayments: vi.fn(), recordPayment: vi.fn(), removePayment: vi.fn(), correctPaidBefore: vi.fn(),
@@ -138,14 +138,29 @@ describe('Signature before filing', () => {
     expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2);
     expect(screen.getByRole('button', { name: 'Add the signed form' })).toBeTruthy();
 
-    mocks.api.updateReturn.mockResolvedValue(record({ signature_status: 'signed', signed_at: '2026-12-08T00:00:00Z' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
-    expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed' });
-    expect(await screen.findByText(/The return is marked signed\. You can move it on now\./)).toBeTruthy();
-
+    // One press: the signature and the move that waited for it are one save.
     mocks.api.transitionReturn.mockResolvedValue(record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }));
-    await userEvent.click(screen.getByRole('button', { name: 'Move to Ready to File' }));
-    expect(await screen.findByText('Moved to Ready to File.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
+    expect(await screen.findByText('Moved to Ready to File. It’s marked signed.')).toBeTruthy();
+    expect(mocks.api.transitionReturn).toHaveBeenLastCalledWith(71, 2, {
+      facts: { signature_status: 'signed' }, expected: expect.objectContaining({ stage_id: 1, signature_status: 'requested', filing_status: 'not_filed' }),
+    });
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the way to try again when nobody answered, and takes in what somebody else changed', async () => {
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('The signature comes first', 422, undefined, { code: 'signature_required_before_filing' }));
+    renderDetail();
+    await pickStage('Ready to File');
+    const mark = await screen.findByRole('button', { name: 'Mark as signed' });
+    mocks.api.transitionReturn.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await userEvent.click(mark);
+    expect(await screen.findByText('We couldn’t tell whether it was saved. Try again: it’s saved only once.')).toBeTruthy();
+    const latest = record({ signature_status: 'waived', stage: { id: 3, name: 'In Review', color: null, is_terminal: false }, updated_at: '2026-12-09T00:00:00Z' });
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Someone else changed this return while you had this open.', 409, undefined, { code: 'return_changed', return: latest }));
+    await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
+    expect(await screen.findByText(/^Someone else changed this return while you had this open\. It’s in In Review, its signature is “Waived” and its filing is “Not filed” now\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
   });
 
   it('links to payroll agency letters for someone who can open them', async () => {
@@ -447,7 +462,7 @@ describe('Return page', () => {
     await waitFor(() => expect(mocks.api.recordPayment).toHaveBeenCalledWith(71, {
       amount_cents: 15000, received_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), payment_method: 'cash', reference: '1042', note: null,
       request_key: expect.stringMatching(/^[0-9a-f]{32}$/),
-    }));
+    }, { expectedBalanceCents: 25000 }));
     expect(await screen.findByText('$150.00 recorded. $50.00 still owed.')).toBeTruthy();
     const list = screen.getByRole('list', { name: 'Payments' });
     expect(within(list).getByText(/receipt 1042/)).toBeTruthy();
@@ -548,8 +563,9 @@ describe('Return page', () => {
     expect(screen.getByText('The client can’t see this bill yet.')).toBeTruthy();
   });
 
-  it('offers to mark the return signed when the signed Form 8879 is added, and never does it alone', async () => {
-    mocks.api.getReturn.mockResolvedValue(record({ next_step: { key: 'sign', waiting_on: 'client', text: 'Waiting for a signature', detail: null } }));
+  it('saves the signed form, the day and what follows with one button, and never uploads it twice', async () => {
+    const sign = { key: 'sign', waiting_on: 'client' as const, text: 'Waiting for a signature', detail: null };
+    mocks.api.getReturn.mockResolvedValue(record({ next_step: sign }));
     mocks.api.uploadDocument.mockResolvedValue({
       id: 92, tax_return_id: 71, tax_client_id: 5, category: 'other', filename: 'scan-1.pdf', content_type: 'application/pdf', byte_size: 9,
       checksum_sha256: null, description: 'Signed signature form (Form 8879)', client_visible: false, scan_status: 'pending', scanned_at: null, downloadable: false,
@@ -559,28 +575,25 @@ describe('Return page', () => {
     await userEvent.click(within(await nextStep()).getByRole('button', { name: 'Add the signed form' }));
     const dialog = screen.getByRole('dialog', { name: 'Add the signed form' });
     const file = new File(['%PDF'], 'scan-1.pdf', { type: 'application/pdf' });
-    await userEvent.upload(within(dialog).getByLabelText('Choose files'), file);
-    // Opened for the signed form, so the file starts as one.
-    await userEvent.click(within(dialog).getByRole('button', { name: /^Upload$/ }));
-    await waitFor(() => expect(mocks.api.uploadDocument).toHaveBeenCalledWith(71, file, expect.objectContaining({ category: 'other', description: 'Signed signature form (Form 8879)' })));
-    const offer = await screen.findByRole('group', { name: 'Signed form added' });
-    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
-    const day = within(offer).getByLabelText('Day they signed');
-    await userEvent.clear(day);
-    await userEvent.type(day, '2026-12-01');
-    mocks.api.updateReturn.mockResolvedValue(record({
-      signature_status: 'signed',
-      signed_at: '2026-12-01T00:00:00+10:00',
-      review: {
-        expected_updated_at: '2026-12-05T00:00:00.000000Z', approved_at: null, approved_by: null,
-        before_rule: false, in_review: false, can_send_back: false, next_stage: null,
-      },
+    await userEvent.upload(within(dialog).getByLabelText('Choose the file'), file);
+    fireEvent.change(within(dialog).getByLabelText('Day they signed'), { target: { value: '2026-12-01' } });
+    const save = { name: 'Save and move to Ready to File' };
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Something went wrong', 500));
+    await userEvent.click(within(dialog).getByRole('button', save));
+    expect(await within(dialog).findByText(/^The form is saved in Papers\. We couldn’t tell whether it was saved/)).toBeTruthy();
+
+    mocks.api.transitionReturn.mockResolvedValue(record({
+      signature_status: 'signed', signed_at: '2026-12-01T00:00:00+10:00', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false },
     }));
-    await userEvent.click(within(offer).getByRole('button', { name: /Mark the return signed on Dec 1, 2026/ }));
-    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed', signed_at: expect.stringMatching(/^2026-12-01T00:00:00/) }));
-    expect(await screen.findByText(/marked signed on Dec 1, 2026/)).toBeTruthy();
-    expect(screen.getByText(/A reviewer needs to approve it before filing/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', save));
+    expect(await screen.findByText('Signed form saved, signed Dec 1, 2026. Moved to Ready to File.')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.api.uploadDocument).toHaveBeenCalledTimes(1);
+    expect(mocks.api.uploadDocument).toHaveBeenCalledWith(71, file, { category: 'other', description: 'Signed signature form (Form 8879)', client_visible: false });
+    expect(mocks.api.transitionReturn).toHaveBeenLastCalledWith(71, 2, {
+      facts: { signature_status: 'signed', signed_at: '2026-12-01T00:00:00+10:00' }, expected: expect.objectContaining({ stage_id: 1, signature_status: 'requested' }),
+    });
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
   });
 
   it('keeps a half-typed note when a payment is saved', async () => {
@@ -898,16 +911,17 @@ describe('When the client sends a file while staff are on the page', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
-  /** The list's next look, a minute on, finds the client's file. */
+  const open = { version: 'v1', papers_version: 'p1', document_count: 0 };
+  /** The page's next look, a minute on, finds the client's file once nobody is in the middle of something. */
   async function clientSends(): Promise<void> {
     mocks.api.listDocumentRequests.mockResolvedValue({ document_requests: [sent], email, portal });
-    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
-    expect(screen.getByText('Everything you asked for is in.')).toBeTruthy();
+    mocks.api.refreshReturn.mockResolvedValue(record({ version: 'v2', papers_version: 'p2', document_count: 1 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(64_000); });
   }
 
   it('keeps what staff have typed in Edit details, and still lets the packet be downloaded', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.getReturn.mockResolvedValue(record(open));
     renderDetail('/tax/returns/71/documents');
     await screen.findByText('Waiting for 1 of 1 paper.');
     await user.click(screen.getByRole('button', { name: 'Details' }));
@@ -915,31 +929,49 @@ describe('When the client sends a file while staff are on the page', () => {
     const form = await screen.findByLabelText<HTMLInputElement>('Form (optional)');
     await user.clear(form);
     await user.type(form, '1040-X');
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 1 }));
     await clientSends();
+    // An open form is left alone: nothing is even asked.
+    expect(mocks.api.refreshReturn).not.toHaveBeenCalled();
     expect(screen.getByLabelText<HTMLInputElement>('Form (optional)').value).toBe('1040-X');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
     await waitFor(() => expect(packetButton()).toBeTruthy());
+    expect(await screen.findByText('Everything you asked for is in.')).toBeTruthy();
+    expect(mocks.api.refreshReturn).toHaveBeenCalledWith(71, 'v1', expect.any(AbortSignal));
+    // The lists it read again are marked as the page's own doing.
+    expect(mocks.api.listDocumentRequests).toHaveBeenLastCalledWith(71, expect.any(AbortSignal), true);
+    expect(mocks.api.listDocuments).toHaveBeenLastCalledWith(71, { refresh: true, per_page: 50 }, expect.any(AbortSignal));
   });
 
-  it('never puts back an older document count over an upload made here meanwhile', async () => {
+  it('drops an answer asked for before an upload made here, and never puts the older count back', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.getReturn.mockResolvedValue(record(open));
     mocks.api.uploadDocument.mockResolvedValue(staffFile);
     renderDetail('/tax/returns/71/documents');
     await screen.findByText('Waiting for 1 of 1 paper.');
     let answer: (value: unknown) => void = () => undefined;
-    mocks.api.getReturn.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
-    await clientSends();
+    mocks.api.refreshReturn.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(64_000); });
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: 'Add a paper' }));
     await user.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'sample-w2.pdf', { type: 'application/pdf' }));
     await user.selectOptions(screen.getByLabelText('What is sample-w2.pdf?'), 'w2');
     await user.click(screen.getByRole('button', { name: /^Upload$/ }));
     await waitFor(() => expect(packetButton()).toBeTruthy());
-    mocks.api.getReturn.mockResolvedValue(record({ document_count: 2 }));
-    await act(async () => { answer(record({ document_count: 0 })); await vi.advanceTimersByTimeAsync(10); });
+    await act(async () => { answer(record({ version: 'v2', document_count: 0, notes: 'From before' })); await vi.advanceTimersByTimeAsync(4_000); });
     expect(packetButton()).toBeTruthy();
-    expect(mocks.api.getReturn).toHaveBeenCalledTimes(3);
+    expect((await notes()).value).toBe('');
+  });
+
+  it('asks for the return again, without what was on it, when it may no longer be theirs to see', async () => {
+    mocks.api.getReturn.mockResolvedValueOnce(record(open));
+    mocks.api.getReturn.mockRejectedValue(new ApiError('Return not found', 404));
+    mocks.api.refreshReturn.mockRejectedValue(new ApiError('Return not found', 404));
+    renderDetail();
+    await nextStep();
+    await act(async () => { await vi.advanceTimersByTimeAsync(64_000); });
+    expect(screen.getByText('This return isn’t in your practice, or the link is out of date.')).toBeTruthy();
+    expect(screen.queryByText(/Sample Taxpayer/)).toBeNull();
   });
 });
 

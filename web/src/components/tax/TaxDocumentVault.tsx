@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Download, Eye, EyeOff, FileSearch, FileUp, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -10,10 +10,12 @@ import {
   DOCUMENT_CATEGORIES, DOCUMENT_CATEGORY_LABELS, errorCode, formatFileSize, guessDocumentCategory, SCAN_STATUS_LABELS, TAX_DOCUMENT_MAX_BYTES, validationMessage,
 } from '@/lib/tax-practice';
 import { cn, formatGuamDate } from '@/lib/utils';
+import { useRefreshMark } from '@/hooks/useRefreshMark';
 import { trackedFetch } from '@/lib/tracked-fetch';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory, type TaxDocumentRequest } from '@/services/tax-practice';
 import { CheckboxRow, ConfirmDialog, TaxDialog } from './TaxFormParts';
+import { SIGNED_FORM_LABEL, uploadProblem } from './taxUploads';
 import { useSingleFlight } from './useSingleFlight';
 
 const CATEGORIES = DOCUMENT_CATEGORIES;
@@ -24,23 +26,12 @@ function mergeDocuments(current: TaxDocument[] | undefined, added: TaxDocument[]
   return [...(current ?? []), ...added.filter((document) => !seen.has(document.id))];
 }
 
-/** A failed upload, in plain English, with what to do next. */
-function uploadProblem(error: unknown): string {
-  const code = errorCode(error);
-  if (code === 'tax_document_file_invalid') return `${validationMessage(error, 'This file can’t be uploaded.')} Choose a PDF, image or office document up to 50 MB.`;
-  if (code === 'tax_document_uploads_unavailable') return 'Uploads are paused because the virus scanner or document storage isn’t ready. Nothing was uploaded. Try again later.';
-  if (code === 'tax_document_storage_unavailable') return 'Document storage is briefly unavailable. Nothing was uploaded. Try again in a few minutes.';
-  if (error instanceof ApiError && error.status === 413) return 'This file is larger than 50 MB. Choose a smaller file or split it.';
-  return `${validationMessage(error, 'The file couldn’t be uploaded.')} Nothing was uploaded.`;
-}
-
 /** At most this many files go up in one batch. */
 const MAX_BATCH = 20;
 
 type QueueStatus = 'queued' | 'uploading' | 'done' | 'failed';
-/** The taxpayer's signed signature form is stored as Other; naming it here lets the page offer to mark the return signed. */
+/** The taxpayer's signed signature form is stored as Other; naming it here lets the page ask when they signed. */
 const SIGNED_FORM = 'signed_form';
-const SIGNED_FORM_LABEL = 'Signed signature form (Form 8879)';
 type UploadKind = TaxDocumentCategory | typeof SIGNED_FORM;
 interface QueuedFile { key: string; file: File; category: UploadKind; status: QueueStatus; problem?: string }
 
@@ -55,17 +46,14 @@ function guessKind(name: string): UploadKind {
 
 interface AddPaperProps {
   returnId: number;
-  /** Opened for the client's signed form, so each file starts as one. */
-  signedForm: boolean;
-  /** Called once a batch finishes, with every file that went up. True keeps the dialog for the question about the signed form. */
-  onUploaded: (documents: TaxDocument[], signedForm?: TaxDocument) => boolean;
-  /** The question itself, shown here as soon as a signed form is in. */
-  offer?: ReactNode;
-  onClose: () => void;
+  /** Called once a batch finishes, with every file that went up. */
+  onUploaded: (documents: TaxDocument[], signedForm?: TaxDocument) => void;
+  /** With the client's signed form, if one of the files that went up is it. */
+  onClose: (signedForm?: TaxDocument) => void;
 }
 
-/** Add one or several files. Closes by itself once everything is in and nothing is left to answer. */
-function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer, onClose }: AddPaperProps): ReactElement {
+/** Add one or several files. Closes by itself once everything is in. */
+function AddPaperDialog({ returnId, onUploaded, onClose }: AddPaperProps): ReactElement {
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [description, setDescription] = useState('');
   const [clientVisible, setClientVisible] = useState(false);
@@ -74,6 +62,8 @@ function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer,
   const [busy, run] = useSingleFlight();
   const inputRef = useRef<HTMLInputElement>(null);
   const keySeed = useRef(0);
+  const signed = useRef<TaxDocument>(undefined);
+  const close = () => onClose(signed.current);
 
   function add(files: File[]): void {
     setProblem(undefined);
@@ -86,7 +76,7 @@ function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer,
         refused.push(`${file.name} is empty. Choose the file again.`);
       } else {
         keySeed.current += 1;
-        accepted.push({ key: `f${keySeed.current}`, file, category: forSignature ? SIGNED_FORM : guessKind(file.name), status: 'queued' });
+        accepted.push({ key: `f${keySeed.current}`, file, category: guessKind(file.name), status: 'queued' });
       }
     }
     const waitingNow = queue.filter((item) => item.status !== 'done');
@@ -116,7 +106,6 @@ function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer,
     void run(async () => {
       setProblem(undefined);
       const uploaded: TaxDocument[] = [];
-      let signedForm: TaxDocument | undefined;
       // One at a time, so each file shows where it stands and one failure never stops the rest.
       for (const item of pending) {
         patch(item.key, { status: 'uploading', problem: undefined });
@@ -126,17 +115,16 @@ function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer,
             description: description.trim() || (item.category === SIGNED_FORM ? SIGNED_FORM_LABEL : undefined), client_visible: clientVisible,
           });
           uploaded.push(document);
-          if (item.category === SIGNED_FORM) signedForm = document;
+          if (item.category === SIGNED_FORM) signed.current = document;
           patch(item.key, { status: 'done' });
         } catch (error) {
           patch(item.key, { status: 'failed', problem: uploadProblem(error) });
         }
       }
       if (uploaded.length === 0) return;
-      const asking = onUploaded(uploaded, signedForm);
+      onUploaded(uploaded, signed.current);
       setQueue((current) => current.filter((item) => item.status !== 'done'));
-      if (uploaded.length < pending.length) return;
-      if (!asking) onClose();
+      if (uploaded.length === pending.length) close();
     });
   }
 
@@ -148,17 +136,13 @@ function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer,
     <TaxDialog
       open
       busy={busy}
-      onOpenChange={(open) => { if (!open) onClose(); }}
-      title={forSignature ? 'Add the signed form' : 'Add a paper'}
+      onOpenChange={(open) => { if (!open) close(); }}
+      title="Add a paper"
       footer={<>
-        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{offer ? 'Close' : 'Cancel'}</Button>
-        {(!offer || waiting.length > 0) && (
-          <Button type="submit" form={formId} loading={busy} disabled={waiting.length === 0}><FileUp aria-hidden="true" className="mr-2 h-4 w-4" />{uploadLabel}</Button>
-        )}
+        <Button type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
+        <Button type="submit" form={formId} loading={busy} disabled={waiting.length === 0}><FileUp aria-hidden="true" className="mr-2 h-4 w-4" />{uploadLabel}</Button>
       </>}
     >
-      {offer && <div className="mb-4">{offer}</div>}
-      {(!offer || waiting.length > 0) && (
       <form id={formId} noValidate onSubmit={submit} className="space-y-3" aria-label="Upload documents">
       <div
         data-testid="tax-document-dropzone"
@@ -246,7 +230,6 @@ function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer,
       </>}
       {problem && <Alert tone="error">{problem}</Alert>}
       </form>
-      )}
     </TaxDialog>
   );
 }
@@ -532,11 +515,11 @@ function answeredBy(document: TaxDocument | null, requests: TaxDocumentRequest[]
  * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
  * packet button can keep its document count current without reloading the page.
  */
-export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, clientSeesRequests, onHaveAnotherFile, onDocumentsChanged, onSignedForm, offer, refreshKey = 0 }: {
+export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, clientSeesRequests, onHaveAnotherFile, onDocumentsChanged, onSignedForm, added, papersVersion, refreshKey = 0 }: {
   returnId: number;
-  /** The form to add files is open: for any paper, or for the client's signed form. */
-  adding?: 'paper' | 'signed';
-  onAddingChange: (adding?: 'paper' | 'signed') => void;
+  /** The form to add files is open. */
+  adding: boolean;
+  onAddingChange: (adding: boolean) => void;
   /** What the client was asked for, once loaded, so a delete can say what it asks for again. */
   requests?: TaxDocumentRequest[];
   /** Whether the client can open that list in their portal, once loaded. */
@@ -544,12 +527,14 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
   /** Staff deleted a duplicate: choose the file they kept for this request. */
   onHaveAnotherFile?: (requestId: number) => void;
   onDocumentsChanged?: (delta: number) => void;
-  /** A file went up as the client's signed signature form. True when the page now shows what to do with it. */
-  onSignedForm?: (document: TaxDocument) => boolean;
+  /** A file went up as the client's signed signature form. */
+  onSignedForm?: (document: TaxDocument) => void;
+  /** A file another form on the page put here. */
+  added?: TaxDocument;
+  /** Changes when any of the return's papers did, so the list is read again. */
+  papersVersion?: string;
   /** A new value loads the list again (the client just sent a file). */
   refreshKey?: number;
-  /** What to do with a signed form that just went up, shown where it was added. */
-  offer?: ReactNode;
 }): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
@@ -561,6 +546,9 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string; askedAgain?: AskedAgain[] }>();
   const [busy, run] = useSingleFlight();
   const generation = useRef(0);
+  const byItself = useRefreshMark(documents !== undefined, `${attempt}:${refreshKey}`);
+  const listed = useRef(0);
+  useEffect(() => { listed.current = documents?.length ?? 0; }, [documents]);
   const [previewing, setPreviewing] = useState<TaxDocument | null>(null);
   const [scrollToId, setScrollToId] = useState<number>();
   // Documents this vault has already reported as removed, so a repeated delete (or a 404 after one) never takes the
@@ -591,7 +579,9 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
     generation.current += 1;
     setLoadError(false);
     setLoadingMore(false);
-    taxPracticeApi.listDocuments(returnId, {}, controller.signal)
+    const refresh = byItself();
+    // Read again by itself, it keeps as many as somebody had already asked to see.
+    taxPracticeApi.listDocuments(returnId, refresh ? { refresh, per_page: Math.min(100, Math.max(50, listed.current)) } : {}, controller.signal)
       .then((page) => {
         if (controller.signal.aborted) return;
         setDocuments(page.documents);
@@ -599,7 +589,9 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
       })
       .catch(() => { if (!controller.signal.aborted) setLoadError(true); });
     return () => controller.abort();
-  }, [returnId, attempt, refreshKey]);
+  }, [returnId, attempt, refreshKey, papersVersion, byItself]);
+
+  useEffect(() => { if (added) setDocuments((current) => mergeDocuments(current, [added])); }, [added]);
 
   const replace = useCallback((document: TaxDocument) => {
     setDocuments((current) => current?.map((item) => (item.id === document.id ? document : item)));
@@ -658,7 +650,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
 
   return (
     <section aria-label="Files" className="space-y-2">
-      {adding && <AddPaperDialog returnId={returnId} signedForm={adding === 'signed'} offer={offer} onClose={() => onAddingChange(undefined)} onUploaded={(uploaded, signedForm) => {
+      {adding && <AddPaperDialog returnId={returnId} onClose={(signedForm) => { onAddingChange(false); if (signedForm) onSignedForm?.(signedForm); }} onUploaded={(uploaded, signedForm) => {
         setDocuments((current) => mergeDocuments(current, uploaded));
         if (uploaded.length > 0) onDocumentsChanged?.(uploaded.length);
         setNotice({
@@ -667,9 +659,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
             ? `${uploaded[0].filename} was uploaded. It can be opened once the virus check finds it clean.`
             : `${uploaded.length} files were uploaded. Each can be opened once the virus check finds it clean.`,
         });
-        const offered = signedForm ? onSignedForm?.(signedForm) === true : false;
-        if (!offered) setScrollToId(uploaded[uploaded.length - 1]?.id);
-        return offered;
+        if (!signedForm) setScrollToId(uploaded[uploaded.length - 1]?.id);
       }} />}
       <div aria-live="polite">
         {notice && (
@@ -687,12 +677,13 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
           </Alert>
         )}
       </div>
-      {loadError ? (
+      {loadError && (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>The files couldn’t be loaded.</span>
+          <span>{documents ? 'The latest files couldn’t be loaded.' : 'The files couldn’t be loaded.'}</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
-      ) : !documents ? (
+      )}
+      {!documents ? !loadError && (
         <WorkspaceLoader label="Loading documents" minHeightClassName="min-h-12" />
       ) : documents.length === 0 ? (
         <p className="text-sm text-neutral-600">No papers yet.</p>

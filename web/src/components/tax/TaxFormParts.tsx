@@ -139,6 +139,8 @@ interface ConfirmDialogProps {
   description: ReactNode;
   confirmLabel: string;
   busy: boolean;
+  /** Something to know before confirming is still loading. */
+  waiting?: boolean;
   error?: string;
   danger?: boolean;
   onCancel: () => void;
@@ -147,7 +149,7 @@ interface ConfirmDialogProps {
 }
 
 /** Confirms a change that's hard to undo, and keeps the outcome in place if it fails. */
-export function ConfirmDialog({ open, title, description, confirmLabel, busy, error, danger = false, onCancel, onConfirm, children }: ConfirmDialogProps): ReactElement {
+export function ConfirmDialog({ open, title, description, confirmLabel, busy, waiting = false, error, danger = false, onCancel, onConfirm, children }: ConfirmDialogProps): ReactElement {
   return (
     <TaxDialog
       open={open}
@@ -156,7 +158,7 @@ export function ConfirmDialog({ open, title, description, confirmLabel, busy, er
       title={title}
       footer={<>
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button type="button" variant={danger ? 'danger' : 'primary'} loading={busy} onClick={onConfirm}>{confirmLabel}</Button>
+        <Button type="button" variant={danger ? 'danger' : 'primary'} loading={busy} disabled={waiting} onClick={onConfirm}>{confirmLabel}</Button>
       </>}
     >
       <div className="space-y-3 text-sm leading-6 text-neutral-700">

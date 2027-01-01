@@ -4,6 +4,7 @@ import { Mail } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useRefreshMark } from '@/hooks/useRefreshMark';
 import { guamDateTime, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxClientEmail, type TaxClientEmailState, type TaxClientEmailStatus } from '@/services/tax-practice';
 import { CheckboxRow } from './TaxFormParts';
@@ -69,17 +70,18 @@ export function TaxReturnClientEmails({ returnId, clientHref, refreshKey, onChan
   const [problem, setProblem] = useState<string>();
   const [showAll, setShowAll] = useState(false);
   const [busy, run] = useSingleFlight();
+  const byItself = useRefreshMark(state !== undefined, attempt);
   // One still waiting can be stopped, so it always shows.
   const shown = (state?.client_emails ?? []).filter((email, index) => showAll || index < LATEST || email.status === 'pending');
 
   useEffect(() => {
     const controller = new AbortController();
     setFailed(false);
-    taxPracticeApi.listClientEmails(returnId, controller.signal)
+    taxPracticeApi.listClientEmails(returnId, controller.signal, byItself())
       .then((next) => { if (!controller.signal.aborted) setState(normalizeClientEmailState(next)); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [returnId, attempt, refreshKey]);
+  }, [returnId, attempt, refreshKey, byItself]);
 
   async function setOff(off: boolean): Promise<void> {
     await run(async () => {
@@ -113,12 +115,13 @@ export function TaxReturnClientEmails({ returnId, clientHref, refreshKey, onChan
         <h3 id="tax-client-emails-title" className="text-base font-bold text-neutral-950">Client emails</h3>
       </div>
       <p className="mt-1 text-sm text-neutral-600">Some stages email the client when the return moves, and so does asking for a document. The emails never include tax details.</p>
-      {failed ? (
+      {failed && (
         <Alert tone="error" className="mt-3 flex flex-col items-start gap-3">
-          <span>Client emails couldn’t load.</span>
+          <span>{state ? 'The latest client emails couldn’t load.' : 'Client emails couldn’t load.'}</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
-      ) : !state ? (
+      )}
+      {!state ? !failed && (
         <p className="mt-3 text-sm text-neutral-600" role="status">Loading client emails…</p>
       ) : (
         <>

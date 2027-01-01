@@ -36,11 +36,11 @@ function state(requests: TaxDocumentRequest[], overrides: Partial<TaxDocumentReq
 }
 
 const onClientFile = vi.fn();
-function Panel() {
+function Panel({ papersVersion = 'p1' }: { papersVersion?: string }) {
   const [asking, setAsking] = useState(false);
   return <>
     <button type="button" onClick={() => setAsking(true)}>Ask for papers</button>
-    <TaxDocumentRequests returnId={71} asking={asking} onAskingChange={setAsking} onClientFile={onClientFile} />
+    <TaxDocumentRequests returnId={71} asking={asking} onAskingChange={setAsking} onClientFile={onClientFile} papersVersion={papersVersion} />
   </>;
 }
 
@@ -218,24 +218,27 @@ describe('The list', () => {
 });
 
 describe('Keeping up', () => {
-  it('keeps looking while a file that came in is still being checked for viruses', async () => {
+  it('reads the list again when the page says something about the papers changed, and never by itself', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const received = (scan_status: 'pending' | 'clean') => request({ status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'interest.pdf', scan_status } });
-      api.listDocumentRequests.mockResolvedValue(state([received('pending')]));
-      render(<Panel />);
+      const received = request({ status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'interest.pdf', scan_status: 'pending' } });
+      api.listDocumentRequests.mockResolvedValue(state([received]));
+      const { rerender } = render(<Panel />);
       expect(await screen.findByText('Everything you asked for is in.')).toBeTruthy();
-      api.listDocumentRequests.mockResolvedValue(state([request({ file_problem: 'infected' })]));
-      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
-      expect(screen.getByText('Waiting for 1 of 1 paper.')).toBeTruthy();
-
-      // Once the file is clean there is nothing to look for.
-      api.listDocumentRequests.mockResolvedValue(state([received('clean')]));
-      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
-      expect(screen.getByText('Everything you asked for is in.')).toBeTruthy();
-      const calls = api.listDocumentRequests.mock.calls.length;
       await act(async () => { await vi.advanceTimersByTimeAsync(180_000); });
-      expect(api.listDocumentRequests).toHaveBeenCalledTimes(calls);
+      expect(api.listDocumentRequests).toHaveBeenCalledTimes(1);
+
+      // The virus check refused the file, so the page's version of the papers changed.
+      api.listDocumentRequests.mockResolvedValue(state([request({ file_problem: 'infected' })]));
+      rerender(<Panel papersVersion="p2" />);
+      expect(await screen.findByText('Waiting for 1 of 1 paper.')).toBeTruthy();
+      expect(api.listDocumentRequests).toHaveBeenCalledTimes(2);
+
+      // A list that can't be read again keeps what was there.
+      api.listDocumentRequests.mockRejectedValue(new ApiError('Unavailable', 503));
+      rerender(<Panel papersVersion="p3" />);
+      await waitFor(() => expect(api.listDocumentRequests).toHaveBeenCalledTimes(3));
+      expect(screen.getByText('Waiting for 1 of 1 paper.')).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

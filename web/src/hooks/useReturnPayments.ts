@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useRefreshMark } from '@/hooks/useRefreshMark';
 import { taxPracticeApi, type TaxReturnDetail, type TaxReturnPayments as Payments } from '@/services/tax-practice';
 
 /**
@@ -21,15 +22,16 @@ export function useReturnPayments(taxReturn: TaxReturnDetail, wanted = true): Re
   const [data, replace] = useState<Payments>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const byItself = useRefreshMark(data !== undefined, attempt);
   useEffect(() => {
     if (!wanted) return undefined;
     const controller = new AbortController();
     setFailed(false);
-    taxPracticeApi.listPayments(id, controller.signal)
+    taxPracticeApi.listPayments(id, controller.signal, byItself())
       .then((next) => { if (!controller.signal.aborted) replace(next); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [id, money, attempt, wanted]);
+  }, [id, money, attempt, wanted, byItself]);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   return { data, failed, retry, replace };
 }

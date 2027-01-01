@@ -28,9 +28,9 @@ afterEach(cleanup);
 
 /** The vault with the button its card has. */
 function Vault(props: Partial<ComponentProps<typeof TaxDocumentVault>>): ReactElement {
-  const [adding, setAdding] = useState<'paper' | 'signed'>();
+  const [adding, setAdding] = useState(false);
   return <>
-    <button type="button" onClick={() => setAdding('paper')}>Add a paper</button>
+    <button type="button" onClick={() => setAdding(true)}>Add a paper</button>
     <TaxDocumentVault returnId={71} {...props} adding={adding} onAddingChange={setAdding} />
   </>;
 }

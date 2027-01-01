@@ -1,0 +1,488 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { ReturnDesk, STAGES } from './helpers/tax-return-page-mock';
+
+// What belongs together is one save (Tax slice 6, last part): the signed form
+// with the move to where it's filed, the filing with the move to pickup, the
+// payment with closing the return. Each refusal, a lost answer and a second
+// try, two people on one return, and the page keeping itself current. On a
+// phone and on a laptop. Every person, file and amount is made up.
+// E2E_EVIDENCE_DIR saves pictures.
+
+const VIEWPORTS = [
+  { name: 'phone', viewport: { width: 390, height: 844 }, mobile: true },
+  { name: 'laptop', viewport: { width: 1280, height: 800 }, mobile: false },
+] as const;
+const FORM = { name: 'form-8879-signed.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 signed sample') };
+const RETURN = '/tax_practice/returns/71';
+const MINUTE = 61_000;
+
+const box = (page: Page): Locator => page.getByRole('region', { name: 'Next step' });
+const step = (page: Page, text: string) => expect(box(page).getByRole('heading', { level: 2 })).toHaveText(text);
+const press = (page: Page, name: string) => box(page).getByRole('button', { name, exact: true }).click();
+const dialog = (page: Page): Locator => page.getByRole('dialog');
+const button = (page: Page, name: string): Locator => dialog(page).getByRole('button', { name, exact: true });
+const pickForm = (page: Page) => dialog(page).locator('input[type=file]').setInputFiles(FORM);
+
+const toSign = (extra: Partial<ReturnDesk> = {}) => new ReturnDesk({ stageId: 5, approvedBy: 'Tina Flores', signature: 'requested', ...extra });
+const toFile = (extra: Partial<ReturnDesk> = {}) => new ReturnDesk({ stageId: 6, approvedBy: 'Tina Flores', signature: 'signed', signedAt: '2027-02-12T14:00:00Z', ...extra });
+const toPickup = (extra: Partial<ReturnDesk> = {}) => new ReturnDesk({
+  stageId: 7, approvedBy: 'Tina Flores', signature: 'signed', signedAt: '2027-02-12T14:00:00Z', filing: 'filed_drt', filedAt: '2027-02-13T14:00:00Z', ...extra,
+});
+/** What each save sent, in order. */
+const saves = (desk: ReturnDesk) => desk.sent.map((item) => item.part);
+const reads = (desk: ReturnDesk) => desk.requests.filter((item) => item.startsWith('GET'));
+
+for (const { name, viewport, mobile } of VIEWPORTS) {
+  test.describe(`One save for what belongs together, ${name}`, () => {
+    test.use({ viewport, hasTouch: mobile, isMobile: mobile, reducedMotion: 'reduce' });
+
+    const shot = async (page: Page, title: string) => {
+      if (!process.env.E2E_EVIDENCE_DIR) return;
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/${title}-${viewport.width}.png`, animations: 'disabled' });
+    };
+    const fits = async (page: Page) => {
+      const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
+      expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
+    };
+
+    test.describe('The signed form', () => {
+      test('the file, the day and the move are one button', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await expect(dialog(page).getByLabel('Day they signed')).toHaveValue('2027-02-15');
+        await shot(page, 'signed-form');
+        await pickForm(page);
+        await expect(dialog(page).getByText('form-8879-signed.pdf')).toBeVisible();
+        await dialog(page).getByLabel('Day they signed').fill('2027-02-13');
+        await shot(page, 'signed-form-filled');
+        await fits(page);
+        await button(page, 'Save and move to Filing').click();
+        await step(page, 'File it, then record it here');
+        await expect(page.getByText('Signed form saved, signed Feb 13, 2027. Moved to Filing.')).toBeVisible();
+        await expect(page.getByRole('list', { name: 'Papers on this return' }).getByText('form-8879-signed.pdf')).toBeAttached();
+        await shot(page, 'signed-form-saved');
+        expect(saves(desk)).toEqual(['transition']);
+        expect(desk.sent[0].body).toMatchObject({
+          tax_workflow_stage_id: 6, tax_return: { signature_status: 'signed', signed_at: '2027-02-13T00:00:00+10:00' }, expected: { stage_id: 5, signature_status: 'requested' },
+        });
+        expect(desk.files.map((file) => [file.category, file.description, file.client_visible])).toEqual([['other', 'Signed signature form (Form 8879)', false]]);
+      });
+
+      test('it asks for the file and a day that isn’t later than today', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await button(page, 'Save and move to Filing').click();
+        await expect(dialog(page).getByText('Choose the signed form.')).toBeVisible();
+        await pickForm(page);
+        await dialog(page).getByLabel('Day they signed').fill('2027-02-16');
+        await button(page, 'Save and move to Filing').click();
+        await expect(dialog(page).getByText('Choose the day they signed, today or earlier.')).toBeVisible();
+        expect([saves(desk), desk.files.length]).toEqual([[], 0]);
+      });
+
+      test('a form added with the other papers asks only for the day, and without a review it is saved and stays', async ({ page }) => {
+        const desk = new ReturnDesk({ stageId: 3 });
+        await desk.open(page);
+        await page.getByRole('button', { name: 'Add a paper', exact: true }).click();
+        await pickForm(page);
+        await button(page, 'Upload').click();
+        await expect(page.getByRole('dialog', { name: 'Add the signed form' }).getByText('Saved in Papers')).toBeVisible();
+        await expect(dialog(page).getByText('Nobody has reviewed this return yet. The form will be saved, but the return can’t move to Filing until it’s approved.')).toBeVisible();
+        await shot(page, 'signed-form-no-review');
+        await button(page, 'Save the form').click();
+        await expect(page.getByText('Signed form saved, signed Feb 15, 2027. A reviewer needs to approve it before it can be filed.')).toBeVisible();
+        await step(page, 'Prepare the return');
+        expect([saves(desk), desk.signature, desk.files.length]).toEqual([['update'], 'signed', 1]);
+      });
+
+      test('an approval taken back meanwhile is said in the server’s words, and the form can still be saved', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await pickForm(page);
+        desk.approvedBy = null;
+        await button(page, 'Save and move to Filing').click();
+        await expect(dialog(page).getByText('The form is saved in Papers, but the return isn’t marked signed. This return needs to be reviewed and approved first.')).toBeVisible();
+        await expect(button(page, 'Send for review')).toBeVisible();
+        await shot(page, 'signed-form-refused');
+        await button(page, 'Save the form').click();
+        await expect(page.getByText(/^Signed form saved/)).toBeVisible();
+        expect([saves(desk), desk.signature, desk.stageId, desk.files.length]).toEqual([['transition', 'update'], 'signed', 5, 1]);
+      });
+
+      test('an upload nobody answered is not sent twice', async ({ page }) => {
+        const desk = toSign({ lost: new Set([`${RETURN}/documents`]) });
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await pickForm(page);
+        await button(page, 'Save and move to Filing').click();
+        await expect(dialog(page).getByText('We couldn’t tell whether the form was uploaded. Try again: it goes up only once.')).toBeVisible();
+        await button(page, 'Save and move to Filing').click();
+        await step(page, 'File it, then record it here');
+        expect([saves(desk), desk.files.length]).toEqual([['transition'], 1]);
+      });
+
+      test('a save nobody answered is tried again without the file, and happens once', async ({ page }) => {
+        const desk = toSign({ lost: new Set([`${RETURN}/transition`]) });
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await pickForm(page);
+        await button(page, 'Save and move to Filing').click();
+        await expect(dialog(page).getByText('The form is saved in Papers. We couldn’t tell whether it was saved. Try again: it’s saved only once.')).toBeVisible();
+        await button(page, 'Save and move to Filing').click();
+        await step(page, 'File it, then record it here');
+        expect([saves(desk), desk.files.length, desk.requests.filter((item) => item === 'POST /returns/71/documents').length]).toEqual([['transition', 'transition'], 1, 1]);
+        expect(desk.events.filter((event) => event.description === 'Moved to Filing')).toHaveLength(1);
+      });
+
+      test('a file that couldn’t go up changes nothing', async ({ page }) => {
+        const desk = toSign({ broken: new Set([`${RETURN}/documents`]) });
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await pickForm(page);
+        await button(page, 'Save and move to Filing').click();
+        await expect(dialog(page).getByText(/whether the form was uploaded/)).toBeVisible();
+        expect([saves(desk), desk.signature]).toEqual([[], 'requested']);
+      });
+
+      test('no signature needed goes on to Filing in the same save', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page);
+        await press(page, 'Signature not needed');
+        await shot(page, 'signature-not-needed');
+        await button(page, 'Save and move to Filing').click();
+        await step(page, 'File it, then record it here');
+        await expect(page.getByText('Marked as not needing a signature. Moved to Filing.')).toBeVisible();
+        expect(desk.sent.map((item) => [item.part, item.body.tax_return])).toEqual([['transition', { signature_status: 'waived' }]]);
+      });
+
+      test('a move refused for its signature is made by the button that gives it one', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page);
+        await page.getByRole('combobox', { name: /^Status for/ }).selectOption({ label: 'Filing' });
+        await expect(page.getByText(/needs a signed or waived signature.*It stayed where it was\./)).toBeVisible();
+        await page.getByRole('button', { name: 'Mark as signed' }).click();
+        await expect(page.getByText('Moved to Filing. It’s marked signed.')).toBeVisible();
+        expect([saves(desk), desk.stageId, desk.signature]).toEqual([['transition', 'transition'], 6, 'signed']);
+      });
+    });
+
+    test.describe('The filing', () => {
+      test('where, when, the numbers and the move are one button, and the email is said first', async ({ page }) => {
+        const desk = toFile();
+        await desk.open(page);
+        await press(page, 'Record the filing');
+        await expect(dialog(page).getByText('The client will be emailed: ‘About your 2026 tax return: Ready for Pickup’')).toBeVisible();
+        await expect(dialog(page).getByRole('checkbox', { name: 'Email the client' })).toBeChecked();
+        await expect(dialog(page).getByLabel('Taxpayer’s signature')).toHaveCount(0);
+        await expect(dialog(page).getByLabel('Where it was filed')).toHaveValue('filed_drt');
+        await expect(dialog(page).getByLabel('Filed on')).toHaveValue('2027-02-15');
+        await dialog(page).getByLabel(/^Guam DRT confirmation number/).fill('DRT-SAMPLE-1');
+        await shot(page, 'filing');
+        await fits(page);
+        await button(page, 'Save and mark ready for pickup').click();
+        await step(page, 'Ready for pickup. Tomas owes $225');
+        await expect(page.getByText('Filing recorded. Moved to Ready for Pickup. The client will be emailed in 5 minutes.')).toBeVisible();
+        expect([saves(desk), desk.stageId, desk.filing, desk.drt, desk.emails.length]).toEqual([['transition'], 7, 'filed_drt', 'DRT-SAMPLE-1', 1]);
+      });
+
+      test('the client isn’t emailed when staff say so', async ({ page }) => {
+        const desk = toFile();
+        await desk.open(page);
+        await press(page, 'Record the filing');
+        await dialog(page).getByRole('checkbox', { name: 'Email the client' }).uncheck();
+        await button(page, 'Save and mark ready for pickup').click();
+        await expect(page.getByText('Filing recorded. Moved to Ready for Pickup. The client wasn’t emailed.')).toBeVisible();
+        expect([desk.sent[0].body.skip_client_email, desk.emails.length]).toEqual([true, 0]);
+      });
+
+      test('it can be recorded without moving', async ({ page }) => {
+        const desk = toFile();
+        await desk.open(page);
+        await press(page, 'Record the filing');
+        await button(page, 'Save without moving').click();
+        await expect(page.getByText('Filing recorded.', { exact: true })).toBeVisible();
+        expect([saves(desk), desk.stageId, desk.filing, desk.emails.length]).toEqual([['update'], 6, 'filed_drt', 0]);
+      });
+
+      test('the button names the firm’s own next stage', async ({ page }) => {
+        const desk = toFile({ stages: STAGES.map((item) => (item.id === 7 ? { ...item, name: 'At the front desk', notify_client: false } : item)) });
+        await desk.open(page);
+        await press(page, 'Record the filing');
+        await expect(dialog(page).getByTestId('client-email-notice')).toHaveCount(0);
+        await button(page, 'Save and move to At the front desk').click();
+        await expect(page.getByText('Filing recorded. Moved to At the front desk.')).toBeVisible();
+      });
+
+      test('a signature taken back is refused in the server’s words, with the way to fix it there', async ({ page }) => {
+        const desk = toFile();
+        await desk.open(page);
+        await press(page, 'Record the filing');
+        desk.signature = 'not_needed';
+        await button(page, 'Save and mark ready for pickup').click();
+        await expect(dialog(page).getByText(/needs a signed or waived signature.*Nothing was saved\./)).toBeVisible();
+        await shot(page, 'filing-refused');
+        await expect(button(page, 'Mark as signed')).toBeVisible();
+        expect([desk.filing, desk.stageId]).toEqual(['not_filed', 6]);
+      });
+
+      test('an approval taken back is refused too, and can be sent for review from there', async ({ page }) => {
+        const desk = toFile({ reviewer: 'tina' });
+        await desk.open(page);
+        await press(page, 'Record the filing');
+        desk.approvedBy = null;
+        await button(page, 'Save and mark ready for pickup').click();
+        await expect(dialog(page).getByText('This return needs to be reviewed and approved first. Nothing was saved.')).toBeVisible();
+        await button(page, 'Send for review').click();
+        await step(page, 'With Tina for review');
+      });
+
+      test('an answer that never came is tried again and recorded once', async ({ page }) => {
+        const desk = toFile({ lost: new Set([`${RETURN}/transition`]) });
+        await desk.open(page);
+        await press(page, 'Record the filing');
+        await button(page, 'Save and mark ready for pickup').click();
+        await expect(dialog(page).getByText('We couldn’t tell whether it was saved. Try again: it’s saved only once.')).toBeVisible();
+        await button(page, 'Save and mark ready for pickup').click();
+        await step(page, 'Ready for pickup. Tomas owes $225');
+        expect([desk.events.filter((event) => event.description === 'Moved to Ready for Pickup').length, desk.emails.length]).toEqual([1, 1]);
+      });
+    });
+
+    test.describe('The payment', () => {
+      test('what’s owed is filled in, and one button takes it and closes the return', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        await expect(dialog(page).getByLabel('Amount received ($)')).toHaveValue('225.00');
+        await shot(page, 'payment');
+        await fits(page);
+        await button(page, 'Take payment and close').click();
+        await step(page, 'Finished');
+        await expect(page.getByText('$225.00 recorded. Nothing more is owed. The return is closed, in Complete.')).toBeVisible();
+        await shot(page, 'payment-closed');
+        expect(desk.sent.map((item) => [item.part, item.body.close, item.body.expected_balance_cents])).toEqual([['payments', true, 22_500]]);
+        expect([desk.paid, desk.stageId]).toEqual([22_500, 8]);
+      });
+
+      test('the payment can be recorded alone', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        await dialog(page).getByLabel('Amount received ($)').fill('100');
+        await expect(dialog(page).getByText('$125.00 will still be owed. Closing the return keeps that on it.')).toBeVisible();
+        await button(page, 'Record the payment only').click();
+        await step(page, 'Ready for pickup. Tomas owes $125');
+        expect([desk.sent[0].body.close, desk.stageId, desk.paid]).toEqual([undefined, 7, 10_000]);
+      });
+
+      test('an answer that never came is tried again with the same key, and the money is recorded once', async ({ page }) => {
+        const desk = toPickup({ lost: new Set([`${RETURN}/payments`]) });
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        await button(page, 'Take payment and close').click();
+        await expect(dialog(page).getByText('We couldn’t tell whether the payment was recorded. Try again: it will be recorded only once.')).toBeVisible();
+        await shot(page, 'payment-no-answer');
+        await button(page, 'Take payment and close').click();
+        await step(page, 'Finished');
+        const keys = desk.sent.map((item) => (item.body.payment as { request_key: string }).request_key);
+        expect([keys.length, new Set(keys).size, desk.payments.length, desk.paid]).toEqual([2, 1, 1, 22_500]);
+      });
+
+      test('giving up after no answer shows what is there', async ({ page }) => {
+        const desk = toPickup({ lost: new Set([`${RETURN}/payments`]) });
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        await button(page, 'Take payment and close').click();
+        await expect(dialog(page).getByText(/whether the payment was recorded/)).toBeVisible();
+        await button(page, 'Cancel').click();
+        await step(page, 'Finished');
+      });
+
+      test('a filing taken back is refused in the server’s words, with the button that records it', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        desk.filing = 'not_filed';
+        await button(page, 'Take payment and close').click();
+        await expect(dialog(page).getByText(/No filing is recorded on this return.*Nothing was recorded\./)).toBeVisible();
+        await shot(page, 'payment-refused');
+        await button(page, 'Record the filing').click();
+        await expect(page.getByRole('dialog', { name: 'Record the filing' })).toBeVisible();
+        expect(desk.paid).toBe(0);
+      });
+
+      test('a return billed with an invoice meanwhile sends staff there', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        desk.invoice = true;
+        await button(page, 'Take payment and close').click();
+        await expect(dialog(page).getByText('This return has an invoice. Record payments on the invoice, not here. Nothing was recorded.')).toBeVisible();
+        await expect(button(page, 'Go to the invoice')).toBeVisible();
+      });
+
+      test('money somebody else just took is never taken twice', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        desk.meanwhile('ray', () => { desk.paid = 20_000; });
+        await button(page, 'Take payment and close').click();
+        await expect(dialog(page).getByText('What’s owed changed while you had this open: it’s $25.00 now. Nothing was recorded.')).toBeVisible();
+        await shot(page, 'payment-two-people');
+        await button(page, 'Use what’s owed now').click();
+        await expect(dialog(page).getByLabel('Amount received ($)')).toHaveValue('25.00');
+        await button(page, 'Take payment and close').click();
+        await step(page, 'Finished');
+        expect(desk.paid).toBe(22_500);
+      });
+
+      test('before it’s filed, a payment is only a payment', async ({ page }) => {
+        const desk = new ReturnDesk({ stageId: 3 });
+        await desk.open(page);
+        await page.getByRole('button', { name: 'Record a payment' }).click();
+        await expect(button(page, 'Record the payment only')).toHaveCount(0);
+        await button(page, 'Record payment').click();
+        await expect(page.getByText('$225.00 recorded. Nothing more is owed.')).toBeVisible();
+        expect([desk.sent[0].body.close, desk.stageId]).toEqual([undefined, 3]);
+      });
+    });
+
+    test.describe('Two people on one return', () => {
+      test('a save never undoes what somebody else did since, and says what that was', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page);
+        await press(page, 'Signature not needed');
+        desk.meanwhile('ray', () => { desk.signature = 'signed'; desk.signedAt = '2027-02-14T14:00:00Z'; desk.stageId = 6; });
+        await button(page, 'Save and move to Filing').click();
+        await expect(dialog(page).getByText(/^Someone else changed this return while you had this open\. It’s in Filing, its signature is “Signed” and its filing is “Not filed” now\./)).toBeVisible();
+        await shot(page, 'two-people');
+        await button(page, 'Cancel').click();
+        await step(page, 'File it, then record it here');
+        expect([desk.signature, desk.stageId]).toEqual(['signed', 6]);
+      });
+
+      test('what somebody else did shows by itself, and stale words go', async ({ page }) => {
+        const desk = toSign();
+        await desk.open(page, undefined, { ticking: true });
+        await step(page, 'Tomas needs to sign');
+        desk.meanwhile('ray', () => { desk.signature = 'signed'; desk.signedAt = '2027-02-14T14:00:00Z'; desk.stageId = 6; });
+        await page.clock.runFor(MINUTE);
+        await step(page, 'File it, then record it here');
+        await expect(page.getByText('Ray Santos changed it')).toBeAttached();
+      });
+    });
+
+    test.describe('The page keeps itself current', () => {
+      test('nothing new costs one small question a minute, and none in a tab nobody sees', async ({ page }) => {
+        const desk = toPickup();
+        desk.ask('W-2');
+        await desk.open(page, undefined, { ticking: true });
+        await step(page, 'Ready for pickup. Tomas owes $225');
+        await page.clock.runFor(3_000);
+        desk.requests = [];
+        for (let minute = 0; minute < 5; minute += 1) {
+          await page.clock.runFor(MINUTE);
+          await expect.poll(() => desk.requests.length).toBe(minute + 1);
+        }
+        expect(new Set(desk.requests)).toEqual(new Set(['GET /returns/71']));
+
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        desk.requests = [];
+        await page.clock.runFor(10 * MINUTE);
+        expect(desk.requests).toEqual([]);
+      });
+
+      test('a paper the client just sent shows among the papers, and is asked about once', async ({ page }) => {
+        const desk = new ReturnDesk({ stageId: 2 });
+        desk.ask('W-2');
+        await desk.open(page, undefined, { ticking: true });
+        await step(page, 'Waiting for W-2');
+        await page.clock.runFor(3_000);
+        desk.requests = [];
+        const file = desk.addFile('w2-from-client.pdf', 'w2', { upload_source: 'portal', uploaded_by: null });
+        Object.assign(desk.asked[0], { status: 'received', file });
+        await page.clock.runFor(MINUTE);
+        await step(page, 'Papers are all in, start it');
+        await expect(page.getByRole('list', { name: 'Papers on this return' }).getByText('w2-from-client.pdf')).toBeAttached();
+        await expect(page.getByText('Everything you asked for is in.')).toBeAttached();
+        await page.clock.runFor(5_000);
+        expect(reads(desk).sort()).toEqual(['GET /returns/71', 'GET /returns/71/document_requests', 'GET /returns/71/documents']);
+      });
+
+      test('it waits while a note is being typed, and keeps the words, the cursor and the focus', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page, undefined, { ticking: true });
+        const note = page.getByRole('textbox', { name: 'Notes for the team' });
+        await note.click();
+        await page.keyboard.type('Call Tomas');
+        desk.meanwhile('ray', () => { desk.paid = 20_000; });
+        for (let second = 0; second < 70; second += 10) {
+          await page.keyboard.type('.');
+          await page.clock.runFor(10_000);
+        }
+        await step(page, 'Ready for pickup. Tomas owes $225');
+        // They stop, and the cursor stays where it was.
+        await page.clock.runFor(2 * MINUTE);
+        await step(page, 'Ready for pickup. Tomas owes $25');
+        await expect(note).toBeFocused();
+        await expect(note).toHaveValue('Call Tomas.......');
+        await page.keyboard.type('!');
+        await expect(note).toHaveValue('Call Tomas.......!');
+      });
+
+      test('it waits for an open form, and shows the change once it’s closed', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page, undefined, { ticking: true });
+        await step(page, 'Ready for pickup. Tomas owes $225');
+        await press(page, 'Take payment and close');
+        await dialog(page).getByLabel('Amount received ($)').fill('50');
+        desk.meanwhile('ray', () => { desk.paid = 20_000; });
+        await page.clock.runFor(3 * MINUTE);
+        await expect(dialog(page).getByLabel('Amount received ($)')).toHaveValue('50');
+        await expect(dialog(page).getByText('$225.00 is still owed on this return.')).toBeVisible();
+        await button(page, 'Cancel').click();
+        await page.clock.runFor(MINUTE);
+        await step(page, 'Ready for pickup. Tomas owes $25');
+      });
+
+      test('a change above never moves what is being read, or takes the focus', async ({ page }) => {
+        const desk = new ReturnDesk({ stageId: 3, notes: 'Prefers a call in the morning.' });
+        desk.addFile('w2.pdf', 'w2');
+        await desk.open(page, undefined, { ticking: true });
+        await step(page, 'Prepare the return');
+        const history = page.getByRole('heading', { name: 'History', exact: true });
+        await history.scrollIntoViewIfNeeded();
+        await history.focus();
+        await page.clock.runFor(3_000);
+        const top = () => history.evaluate((element) => Math.round(element.getBoundingClientRect().top));
+        const before = await top();
+        for (let index = 1; index <= 6; index += 1) desk.addFile(`added-by-ray-${index}.pdf`, 'w2');
+        desk.meanwhile('ray', () => undefined);
+        await page.clock.runFor(MINUTE);
+        await expect(page.getByText('added-by-ray-6.pdf')).toBeAttached();
+        await page.clock.runFor(1_000);
+        await expect(history).toBeFocused();
+        expect(Math.abs(await top() - before)).toBeLessThanOrEqual(2);
+      });
+
+      test('a check that fails says the page may be old, and trying again clears it', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page, undefined, { ticking: true });
+        await step(page, 'Ready for pickup. Tomas owes $225');
+        desk.broken.add(RETURN);
+        await page.clock.runFor(MINUTE);
+        await expect(page.getByText('The latest changes couldn’t be loaded. What you see may be out of date.')).toBeVisible();
+        desk.broken.clear();
+        await page.getByRole('button', { name: 'Try again' }).click();
+        await expect(page.getByText(/may be out of date/)).toHaveCount(0);
+      });
+    });
+  });
+}

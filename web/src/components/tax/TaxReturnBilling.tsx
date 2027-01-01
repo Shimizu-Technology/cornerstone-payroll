@@ -11,7 +11,7 @@ import { FactRow, Fold, ReturnCard, WhenSeen } from './ReturnCard';
 import { ShareBillOffer, TaxBillSharing } from './TaxBillSharing';
 import { TaxInvoiceLinkPanel } from './TaxInvoiceLinkPanel';
 import { FeeDialog } from './TaxReturnFees';
-import { TaxReturnPayments } from './TaxReturnPayments';
+import { TaxReturnPayments, type ClosingWithPayment } from './TaxReturnPayments';
 
 interface Props {
   taxReturn: TaxReturnDetail;
@@ -20,6 +20,7 @@ interface Props {
   /** The page's next step and this card's button open the same form. */
   recording: boolean;
   onRecordingChange: (recording: boolean) => void;
+  closing: ClosingWithPayment;
   /** The address asked for this part (from Bills or Invoices), so the bill and the invoice are open. */
   billNow: boolean;
   /** A new value opens the invoice and goes to it. */
@@ -30,7 +31,7 @@ interface Props {
 }
 
 /** Everything about money on one return: the fee, what's paid and owed, what the client sees, and an invoice if there is one. */
-export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRecordingChange, billNow, invoiceAsked, onGoToInvoice, onRecorded }: Props): ReactElement {
+export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRecordingChange, closing, billNow, invoiceAsked, onGoToInvoice, onRecorded }: Props): ReactElement {
   const { user } = useAuth();
   const [wanted, setWanted] = useState(false);
   const payments = useReturnPayments(taxReturn, wanted);
@@ -113,7 +114,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, recording, onRe
       <div className="mt-2">
         <WhenSeen now={recording} label="Show payments" onSeen={() => setWanted(true)}>
           <TaxReturnPayments
-            returnId={taxReturn.id} state={payments} onReturnChanged={onReload} recording={recording} onRecordingChange={onRecordingChange}
+            returnId={taxReturn.id} state={payments} onReturnChanged={onReload} recording={recording} onRecordingChange={onRecordingChange} closing={closing}
             balanceCents={bill.balance_cents}
             onRecorded={onRecorded} onGoToInvoice={onGoToInvoice}
           />

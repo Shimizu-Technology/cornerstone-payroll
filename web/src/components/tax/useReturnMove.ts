@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { errorCode, isInReviewStage, signatureComplete, validationMessage } from '@/lib/tax-practice';
-import { taxPracticeApi, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxReturnDetail, type TaxReturnMoveFacts, type TaxWorkflowStage } from '@/services/tax-practice';
 import type { EmailPreviewState } from './useClientEmailPreview';
+import { REVIEW_REFUSAL, refusalFrom, seenOn, SIGNATURE_REFUSAL } from './useJoinedMove';
 import { useSingleFlight } from './useSingleFlight';
-
-export const SIGNATURE_REFUSAL = 'signature_required_before_filing';
-export const REVIEW_REFUSAL = 'tax_review_required';
 
 /** What the page says about the last thing done to the return, under the next step. */
 export interface ReturnMessage { tone: 'success' | 'error' | 'warning'; text: string }
 
 /** A move the server refused for something that can be put right here. */
-export interface BlockedMove { reason: 'signature' | 'review'; text: string; stage: TaxWorkflowStage }
+export interface BlockedMove {
+  reason: 'signature' | 'review';
+  text: string;
+  stage: TaxWorkflowStage;
+  /** What was answered before it was refused, so nobody is asked twice. */
+  choices: MoveChoices;
+}
 
 export interface MoveChoices {
   /** Who should review it; undefined leaves the reviewer as it is. */
@@ -31,8 +35,8 @@ export interface ReturnMove {
   start: (stage: TaxWorkflowStage, choices?: { reviewerId?: number | null }) => void;
   confirm: (choices: MoveChoices) => void;
   cancel: () => void;
-  /** Records the signature, from the refusal it caused. */
-  markSignature: (status: 'signed' | 'waived') => void;
+  /** Records the signature and makes the move that was refused without it, in one save. */
+  markSigned: () => void;
 }
 
 /**
@@ -68,7 +72,8 @@ export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDet
     else void move(stage, { reviewerId });
   }
 
-  function move(stage: TaxWorkflowStage, { reviewerId, skipEmail = false, preview }: MoveChoices): Promise<void> {
+  function move(stage: TaxWorkflowStage, choices: MoveChoices, signature?: 'signed'): Promise<void> {
+    const { reviewerId, skipEmail = false, preview } = choices;
     return run(async () => {
       if (!taxReturn) return;
       const { id } = taxReturn;
@@ -77,24 +82,28 @@ export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDet
       const isLetter = taxReturn.return_type === 'notice';
       const notes: string[] = [];
       let saved: TaxReturnDetail;
+      // A letter never needs the client's signature, so nobody is asked about one: it goes with the move.
+      const waived = isLetter && stage.requires_signature_before_entry && !signatureComplete(taxReturn.signature_status);
+      const facts: TaxReturnMoveFacts | undefined = waived ? { signature_status: 'waived' } : signature && { signature_status: signature };
       try {
-        // A letter never needs the client's signature, so nobody is asked about one.
-        if (isLetter && stage.requires_signature_before_entry && !signatureComplete(taxReturn.signature_status)) {
-          onSaved(await taxPracticeApi.updateReturn(id, { signature_status: 'waived' }));
-          notes.push('It’s marked as not needing a signature.');
-        }
-        saved = skipEmail
-          ? await taxPracticeApi.transitionReturn(id, stage.id, { skipClientEmail: true })
+        const options = { ...(skipEmail ? { skipClientEmail: true } : {}), ...(facts ? { facts, expected: seenOn(taxReturn) } : {}) };
+        saved = Object.keys(options).length > 0
+          ? await taxPracticeApi.transitionReturn(id, stage.id, options)
           : await taxPracticeApi.transitionReturn(id, stage.id);
         onSaved(saved);
+        if (facts) notes.push(waived ? 'It’s marked as not needing a signature.' : 'It’s marked signed.');
       } catch (error) {
         const code = errorCode(error);
-        const text = `${validationMessage(error, 'The return couldn’t be moved.').replace(/([^.!?])$/, '$1.')} It stayed where it was.`;
+        const refused = facts && refusalFrom(error, onSaved);
+        const text = refused ? [refused.text, ...(refused.refused ? ['Nothing was saved.'] : [])].join(' ') : `${validationMessage(error, 'The return couldn’t be moved.').replace(/([^.!?])$/, '$1.')} It stayed where it was.`;
         tell(() => {
           setAsking(undefined);
-          if (code === SIGNATURE_REFUSAL) setBlocked({ reason: 'signature', text, stage });
-          else if (code === REVIEW_REFUSAL) setBlocked({ reason: 'review', text, stage });
+          // The same button is the way to try again, and never saves it twice.
+          if (signature && refused && !refused.reason) return setBlocked({ reason: 'signature', text, stage, choices });
+          if (code === SIGNATURE_REFUSAL) setBlocked({ reason: 'signature', text, stage, choices });
+          else if (code === REVIEW_REFUSAL) setBlocked({ reason: 'review', text, stage, choices });
           else setMessage({ tone: 'error', text });
+          return undefined;
         });
         return;
       }
@@ -122,20 +131,12 @@ export function useReturnMove({ taxReturn, onSaved }: { taxReturn?: TaxReturnDet
     });
   }
 
-  function markSignature(status: 'signed' | 'waived'): void {
-    if (!taxReturn) return;
-    const { id } = taxReturn;
-    void run(async () => {
-      try {
-        onSaved(await taxPracticeApi.updateReturn(id, { signature_status: status }));
-      } catch (error) {
-        if (openId.current === id) say({ tone: 'error', text: `${validationMessage(error, 'The signature couldn’t be updated.')} Nothing was changed.` });
-      }
-    });
+  function markSigned(): void {
+    if (blocked) void move(blocked.stage, blocked.choices, 'signed');
   }
 
   return {
-    busy, message, say, blocked, asking, start, markSignature,
+    busy, message, say, blocked, asking, start, markSigned,
     confirm: (choices) => { if (asking) void move(asking.stage, { reviewerId: asking.reviewerId, ...choices }); },
     cancel: () => setAsking(undefined),
   };
