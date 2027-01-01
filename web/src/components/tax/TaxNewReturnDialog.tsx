@@ -168,6 +168,8 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
   const [saved, setSaved] = useState<TaxReturnSummary>();
   const [busy, run] = useSingleFlight();
   const formRef = useRef<HTMLFormElement>(null);
+  // The stages being loaded for a save, dropped when the form goes away first.
+  const stageLoad = useRef<AbortController>(null);
   // Goes up with each refused save, to move the cursor to the first problem.
   const [refusals, setRefusals] = useState(0);
 
@@ -186,6 +188,8 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
     setRestored(Boolean(stored));
     setDraft(stored ?? { ...emptyStartDraft(), ...(clientId ? { who: 'have' as const, tax_client_id: clientId } : {}) });
   }, [open, draftKey, clientId]);
+
+  useEffect(() => (open ? () => stageLoad.current?.abort() : undefined), [open]);
 
   // The client's name arrives after the form opens when it starts from the client's page.
   useEffect(() => {
@@ -267,11 +271,16 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
       let known = stages;
       if (known.length === 0 && sending.stage_id === null) {
         // The page's list hasn't loaded, or couldn't. Without it the return would start in no stage.
+        const leaving = new AbortController();
+        stageLoad.current = leaving;
         try {
-          known = await taxPracticeApi.listWorkflowStages();
+          known = await taxPracticeApi.listWorkflowStages(leaving.signal);
         } catch {
+          if (leaving.signal.aborted) return;
           return refuse({}, 'We couldn’t load your stages, so nothing was saved. Check your connection and try again.');
         }
+        // They went back before anything was sent, so nothing is started.
+        if (leaving.signal.aborted) return;
       }
       try {
         const started = await taxPracticeApi.startReturn(startInput(sending, known, today));
