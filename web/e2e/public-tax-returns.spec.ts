@@ -386,7 +386,11 @@ for (const viewport of VIEWPORTS) {
       await expect(menuToggle).toHaveCount(phone ? 1 : 0);
       if (phone) await menuToggle.click();
       await expect(page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'Returns', exact: true })).toHaveAttribute('aria-current', 'page');
-      if (phone) await page.getByRole('button', { name: 'Close navigation' }).click();
+      if (phone) {
+        expect(await smallTargets(page, '[data-nav-group="tax"] a')).toEqual([]);
+        await page.getByRole('button', { name: 'Close navigation' }).click();
+        await expect(page.locator('[data-dialog-portal]')).toHaveCount(0);
+      }
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) {
         await expect(page.getByRole('list', { name: 'Returns' }).getByText('Due Apr 15, 2027').first()).toBeVisible();
