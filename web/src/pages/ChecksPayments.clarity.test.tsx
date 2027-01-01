@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { rowAction, rowActionNames } from '@/test-support/rowActions';
@@ -11,18 +11,20 @@ import { ChecksPayments } from './ChecksPayments';
 
 // Fictional payments and a fictional client. What each payment offers, and how a new one starts.
 const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
-const companyState = vi.hoisted(() => ({ viewOnly: false }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 7, activeOrganizationId: 1, activeCompany: { id: 7, workspace_can_write: !companyState.viewOnly } }) }));
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: () => false }) }));
+const companyState = vi.hoisted(() => ({ viewOnly: false, demo: false, admin: false }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 7, activeOrganizationId: 1, activeCompany: { id: 7, organization_id: 1, demo: companyState.demo, workspace_can_write: !companyState.viewOnly } }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { organization_id: 1 }, hasCapability: (key: string) => companyState.admin && key === 'catch_up_checks' }) }));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => null }));
 const owed = (authority: string) => ({
-  pay_period_id: 4, authority, category: 'x', period_start: '2026-11-16', period_end: '2026-11-30', unreserved_amount: 500, entry_ids: [91],
+  pay_period_id: 4, authority, category: 'x', period_start: '2026-11-16', period_end: '2026-11-30', unreserved_amount: 500, entry_ids: [91], categories: [{ category: 'retirement_employee', amount: 500 }],
 }) as unknown as PayrollLiabilityCenterObligation;
 vi.mock('@/components/payroll/PayrollLiabilityCenter', () => ({
   PayrollLiabilityCenter: ({ onPrepare, readOnly }: { readOnly?: boolean; onPrepare: (obligations: PayrollLiabilityCenterObligation[], options?: { paid?: boolean }) => void }) => <>
     <p>{readOnly ? 'Taxes owed, view only' : 'Taxes owed'}</p>
     <button type="button" onClick={() => onPrepare([owed('Guam Department of Revenue and Taxation')])}>Prepare</button>
     <button type="button" onClick={() => onPrepare([owed('United States Treasury')], { paid: true })}>Already paid</button>
+    <button type="button" onClick={() => onPrepare([owed('Guam Department of Revenue and Taxation')], { paid: true })}>Already paid DRT</button>
+    <button type="button" onClick={() => onPrepare([owed('Demo Benefit Plan')], { paid: true })}>Already paid plan</button>
   </>,
 }));
 
@@ -53,9 +55,10 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); companyState.viewOnly = false; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); Object.assign(companyState, { viewOnly: false, demo: false, admin: false }); });
 
-const renderPage = (path = '/checks-payments') => render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+const Where = () => { const { pathname, search } = useLocation(); return <output aria-label="Address">{pathname + search}</output>; };
+const renderPage = (path = '/checks-payments') => render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments /><Where /></FeedbackProvider></MemoryRouter>);
 const rowOf = async (name: string) => (await screen.findByText(name)).closest('[data-payment-id]') as HTMLElement;
 const what = () => screen.getByRole('combobox', { name: 'What is this payment for?' }) as HTMLSelectElement;
 
@@ -128,6 +131,71 @@ it('keeps the choice a tax owed already made, and starts a paid Treasury payment
   expect(what().selectedOptions[0].textContent).toBe('Federal payroll tax payment');
   expect((screen.getByLabelText('Payment method') as HTMLSelectElement).value).toBe('eftps');
   expect(screen.getByText('On the saved payment, choose Mark Paid and enter the confirmation number.')).toBeTruthy();
+});
+
+const openPaid = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+  renderPage('/checks-payments?tab=taxes-owed');
+  await user.click(await screen.findByRole('button', { name }));
+  await screen.findByText('Pays the taxes owed for 1 payday');
+};
+const steps = () => screen.getByText('Pays the taxes owed for 1 payday').parentElement!.textContent!;
+const method = () => screen.getByLabelText('Payment method') as HTMLSelectElement;
+
+it('takes a Guam DRT check already handed over to Catch up past payments, saved with its payday and amount', async () => {
+  companyState.admin = true;
+  const user = userEvent.setup();
+  await openPaid(user, 'Already paid DRT');
+  expect(method().value).toBe('check');
+  expect(steps()).toContain('Catch up past payments opens with this check ready to pick.');
+  expect(steps()).not.toMatch(/Mark Paid|confirmation number/);
+  expect(screen.queryByLabelText('Confirmation number')).toBeNull();
+  expect(screen.queryByText(/Before printing on live check stock/)).toBeNull();
+  await user.type(screen.getByRole('textbox', { name: 'Check number' }), '4410');
+  await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+  await waitFor(() => expect(screen.getByLabelText('Address').textContent).toBe('/checks-payments/catch-up?payment=77'));
+  expect(sent).toEqual([expect.objectContaining({ check_number: '4410', amount: 500, pay_period_id: 4, liability_entry_ids: [91], payment_method: 'check', confirmation_number: null })]);
+});
+
+it('refuses a paid date before the payroll ended, which could not be caught up', async () => {
+  companyState.admin = true;
+  const user = userEvent.setup();
+  await openPaid(user, 'Already paid DRT');
+  fireEvent.change(screen.getByLabelText('Payment date'), { target: { value: '2026-11-29' } });
+  await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+  expect(await screen.findByText('The payment date can’t be before the payroll ended, Nov 30, 2026.')).toBeTruthy();
+  expect(sent).toHaveLength(0);
+});
+
+it('sends staff who can’t catch up checks to a firm admin, and stays on the saved payment', async () => {
+  const user = userEvent.setup();
+  await openPaid(user, 'Already paid DRT');
+  expect(steps()).toContain('Ask a firm admin to mark it paid in Catch up past payments.');
+  await user.click(screen.getByRole('button', { name: 'Prepare payment' }));
+  await waitFor(() => expect(screen.getByLabelText('Address').textContent).toContain('payment=77'));
+  expect(screen.getByLabelText('Address').textContent).not.toContain('catch-up');
+});
+
+it.each([['a check catch-up can’t record', 'Already paid plan', false], ['a client catch-up doesn’t cover', 'Already paid DRT', true]])('gives the steps that work for %s', async (_case, name, demo) => {
+  Object.assign(companyState, { admin: true, demo });
+  const user = userEvent.setup();
+  await openPaid(user, name);
+  expect(steps()).toContain('open Print checks and get this check ready');
+  expect(steps()).toContain('choose Mark Paid');
+  expect(steps()).not.toMatch(/Catch up|confirmation number/);
+});
+
+it('mentions a confirmation number only for a method that needs one', async () => {
+  const user = userEvent.setup();
+  await openPaid(user, 'Already paid DRT');
+  for (const electronic of ['ach', 'eftps', 'wire', 'card']) {
+    await user.selectOptions(method(), electronic);
+    expect(steps()).toContain('enter the confirmation number');
+  }
+  for (const plain of ['cash', 'other']) {
+    await user.selectOptions(method(), plain);
+    expect(steps()).toContain('choose Mark Paid.');
+    expect(steps()).not.toContain('confirmation number');
+  }
 });
 
 it('gives each payment one main action, and the rest under More', async () => {

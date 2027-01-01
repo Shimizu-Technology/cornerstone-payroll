@@ -9,6 +9,7 @@ describe('saved payee helpers', () => {
     expect(paymentTypeName('tax_deposit', 'Treasurer of Guam')).toBe('Income tax payment');
     // The Treasury gets Social Security and Medicare, not Guam income tax.
     expect(paymentTypeName('tax_deposit', 'United States Treasury')).toBe('Federal payroll tax payment');
+    for (const typed of ['united states treasury', ' UNITED  STATES TREASURY ']) expect(paymentTypeName('tax_deposit', typed)).toBe('Federal payroll tax payment');
     expect(paymentTypeName('vendor', 'Harbor Supply Demo')).toBe('Vendor');
   });
 

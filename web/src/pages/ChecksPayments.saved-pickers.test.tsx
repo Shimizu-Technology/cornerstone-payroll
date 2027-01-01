@@ -113,6 +113,32 @@ async function pick(user: ReturnType<typeof userEvent.setup>, name: RegExp) {
 }
 
 describe('ChecksPayments saved payee and template pickers', () => {
+  it('takes back the month GRT brought when the saved payee is cleared', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await pick(user, /Island Power Co/);
+    expect(select('Tax/reporting period').value).toBe('none');
+    await user.selectOptions(select('What is this payment for?'), 'grt');
+    expect(select('Tax/reporting period').value).toBe('month');
+    await user.click(screen.getByRole('button', { name: /^Clear/ }));
+    await user.click(await screen.findByRole('button', { name: 'Clear and lose changes' }));
+    expect(select('What is this payment for?').value).toBe('');
+    expect(select('Tax/reporting period').value).toBe('none');
+  });
+
+  it('keeps a period the person chose when the saved payee is cleared', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await pick(user, /Island Power Co/);
+    await user.selectOptions(select('What is this payment for?'), 'grt');
+    await user.selectOptions(select('Tax/reporting period'), 'quarter');
+    await user.click(screen.getByRole('button', { name: /^Clear/ }));
+    await user.click(await screen.findByRole('button', { name: 'Clear and lose changes' }));
+    expect(select('Tax/reporting period').value).toBe('quarter');
+  });
+
   it('prefills from a template, keeps every field editable, and saves through the same create request', async () => {
     const user = userEvent.setup();
     renderPage();

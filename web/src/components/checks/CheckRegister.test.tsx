@@ -406,6 +406,30 @@ describe('CheckRegister', () => {
       expect(screen.queryByText('A check number search looks at every date.')).toBeNull();
     });
 
+    it('shows every outstanding check, however old, in one press, and goes back in another', async () => {
+      const user = userEvent.setup();
+      answer();
+      render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+      await screen.findByText('Mo Shimizu');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Which checks' }), 'payroll_item');
+      await user.type(screen.getByRole('searchbox', { name: 'Search the register' }), 'Harbor');
+      const button = screen.getByRole('button', { name: 'Outstanding checks, any date' });
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+      await user.click(button);
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(
+        { from: '1900-01-01', to: '9999-12-31', status: 'issued', q: undefined, source: undefined, page: 1, per_page: 25 }));
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      expect((await screen.findByRole('region', { name: 'Check totals' })).textContent).toContain('Checks on any date');
+      expect(screen.getByText(/checks? on any date/, { selector: 'p' }).textContent).not.toContain('Includes checks not issued yet');
+      // A check printed but never marked issued isn't among them, so the page says where it is.
+      await user.click(screen.getByRole('button', { name: 'Show checks not marked issued' }));
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ from: '1900-01-01', status: 'prepared' })));
+
+      await user.click(button);
+      await user.click(button);
+      await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ from: ninetyBack, to: today, status: undefined })));
+    });
+
     it('offers every date when nothing is found in these', async () => {
       const user = userEvent.setup();
       answer([]);

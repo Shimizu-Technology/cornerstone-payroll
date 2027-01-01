@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
@@ -190,6 +190,57 @@ it('shows the paydays and amounts a combined payment covers before it prepares a
   fireEvent.click(screen.getByRole('button', { name: 'Prepare combined $150,000.00 payment' }));
   fireEvent.click(screen.getByRole('button', { name: 'Continue to the payment' }));
   expect(onPrepare).toHaveBeenCalledExactlyOnceWith(twoPaydays.obligations);
+});
+
+describe('a combined payment window left open', () => {
+  const open = (props: Partial<Parameters<typeof PayrollLiabilityCenter>[0]> = {}) => {
+    const onPrepare = vi.fn();
+    const view = (changes: Partial<Parameters<typeof PayrollLiabilityCenter>[0]> = {}) => <MemoryRouter><PayrollLiabilityCenter center={twoPaydays}
+      selectedCompanyId={7} loading={false} error={null} onPrepare={onPrepare} onUpdated={vi.fn()} {...props} {...changes} /></MemoryRouter>;
+    const { rerender } = render(view());
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare combined $150,000.00 payment' }));
+    return { onPrepare, update: (changes: Partial<Parameters<typeof PayrollLiabilityCenter>[0]>) => rerender(view(changes)) };
+  };
+  const [first, second] = twoPaydays.obligations;
+
+  it('shows and prepares the newest amounts, and says they changed', () => {
+    const { onPrepare, update } = open();
+    expect(screen.queryByRole('alert')).toBeNull();
+    update({ loading: true });
+    expect((screen.getByRole('button', { name: 'Checking the amounts…' }) as HTMLButtonElement).disabled).toBe(true);
+
+    const changed = { ...first, unreserved_amount: 80000, outstanding_amount: 80000 };
+    update({ center: { ...twoPaydays, obligations: [changed, second] } });
+    const dialog = screen.getByRole('dialog', { name: 'One payment for 2 paydays' });
+    expect(within(dialog).getByText('$130,000.00')).toBeTruthy();
+    expect(within(dialog).queryByText('$100,000.00')).toBeNull();
+    expect(within(dialog).getByRole('alert').textContent).toContain('The taxes owed changed while this was open.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue with the new amounts' }));
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith([changed, second]);
+  });
+
+  it('says nothing changed when the same figures load again', () => {
+    const { onPrepare, update } = open();
+    const reloaded = { ...twoPaydays, obligations: twoPaydays.obligations.map((row) => ({ ...row })) };
+    update({ center: reloaded });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to the payment' }));
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith(reloaded.obligations);
+  });
+
+  it.each<[string, Partial<Parameters<typeof PayrollLiabilityCenter>[0]>]>([
+    ['another client is chosen', { selectedCompanyId: 8 }],
+    ['another client’s figures arrive', { selectedCompanyId: 8, center: { ...twoPaydays, company_id: 8 } }],
+    ['the person can only view', { readOnly: true }],
+    ['one payday is left', { center: { ...twoPaydays, obligations: [first, { ...second, unreserved_amount: 0 }] } }],
+  ])('closes for good when %s', (_when, changes) => {
+    const { onPrepare, update } = open();
+    update(changes);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    update({});
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onPrepare).not.toHaveBeenCalled();
+  });
 });
 
 it('sends Already paid this? to the payment form for that payday', () => {

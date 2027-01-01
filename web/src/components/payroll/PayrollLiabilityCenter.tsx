@@ -67,15 +67,54 @@ const CATEGORY_LABELS: Record<string, string> = {
   other_payroll_liability: 'Other payroll liability',
 };
 
+/** One agency's payment for several paydays, before it is prepared. */
+interface Combining {
+  companyId: number;
+  authority: string;
+  /** The paydays and amounts as they were when the window opened. */
+  opened: string;
+}
+
+// What a payment would cover now: an unpaid payday with something not prepared yet.
+function preparable(obligations: PayrollLiabilityCenterObligation[]) {
+  return obligations.filter((item) => item.status !== 'paid' && item.unreserved_amount > 0);
+}
+
+function coverage(obligations: PayrollLiabilityCenterObligation[]): string {
+  return obligations.map((item) => `${item.key}=${Math.round(item.unreserved_amount * 100)}`).join('|');
+}
+
+/**
+ * Taxes owed, and the window that shows what a combined payment covers. The
+ * window keeps only the client and the agency: its paydays and amounts always
+ * come from the newest figures, and it closes once there is nothing to combine.
+ */
+export function PayrollLiabilityCenter(props: Props) {
+  const { center, selectedCompanyId, loading, error, readOnly = false, onPrepare } = props;
+  const [combining, setCombining] = useState<Combining | null>(null);
+  const covered = combining && center && !readOnly && !error && center.company_id === combining.companyId
+    && (selectedCompanyId === null || selectedCompanyId === combining.companyId)
+    ? preparable(unpaidByAgency(center).find((group) => group.authority === combining.authority)?.obligations ?? []) : [];
+  // Closed for good, so it can't come back by itself after a switch there and back.
+  if (combining && covered.length < 2) setCombining(null);
+  return <>
+    <LiabilityCenter {...props} onCombine={(authority, obligations) => {
+      if (center) setCombining({ companyId: center.company_id, authority, opened: coverage(obligations) });
+    }} />
+    {combining && covered.length > 1 && <CombinedPaymentDialog obligations={covered} checking={loading} changed={coverage(covered) !== combining.opened}
+      onClose={() => setCombining(null)} onContinue={() => { setCombining(null); onPrepare(covered); }} />}
+  </>;
+}
+
 // Every unpaid amount always shows, whatever its date, so last December's
 // taxes don't drop off on January 1. The date range narrows only the paid
 // history listed below them. Record payment always reads the whole center.
-export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, paydayId, loading, error, readOnly = false, onPrepare, onUpdated }: Props) {
+function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, paydayId, loading, error, readOnly = false, onPrepare, onUpdated, onCombine }: Props & {
+  onCombine: (authority: string, obligations: PayrollLiabilityCenterObligation[]) => void;
+}) {
   const firm = useFirmName();
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
-  // The paydays one combined payment would cover, shown before it is prepared.
-  const [combining, setCombining] = useState<PayrollLiabilityCenterObligation[] | null>(null);
   const [paidFrom, setPaidFrom] = useState(() => `${guamBusinessDate().slice(0, 4)}-01-01`);
   const [paidTo, setPaidTo] = useState(() => guamBusinessDate());
   const [firstPage, setFirstPage] = useState<RemittanceEstimateFirstPage | null>(null);
@@ -86,7 +125,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
     activeFirstPage?.rows.map(row => [`${row.pay_period_id}:${row.authority}`, row]),
   ), [activeFirstPage]);
 
-  const unpaidGroups = useMemo(() => groupByAuthority((center?.obligations ?? []).filter((obligation) => obligation.status !== 'paid')), [center]);
+  const unpaidGroups = useMemo(() => (center ? unpaidByAgency(center) : []), [center]);
   const unpaidByMonth = useMemo(() => {
     const months = new Map<string, number>();
     for (const { pay_date, outstanding_amount } of center?.obligations ?? []) {
@@ -195,7 +234,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
           {unpaidGroups.map(({ authority, obligations }) => {
             const unreserved = obligations.reduce((sum, item) => sum + Math.max(item.unreserved_amount, 0), 0);
             const outstanding = obligations.reduce((sum, item) => sum + item.outstanding_amount, 0);
-            const preparable = obligations.filter((item) => item.unreserved_amount > 0);
+            const combinable = preparable(obligations);
             return (
               <section key={authority} className="p-4 sm:p-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -205,7 +244,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
                     <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} hasMoreEstimates={activeFirstPage?.pagination.next_page != null} asOf={center.as_of}
                       firm={sentenceStart(firm)} settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} />
                   </div>
-                  {!readOnly && preparable.length > 1 && <Button type="button" wrap className="lg:shrink-0" onClick={() => setCombining(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
+                  {!readOnly && combinable.length > 1 && <Button type="button" wrap className="lg:shrink-0" onClick={() => onCombine(authority, combinable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
 
                 <div className="@container mt-4 overflow-hidden rounded-xl border border-neutral-200">
@@ -276,7 +315,6 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, estimateSett
 
         </>}
       </RemittanceRecordingPanel>
-      {combining && <CombinedPaymentDialog obligations={combining} onClose={() => setCombining(null)} onContinue={() => { setCombining(null); onPrepare(combining); }} />}
       <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
     </Card>
   );
@@ -356,8 +394,12 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
 }
 
 /** What one combined payment covers, before anything is prepared. */
-function CombinedPaymentDialog({ obligations, onClose, onContinue }: {
+function CombinedPaymentDialog({ obligations, checking, changed, onClose, onContinue }: {
   obligations: PayrollLiabilityCenterObligation[];
+  /** The figures are loading again: nothing continues until they are in. */
+  checking: boolean;
+  /** The paydays or amounts are not the ones the window opened with. */
+  changed: boolean;
   onClose: () => void;
   onContinue: () => void;
 }) {
@@ -369,6 +411,9 @@ function CombinedPaymentDialog({ obligations, onClose, onContinue }: {
           <DialogTitle>One payment for {obligations.length} paydays</DialogTitle>
           <DialogDescription>To {obligations[0].authority}. Nothing is saved yet; the next step opens the payment to check.</DialogDescription>
         </DialogHeader>
+        {changed && <p role="alert" className="mt-4 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900">
+          The taxes owed changed while this was open. These are the new paydays and amounts. Check them before you continue.
+        </p>}
         <ul aria-label="Paydays covered" className="mt-4 divide-y divide-neutral-200 rounded-xl border border-neutral-200 text-sm">
           {obligations.map((item) => (
             <li key={item.key} className="flex items-baseline justify-between gap-4 px-4 py-3">
@@ -384,7 +429,7 @@ function CombinedPaymentDialog({ obligations, onClose, onContinue }: {
         <p className="mt-3 flex justify-between gap-4 px-4 text-base font-semibold text-neutral-950"><span>Total</span><span className="whitespace-nowrap tabular-nums">{formatCurrency(total)}</span></p>
         <DialogFooter className="mt-4">
           <Button type="button" variant="outline" onClick={onClose}>Not now</Button>
-          <Button type="button" onClick={onContinue}>Continue to the payment</Button>
+          <Button type="button" onClick={onContinue} loading={checking} loadingLabel="Checking the amounts…">{changed ? 'Continue with the new amounts' : 'Continue to the payment'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -393,6 +438,11 @@ function CombinedPaymentDialog({ obligations, onClose, onContinue }: {
 
 function balanceText(amount: number): string {
   return amount < 0 ? `Overpaid by ${formatCurrency(-amount)}` : `Still owed ${formatCurrency(amount)}`;
+}
+
+/** Everything not fully paid, by agency. */
+function unpaidByAgency(center: PayrollLiabilityCenterData) {
+  return groupByAuthority(center.obligations.filter((obligation) => obligation.status !== 'paid'));
 }
 
 /** Each agency's unpaid payrolls, newest payday first. */

@@ -225,6 +225,56 @@ describe('PayrollLiabilityCenter', () => {
     expect(onPrepare).not.toHaveBeenCalled();
   });
 
+  const recordingCenter = { ...center, remittance_recording_enabled: true };
+  const renderRecording = () => {
+    const onPrepare = vi.fn();
+    render(<PayrollLiabilityCenter center={recordingCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={onPrepare} onUpdated={vi.fn()} />);
+    return onPrepare;
+  };
+  const recordingPage = (periods: number[], next_page: number | null) => ({ withdraw_only: false, next_page, periods: periods.map((id) => ({ id })), reservations: [], settlements: [] });
+  const paidLinks = () => screen.queryAllByRole('button', { name: 'Already paid this?' });
+
+  it('says recorded payments couldn’t load, with Try again, and never offers the flow without proof', async () => {
+    recordingMocks.get.mockRejectedValueOnce(new ApiError('Temporary server error', 500))
+      .mockResolvedValueOnce(recordingPage(center.obligations.map((row) => row.pay_period_id), null));
+    const onPrepare = renderRecording();
+    expect((await screen.findByRole('alert')).textContent).toContain('couldn’t be loaded');
+    expect(paidLinks()).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(paidLinks().length).toBeGreaterThan(0));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await userEvent.click(paidLinks()[0]);
+    expect(await screen.findByRole('dialog', { name: 'Record payment' })).toBeTruthy();
+    expect(onPrepare).not.toHaveBeenCalled();
+  });
+
+  it('loads the page a payday is on, then opens Record payment for it', async () => {
+    const payday = center.obligations[1];
+    recordingMocks.get.mockReset().mockResolvedValueOnce(recordingPage([901], 2))
+      .mockResolvedValueOnce(recordingPage([902], 3)).mockRejectedValueOnce(new ApiError('Temporary server error', 500))
+      .mockResolvedValueOnce(recordingPage([payday.pay_period_id], null));
+    const onPrepare = renderRecording();
+    const row = screen.getByRole('button', { name: 'Prepare $124.00' }).parentElement!;
+    await userEvent.click(await within(row).findByRole('button', { name: 'Already paid this?' }));
+    // The third page failed: it says so on that payday and picks up from there.
+    expect((await within(row).findByRole('alert')).textContent).toContain('couldn’t be loaded');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await userEvent.click(within(row).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('dialog', { name: 'Record payment' })).toBeTruthy();
+    expect((screen.getByLabelText('Recipient') as HTMLSelectElement).value).toBe(payday.authority);
+    expect(recordingMocks.get.mock.calls.map(([, , page]) => page)).toEqual([undefined, 2, 3, 3]);
+    expect(onPrepare).not.toHaveBeenCalled();
+  });
+
+  it('says so when no page has the payday', async () => {
+    recordingMocks.get.mockReset().mockResolvedValue(recordingPage([901], null));
+    const onPrepare = renderRecording();
+    const row = screen.getByRole('button', { name: 'Prepare $124.00' }).parentElement!;
+    await userEvent.click(await within(row).findByRole('button', { name: 'Already paid this?' }));
+    expect((await within(row).findByRole('alert')).textContent).toContain('can’t be recorded for this payday yet');
+    expect(onPrepare).not.toHaveBeenCalled();
+  });
+
   it('marks a firm date from a draft DRT rule in the date editor', () => {
     const [first, second, drt] = center.obligations;
     const withDraft = { ...center, obligations: [

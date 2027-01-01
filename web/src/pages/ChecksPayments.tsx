@@ -8,7 +8,9 @@ import { formatDate, payPeriodEnding } from '@/lib/display-date';
 import { stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { canCatchUpTaxCheck, catchUpPath } from '@/pages/check-catch-up/catchUps';
+import { useCatchUpClient, useCatchUpCompany } from '@/pages/check-catch-up/useCatchUpCompany';
 import { Ban, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Copy, Download, FileText, Landmark, Link2, Pencil, Printer, Search, Trash2 } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
@@ -235,7 +237,10 @@ export function ChecksPayments() {
   // Create payment was pressed with a required field blank: each one says so.
   const [showMissing, setShowMissing] = useState(false);
   // The form was opened from "Already paid this?" on Taxes owed.
-  const [alreadyPaid, setAlreadyPaid] = useState(false);
+  const [alreadyPaid, setAlreadyPaid] = useState<PayrollLiabilityCenterObligation | null>(null);
+  const navigate = useNavigate();
+  const catchUpClient = useCatchUpClient();
+  const catchUpCompany = useCatchUpCompany();
   const [optionalOpen, setOptionalOpen] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('active');
@@ -557,6 +562,17 @@ export function ChecksPayments() {
   useScrollToLinkedPayment(linkedPaymentRef, pageRef, tab === 'payments' ? focusedPaymentId : null,
     !loading && (linkedInList || linkedLoadedFor === focusedPaymentId));
 
+  // How a payment already made gets marked paid once it's saved. A paper
+  // check waits for Print checks, which one already handed over never goes
+  // through, so a Guam income tax check is caught up instead. The server
+  // catches up no other agency's check.
+  const paidRoute: PaidRoute | null = !alreadyPaid || form.liability_entry_ids.length === 0 ? null
+    : form.payment_method !== 'check' ? 'mark-paid'
+      : !catchUpClient || !canCatchUpTaxCheck(form, alreadyPaid.period_end) ? 'print-checks'
+        : catchUpCompany ? 'catch-up' : 'ask-admin';
+  // A caught-up check carries no confirmation number: the server takes one to mean it's already recorded.
+  const caughtUp = paidRoute === 'catch-up' || paidRoute === 'ask-admin';
+
   const handleCreate = async (options: PaymentSaveOptions = {}) => {
     // One create at a time in a view: a double click, or answering a question
     // while the button's create is still out, sends nothing more. The state
@@ -571,6 +587,11 @@ export function ChecksPayments() {
       return;
     }
 
+    if (caughtUp && alreadyPaid && form.payment_date && form.payment_date < alreadyPaid.period_end) {
+      setError(`The payment date can’t be before the payroll ended, ${formatDate(alreadyPaid.period_end)}.`);
+      return;
+    }
+
     const payload = {
       pay_period_id: form.pay_period_id,
       payable_to: form.payable_to.trim(),
@@ -580,7 +601,7 @@ export function ChecksPayments() {
       ...periodPayload(form),
       due_date: form.due_date || null,
       payment_date: form.payment_date || null,
-      confirmation_number: form.confirmation_number.trim() || null,
+      confirmation_number: caughtUp ? null : form.confirmation_number.trim() || null,
       payment_method: form.payment_method,
       liability_entry_ids: form.liability_entry_ids,
       memo: form.memo.trim() || undefined,
@@ -618,7 +639,8 @@ export function ChecksPayments() {
       const response = await nonEmployeeChecksApi.create(payload, saveOptions);
       const created = response.non_employee_check;
       const number = created.check_number;
-      notify({ tone: 'success', message: submitted.payment_method === 'check' && !number
+      notify({ tone: 'success', message: caughtUp ? `Check to ${payload.payable_to} saved. It isn’t marked paid yet.`
+        : submitted.payment_method === 'check' && !number
         ? `Draft check to ${payload.payable_to} saved without a number. Add a number before printing it.`
         : submitted.payment_method === 'check' ? `Check to ${payload.payable_to} created.`
           : `Draft ${submitted.payment_method === 'eftps' ? 'EFTPS ' : ''}payment to ${payload.payable_to} saved.` });
@@ -630,6 +652,10 @@ export function ChecksPayments() {
       setForm(initialFormState());
       setSavedPick(null);
       setSavedConfirm(null);
+      if (landHere && paidRoute === 'catch-up') {
+        navigate(catchUpPath(created.id));
+        return;
+      }
       // Land on the new payment, outlined, as a payment link does: it may be
       // far down the list or on another page of it.
       if (landHere) {
@@ -686,7 +712,7 @@ export function ChecksPayments() {
   // fillSuggestion false shows the suggested number beside the empty field
   // (with "Use #N") without writing it in: liability Prepare leaves the
   // number blank, so saving it as is makes a draft.
-  const openForm = (next: FormState, { fillSuggestion = true, paid = false }: { fillSuggestion?: boolean; paid?: boolean } = {}) => {
+  const openForm = (next: FormState, { fillSuggestion = true, paid = null }: { fillSuggestion?: boolean; paid?: PayrollLiabilityCenterObligation | null } = {}) => {
     setError(null);
     setShowMissing(false);
     setAlreadyPaid(paid);
@@ -743,7 +769,9 @@ export function ChecksPayments() {
     setQuestion(null);
     setSavedConfirm(null);
     const cleared = clearPick(form, savedPick);
-    setForm((current) => withPrefillFields(current, cleared));
+    // The period a type brought with it goes when that type does.
+    const period = periodForNewType({ ...cleared, check_type: form.check_type }, cleared.check_type);
+    setForm((current) => withPrefillFields(current, { ...cleared, ...period }));
     setSavedPick(null);
   };
 
@@ -792,7 +820,7 @@ export function ChecksPayments() {
         service_period: formatDateRange(obligation.period_start, obligation.period_end),
         amount: Math.max(obligation.unreserved_amount, 0).toFixed(2),
       })),
-    }, { fillSuggestion: false, paid });
+    }, { fillSuggestion: false, paid: paid ? obligations[0] : null });
     window.requestAnimationFrame(() => appScroller().scrollTo({ top: 0, behavior: 'smooth' }));
   };
 
@@ -1297,7 +1325,7 @@ export function ChecksPayments() {
                 </Select>
               )}
   </>;
-  const optionalFilled = [form.due_date && 'due date', form.confirmation_number.trim() && 'confirmation number', form.reference_number.trim() && 'reference',
+  const optionalFilled = [form.due_date && 'due date', !caughtUp && form.confirmation_number.trim() && 'confirmation number', form.reference_number.trim() && 'reference',
     form.description.trim() && 'description', form.line_items.length > 0 && 'detail lines'].filter(Boolean);
 
   const filtering = statusFilter !== 'active' || typeFilter !== 'all' || Boolean(query) || Boolean(fromDate) || Boolean(toDate);
@@ -1382,10 +1410,9 @@ export function ChecksPayments() {
             {form.liability_entry_ids.length > 0 && (
               <div className="mb-4 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-6 text-primary-950">
                 <p className="font-semibold">Pays the taxes owed for {form.line_items.length} payday{form.line_items.length === 1 ? '' : 's'}</p>
-                {alreadyPaid
+                {paidRoute
                   ? <ol className="mt-1 list-inside list-decimal">
-                      <li>Choose how it was paid and the date, then choose Prepare payment.</li>
-                      <li>On the saved payment, choose Mark Paid and enter the confirmation number.</li>
+                      {paidSteps(paidRoute, form.payment_method).map((step) => <li key={step}>{step}</li>)}
                     </ol>
                   : <p className="mt-1">It counts as paid only after you choose Mark Paid on the saved payment.</p>}
               </div>
@@ -1453,7 +1480,8 @@ export function ChecksPayments() {
               </div>
               <Input
                 label="Payment date"
-                helperText="Planned issue date. Confirming paid is a separate step."
+                helperText={paidRoute ? 'The day it was paid.' : 'Planned issue date. Confirming paid is a separate step.'}
+                max={paidRoute ? guamBusinessDate() : undefined}
                 type="date"
                 value={form.payment_date}
                 onChange={e => editForm(p => ({ ...p, payment_date: e.target.value }))}
@@ -1524,12 +1552,12 @@ export function ChecksPayments() {
                 value={form.due_date}
                 onChange={e => editForm(p => ({ ...p, due_date: e.target.value }))}
               />
-              <Input
+              {!caughtUp && <Input
                 label="Confirmation number"
                 placeholder="e.g., GRT-2026-05"
                 value={form.confirmation_number}
                 onChange={e => editForm(p => ({ ...p, confirmation_number: e.target.value }))}
-              />
+              />}
               <Input
                 label="Reference number"
                 placeholder="e.g., invoice or tax voucher #"
@@ -1554,7 +1582,7 @@ export function ChecksPayments() {
             />
               </div>
             </details>
-            {form.payment_method === 'check' && <div className="mt-4 rounded-xl border border-primary-100 bg-primary-50 p-4 text-sm text-primary-900">
+            {form.payment_method === 'check' && !caughtUp && <div className="mt-4 rounded-xl border border-primary-100 bg-primary-50 p-4 text-sm text-primary-900">
               Payments &amp; check register uses the same stock type and X/Y alignment as payroll checks.
               Before printing on live check stock, test on plain paper or a photocopy of the real check first.
               {canUsePrinterProfiles && (
@@ -1575,7 +1603,7 @@ export function ChecksPayments() {
             )}
             {/* Stays on screen while the form scrolls, so saving is never out of sight. */}
             <div className="sticky bottom-(--app-sticky-bottom) z-10 -mx-4 -mb-4 mt-4 grid grid-cols-2 gap-2 rounded-b-xl border-t border-neutral-200 bg-white px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:-mx-5 sm:-mb-5 sm:flex sm:px-5">
-              <Button onClick={() => void handleCreate()} disabled={creating}>{creating ? 'Creating...' : form.liability_entry_ids.length > 0 ? 'Prepare payment' : 'Create payment'}</Button>
+              <Button onClick={() => void handleCreate()} disabled={creating}>{creating ? 'Creating...' : paidRoute === 'catch-up' ? 'Save and continue' : form.liability_entry_ids.length > 0 ? 'Prepare payment' : 'Create payment'}</Button>
               <Button variant="outline" onClick={() => { setShowForm(false); setQuestion(null); }} disabled={creating}>Cancel</Button>
             </div>
           </Card>
@@ -1749,10 +1777,10 @@ export function ChecksPayments() {
           </DialogHeader>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Input ref={paymentDateInput} label="Payment date" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} />
-            <Input label="Confirmation number" helperText={['ach', 'eftps', 'wire', 'card'].includes(payingCheck.payment_method) ? 'Required for this electronic payment.' : 'Optional reference.'} value={paymentConfirmation} onChange={(event) => setPaymentConfirmation(event.target.value)} />
+            <Input label="Confirmation number" helperText={CONFIRMED_METHODS.includes(payingCheck.payment_method) ? 'Required for this electronic payment.' : 'Optional reference.'} value={paymentConfirmation} onChange={(event) => setPaymentConfirmation(event.target.value)} />
           </div>
           <div className="mt-4 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-5 text-warning-900">Confirm only after the check was issued or the electronic transfer succeeded. A prepared payment is not the same as a paid liability.</div>
-          <DialogFooter className="mt-4"><Button type="button" variant="outline" onClick={() => setPayingCheck(null)} disabled={busyId !== null}>Cancel</Button><Button type="button" onClick={() => void handleMarkPaid()} disabled={busyId !== null || !paymentDate || (['ach', 'eftps', 'wire', 'card'].includes(payingCheck.payment_method) && !paymentConfirmation.trim())}>{busyId !== null ? 'Confirming…' : 'Confirm Paid'}</Button></DialogFooter>
+          <DialogFooter className="mt-4"><Button type="button" variant="outline" onClick={() => setPayingCheck(null)} disabled={busyId !== null}>Cancel</Button><Button type="button" onClick={() => void handleMarkPaid()} disabled={busyId !== null || !paymentDate || (CONFIRMED_METHODS.includes(payingCheck.payment_method) && !paymentConfirmation.trim())}>{busyId !== null ? 'Confirming…' : 'Confirm Paid'}</Button></DialogFooter>
         </DialogContent>}
       </Dialog>
 
@@ -1818,6 +1846,34 @@ function SavedPickNote({ pick, form }: { pick: AppliedPick; form: FormState }) {
 }
 
 const PAGE_SIZE = 25;
+
+/** Where a payment already made is marked paid once it's saved. */
+type PaidRoute = 'mark-paid' | 'catch-up' | 'ask-admin' | 'print-checks';
+
+const CONFIRMED_METHODS: OutgoingPaymentMethod[] = ['ach', 'eftps', 'wire', 'card'];
+
+function paidSteps(route: PaidRoute, method: OutgoingPaymentMethod): string[] {
+  const checkDetails = 'Enter the number on the check and the day it was paid';
+  if (route === 'catch-up') return [
+    `${checkDetails}, then choose Save and continue.`,
+    'Catch up past payments opens with this check ready to pick. Confirm it there and mark it paid. Nothing is printed.',
+  ];
+  if (route === 'ask-admin') return [
+    `${checkDetails}, then choose Prepare payment.`,
+    'Ask a firm admin to mark it paid in Catch up past payments. Don’t print it.',
+  ];
+  if (route === 'print-checks') return [
+    `${checkDetails}, then choose Prepare payment.`,
+    'On this payday’s Paychecks tab, open Print checks and get this check ready. You don’t need to print it again.',
+    'Back on the saved payment, choose Mark Paid.',
+  ];
+  return [
+    'Choose how it was paid and the day, then choose Prepare payment.',
+    CONFIRMED_METHODS.includes(method)
+      ? 'On the saved payment, choose Mark Paid and enter the confirmation number.'
+      : 'On the saved payment, choose Mark Paid.',
+  ];
+}
 
 const REQUIRED_IDS = { type: 'new-payment-type', payee: 'new-payment-payee', amount: 'new-payment-amount' } as const;
 

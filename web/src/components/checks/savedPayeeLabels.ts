@@ -17,13 +17,18 @@ export const PAYMENT_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   other: 'Other',
 };
 
+/** Whether a payee is this one, whatever its capitals and spacing. */
+export function isPayee(payableTo: string | null | undefined, name: string): boolean {
+  return payableTo?.trim().replace(/\s+/g, ' ').toLowerCase() === name.toLowerCase();
+}
+
 /**
  * A payment's type by name. The app files Social Security and Medicare paid to
  * the United States Treasury under the same stored type as Guam income tax,
  * so the payee decides which of the two it is called.
  */
 export function paymentTypeName(type: NonEmployeeCheckType, payableTo?: string | null): string {
-  if (type === 'tax_deposit' && payableTo?.trim() === 'United States Treasury') return 'Federal payroll tax payment';
+  if (type === 'tax_deposit' && isPayee(payableTo, 'United States Treasury')) return 'Federal payroll tax payment';
   return PAYMENT_TYPE_LABELS[type] ?? type;
 }
 
@@ -50,8 +55,9 @@ export const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
-export function paymentTypeLabel(type: NonEmployeeCheckType | null | undefined): string {
-  return type ? PAYMENT_TYPE_LABELS[type] ?? type : 'No default';
+/** A saved payee's usual type by name, or that it has none. */
+export function defaultTypeName(type: NonEmployeeCheckType | null | undefined, payableTo: string | null | undefined): string {
+  return type ? paymentTypeName(type, payableTo) : 'No default';
 }
 
 /** The placeholders a memo pattern uses that its period kind can't fill, or that don't exist. */

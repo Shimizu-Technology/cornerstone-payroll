@@ -34,6 +34,8 @@ const registerRows = [
     issue_state: 'issued', issue_state_on: '2026-12-31', issued_on: '2026-12-31', issued_by: 'Demo Admin', issuance_method: 'payment_confirmation' },
   { ...registerRow, source_id: 62, check_number: '4121', payee: 'Island Freight Demo', amount: '800.00', register_date: '2026-12-22', status: 'prepared',
     issue_state: 'printed', issue_state_on: '2026-12-22', issued_on: null, issued_by: null, issuance_method: null },
+  { ...registerRow, source_id: 60, check_number: '3987', payee: 'Old Banyan Repairs Demo', amount: '450.00', register_date: '2026-03-12', status: 'issued',
+    issue_state: 'issued', issue_state_on: '2026-03-12', issued_on: '2026-03-12', issued_by: 'Demo Admin', issuance_method: 'payment_confirmation' },
 ];
 const obligation = (key: number, authority: string, amount: number, extra: object = {}) => ({
   entry_ids: [key], firm_date_from_draft_drt: false, key: `${key}-${authority}`, pay_period_id: key, authority,
@@ -53,20 +55,36 @@ const liabilities = {
   payments: [],
 };
 
-async function mockApi(page: Page, { viewOnly = false }: { viewOnly?: boolean } = {}) {
+const catchUpRow = {
+  assumed_date: '2027-01-02', original_date: '2026-12-31', original_year: 2026, year_change: true, date_conflict: true, tax_year_1099: null, collisions: [],
+  before: { check_type: 'tax_deposit', payable_to: 'Treasurer of Guam', check_number: '4410', amount: '200000.00', created_at: '2027-01-02T00:00:00Z', printed_at: null },
+};
+
+async function mockApi(page: Page, { viewOnly = false, firmAdmin = false, recordingFails = false }: { viewOnly?: boolean; firmAdmin?: boolean; recordingFails?: boolean } = {}) {
+  let recordingBroken = recordingFails;
   const registerRequests: URLSearchParams[] = [];
   await page.clock.setFixedTime(new Date('2027-01-02T00:00:00Z'));
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
+    if (firmAdmin && request.method() === 'POST' && path.endsWith('/non_employee_checks')) {
+      const sent = request.postDataJSON().non_employee_check;
+      expect(sent).toMatchObject({ amount: 200000, pay_period_id: 5, liability_entry_ids: [5], payment_method: 'check', check_number: '4410' });
+      return route.fulfill({ status: 201, json: { non_employee_check: { ...base, ...sent, id: 90, check_status: 'unprinted', list_status: 'draft', liability_payment: true } } });
+    }
+    if (firmAdmin && path.endsWith('/check_catch_ups/preview')) return route.fulfill({ status: 201, json: { id: 20, cutoff: '2027-01-02', rows: [
+      { ...catchUpRow, id: 64, before: { ...catchUpRow.before, check_number: '4122', payable_to: 'Harbor Supply Demo', amount: '300.00', check_type: 'vendor' } },
+      { ...catchUpRow, id: 90, link: 'existing', pay_period_id: 5, end_date: '2026-12-27' },
+    ] } });
+    if (path.endsWith('/check_catch_ups')) return route.fulfill({ json: { check_catch_ups: [] } });
     if (request.method() !== 'GET') return route.fulfill({ status: 405, json: { error: 'Read only' } });
     if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
       id: 1, role: 'admin', name: 'Demo Admin', company_id: 1, organization_id: 1, assigned_company_ids: [1],
-      capabilities: ['payroll_operations', 'use_printer_profiles'],
+      capabilities: ['payroll_operations', 'use_printer_profiles', ...(firmAdmin ? ['catch_up_checks'] : [])],
     } } });
     if (path.endsWith('/companies')) return route.fulfill({ json: {
-      companies: [{ id: 1, name: 'Harbor Finch Demo', active: true, client_capabilities: [], ...(viewOnly ? { workspace_can_write: false } : {}) }],
+      companies: [{ id: 1, name: 'Harbor Finch Demo', organization_id: 1, active: true, client_capabilities: [], ...(viewOnly ? { workspace_can_write: false } : {}) }],
       can_switch_company: false, current_company_id: 1,
     } });
     if (path.endsWith('/non_employee_checks/next_check_number')) return route.fulfill({ json: { suggested_check_number: '4123', next_check_number: 4123 } });
@@ -76,15 +94,27 @@ async function mockApi(page: Page, { viewOnly = false }: { viewOnly?: boolean } 
     if (path.endsWith('/history')) return route.fulfill({ json: { history: [] } });
     if (path.endsWith('/check_register')) {
       registerRequests.push(url.searchParams);
-      const rows = url.searchParams.get('q') === 'Nobody' ? [] : registerRows;
+      const [from, status] = [url.searchParams.get('from') || '', url.searchParams.get('status')];
+      const rows = url.searchParams.get('q') === 'Nobody' ? [] : registerRows.filter((row) => row.register_date >= from && (!status || row.status === status));
+      const total = rows.reduce((sum, row) => sum + Number(row.amount), 0).toFixed(1);
       const none = { count: 0, amount: '0.0' };
       return route.fulfill({ json: { check_register: { from: url.searchParams.get('from'), to: url.searchParams.get('to'), rows,
-        summary: { count: rows.length, amount: '120800.0', active_amount: rows.length ? '120800.0' : '0.0', voided_count: 0, reconciled_count: 0, outstanding_count: rows.length, action_required_count: 0,
+        summary: { count: rows.length, amount: total, active_amount: total, voided_count: 0, reconciled_count: 0, outstanding_count: rows.length, action_required_count: 0,
           by_status: { unprepared: none, prepared: none, issued: none, cleared: none, replacement_required: none, voided: none, not_reconcilable: none } },
         pagination: { page: 1, per_page: 25, total_count: rows.length, total_pages: 1, next_page: null } } } });
     }
+    if (recordingFails && path.endsWith('/remittance_recording')) {
+      if (recordingBroken) {
+        recordingBroken = false;
+        return route.fulfill({ status: 500, json: { error: 'The server had a problem.' } });
+      }
+      // The older payday is on the second page of payrolls.
+      const second = url.searchParams.get('page') === '2';
+      return route.fulfill({ json: { withdraw_only: false, next_page: second ? null : 2, reservations: [], settlements: [],
+        periods: [second ? { id: 4, start_date: '2026-11-30', end_date: '2026-12-13', delivered_on: null } : { id: 5, start_date: '2026-12-14', end_date: '2026-12-27', delivered_on: null }] } });
+    }
     if (path.includes('/remittance_recording')) return route.fulfill({ status: 404, json: { error: 'Not enabled' } });
-    if (path.endsWith('/payroll_liability_center')) return route.fulfill({ json: { payroll_liability_center: liabilities } });
+    if (path.endsWith('/payroll_liability_center')) return route.fulfill({ json: { payroll_liability_center: { ...liabilities, remittance_recording_enabled: recordingFails } } });
     if (path.endsWith('/check_payees')) return route.fulfill({ json: { check_payees: [], can_manage: true } });
     if (path.endsWith('/check_payment_templates')) return route.fulfill({ json: { check_payment_templates: [], memo_placeholders: [], can_manage: true } });
     return route.fulfill({ json: {} });
@@ -244,6 +274,63 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await search.fill('Nobody');
       await page.getByRole('button', { name: 'Search all dates' }).click();
       await expect.poll(() => requests.at(-1)?.get('q') === 'Nobody' && requests.at(-1)?.get('from')).toBe('1900-01-01');
+    });
+
+    test('the register finds every outstanding check, however old, in one press', async ({ page }) => {
+      test.skip(before, 'pictures only');
+      const requests = await mockApi(page);
+      await page.goto('/checks-payments?tab=register');
+      await expect(page.getByText('Island Freight Demo')).toBeVisible();
+      await expect(page.getByText('Old Banyan Repairs Demo')).toBeHidden();
+      const button = page.getByRole('button', { name: 'Outstanding checks, any date' });
+      await button.click();
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(() => requests.at(-1)?.get('status')).toBe('issued');
+      expect(requests.at(-1)?.get('from')).toBe('1900-01-01');
+      await expect(page.getByText('Checks on any date', { exact: true })).toBeVisible();
+      await expect(page.getByText('Old Banyan Repairs Demo')).toBeVisible();
+      await expect(page.getByText('Island Freight Demo')).toBeHidden();
+      await shot(page, 'outstanding-any-date');
+    });
+
+    test('a check already handed over goes from Taxes owed to Catch up past payments', async ({ page }) => {
+      test.skip(before, 'pictures only');
+      await mockApi(page, { firmAdmin: true });
+      await page.goto('/checks-payments?tab=taxes-owed');
+      await page.getByRole('button', { name: 'Already paid this?' }).first().click();
+      await expect(page.getByText(/Catch up past payments opens with this check ready to pick/)).toBeVisible();
+      await page.getByRole('textbox', { name: 'Check number' }).fill('4410');
+      await page.getByLabel('Payment date').fill('2026-12-31');
+      await page.evaluate(() => document.querySelector('main')?.scrollTo(0, 0));
+      await shot(page, 'already-paid-check');
+      await page.getByRole('button', { name: 'Save and continue' }).click();
+      await expect(page).toHaveURL(/\/checks-payments\/catch-up\?payment=90$/);
+      await expect(page.getByText(/^Your check is saved\./)).toBeVisible();
+      await shot(page, 'catch-up-start');
+      await page.getByRole('button', { name: 'Build preview' }).click();
+      const picked = page.getByRole('checkbox', { name: 'Select #4410' });
+      await expect(picked).toBeChecked();
+      await expect(page.getByRole('checkbox', { name: 'Select #4122' })).not.toBeChecked();
+      await expect(page.getByLabel('Paid date for #4410')).toHaveValue('2026-12-31');
+      await expect(page.getByText('1 of 2 selected · $200,000.00')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Save selection' })).toBeEnabled();
+      await shot(page, 'catch-up-picked');
+    });
+
+    test('recorded payments that don’t load can be tried again, and an older payday opens its own record', async ({ page }) => {
+      test.skip(before, 'pictures only');
+      await mockApi(page, { recordingFails: true });
+      await page.goto('/checks-payments?tab=taxes-owed');
+      const alert = page.getByRole('alert').filter({ hasText: 'couldn’t be loaded' });
+      await expect(alert).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Already paid this?' })).toHaveCount(0);
+      await shot(page, 'recording-not-loaded');
+      await alert.getByRole('button', { name: 'Try again' }).click();
+      await expect(alert).toHaveCount(0);
+      await page.getByRole('button', { name: 'Already paid this?' }).nth(1).click();
+      const dialog = page.getByRole('dialog', { name: 'Record payment' });
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByText('Nov 30 – Dec 13, 2026').first()).toBeVisible();
     });
 
     test('a view-only person sees no action they can’t use', async ({ page }) => {

@@ -84,6 +84,23 @@ describe('SavedPaymentPicker', () => {
     expect(names.join(' ')).not.toContain('Old Vendor');
   });
 
+  it('calls a Treasury payment what the rest of the page calls it', async () => {
+    mocks.templates.mockResolvedValue({ check_payment_templates: [
+      template(4, 'Payroll deposit', 13, 'United States Treasury', { check_type: 'tax_deposit', payment_period_type: 'none', memo_example: null }),
+    ], memo_placeholders: [], can_manage: true });
+    mocks.payees.mockResolvedValue({ check_payees: [
+      payee(13, 'United States Treasury', { default_check_type: 'tax_deposit' }), payee(10, 'Treasurer of Guam', { default_check_type: 'tax_deposit' }),
+    ], can_manage: true });
+    const user = userEvent.setup();
+    renderPicker();
+    await user.click(field());
+    await screen.findByRole('option', { name: /Payroll deposit/ });
+    expect(optionNames()).toEqual([
+      'Payroll depositUnited States Treasury · Federal payroll tax payment',
+      'Treasurer of GuamPayee · Income tax payment', 'United States TreasuryPayee · Federal payroll tax payment',
+    ]);
+  });
+
   it('searches templates by name or payee, and payees by name', async () => {
     const user = userEvent.setup();
     renderPicker();

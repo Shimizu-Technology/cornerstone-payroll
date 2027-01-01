@@ -203,6 +203,17 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
 
   const rows = useMemo(() => register?.rows ?? [], [register]);
   const pagination = register?.pagination;
+  // Every check handed out and not cleared, however old: the ones to chase.
+  const showingOutstanding = status === 'issued' && !from && !to && !source && !search.trim();
+  const showOutstanding = (on: boolean) => {
+    setFrom(on ? '' : defaultFrom);
+    setTo(on ? '' : defaultTo);
+    setStatus(on ? 'issued' : '');
+    setSource('');
+    setSearch('');
+    setQuery('');
+    setPage(1);
+  };
   const changeFilter = <T,>(set: (value: T) => void) => (value: T) => { set(value); setPage(1); };
 
   return (
@@ -228,6 +239,9 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
             </label>
           }
           actions={<>
+            <Button variant="outline" aria-pressed={showingOutstanding} className={cn('w-full sm:w-auto', showingOutstanding && 'border-primary-400 bg-primary-50 text-primary-900')} onClick={() => showOutstanding(!showingOutstanding)}>
+              Outstanding checks, any date
+            </Button>
             <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => void load()} disabled={loading}>
               <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" /> Refresh
             </Button>
@@ -251,11 +265,15 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
             <option value="non_employee_check">Other payments only</option>
           </select>
         </FilterRow>
+        {showingOutstanding && <p className="text-sm text-neutral-700">
+          Checks paid or issued that haven’t cleared. A check printed but never marked issued isn’t here.{' '}
+          <button type="button" className="min-h-11 font-semibold text-primary-800 underline underline-offset-2 sm:min-h-0" onClick={() => changeFilter(setStatus)('prepared')}>Show checks not marked issued</button>
+        </p>}
         {numberSearch && <p className="text-sm text-neutral-700">A check number search looks at every date.</p>}
         {register && (
           <p className="text-sm text-neutral-700" aria-live="polite">
             {register.summary.count} check{register.summary.count === 1 ? '' : 's'} {datesCovered(register)} · <span className="font-semibold text-neutral-900">{formatCurrency(register.summary.active_amount ?? register.summary.amount)}</span> total
-            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}. Includes checks not issued yet and checks needing replacement.
+            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}.{status ? '' : ' Includes checks not issued yet and checks needing replacement.'}
           </p>
         )}
 
