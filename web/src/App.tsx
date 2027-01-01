@@ -59,6 +59,7 @@ const EmployeeAppSwitch = lazyPage(() => import('@/pages/EmployeeAppSwitch').the
 const ClientInbox = lazyPage(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
 const AgencyNotices = lazyPage(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
 const AccountingHandoff = lazyPage(() => import('@/pages/AccountingHandoff').then(module => ({ default: module.AccountingHandoff })));
+const AccountingEntries = lazyPage(() => import('@/pages/accounting-entries/AccountingEntries'));
 const Form941xCorrections = lazyPage(() => import('@/pages/Form941xCorrections').then(module => ({ default: module.Form941xCorrections })));
 const W2cCorrections = lazyPage(() => import('@/pages/W2cCorrections').then(module => ({ default: module.W2cCorrections })));
 const RemittanceQueue = lazyPage(() => import('@/pages/RemittanceQueue').then(module => ({ default: module.RemittanceQueue })));
@@ -568,6 +569,7 @@ function AppRoutes() {
         <Route path="pay-periods/:id/form-500" element={<StaffOnlyRoute><Form500Page /></StaffOnlyRoute>} />
         <Route path="payroll/run" element={<Navigate to="/pay-periods" replace />} />
         <Route path="reports" element={isClient ? <ClientReports /> : <Reports />} />
+        <Route path="accounting-entries" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><AccountingEntries /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="reports/overrides" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration"><OverridesReport /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="reports/client-profitability" element={<CapabilityRoute capability="view_client_profitability"><ClientProfitability /></CapabilityRoute>} />
         <Route path="reports/accounting-handoff" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><AccountingHandoff /></CapabilityRoute></StaffOnlyRoute>} />

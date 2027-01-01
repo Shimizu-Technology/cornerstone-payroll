@@ -11,12 +11,16 @@ module Books
 
     def create!(user:, company:, attrs:)
       Write.call(user: user, company: company) do |actor, locked, switch|
-        account = BooksAccount.new(attrs.to_h.symbolize_keys.slice(*ATTRIBUTES).merge(company: locked, created_by: actor))
-        save!(account)
-        Write.audit!(actor, locked, switch, "books_account#create", account, subject: audit_name(account),
-          after_values: account.slice(:number, :account_type))
-        account
+        create_under_lock!(actor, locked, switch, attrs)
       end
+    end
+
+    def create_under_lock!(actor, company, switch, attrs)
+      account = BooksAccount.new(attrs.to_h.symbolize_keys.slice(*ATTRIBUTES).merge(company: company, created_by: actor))
+      save!(account)
+      Write.audit!(actor, company, switch, "books_account#create", account, subject: audit_name(account),
+        after_values: account.slice(:number, :account_type))
+      account
     end
 
     def update!(user:, company:, id:, attrs:, expected_lock_version:)

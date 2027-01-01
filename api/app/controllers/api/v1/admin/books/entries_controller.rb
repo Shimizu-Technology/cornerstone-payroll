@@ -7,12 +7,26 @@ module Api
         # One payroll's accounting entries: the payday, and a reversing entry
         # for each void. The id is the pay period's.
         class EntriesController < BaseController
+          def index
+            render json: ::Books::PaydayList.call(company: current_company, page: params[:page])
+          end
+
           def show
             entries = ::Books::PaydayEntries.new(user: current_user, company: current_company)
             payroll = entries.payroll(params[:id])
             return render json: { error: payroll.result.reason }, status: :not_found unless payroll.result.pay_period_id
 
-            render json: ::Books::PaydayEntries.json(payroll, entries.resolve(payroll), entries.withdrawn(payroll.result.pay_period_id))
+            resolved = entries.resolve(payroll)
+            summaries = resolved.map { |entry| ::Books::EntryReview.summary(entry) }
+            if params[:summary] == "true"
+              return render json: { entries: summaries, refused_reason: payroll.result.reason }
+            end
+
+            withdrawn = entries.withdrawn(payroll.result.pay_period_id)
+            render json: ::Books::PaydayEntries.json(payroll, resolved, withdrawn).merge(
+              can_sign: !Current.impersonated_session?,
+              summaries: summaries, account_setup: ::Books::EntryReview.setup(current_company, resolved),
+              withdrawn: withdrawn.map { |copy| ::Books::SignOff.json(copy) })
           end
 
           def sign

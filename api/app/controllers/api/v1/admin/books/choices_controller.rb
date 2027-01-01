@@ -28,10 +28,31 @@ module Api
             render json: { choice: ::Books::AccountChoices.json(choice) }, status: :created
           end
 
+          def bulk
+            input = params[:choices]
+            unless input.is_a?(Array) && input.all? { |row| row.is_a?(ActionController::Parameters) }
+              raise ::Books::Write::Invalid, "Choose at least one account before saving."
+            end
+
+            rows = input.map do |row|
+              row.permit(:key, :treatment, :account_id, :expense_account_id, :expected_id,
+                new_account: %i[name number account_type], new_expense_account: %i[name number account_type])
+            end
+            choices = ::Books::BulkAccountChoices.save!(user: current_user, company: current_company, choices: rows)
+            render json: { choices: choices.map { |choice| choice_json(choice) } }, status: :created
+          rescue ::Books::BulkAccountChoices::RowError => error
+            render json: { row: error.row, error: error.message }, status: error.status
+          end
+
           private
 
           def list(choices)
-            choices.includes(:account, :expense_account, :chosen_by).map { |choice| ::Books::AccountChoices.json(choice) }
+            choices.includes(:account, :expense_account, :chosen_by).map { |choice| choice_json(choice) }
+          end
+
+          def choice_json(choice)
+            ::Books::AccountChoices.json(choice).merge(label: ::Books::EntryReview.choice_label(choice.choice_key),
+              treatments: ::Books::ChoiceRules.treatments_for(choice.choice_key).to_a.index_with { |key| ::Books::ChoiceRules::TREATMENTS[key] })
           end
         end
       end

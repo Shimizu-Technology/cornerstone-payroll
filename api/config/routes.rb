@@ -1339,13 +1339,14 @@ Rails.application.routes.draw do
           post :versions, action: :publish_version, on: :member
         end
         resources :credential_types, only: [ :index, :create, :update ], controller: :company_credential_types
-        # Payroll accounting entries (Books step 1, part B1); every endpoint answers 403 module_off while the switch is off.
+        # Payroll accounting entries; every endpoint answers 403 module_off while the switch is off.
         namespace :books do
           resources :accounts, only: [ :index, :create, :update ]
           resources :choices, only: [ :index, :create ] do
             get :history, on: :collection
+            post :bulk, on: :collection
           end
-          resources :entries, only: [ :show ] do
+          resources :entries, only: [ :index, :show ] do
             post :sign, on: :member
           end
           post "signed_entries/:id/withdraw", to: "signed_entries#withdraw", as: :withdraw_signed_entry

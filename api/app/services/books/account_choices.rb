@@ -11,23 +11,27 @@ module Books
     module_function
 
     def save!(user:, company:, key:, treatment:, account_id:, expense_account_id: nil, expected_id: nil)
+      Write.call(user: user, company: company) do |actor, locked, switch|
+        save_under_lock!(actor, locked, switch, key:, treatment:, account_id:, expense_account_id:, expected_id:)
+      end
+    end
+
+    def save_under_lock!(actor, company, switch, key:, treatment:, account_id:, expense_account_id: nil, expected_id: nil)
       key = key.to_s
       treatment = treatment.to_s
       raise Write::Invalid, "That isn't part of a payroll entry." if key.bytesize > ChoiceRules::MAX_KEY_BYTES || key.include?("\0") || !(allowed = ChoiceRules.treatments_for(key))
       raise Write::Invalid, "Choose how to treat this amount." unless allowed.include?(treatment)
 
-      Write.call(user: user, company: company) do |actor, locked, switch|
-        before = BooksAccountChoice.current.find_by(company_id: locked.id, choice_key: key)
-        raise Write::Conflict, STALE unless before&.id.to_s == expected_id.to_s
+      before = BooksAccountChoice.current.find_by(company_id: company.id, choice_key: key)
+      raise Write::Conflict, STALE unless before&.id.to_s == expected_id.to_s
 
-        account = find_account!(locked, account_id, ChoiceRules::TREATMENTS.fetch(treatment))
-        expense = find_account!(locked, expense_account_id, ChoiceRules::EXPENSE) if treatment == "employer_contribution"
-        choice = add!(company: locked, choice_key: key, treatment: treatment, account: account, expense_account: expense,
-          replaces_choice: before, chosen_by: actor)
-        Write.audit!(actor, locked, switch, "books_account_choice#create", choice, subject: Accounts.audit_name(account),
-          choice: audit_key(key), before_values: (audit_values(before) if before), after_values: audit_values(choice))
-        choice
-      end
+      account = find_account!(company, account_id, ChoiceRules::TREATMENTS.fetch(treatment))
+      expense = find_account!(company, expense_account_id, ChoiceRules::EXPENSE) if treatment == "employer_contribution"
+      choice = add!(company: company, choice_key: key, treatment: treatment, account: account, expense_account: expense,
+        replaces_choice: before, chosen_by: actor)
+      Write.audit!(actor, company, switch, "books_account_choice#create", choice, subject: Accounts.audit_name(account),
+        choice: audit_key(key), before_values: (audit_values(before) if before), after_values: audit_values(choice))
+      choice
     end
 
     def find_account!(company, id, types)
