@@ -193,7 +193,7 @@ describe('InvoiceCenter', () => {
     it('asks for no tax bills without Tax access', async () => {
       auth.user = PLAIN;
       render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
-      await screen.findByText('No invoices in this view');
+      await screen.findByText('No invoices yet');
       expect(screen.queryByRole('heading', { name: 'Tax bills' })).toBeNull();
       expect(tax.listBills).not.toHaveBeenCalled();
     });
@@ -303,8 +303,19 @@ describe('InvoiceCenter', () => {
     render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
     await screen.findByRole('button', { name: /07052/ });
     expect(screen.getByRole('link', { name: 'New invoice' }).getAttribute('href')).toBe('/tools/invoices/new');
-    expect(screen.getByRole('link', { name: 'Write one with the AI assistant' }).getAttribute('href')).toBe('/tools/invoices/assistant');
+    await userEvent.click(screen.getByRole('button', { name: 'More for invoices' }));
+    expect(screen.getByRole('menuitem', { name: 'Write one with the AI assistant' }).getAttribute('href')).toBe('/tools/invoices/assistant');
     expect(screen.queryByRole('button', { name: 'New invoice' })).toBeNull();
+  });
+
+  it('leads with the list: totals in one block, recurring after the invoices, plain words', async () => {
+    render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+    await screen.findByRole('button', { name: /07052/ });
+    const list = screen.getByRole('heading', { name: 'Invoices', level: 2 });
+    const recurring = screen.getByRole('heading', { name: 'Recurring invoices' });
+    expect(list.compareDocumentPosition(recurring) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Not paid yet').closest('dl')!.querySelectorAll('dt')).toHaveLength(5);
+    expect(document.body.textContent).not.toMatch(/native invoice|Receivables aging|Payroll client:|non-reversed/);
   });
 
   it('prefills the send panel with the default email and sends the edited subject', async () => {

@@ -16,6 +16,9 @@ type FinanceBookContextValue = {
 
 const FinanceBookContext = createContext<FinanceBookContextValue | null>(null);
 
+const bookKindLabel = (book: FinanceBook): string =>
+  book.kind === 'personal' ? ' · Private' : book.kind === 'organization' ? ' · Organization' : ' · Client';
+
 function storageKey(userId: number, organizationId: number) {
   return `finance-book:v1:${userId}:${organizationId}`;
 }
@@ -116,7 +119,8 @@ export function useFinanceBook() {
   return context;
 }
 
-export function FinanceBookSelector({ disabled = false }: { disabled?: boolean }) {
+/** `compact`: one line to switch books, and nothing at all when there's only one. */
+export function FinanceBookSelector({ disabled = false, compact = false }: { disabled?: boolean; compact?: boolean }) {
   const { user } = useAuth();
   const { companies, activeOrganizationId, activeCompany, billingCompanyIds } = useCompany();
   const { books, activeBook, switchBook, createBook } = useFinanceBook();
@@ -147,6 +151,17 @@ export function FinanceBookSelector({ disabled = false }: { disabled?: boolean }
       setSaving(false);
     }
   };
+  if (compact) {
+    return books.length > 1 ? (
+      <label className="flex flex-col gap-1 text-sm font-medium text-neutral-700 sm:flex-row sm:items-center sm:gap-3">
+        Whose invoices
+        <select aria-label="Switch financial book" value={activeBook.id} onChange={(event) => switchBook(Number(event.target.value))} disabled={disabled}
+          className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600 disabled:opacity-60 sm:w-72">
+          {books.map((book) => <option key={book.id} value={book.id}>{book.name}{bookKindLabel(book)}</option>)}
+        </select>
+      </label>
+    ) : null;
+  }
   return (
     <div className="space-y-3">
     <section className="flex flex-col gap-2 rounded-2xl border border-primary-100 bg-primary-50/60 p-4 sm:flex-row sm:items-center sm:justify-between" aria-label="Financial book">
@@ -165,7 +180,7 @@ export function FinanceBookSelector({ disabled = false }: { disabled?: boolean }
           disabled={disabled || saving}
           className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600 disabled:opacity-60"
         >
-          {books.map((book) => <option key={book.id} value={book.id}>{book.name}{book.kind === 'personal' ? ' · Private' : book.kind === 'organization' ? ' · Organization' : ' · Client'}</option>)}
+          {books.map((book) => <option key={book.id} value={book.id}>{book.name}{bookKindLabel(book)}</option>)}
         </select>
       </label>}
       {canManage && <button type="button" onClick={() => { setShowSetup((value) => !value); setError(null); }} disabled={disabled || saving}

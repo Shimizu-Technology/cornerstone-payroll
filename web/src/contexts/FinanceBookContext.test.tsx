@@ -57,6 +57,17 @@ describe('FinanceBookGate', () => {
     expect(setBookId).toHaveBeenCalledWith(2);
   });
 
+  it('shows one line to switch books when compact, and nothing when there is only one', async () => {
+    const two = render(<FinanceBookGate><FinanceBookSelector compact /><CurrentBook /></FinanceBookGate>);
+    expect(await screen.findByRole('combobox', { name: 'Switch financial book' })).toBeTruthy();
+    expect(screen.queryByText('Financial book')).toBeNull();
+    two.unmount();
+    listBooks.mockResolvedValue({ finance_books: [books[0]], effective_finance_book_id: 1 });
+    render(<FinanceBookGate><FinanceBookSelector compact /><CurrentBook /></FinanceBookGate>);
+    expect(await screen.findByText('Current book ID: 1')).toBeTruthy();
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
   it('does not mount finance actions before the book list resolves', async () => {
     let finish: ((value: unknown) => void) | undefined;
     listBooks.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
