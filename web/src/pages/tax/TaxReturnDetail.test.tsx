@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -260,7 +260,7 @@ describe('Notice Responses', () => {
     expect(await within(dialog).findByText(/Someone changed what the letter is about/)).toBeTruthy();
     expect((subject as HTMLInputElement).value).toBe('My correction');
     expect(screen.getByText(/2026 Notice response · A colleague’s correction/)).toBeTruthy();
-    expect(screen.getByText('Social Security')).toBeTruthy();
+    expect(screen.getByText('Social Security', { selector: 'span' })).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, {}, {
       expected_fields: latest.edit_fields, letter: { subject: 'My correction' },
@@ -277,7 +277,7 @@ describe('Notice Responses', () => {
     expect(await screen.findByText('Enter a date with a year from 1990 to 2100.')).toBeTruthy();
     expect(date.getAttribute('aria-invalid')).toBe('true');
     expect(mocks.api.updateReturn).not.toHaveBeenCalled();
-    await userEvent.type(date, '2027-01-12');
+    fireEvent.change(date, { target: { value: '2027-01-12' } });
     expect(date.getAttribute('aria-invalid')).toBe('false');
   });
 
