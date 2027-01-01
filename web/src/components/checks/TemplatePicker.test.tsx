@@ -61,6 +61,22 @@ describe('TemplatePicker', () => {
     expect((screen.getByLabelText('Month') as HTMLSelectElement).value).toBe('11');
   });
 
+  it('calls a Treasury payment what the rest of the page calls it', async () => {
+    mocks.prefill.mockResolvedValue({ prefill: prefill({ payable_to: 'Treasurer of Guam', check_type: 'tax_deposit' }) });
+    render(<TemplatePicker onPrefill={vi.fn()} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    expect(await screen.findByText(/^Income tax payment to Treasurer of Guam/)).toBeTruthy();
+    cleanup();
+
+    mocks.list.mockResolvedValue({ check_payment_templates: [template(5, 'Payroll deposit', 5, 'United States Treasury')], memo_placeholders: [], can_manage: false });
+    mocks.prefill.mockResolvedValue({ prefill: prefill({ check_payment_template_id: 5, check_payee_id: 5, payable_to: 'United States Treasury', check_type: 'tax_deposit' }) });
+    render(<TemplatePicker onPrefill={vi.fn()} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '5' } });
+    expect(await screen.findByText(/^Federal payroll tax payment to United States Treasury/)).toBeTruthy();
+  });
+
   it('asks again when the period changes so the memo follows it', async () => {
     const onPrefill = vi.fn();
     render(<TemplatePicker onPrefill={onPrefill} />);

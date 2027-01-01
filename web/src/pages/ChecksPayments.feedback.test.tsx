@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { NonEmployeeCheck } from '@/types';
 import { ChecksPayments } from './ChecksPayments';
+import { rowAction, rowActionNames } from '@/test-support/rowActions';
 
 const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
 
@@ -56,10 +57,10 @@ it('clears an earlier list load error when the list reloads after linking a payr
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await screen.findByRole('button', { name: 'Link payroll duplicate' });
+  expect(await rowAction('Link payroll duplicate')).toBeTruthy();
   await user.selectOptions(screen.getByRole('combobox', { name: 'Filter payments by status' }), 'all');
   expect(await screen.findByText('Checks did not load.')).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Link payroll duplicate' }));
+  await user.click(await rowAction('Link payroll duplicate'));
 
   const dialog = screen.getByRole('dialog');
   await user.type(within(dialog).getByLabelText('Why are these the same physical check?'), 'Verified the same paper check number and amount.');
@@ -111,14 +112,17 @@ it('labels Delete and asks in place before deleting', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  const opener = await screen.findByRole('button', { name: 'Delete payment' });
-  expect(opener.getAttribute('title')).toBe('Delete the payment to Treasurer of Guam');
+  const opener = await rowAction('Delete the payment to Treasurer of Guam');
+  expect(opener.textContent).toBe('Delete');
   await user.click(opener);
   const question = screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' });
+  expect(document.activeElement).toBe(question);
   await user.click(within(question).getByRole('button', { name: 'Keep it' }));
+  // Back on the row's More button, where Delete was chosen.
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: /^More actions for/ }));
   expect(deleted).toBe(false);
 
-  await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/));
   await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' })).getByRole('button', { name: 'Delete payment' }));
   await waitFor(() => expect(deleted).toBe(true));
 });
@@ -128,8 +132,11 @@ it('shows a numberless draft as a draft and keeps it from being previewed or pri
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
   expect(await screen.findByText('Draft · no check number yet')).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole('button', { name: 'Mark Printed' }) as HTMLButtonElement).disabled).toBe(true);
+  // The next step is its number. Preview and Mark Printed stay listed, and say why they wait.
+  expect(rowActionNames(rowOf(32))[0]).toBe('Add check number');
+  expect((await rowAction(/^Preview/)).getAttribute('aria-disabled')).toBe('true');
+  expect((await rowAction(/^Mark Printed/)).getAttribute('aria-disabled')).toBe('true');
+  expect((await rowAction(/^Mark Printed/)).textContent).toContain('Add a check number before printing');
 });
 
 it('fills a new paper payment with the suggested next number', async () => {
@@ -138,7 +145,7 @@ it('fills a new paper payment with the suggested next number', async () => {
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
   await screen.findByText('Reef Supply Co');
-  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.click(screen.getByRole('button', { name: 'New payment' }));
   await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement).value).toBe('3147'));
   expect(screen.getByText(/Suggested next check number/)).toBeTruthy();
   await user.clear(screen.getByRole('textbox', { name: 'Check number' }));
@@ -167,7 +174,7 @@ it('keeps a number the person cleared while the suggestion was still loading', a
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
   await screen.findByText('Reef Supply Co');
-  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.click(screen.getByRole('button', { name: 'New payment' }));
   const field = screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement;
   await user.type(field, '9');
   await user.clear(field);
@@ -212,9 +219,9 @@ it('never labels a paid check without a number as a draft', async () => {
   expect(screen.queryByText('Draft · no check number yet')).toBeNull();
   expect(screen.queryByText('draft')).toBeNull();
   // There is no check to preview: the server refuses a numberless check's PDF.
-  const preview = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
-  expect(preview.disabled).toBe(true);
-  expect(preview.title).toBe('Paid without a check number, so there is no check to preview');
+  const preview = await rowAction(/^Preview/);
+  expect(preview.getAttribute('aria-disabled')).toBe('true');
+  expect(preview.textContent).toContain('Paid without a check number, so there is no check to preview');
 });
 
 it('previews a paid check without a number when it was recorded through the paper-check catch-up', async () => {
@@ -229,9 +236,8 @@ it('previews a paid check without a number when it was recorded through the pape
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
   expect(await screen.findByText('No check number')).toBeTruthy();
-  const preview = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
-  expect(preview.disabled).toBe(false);
-  expect(preview.title).toBe('');
+  const preview = await rowAction('Preview');
+  expect(preview.getAttribute('aria-disabled')).toBeNull();
   await user.click(preview);
   // The server renders it with the HISTORICAL RECORD / NOT NEGOTIABLE watermark.
   await waitFor(() => expect(pdfUrls.some((url) => url.includes('/admin/non_employee_checks/34/check_pdf'))).toBe(true));
@@ -255,7 +261,7 @@ it('reloads the check register after a check is marked printed', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed'));
   await screen.findByText('Check marked printed.');
   // The register (its own tab) opens with the new print.
   await user.click(screen.getByRole('tab', { name: 'Check register' }));
@@ -282,7 +288,7 @@ it('marks printed only the check as reviewed, and shows the current number when 
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
   expect(await screen.findByText(/#2900/)).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed'));
 
   await waitFor(() => expect(bodies).toHaveLength(1));
   // The saved version to the microsecond, not the millisecond updated_at.
@@ -312,7 +318,7 @@ it('previews only the check as listed, and reloads and names it when it was renu
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await user.click(await screen.findByRole('button', { name: 'Preview' }));
+  await user.click(await rowAction('Preview'));
 
   await waitFor(() => expect(pdfUrls).toHaveLength(1));
   const sent = new URL(pdfUrls[0], 'http://localhost').searchParams;
@@ -333,12 +339,12 @@ it('shows the payment as it is now when deleting it is refused', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await user.click(await screen.findByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/));
   await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' })).getByRole('button', { name: 'Delete payment' }));
 
   expect(await screen.findByText(/stays in payment history/)).toBeTruthy();
   await waitFor(() => expect(listCalls).toBe(2));
-  expect(screen.queryByRole('button', { name: 'Delete payment' })).toBeNull();
+  expect(rowActionNames(rowOf(32))).not.toContain('Delete');
 });
 
 it('confirms paid only the check as the dialog showed it, and closes and names it when it was renumbered since', async () => {
@@ -359,7 +365,7 @@ it('confirms paid only the check as the dialog showed it, and closes and names i
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await user.click(await screen.findByRole('button', { name: 'Mark Paid' }));
+  await user.click(await rowAction('Mark Paid'));
   const dialog = await screen.findByRole('dialog');
   // The dialog names the check number being confirmed.
   expect(within(dialog).getByText(/check #2900/)).toBeTruthy();
@@ -388,7 +394,7 @@ it('asks for the voucher of the payment as listed, and reloads and names it when
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await user.click(await screen.findByRole('button', { name: 'Voucher' }));
+  await user.click(await rowAction('Voucher'));
 
   await waitFor(() => expect(voucherUrls).toHaveLength(1));
   const sent = new URL(voucherUrls[0], 'http://localhost').searchParams;

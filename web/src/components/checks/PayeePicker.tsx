@@ -5,7 +5,7 @@ import { controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
 import { cn } from '@/lib/utils';
 import { checkPayeesApi, savedPayeeError, type CheckPayee, type CheckPayeeInput } from '@/services/check-payees';
 import type { NonEmployeeCheckType } from '@/types';
-import { paymentTypeLabel } from './savedPayeeLabels';
+import { paymentTypeName } from './savedPayeeLabels';
 
 export interface PickedPayee {
   id: number;
@@ -411,7 +411,7 @@ export function PayeePicker({
                 <>
                   <span className="min-w-0 break-words font-medium">{option.payee.name}</span>
                   {option.payee.default_check_type && (
-                    <span className="shrink-0 text-xs text-neutral-500">{paymentTypeLabel(option.payee.default_check_type)}</span>
+                    <span className="shrink-0 text-xs text-neutral-500">{paymentTypeName(option.payee.default_check_type, option.payee.name)}</span>
                   )}
                 </>
               ) : (

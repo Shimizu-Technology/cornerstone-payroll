@@ -100,6 +100,24 @@ describe('Saved payees & templates', () => {
     expect(within(payeeRow('Old Vendor')).queryByRole('button', { name: 'Edit Old Vendor' })).toBeNull();
   });
 
+  it('calls Treasury payments what Payments calls them, on payees and templates', async () => {
+    setLists({
+      payees: [payee(1, 'Treasurer of Guam', { default_check_type: 'tax_deposit' }), payee(4, 'United States Treasury', { default_check_type: 'tax_deposit', active_template_count: 1 })],
+      templates: [template(13, 'Payroll deposit', 4, 'United States Treasury', { check_type: 'tax_deposit' })],
+    });
+    renderPage();
+    await screen.findByText('United States Treasury', { selector: 'p' });
+    expect(within(payeeRow('Treasurer of Guam')).getByText('Income tax payment')).toBeTruthy();
+    expect(within(payeeRow('United States Treasury')).getByText('Federal payroll tax payment')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit United States Treasury' }));
+    const type = await screen.findByLabelText('Default payment type') as HTMLSelectElement;
+    expect(type.selectedOptions[0].textContent).toBe('Federal payroll tax payment');
+    cleanup();
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('Payroll deposit');
+    expect(screen.getByText('Federal payroll tax payment')).toBeTruthy();
+  });
+
   it('hides every write control when the user cannot manage check settings', async () => {
     setLists({ canManage: false });
     renderPage();

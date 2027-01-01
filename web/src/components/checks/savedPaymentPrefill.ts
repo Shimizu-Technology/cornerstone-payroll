@@ -9,7 +9,7 @@ import { periodLabel, renderMemoPattern } from './savedPayeeLabels';
 /** The new-payment form fields a saved payee or template can fill in. */
 export interface PrefillValues {
   payable_to: string;
-  check_type: NonEmployeeCheckType;
+  check_type: NonEmployeeCheckType | '';
   payment_period_type: PaymentPeriodType;
   tax_year: string;
   tax_month: string;
@@ -31,7 +31,7 @@ export type PrefillField = keyof PrefillValues;
 
 export const PREFILL_FIELD_LABELS: Record<PrefillField, string> = {
   payable_to: 'Payable to',
-  check_type: 'Check type',
+  check_type: 'What it’s for',
   payment_period_type: 'Tax/reporting period',
   tax_year: 'Tax year',
   tax_month: 'Tax month',
@@ -213,6 +213,15 @@ export function applyPick<F extends PrefillableForm>(
   // The memo follows the period only while it is the one this pick wrote.
   next.template_memo = source.kind === 'template' && incoming.memo !== undefined ? incoming.memo : null;
   return { next, applied: { source, wrote: { ...incoming }, before } };
+}
+
+/** The form with only the pick's untouched values taken back. What the user changed since stays. */
+export function withoutPick<F extends PrefillableForm>(form: F, applied: AppliedPick): F {
+  const next = { ...form };
+  for (const field of fieldsOf(applied.wrote)) {
+    if (untouched(form, applied, field)) next[field] = applied.before[field] as never;
+  }
+  return next;
 }
 
 /** The form with the pick taken back: every field it filled in returns to what it held before. */

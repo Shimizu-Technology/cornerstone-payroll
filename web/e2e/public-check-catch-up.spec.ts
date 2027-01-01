@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { paymentAction } from './helpers/payment-rows';
 
 const company = { id: 7, name: 'Demo data', organization_id: 1, organization_name: 'Demo firm', final_pay_rehearsal_enabled: true, active: true, payroll_environment: 'live', demo: true };
 const cutoff = '2026-12-10';
@@ -209,9 +210,9 @@ for (const width of [1280, 390]) {
     await expect(row.getByText(/Confirmed by Client through Catch up past payments/)).toBeVisible();
     await expect(row.getByText(/^Firm admin, /)).toBeVisible();
     // Issued outside the app and kept for its catch-up history: no Mark Printed, and Void instead of Delete.
-    await expect(row.getByRole('button', { name: 'Mark Printed' })).toHaveCount(0);
-    await expect(row.getByRole('button', { name: 'Delete payment' })).toHaveCount(0);
-    await expect(row.getByRole('button', { name: 'Void', exact: true })).toBeVisible();
+    await expect(await paymentAction(row, 'Void')).toBeVisible();
+    await expect(row.getByRole('menuitem', { name: /Mark Printed|Delete/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
     const banner = row;
     // It lands below the sticky bars, not under them.
     const covered = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-app-top-bar], [data-page-header]')]

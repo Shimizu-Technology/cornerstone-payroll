@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CatchUpMenu, CheckCatchUpLink } from '@/components/checks/CheckCatchUpLink';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import CheckCatchUp from './CheckCatchUp';
@@ -37,8 +37,8 @@ afterEach(() => {
   Object.assign(company, { id: 7, organization_id: 4, demo: true, final_pay_rehearsal_enabled: true, test_workspace: false });
 });
 
-function page() {
-  return <MemoryRouter>
+function page(path = '/') {
+  return <MemoryRouter initialEntries={[path]}>
     <CheckCatchUpLink />
     <Routes>
       <Route path="/" element={<CheckCatchUp />} />
@@ -157,6 +157,50 @@ it('names each decision by check and describes it with only its own unresolved i
   fireEvent.change(reason, { target: { value: 'Different stock' } });
   expect(reason.hasAttribute('aria-describedby')).toBe(false);
   expect(screen.getByRole('checkbox', { name: /Approve .*#006/, description: 'Approve the 1099 effect.' })).toBeTruthy();
+});
+
+describe('a check just saved on Payments', () => {
+  const fit = { ...row, id: 9, before: { ...before, check_number: '4410', check_type: 'tax_deposit', payable_to: 'Treasurer of Guam' },
+    assumed_date: '2025-01-02', original_date: '2024-12-30', link: 'existing', pay_period_id: 3, end_date: '2024-12-15' };
+  const openSaved = async (rows: unknown[]) => {
+    render(page('/?payment=9'));
+    expect(await screen.findByText(/^Your check is saved\./)).toBeTruthy();
+    request.mockResolvedValueOnce(json({ ...draft, rows }, 201));
+    click('Build preview');
+    await screen.findByText(/2 of 3/);
+  };
+
+  it('starts picked, first, on the paid date entered', async () => {
+    await openSaved([row, fit]);
+    const boxes = screen.getAllByRole<HTMLInputElement>('checkbox', { name: /^Select/ });
+    expect(boxes.map((box) => [box.getAttribute('aria-label'), box.checked])).toEqual([['Select #4410', true], ['Select #005', false]]);
+    expect(screen.getByLabelText<HTMLInputElement>('Paid date for #4410').value).toBe('2024-12-30');
+    expect(screen.queryByRole('alert')).toBeNull();
+    request.mockResolvedValueOnce(json(saved, 201));
+    click('Save selection');
+    await screen.findByText(/3 of 3/);
+    expect(posts()[1]).toEqual(['save_preview', { preview_id: 20, selections: [
+      { id: 9, assumed_date: '2024-12-30', approve_1099: false, separate_instrument: false, separate_reason: '', pay_period_id: 3 }] }]);
+  });
+
+  it('says nothing about a check saved for another client', async () => {
+    render(page('/?payment=9&company=999'));
+    await screen.findByRole('button', { name: 'Build preview' });
+    expect(screen.queryByText(/^Your check is saved\./)).toBeNull();
+    request.mockResolvedValueOnce(json({ ...draft, rows: [row] }, 201));
+    click('Build preview');
+    await screen.findByText(/2 of 3/);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says why when it can’t be marked paid here, and links back to it', async () => {
+    await openSaved([row, { ...fit, exclusion: 'competing_proof' }]);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('can’t be marked paid here');
+    expect(alert.textContent).toContain('Another payment record for this payroll needs review.');
+    expect(screen.getByRole('link', { name: 'Open the payment' }).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=9');
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select #005' }).checked).toBe(false);
+  });
 });
 
 it('moves focus to each new step heading, including when going back and changing cutoff', async () => {
@@ -335,7 +379,7 @@ it('puts Catch up past payments under the Payments tab\u2019s More menu, for fir
   expect(item.getAttribute('href')).toBe('/checks-payments/catch-up');
   // Opening moves focus into the menu; Escape returns it to More.
   expect(document.activeElement).toBe(item);
-  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.keyDown(item, { key: 'Escape' });
   expect(screen.queryByRole('menu')).toBeNull();
   expect(document.activeElement).toBe(more);
   // ArrowDown on More opens it too; a press outside closes it without moving focus back.

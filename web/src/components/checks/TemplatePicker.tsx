@@ -10,7 +10,7 @@ import {
   type PrefillPeriod,
   type TemplatePeriodKind,
 } from '@/services/check-payees';
-import { MONTH_NAMES, PERIOD_KIND_LABELS, paymentTypeLabel, periodLabel } from './savedPayeeLabels';
+import { MONTH_NAMES, PERIOD_KIND_LABELS, paymentTypeName, periodLabel } from './savedPayeeLabels';
 
 export interface TemplatePickerProps {
   /**
@@ -316,7 +316,7 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
         )}
         {!loadingPrefill && !prefillProblem && prefill && (
           <span className="text-neutral-700">
-            {paymentTypeLabel(prefill.check_type)} to {prefill.payable_to}
+            {paymentTypeName(prefill.check_type, prefill.payable_to)} to {prefill.payable_to}
             {prefill.payment_period_type !== 'none' && <> for {periodLabel(prefill)}</>}
             {prefill.memo && <> · Memo “{prefill.memo}”</>}
             {prefill.period_defaulted && prefill.payment_period_type !== 'none' && (
