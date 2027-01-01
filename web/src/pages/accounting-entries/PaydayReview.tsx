@@ -73,7 +73,6 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, payday
   const [dialog, setDialog] = useState<'sign' | 'withdraw' | null>(null);
   const [reason, setReason] = useState('');
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
-  const heading = useRef<HTMLHeadingElement>(null);
   const nextStep = useRef<HTMLHeadingElement>(null);
   const chooseHeading = useRef<HTMLHeadingElement>(null);
   const { saving, run } = useBooksSave();
@@ -104,7 +103,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, payday
 
   const next = nextStepText(summary, items.length, canSign, signed?.event?.type === 'exported');
   return <article className="space-y-4" aria-labelledby={`title-${entryKey(entry)}`}>
-    <h3 id={entryKey(entry)} ref={heading} tabIndex={-1} className="sr-only">{entryName(entry)} for {formatDate(entry.date)}</h3>
+    <h3 id={entryKey(entry)} tabIndex={-1} className="sr-only">{entryName(entry)} for {formatDate(entry.date)}</h3>
     <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 sm:p-6">
       {!payday && <p id={`title-${entryKey(entry)}`} className="mb-3 text-lg font-semibold">Void entry · {formatDate(entry.date)}</p>}
       {payday && <span id={`title-${entryKey(entry)}`} className="sr-only">Payday entry</span>}

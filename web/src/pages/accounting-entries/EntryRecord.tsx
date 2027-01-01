@@ -102,7 +102,7 @@ export function SignedRecord({ copy, children }: { copy: BookedCopy; children?: 
     <summary className="min-h-11 cursor-pointer break-words py-3 font-medium">{entryName(copy)} · {formatDate(copy.date)} · Signed by {copy.signed_by}</summary>
     <div className="space-y-3 pb-3">
       <p className="break-words text-sm text-gray-700">Signed {formatGuamDateTimeShort(copy.signed_at)} by {copy.signed_by}</p>
-      {copy.event && <p className="break-words text-sm text-gray-700">
+      {copy.event?.type === 'withdrawn' && <p className="break-words text-sm text-gray-700">
         Withdrawn {formatGuamDateTimeShort(copy.event.at)} by {copy.event.by}. {copy.event.reason}
       </p>}
       {children}<EntryTable {...copy} />

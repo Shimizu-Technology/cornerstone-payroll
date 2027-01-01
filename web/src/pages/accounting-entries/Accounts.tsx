@@ -15,14 +15,13 @@ export function Accounts({ api }: { api: BooksApi }) {
   }, [api]);
   const { data, loading, error, reload } = useBooksLoad(load, 'Could not load accounts. Try again.');
   const [notice, setNotice] = useState('');
-  const heading = useRef<HTMLHeadingElement>(null);
   const reportSaved = async (message: string) => {
     setNotice(message);
     await reload();
   };
   return <div className="space-y-4">
     <section className={panel}>
-      <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold">Accounts</h2>
+      <h2 className="text-lg font-semibold">Accounts</h2>
       {loading && <p role="status" className="mt-2 text-gray-600">Loading accounts…</p>}
       {error && <div className="mt-2 space-y-2"><p role="alert">{error}</p>
         <Button className={target} onClick={() => void reload()}>Try again</Button></div>}
