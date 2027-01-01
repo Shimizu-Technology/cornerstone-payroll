@@ -236,7 +236,7 @@ for (const width of [390, 1280]) {
       const actions = page.getByLabel('More actions for Piper Example').filter({ visible: true }).first();
       await actions.evaluate(el => el.scrollIntoView({ block: 'center' }));
       await actions.press('Enter');
-      const correct = actions.locator('..').getByRole('button', { name: 'Correct', exact: true });
+      const correct = actions.locator('..').getByRole('button', { name: 'Replace check', exact: true });
       await correct.focus();
 
       const reads = await actions.evaluate(async (trigger) => {

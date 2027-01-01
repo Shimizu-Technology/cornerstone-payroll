@@ -28,8 +28,13 @@ it('defaults to employee and net together, opens the existing review and retains
   expect(within(row).getByText('$975.00')).toBeTruthy();
   await user.click(within(row).getByRole('button', { name: 'Details: open payroll item' }));
   expect(review).toHaveBeenCalledWith(props.sortPayrollItems[0]);
-  expect(within(row).getByText('Correct')).toBeTruthy();
-  expect(within(row).getByText('Replace check')).toBeTruthy();
+  // Correct is on the row itself, not behind the menu, and a line above says to look for it.
+  const correct = within(row).getByRole('button', { name: 'Correct Maya Manual’s pay' });
+  expect(correct.closest('details')).toBeNull();
+  await user.click(correct);
+  expect(props.setCorrectingItem).toHaveBeenCalledWith(props.sortPayrollItems[0]);
+  expect(screen.getByText(/Someone paid the wrong amount\? Find them here and choose/)).toBeTruthy();
+  expect(within(row).getByText('Replace check').closest('details')).toBeTruthy();
 });
 
 it.each([
@@ -192,10 +197,11 @@ it.each([
   const item: PayrollItem = { ...props.sortPayrollItems[0], ...state };
   const { unmount } = render(<MemoryRouter><PayRunResultsView {...props} sortPayrollItems={[item]} /></MemoryRouter>);
   expect(within(screen.getByRole('row', { name: /Maya Manual/ })).queryByText('Correct', { exact: true })).toBeNull();
+  expect(screen.queryByText(/Someone paid the wrong amount/)).toBeNull();
   unmount();
 
   localStorage.setItem('payroll.results.tax-detail', 'true');
   render(<MemoryRouter><PayRunEmployeeResults {...employeeResultsProps} payrollItems={[item]} sortPayrollItems={[item]} /></MemoryRouter>);
-  expect(screen.queryByRole('button', { name: 'Correct' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Correct/ })).toBeNull();
   expect(within(screen.getByRole('region', { name: 'Payroll result for Maya Manual' })).queryByText('Correct', { exact: true })).toBeNull();
 });

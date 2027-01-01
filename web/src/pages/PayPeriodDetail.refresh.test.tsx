@@ -2086,7 +2086,7 @@ it.each([false, true])('shows committed legacy imports with server correction ho
   apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
   apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
   render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={period} />} /></Routes></MemoryRouter>);
-  await screen.findByRole('button', { name: 'View details' });
+  await screen.findByRole('button', { name: 'Details' });
   const totals = screen.getByRole('region', { name: 'Saved payroll totals' });
   for (const label of held ? ['Saved gross pay', 'Saved deductions', 'Saved net pay', 'Saved DRT deposit']
     : ['Gross pay', 'Total deductions', 'Net pay', 'DRT deposit']) {
@@ -2131,7 +2131,7 @@ it.each(['draft', 'calculated', 'committed'])('shows retained correction holds a
     expect(apiMocks.runPayroll).not.toHaveBeenCalled();
     if (status === 'calculated') expect((payRunButton('Approve') as HTMLButtonElement).disabled).toBe(true);
   } else {
-    expect(screen.getAllByRole('button', { name: 'View details' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Details' }).length).toBeGreaterThan(0);
     expect(screen.queryAllByRole('button', { name: 'Recalculate' })).toHaveLength(0);
   }
 });
