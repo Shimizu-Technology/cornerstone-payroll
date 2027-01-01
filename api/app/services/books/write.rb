@@ -17,6 +17,7 @@ module Books
 
     class Invalid < StandardError; end
     class Conflict < StandardError; end
+    class Stale < Conflict; end
     class Forbidden < StandardError; end
 
     module_function

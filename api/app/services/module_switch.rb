@@ -178,7 +178,7 @@ module ModuleSwitch
     LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases.",
     CERTIFIED_PAYROLL_KEY => "Not usable yet: screens arrive in follow-up releases.",
     CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY => "Custom CSV only for now: LCPtracker and eMars layouts arrive once sample files are confirmed.",
-    ACCOUNTING_ENTRIES_KEY => "Not usable yet: the page arrives in a follow-up release."
+    ACCOUNTING_ENTRIES_KEY => "Demo clients only. Open Accounting entries in the client's menu to check and sign an entry."
   }.freeze
 
   PHONE_CLOCK_GO_LIVE_CHECK_KEYS = %w[workweek_and_breaks walkthrough].freeze
