@@ -140,7 +140,7 @@ RSpec.describe "Tax return review", type: :request do
     change_return(base_fee_cents: 8_000, notes: "Call in the morning", due_on: "2027-04-15", assigned_to_id: other_staff.id)
     expect(response.parsed_body.dig("return", "review", "approved_by")).to eq(reviewer.name)
 
-    change_return(jurisdiction: "both")
+    change_return(jurisdiction: "federal")
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("return", "review", "approved_by")).to be_nil
   end
@@ -172,7 +172,8 @@ RSpec.describe "Tax return review", type: :request do
     foreign_org = create(:organization)
     tax_workspace_on!(foreign_org)
     outsider = tax_staff("outsider", org: foreign_org)
-    payroll_only = create(:user, organization: organization, role: :org_admin, clerk_id: "user_review_payroll_only")
+    company = create(:company, organization: organization)
+    payroll_only = create(:user, organization: organization, company: company, role: :admin, clerk_id: "user_review_payroll_only")
     client_user = create(:user, organization: organization, role: :tax_client, company: nil, clerk_id: "user_review_client")
     revoked = tax_staff("revoked")
     grant_admin = admin
