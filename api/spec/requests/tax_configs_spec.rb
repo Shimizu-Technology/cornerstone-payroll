@@ -352,6 +352,46 @@ RSpec.describe "Tax Configs Admin API", type: :request do
     end
   end
 
+  describe "GET /api/v1/admin/tax_configs" do
+    it "reports the same usability as the pay-date selector, independent of activation" do
+      usable = create(:annual_tax_config, tax_year: 2026, is_active: false)
+      held = create(:annual_tax_config, tax_year: 2027, is_active: true)
+      get "/api/v1/admin/tax_configs"
+
+      expect(response).to have_http_status(:ok)
+      configs = response.parsed_body.fetch("tax_configs").index_by { |row| row.fetch("tax_year") }
+      expect(AnnualTaxConfig.current(2026)).to eq(usable)
+      expect(configs.fetch(2026)).to include("usable_for_payroll" => true, "payroll_hold_reason" => nil)
+      expect(AnnualTaxConfig.current(2027)).to be_nil
+      expect(configs.fetch(2027)).to include("id" => held.id, "usable_for_payroll" => false,
+        "payroll_hold_reason" => "Import the final IRS withholding tables for 2027.")
+    end
+
+    [ [ "client", "viewer" ], [ "portal_employee", "manager" ] ].each do |role, access|
+      it "refuses a #{role} access to the list or delete" do
+        user = create(:user, :with_client_assignment, company: company, role: role, client_access_level: access)
+        allow_any_instance_of(Api::V1::Admin::TaxConfigsController).to receive(:current_user).and_return(user)
+        config = create(:annual_tax_config)
+        get "/api/v1/admin/tax_configs"
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).not_to have_key("tax_configs")
+        delete "/api/v1/admin/tax_configs/#{config.id}"
+        expect(response).to have_http_status(:forbidden)
+        expect(AnnualTaxConfig.exists?(config.id)).to be true
+      end
+    end
+
+    it "refuses a different firm's company context" do
+      headers = { "X-Company-Id" => create(:company).id.to_s }
+      config = create(:annual_tax_config)
+      get "/api/v1/admin/tax_configs", headers: headers
+      expect(response).to have_http_status(:forbidden)
+      delete "/api/v1/admin/tax_configs/#{config.id}", headers: headers
+      expect(response).to have_http_status(:forbidden)
+      expect(AnnualTaxConfig.exists?(config.id)).to be true
+    end
+  end
+
   describe "DELETE /api/v1/admin/tax_configs/:id" do
     it "deletes inactive tax config" do
       config = create(:annual_tax_config, is_active: false)
@@ -369,6 +409,20 @@ RSpec.describe "Tax Configs Admin API", type: :request do
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(AnnualTaxConfig.find_by(id: config.id)).to be_present
+    end
+
+    it "refuses to delete an inactive tax year that another company's payroll used" do
+      config = create(:annual_tax_config, tax_year: 2025, is_active: false)
+      used_at = create(:company)
+      worker = create(:employee, company: used_at, department: create(:department, company: used_at))
+      period = create(:pay_period, company: used_at)
+      create(:payroll_item, company: used_at, employee: worker, pay_period: period, annual_tax_config_id: config.id)
+
+      delete "/api/v1/admin/tax_configs/#{config.id}"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("Payroll already used the 2025 tax tables.")
+      expect(AnnualTaxConfig.exists?(config.id)).to be true
     end
   end
 

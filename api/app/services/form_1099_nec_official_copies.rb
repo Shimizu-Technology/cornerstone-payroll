@@ -187,6 +187,18 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
     payees.length
   end
 
+  # Use the same street/unit fit as Copy B. For an address that will not
+  # print, show the input so staff can still identify what needs fixing.
+  def printed_addresses(records, payer: false)
+    pdf = PdfUnicodeFont.document(cjk: false, page_size: PAGE_SIZE, margin: 0)
+    pdf.font("Helvetica")
+    street, unit = payer ? %i[payer_street payer_room] : %i[recipient_street recipient_apt]
+    records.index_with do |record|
+      lines = address_parts(pdf, record, street, unit) if [ record.address_line1, record.address_line2 ].any?(&:present?)
+      [ *(lines || [ record.address_line1, record.address_line2 ]), W2GuOfficialCopies.city_line(record) ].compact_blank
+    end
+  end
+
   private
 
   attr_reader :company, :report, :kind, :draft, :practice, :employee_id
@@ -328,13 +340,17 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
 
   # An individual's full name, with any business (DBA) name on the second
   # line; a business contractor's business name.
-  def recipient_name_lines(employee)
+  def self.recipient_name_lines(employee)
     name = [ employee.first_name, employee.middle_name, employee.last_name, employee.name_suffix ].compact_blank.join(" ")
     if employee.business_contractor? && employee.business_name.present?
       [ employee.business_name ]
     else
       [ name, employee.business_name ].compact_blank
     end
+  end
+
+  def recipient_name_lines(employee)
+    self.class.recipient_name_lines(employee)
   end
 
   def display_name(employee)
@@ -346,7 +362,6 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
   end
 
   def formatted_ein
-    digits = company.ein.to_s.gsub(/\D/, "")
-    digits.length == 9 ? "#{digits[0, 2]}-#{digits[2, 7]}" : company.ein.to_s
+    self.class.formatted_ein(company)
   end
 end

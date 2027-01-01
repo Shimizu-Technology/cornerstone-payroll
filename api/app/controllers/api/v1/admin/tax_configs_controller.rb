@@ -130,7 +130,9 @@ module Api
 
         # DELETE /api/v1/admin/tax_configs/:id
         def destroy
-          @config.with_lock do
+          @config.with_lock(requires_new: true) do
+            raise ArgumentError, "Payroll already used the #{@config.tax_year} tax tables." if PayrollItem.exists?(annual_tax_config_id: @config.id)
+
             require_editable_rules!
             raise ArgumentError, "Cannot delete the active tax configuration" if @config.is_active
 
@@ -139,6 +141,10 @@ module Api
           render json: { message: "Tax configuration for #{@config.tax_year} deleted" }
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue ActiveRecord::InvalidForeignKey
+          # The foreign key also covers payroll items outside this request's
+          # company scope and a reference written by concurrent payroll.
+          render json: { error: "Payroll already used the #{@config.tax_year} tax tables." }, status: :unprocessable_entity
         end
 
         # POST /api/v1/admin/tax_configs/:id/activate
@@ -296,6 +302,7 @@ module Api
 
         def serialize_config_values(config, include_brackets:)
           hold_message = AnnualTaxConfig.unverified_message(config.tax_year) unless AnnualTaxConfig.supported_withholding_year?(config.tax_year)
+          payroll_hold_reason = config.withholding_hold_reason
           {
             id: config.id,
             tax_year: config.tax_year,
@@ -309,6 +316,9 @@ module Api
             supplemental_mandatory_rate: config.supplemental_mandatory_rate.to_d.to_s("F"),
             supplemental_mandatory_threshold: config.supplemental_mandatory_threshold.to_d.to_s("F"),
             is_active: config.is_active,
+            usable_for_payroll: payroll_hold_reason.nil?,
+            payroll_hold_reason: payroll_hold_reason,
+            can_delete: !config.is_active && (!config.worksheet_1a_year? || (!config.verified? && config.withholding_source.blank?)),
             verification_status: config.verification_status,
             verification_hold_message: hold_message,
             verified_by: config.verified_by,

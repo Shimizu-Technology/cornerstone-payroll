@@ -37,9 +37,7 @@ for (const width of [390, 1440]) {
     });
 
     await page.goto('/settings/tax-config');
-    const details = width < 640
-      ? page.getByRole('button', { name: 'View details', exact: true })
-      : page.getByRole('cell', { name: '2027', exact: true });
+    const details = page.getByRole('button', { name: 'View details', exact: true });
     await details.click();
     await expect(page.getByRole('heading', { name: '2027 · Withholding unavailable' })).toBeVisible();
     await page.getByRole('button', { name: 'Enter withholding tables' }).click();
