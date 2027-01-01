@@ -145,7 +145,7 @@ describe('Invite User with a practice copy', () => {
     expect((within(closed).getByRole('checkbox', { name: /practice A/ }) as HTMLInputElement).disabled).toBe(true);
 
     const calls = apiMocks.companies.list.mock.calls.length;
-    await user.click(within(practiceGroup).getByRole('button', { name: 'Refresh test and practice workspaces' }));
+    await user.click(within(practiceGroup).getByRole('button', { name: 'Refresh practice copies' }));
     await waitFor(() => expect(apiMocks.companies.list.mock.calls.length).toBe(calls + 1));
   });
 });

@@ -38,6 +38,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
   const [results, setResults] = useState<Record<string, { ok: boolean; message: string }>>({});
   const [open, setOpen] = useState<{ key: string; part: 'change' | 'decline' } | null>(null);
   const [reason, setReason] = useState('');
+  const [search, setSearch] = useState('');
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState<'approve' | 'decline' | 'set_up' | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -89,6 +90,8 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
       : <p role="status" className="text-neutral-600">Loading the client’s raises…</p>}
   </section>;
 
+  const query = search.trim().toLowerCase();
+  const shownRows = data.rows.filter(raise => !query || raise.employee_name?.toLowerCase().includes(query));
   const chosen = data.rows.filter(ticked);
   const canDecide = data.can_decide;
   const changeStart = (raise: ClientRaise, date: string): void => {
@@ -107,11 +110,11 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
     if (saved.some(result => result.ok)) onDecided?.();
     if (!next.waiting) headingRef.current?.focus();
   };
-  const approve = async (): Promise<void> => {
-    if (saving || !chosen.length) return;
+  const approve = async (raises: ClientRaise[]): Promise<void> => {
+    if (saving || !canDecide || !raises.length || !raises.every(ready)) return;
     setSaving('approve');
     try {
-      const next = (await adminPayrollSubmissionsApi.approveRaises(periodRef, chosen.map(raise => ({
+      const next = (await adminPayrollSubmissionsApi.approveRaises(periodRef, raises.map(raise => ({
         employee_id: raise.employee_id, key: raise.key, starts_on: raise.starts_on, seen_warnings: (raise.warnings || []).map(warning => warning.key),
         raise_plan_revision: raise.raise_plan?.revision, raise_job_ids: jobIds(raise),
       })))).data;
@@ -120,7 +123,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
       // Refused because somebody else already decided it another way.
       const decided = missed.filter(result => next.rows.some(row => row.key === result.key && row.state !== 'waiting')).length;
       const left = missed.length - decided;
-      setOpen(null);
+      setOpen(current => raises.some(raise => raise.key === current?.key) ? null : current);
       await finish(next);
       notify({ tone: missed.length ? 'warning' : 'success', message: [done && `${done} ${done === 1 ? 'raise' : 'raises'} approved.`,
         decided && `${decided} ${decided === 1 ? 'was' : 'were'} already decided by someone else.`, left && `${left} still ${left === 1 ? 'needs' : 'need'} a look.`].filter(Boolean).join(' ') });
@@ -170,9 +173,13 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
         : canDecide ? 'Approve or decline each one. Importing waits until they’re all decided, then uses the new pay.'
           : `${whoDecides(data.deciders)} Importing waits until they do.`}</p>
     </div>
+    {data.rows.length > 1 && <div className="px-3 pb-3 sm:max-w-sm sm:px-4">
+      <Input label="Find a person" type="search" className="min-h-11" value={search} onChange={event => setSearch(event.target.value)} />
+    </div>}
+    {shownRows.length === 0 && <p role="status" className="border-t border-neutral-200 p-3 text-sm text-neutral-600 sm:px-4">No names match.</p>}
     <ul aria-label="Raises" className="divide-y divide-neutral-200 border-t border-neutral-200">
-      {data.rows.map(raise => <RaiseItem key={raise.key} raise={raise} canDecide={canDecide} busy={saving !== null} checking={checking.has(raise.key)} checkFailed={failed}
-        ready={ready(raise)} ticked={ticked(raise)} onTick={on => pick(raise.key, { ticked: on })} result={results[raise.key]}
+      {shownRows.map(raise => <RaiseItem key={raise.key} raise={raise} canDecide={canDecide} busy={saving !== null} checking={checking.has(raise.key)} checkFailed={failed}
+        onApprove={() => void approve([raise])} ready={ready(raise)} ticked={ticked(raise)} onTick={on => pick(raise.key, { ticked: on })} result={results[raise.key]}
         jobIds={jobIds(raise)} jobProblem={jobProblem(raise)} onJob={(id, on) => pick(raise.key, { jobs: { ...picks[raise.key]?.jobs, [id]: on } })}
         startsOn={picks[raise.key]?.startsOn ?? raise.starts_on ?? raise.requested_on} onStart={date => changeStart(raise, date)}
         open={open?.key === raise.key ? open.part : null} onToggle={part => toggle(raise.key, part)}
@@ -187,8 +194,8 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
         <Link to={personPath(row.employee_id)} aria-label={`Open pay for ${row.employee_name}`} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline">Open their pay</Link>
       </li>)}</ul>
     </div>}
-    {canDecide && data.waiting > 0 && <div className="sticky bottom-0 rounded-b-lg border-t border-neutral-200 bg-white p-3 sm:px-4">
-      <Button className="w-full sm:w-auto" aria-disabled={!chosen.length || saving !== null} loading={saving === 'approve'} loadingLabel="Approving…" disabled={!chosen.length} onClick={() => void approve()}>
+    {canDecide && data.waiting > 0 && !query && <div className="sticky bottom-0 rounded-b-lg border-t border-neutral-200 bg-white p-3 sm:px-4">
+      <Button className="w-full sm:w-auto" aria-disabled={!chosen.length || saving !== null} loading={saving === 'approve'} loadingLabel="Approving…" disabled={!chosen.length} onClick={() => void approve(chosen)}>
         {chosen.length ? `Approve ${chosen.length} ${chosen.length === 1 ? 'raise' : 'raises'}` : 'Tick the raises to approve'}
       </Button>
     </div>}
@@ -202,19 +209,20 @@ function whoDecides(deciders: RaisesData['deciders']): string {
   return `Ask ${people.length > 1 ? `${people.slice(0, -1).join(', ')} or ${people.at(-1)}` : people[0]} to decide these.`;
 }
 
-function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticked, onTick, result, jobIds, jobProblem, onJob, startsOn, onStart, open, onToggle, reason, onReason, declining, onDecline, onSetUp, personPath, requestsPath }: {
+function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticked, onTick, result, jobIds, jobProblem, onJob, startsOn, onStart, open, onToggle, reason, onReason, declining, onApprove, onDecline, onSetUp, personPath, requestsPath }: {
   raise: ClientRaise; canDecide: boolean; busy: boolean; checking: boolean; checkFailed: boolean; ready: boolean; ticked: boolean; onTick: (on: boolean) => void;
   result?: { ok: boolean; message: string };
   jobIds: number[]; jobProblem?: string; onJob: (id: number, on: boolean) => void;
   startsOn: string; onStart: (date: string) => void;
   open: 'change' | 'decline' | null; onToggle: (part: 'change' | 'decline') => void;
-  reason: string; onReason: (text: string) => void; declining: boolean; onDecline: () => void; onSetUp: (done: boolean) => void;
+  reason: string; onReason: (text: string) => void; declining: boolean; onApprove: () => void; onDecline: () => void; onSetUp: (done: boolean) => void;
   personPath: string; requestsPath: string;
 }): ReactElement {
   const name = raise.employee_name || 'Someone not on the employee list';
   const plan = raise.raise_plan;
   const waiting = raise.state === 'waiting';
   const refusal = raise.refusal || jobProblem;
+  const needsTick = raise.lower || raise.warnings?.some(warning => warning.code === 'amount_unclear');
   const panelId = `raise-${raise.key}-panel`;
   const moving = plan?.jobs.filter(job => jobIds.includes(job.id)) || [];
   const staying = plan?.jobs.filter(job => !jobIds.includes(job.id)) || [];
@@ -222,12 +230,12 @@ function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticke
   const link = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline';
   return <li aria-label={`Raise for ${name}`} className="flex gap-3 p-3 text-sm sm:px-4">
     {/* The same width whether or not there's a box, so names line up. */}
-    <span className="flex h-11 w-5 shrink-0 items-center">{waiting && canDecide && <input type="checkbox" className="h-5 w-5" checked={ticked} disabled={!ready} aria-disabled={busy}
-      aria-label={`Approve the raise for ${name}`} onChange={event => { if (!busy) onTick(event.target.checked); }} />}</span>
+    <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">{waiting && canDecide && <input type="checkbox" className="h-5 w-5" checked={ticked} disabled={!ready} aria-disabled={busy}
+      aria-label={`Approve the raise for ${name}`} onChange={event => { if (!busy) onTick(event.target.checked); }} />}</label>
     <div className="min-w-0 flex-1 space-y-1">
       <div className="flex min-h-11 flex-col justify-center sm:flex-row sm:items-center sm:justify-between sm:gap-4">
         <p className="min-w-0 break-words font-medium text-neutral-950">{name}</p>
-        <p className="shrink-0 tabular-nums text-neutral-900">{now}<span className="font-semibold">{raisePayText(raise.new_pay, raise.per)}</span></p>
+        <p className="break-words tabular-nums text-neutral-900">{now}<span className="font-semibold">{raisePayText(raise.new_pay, raise.per)}</span></p>
       </div>
       {waiting ? <>
         {plan && <p className="text-neutral-700">Starts {formatDate(raise.starts_on || raise.requested_on)}{raise.starts_on && raise.starts_on !== raise.requested_on ? `. The client asked for ${formatDate(raise.requested_on)}.` : ''}</p>}
@@ -240,9 +248,11 @@ function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticke
         {refusal && <p className="break-words font-medium text-danger-800">Needs a look: {refusal}</p>}
         {checking && <p role="status" className="text-neutral-600">{checkFailed ? 'That date couldn’t be checked. Choose it again.' : 'Checking that date…'}</p>}
         {result && !result.ok && result.message !== refusal && <p role="alert" className="break-words font-medium text-danger-800">Not approved: {result.message}</p>}
-        {canDecide && <div className="flex flex-wrap gap-x-5">
-          {plan && <button type="button" className={link} aria-expanded={open === 'change'} aria-controls={panelId} aria-label={`Change the start date${plan.jobs.length ? ' or jobs' : ''} for ${name}`} onClick={() => onToggle('change')}>Change date{plan.jobs.length ? ' or jobs' : ''}</button>}
-          <button type="button" className={link} aria-expanded={open === 'decline'} aria-controls={panelId} aria-label={`Decline the raise for ${name}`} onClick={() => onToggle('decline')}>Decline</button>
+        {canDecide && <div className="flex flex-wrap items-center gap-x-5">
+          <Button type="button" variant="outline" className="min-h-11" aria-label={`Approve only the raise for ${name}`}
+            disabled={busy || !ready || (needsTick && !ticked)} onClick={onApprove}>Approve this raise</Button>
+          {plan && <button type="button" className={link} disabled={busy} aria-expanded={open === 'change'} aria-controls={panelId} aria-label={`Change the start date${plan.jobs.length ? ' or jobs' : ''} for ${name}`} onClick={() => onToggle('change')}>Change date{plan.jobs.length ? ' or jobs' : ''}</button>}
+          <button type="button" className={link} disabled={busy} aria-expanded={open === 'decline'} aria-controls={panelId} aria-label={`Decline the raise for ${name}`} onClick={() => onToggle('decline')}>Decline</button>
           {raise.can_mark_set_up && <button type="button" className={link} aria-disabled={busy} aria-label={`Mark the raise for ${name} as already set up on their page`} onClick={() => onSetUp(true)}>Already set up on their page</button>}
           {raise.other_change ? <Link to={requestsPath} className={link}>Open Change requests</Link>
             : (refusal || raise.approved_before) && <Link to={personPath} aria-label={`Open pay for ${name}`} className={link}>Open their pay</Link>}

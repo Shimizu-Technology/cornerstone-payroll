@@ -577,7 +577,7 @@ describe('Payroll runs tab (C-03)', () => {
   it('counts payroll work on the first tab and never says it is caught up while files are missing', async () => {
     mocks.companies[0].firm_ops_enabled = true;
     mocks.list.mockResolvedValue({ data: [], meta: { next_cursor: null } });
-    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0, pending_changes: 0,
+    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 1, pending_changes: 0,
       w4_forms_waiting: 1 }, w4_forms_waiting_by_company: [{ company_id: 2, company_name: 'Second client', count: 1 }] });
     mocks.runBoard.mockResolvedValue({
       enabled: true,
@@ -597,8 +597,7 @@ describe('Payroll runs tab (C-03)', () => {
     expect(await screen.findByText('No messages, files or requests are waiting on staff.')).toBeTruthy();
     expect(screen.queryByText(/All caught up/)).toBeNull();
     expect(screen.getByText('1 W-4 form waits for staff review')).toBeTruthy();
-    expect(screen.getByText('Inbox items waiting on staff (live clients)')).toBeTruthy();
-    expect(screen.getByText('W-4 reviews are counted separately above.')).toBeTruthy();
+    expect(screen.getByText('Inbox item waiting on staff (live clients)').textContent).toMatch(/^1 Inbox item.*1 W-4 to review/);
     expect(screen.queryByTestId('inbox-coverage-note')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '1 client hasn’t sent files for this payday' }));
@@ -846,7 +845,7 @@ describe('Dec 29 blind test: counts and the list agree', () => {
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
     expect(await screen.findByText('No messages, files or requests are waiting on staff.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Waiting on a client' })).toBeTruthy();
-    expect(screen.queryByText('W-4 reviews are counted separately above.')).toBeNull();
+    expect(screen.queryByText(/W-4 to review/)).toBeNull();
     expect(mocks.counts).toHaveBeenCalledWith(expect.objectContaining({ include_waiting_on_client: true }));
     expect(screen.getByText('Second client · Practice copy')).toBeTruthy();
     expect(screen.getByText('Demo')).toBeTruthy();

@@ -398,7 +398,26 @@ export function ClientInbox(): ReactElement {
             onOpenRuns={openRunsWith}
             onOpenW4Reviews={openW4Reviews}
           />
-          <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{shownCounts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{shownCounts ? `${shownCounts.unread_messages} conversations · ${shownCounts.unread_documents} files` : error ? 'Counts didn’t load' : 'Loading counts'}</span></p><p><strong className="tabular-nums">{shownCounts?.waiting_count ?? '—'}</strong> Inbox items waiting on staff (live clients) <span className="block text-xs text-neutral-600">{shownCounts ? `${shownCounts.waiting_payroll ?? 0} pay periods · ${shownCounts.waiting_file_requests ?? 0} requested files · ${shownCounts.pending_changes} pending employee changes · ` : ''}{shownCounts?.pending_verifications !== undefined ? `${shownCounts.pending_verifications} to verify · ` : ''}{shownCounts?.hr_tasks_overdue !== undefined ? `${shownCounts.hr_tasks_overdue} HR overdue · ${shownCounts.hr_tasks_due_this_week ?? 0} ${HR_DUE_WINDOW_LABEL.toLowerCase()} · ${shownCounts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}Reading does not complete the work</span>{Boolean(shownCounts?.w4_forms_waiting_by_company?.length) && <span className="block text-xs text-neutral-600">W-4 reviews are counted separately above.</span>}</p></CardContent></Card>
+          <Card>
+            <CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6">
+              <p>
+                <strong className="tabular-nums">{shownCounts?.unread_count ?? '—'}</strong> unread (live clients)
+                <span className="block text-xs text-neutral-600">
+                  {shownCounts ? `${shownCounts.unread_messages} conversations · ${shownCounts.unread_documents} files` : error ? 'Counts didn’t load' : 'Loading counts'}
+                </span>
+              </p>
+              <p>
+                <strong className="tabular-nums">{shownCounts?.waiting_count ?? '—'}</strong> Inbox {shownCounts?.waiting_count === 1 ? 'item' : 'items'} waiting on staff (live clients)
+                <span className="block text-xs text-neutral-600">
+                  {shownCounts ? `${shownCounts.waiting_payroll ?? 0} pay periods · ${shownCounts.waiting_file_requests ?? 0} requested files · ${shownCounts.pending_changes} pending employee changes · ` : ''}
+                  {!!shownCounts?.w4_forms_waiting && `${shownCounts.w4_forms_waiting} W-4 to review · `}
+                  {shownCounts?.pending_verifications !== undefined ? `${shownCounts.pending_verifications} to verify · ` : ''}
+                  {shownCounts?.hr_tasks_overdue !== undefined ? `${shownCounts.hr_tasks_overdue} HR overdue · ${shownCounts.hr_tasks_due_this_week ?? 0} ${HR_DUE_WINDOW_LABEL.toLowerCase()} · ${shownCounts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}
+                  Reading does not complete the work
+                </span>
+              </p>
+            </CardContent>
+          </Card>
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="text-sm font-medium">Client<Select value={params.get('client') || ''} onChange={e => filter({ client: e.target.value })}><option value="">All clients</option>{companies.filter(c => c.organization_id === user?.organization_id && c.active && !c.test_workspace_archived_at && !c.test_workspace_sealed_at && !c.test_workspace_expired && (c.payroll_environment === 'live' || c.demo || (c.test_workspace_purpose === 'sandbox' && c.migration_rehearsal_status === 'ready'))).map(c => <option key={c.id} value={c.id}>{c.name}{c.demo ? ' · Demo' : c.test_workspace ? ' · Practice copy' : ''}</option>)}</Select></label>
             <label className="text-sm font-medium">Kind<Select value={unavailableKind ? '' : rawKind} onChange={e => filter({ kind: e.target.value })}><option value="">All kinds</option><option value="message">Messages</option><option value="document">Client uploads</option><option value="employee_change">Change requests</option>{lifecycleAvailable && <option value="employee_verification">Employee updates to verify</option>}{blockedActivationVisible && <option value="lifecycle_activation_blocked">Blocked mode switches</option>}<option value="payroll_submission">Pay period files</option><option value="payroll_review">Payroll reviews</option><option value="file_request">File requests</option>{hrTasksAvailable && <option value="hr_task">HR tasks</option>}</Select></label>

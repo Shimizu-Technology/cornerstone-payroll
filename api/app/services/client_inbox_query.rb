@@ -57,7 +57,10 @@ class ClientInboxQuery
     row = connection.select_one("SELECT COUNT(*) FILTER (WHERE unread) AS unread_count, COUNT(*) FILTER (WHERE unread AND NOT waiting) AS unread_not_waiting, COUNT(*) FILTER (WHERE waiting) AS waiting_count, COUNT(*) FILTER (WHERE kind = 'message' AND unread) AS unread_messages, COUNT(*) FILTER (WHERE kind = 'document' AND unread) AS unread_documents, COUNT(*) FILTER (WHERE kind = 'employee_change' AND waiting) AS pending_changes, COUNT(*) FILTER (WHERE kind IN ('payroll_submission', 'payroll_review') AND waiting) AS waiting_payroll, COUNT(*) FILTER (WHERE kind = 'file_request' AND waiting) AS waiting_file_requests#{verification_count}#{hr_task_counts} FROM (#{sql}) inbox JOIN companies counted_company ON counted_company.id = inbox.company_id#{hr_task_join} WHERE counted_company.payroll_environment = 'live' AND counted_company.demo = FALSE")
     totals = row.transform_values(&:to_i)
     @w4_forms_waiting_by_company = w4_forms_waiting(scoped_companies)
-    totals["w4_forms_waiting"] = @w4_forms_waiting_by_company.sum { |entry| entry[:count] } if @w4_forms_waiting_by_company
+    if @w4_forms_waiting_by_company
+      totals["w4_forms_waiting"] = @w4_forms_waiting_by_company.sum { |entry| entry[:count] }
+      totals["waiting_count"] += totals["w4_forms_waiting"]
+    end
     totals
   end
 
@@ -100,10 +103,9 @@ class ClientInboxQuery
   attr_reader :w4_forms_waiting_by_company
 
   # W-4 forms waiting for staff review, by client. They are reviewed on each
-  # client's W-4 reviews page, not listed as inbox rows, so the Inbox counts
-  # them rather than call itself caught up while one waits. Live clients the
-  # user can open with Digital W-4 on, for staff who can review W-4s; nil
-  # when there are none, so the counts keep their shape while the switch is off.
+  # client's W-4 reviews page and shown as a group above the inbox rows.
+  # Count live clients the user can open with Digital W-4 on, for staff who can
+  # review W-4s. Return nil while the switch is off for all of those clients.
   def w4_forms_waiting(scoped_companies = inbox_companies)
     return nil unless StaffRolePolicy.allowed?(@user, :payroll_operations)
 

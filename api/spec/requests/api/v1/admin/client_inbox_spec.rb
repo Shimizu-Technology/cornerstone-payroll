@@ -434,15 +434,19 @@ RSpec.describe "Staff Client Inbox", type: :request do
         { "company_id" => company.id, "company_name" => company.name, "count" => 2 },
         { "company_id" => second.id, "company_name" => second.name, "count" => 1 }
       )
-      # W-4s stay off the inbox rows and the waiting count; they're reviewed on the W-4 page.
-      expect(data["waiting_count"]).to eq(0)
+      # The Inbox shows W-4s as a group above its activity rows.
+      expect(data["waiting_count"]).to eq(3)
       expect(response.parsed_body.fetch("data").values).to all(be_an(Integer))
-      expect(counts(company_id: second.id)["w4_forms_waiting"]).to eq(1)
+      expect(counts(company_id: second.id)).to include("w4_forms_waiting" => 1, "waiting_count" => 1)
+      expect(counts(company_id: foreign.id)).to include("waiting_count" => 0)
 
       # An accountant sees only the clients assigned to them.
       staff.update!(role: "accountant")
       create(:company_assignment, user: staff, company: second)
-      expect(counts["w4_forms_waiting_by_company"].map { |entry| entry["company_id"] }).to eq([ second.id ])
+      assigned = counts
+      expect(assigned["w4_forms_waiting_by_company"].map { |entry| entry["company_id"] }).to eq([ second.id ])
+      expect(assigned["waiting_count"]).to eq(1)
+      expect(counts(company_id: company.id)).to include("waiting_count" => 0)
     end
 
     it "keeps the counts' shape while Digital W-4 is off for every client" do
