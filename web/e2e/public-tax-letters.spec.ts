@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, type Page, type Route } from '@playwright/test';
+import type { TaxReturnDetail } from '@/services/tax-practice';
 
 const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 800 }];
 const TODAY = '2027-01-12';
@@ -28,7 +29,11 @@ type Row = Omit<typeof TAX, 'due_on' | 'assigned_to_id' | 'assignee_name'> & {
 };
 type Data = Record<string, unknown>;
 
-function detail(row: Row) {
+function detail(row: Row): Pick<TaxReturnDetail,
+  'id' | 'tax_client_id' | 'client_display_name' | 'tax_year' | 'return_type' | 'form_type' | 'jurisdiction' |
+  'due_on' | 'notice_number' | 'assigned_to' | 'filing_status' | 'signature_status' | 'payment_status' |
+  'notice_category' | 'notes' | 'income_sources' | 'events' | 'fee_line_items' | 'document_count'
+> {
   return {
     id: row.id, tax_client_id: CLIENT.id, client_display_name: row.client_name, tax_year: 2027, return_type: 'notice',
     form_type: row.subject, jurisdiction: 'guam', due_on: row.due_on, notice_number: row.number,
