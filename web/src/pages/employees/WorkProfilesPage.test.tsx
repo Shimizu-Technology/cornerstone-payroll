@@ -24,7 +24,7 @@ const SCHEDULE = { sunday: 0, monday: 8, tuesday: 8, wednesday: 8, thursday: 8, 
 function row(overrides: Partial<WorkProfileReviewRow>): WorkProfileReviewRow {
   return {
     employee_id: 1, name: 'Avery Synthetic', job_title: 'Cook', department_name: null, employment_type: 'hourly',
-    salary_type: null, pay_rate: '18.5', pay_frequency: 'biweekly', hire_date: '2026-03-02', status: 'suggested',
+    salary_type: null, pay_rate: '18.5', multiple_hourly_rates: false, pay_frequency: 'biweekly', hire_date: '2026-03-02', status: 'suggested',
     status_reason: 'No work profile yet.', fixable: true, mode: 'replace', profile_id: null, current_profile: null, earliest_effective_on: '2026-03-02',
     suggested_effective_on: '2026-12-13',
     suggestion: {
@@ -72,6 +72,38 @@ describe('WorkProfilesPage', () => {
     vi.clearAllMocks();
     company.active = { id: 7, name: 'Harbor Synthetic Co' };
     api.list.mockResolvedValue({ data: list() });
+  });
+
+  it('suggests the average once, allows a worker to differ, and points staff to the missing setting', async () => {
+    const user = userEvent.setup();
+    const anotherHourly = row({ employee_id: 4, name: 'Drew Synthetic' });
+    api.list.mockResolvedValue({ data: list({ rows: [row({ multiple_hourly_rates: true }), anotherHourly, { ...confirmed, multiple_hourly_rates: true }] }) });
+    api.confirm.mockResolvedValue({ data: { confirmed: [] } });
+    renderPage();
+
+    expect(await screen.findByText('Multiple pay rates')).toBeTruthy();
+    expect(screen.getAllByText(/If they work at two pay rates in a week/)).toHaveLength(1);
+    const averyAverage = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use average for Avery Synthetic' });
+    const drewAverage = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use average for Drew Synthetic' });
+    expect(averyAverage.checked).toBe(true);
+    expect(drewAverage.checked).toBe(true);
+    drewAverage.focus();
+    await user.keyboard(' ');
+    expect(drewAverage.checked).toBe(false);
+    expect(averyAverage.checked).toBe(true);
+
+    await user.click(screen.getByRole('checkbox', { name: /Select all shown/ }));
+    await user.click(screen.getByRole('button', { name: 'Confirm selected (2)' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm 2' }));
+    await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(1));
+    expect(api.confirm.mock.calls[0][1]).toEqual([
+      expect.objectContaining({ employee_id: 1, work_profile: expect.objectContaining({ mixed_rate_pay_basis: 'weighted_average_778_115' }) }),
+      expect.objectContaining({ employee_id: 4, work_profile: expect.objectContaining({ mixed_rate_pay_basis: null }) }),
+    ]);
+
+    await user.click(screen.getByRole('button', { name: 'Not set (1)' }));
+    expect(screen.getByText('Two-rate overtime not set')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Set two-rate overtime' }).getAttribute('href')).toMatch(/\/employees\/3\/edit\?.*#employee-work-profile$/);
   });
   afterEach(cleanup);
 
@@ -139,7 +171,7 @@ describe('WorkProfilesPage', () => {
 
     await user.click(screen.getByRole('button', { name: /Confirm selected \(2\)/ }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('1 hourly, eligible for overtime')).toBeTruthy();
+    expect(within(dialog).getByText('1 hourly, eligible for overtime · 1 with the two-rate overtime setting')).toBeTruthy();
     expect(within(dialog).getByText('1 salaried, exempt from overtime')).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'Confirm 2' }));
 
@@ -183,6 +215,9 @@ describe('WorkProfilesPage', () => {
     expect(screen.getByText(/Confirming them needs client configuration access/)).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('button', { name: /Confirm selected/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Not set (1)' }));
+    expect(screen.getByText('Two-rate overtime not set')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Set two-rate overtime' })).toBeNull();
   });
 
   it('is read-only in a workspace that cannot be changed', async () => {
@@ -339,7 +374,7 @@ describe('WorkProfilesPage', () => {
     expect(rows).toEqual([{
       employee_id: 5, mode: 'confirm_existing', profile_id: 55, expected_current_profile_id: 55,
       work_profile: {
-        overtime_status: 'nonexempt', exemption_category: undefined, exemption_reason: undefined,
+        overtime_status: 'nonexempt', mixed_rate_pay_basis: 'weighted_average_778_115', exemption_category: undefined, exemption_reason: undefined,
         salary_covers_weekly_hours: undefined, salary_coverage_reason: undefined,
       },
     }]);

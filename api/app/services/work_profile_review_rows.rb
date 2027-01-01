@@ -88,6 +88,7 @@ class WorkProfileReviewRows
   # runs once, and only for the workers whose row reaches the in-place
   # check: none when a replacement clears every row.
   def rows
+    load_compensation_history! if @employees.any?(&:hourly?)
     plans = @employees.map { |employee| plan_for(employee, profiles_by_employee.fetch(employee.id, [])) }
     ids = plans.select { |plan| plan[:needs_usage] }.map { |plan| plan[:employee].id }
     @usage = WorkProfileUsage.new(company: @company, employee_ids: ids, calendar: @calendar) if ids.any?
@@ -184,6 +185,7 @@ class WorkProfileReviewRows
 
     {
       employee: employee,
+      multiple_hourly_rates: employee.hourly? && employee.wage_rates_on(@today).filter_map(&:rate).uniq.many?,
       latest: latest,
       status: status,
       status_reason: reason,
