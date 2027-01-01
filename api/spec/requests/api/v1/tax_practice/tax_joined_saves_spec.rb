@@ -579,7 +579,7 @@ RSpec.describe "Tax joined saves", type: :request do
       tax_return = return!
       get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer)
       opened = response.parsed_body.fetch("return")
-      send_json("#{returns_path}/#{tax_return.id}/document_requests", document_requests: [ { label: "Form 1098", category: "other" } ])
+      send_json("#{returns_path}/#{tax_return.id}/document_requests", requests: [ { label: "Form 1098", category: "other" } ])
       expect(response).to have_http_status(:created), response.body
       expect(read_again(tax_return, known_version: opened.fetch("version")).dig("return", "papers_version"))
         .not_to eq(opened.fetch("papers_version"))
