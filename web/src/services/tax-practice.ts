@@ -691,6 +691,39 @@ export interface TaxReturnChipCounts {
 
 export interface TaxReturnPage extends Paged<TaxReturnSummary> { counts?: TaxReturnChipCounts }
 
+/** A return as the Board shows it. */
+export interface TaxBoardCard extends TaxReturnSummary {
+  /** The client just sent a paper and nobody has touched the return since. */
+  new_paper: boolean;
+  /** Whole days in its stage, in Guam; null when nobody recorded when it got there. */
+  days_in_stage: number | null;
+}
+
+/** One of the firm's open stages and the first returns in it. stage_id null: returns with no status yet. */
+export interface TaxBoardLane {
+  stage_id: number | null;
+  name: string | null;
+  color: string | null;
+  is_active: boolean;
+  /** Every return in it that the filters find, not only the ones sent. */
+  total: number;
+  /** How many of them wait on the signed-in person, to do or to review. */
+  waiting_on_me: number;
+  returns: TaxBoardCard[];
+}
+
+export interface TaxReturnsBoardData { lanes: TaxBoardLane[]; perLane: number; maxPerLane: number; total: number; counts?: TaxReturnChipCounts }
+
+export interface TaxReturnsBoardOptions {
+  /** How many returns to send of a lane someone asked more of; the key is a stage ID or 'none'. */
+  show?: Record<string, number>;
+  /** Only this lane. */
+  lane?: string;
+  /** The return just moved: it comes first in its lane. */
+  first?: number;
+  refresh?: boolean;
+}
+
 /** Why a return or letter is someone's next one (TaxReturns::NextUp). */
 export type TaxNextUpReason = 'letter' | 'new_paper' | 'late' | 'review' | 'own';
 
@@ -1068,6 +1101,16 @@ export const taxPracticeApi = {
     const response = await api.get<{ returns: TaxReturnSummary[]; meta: { page: number; per_page: number; total: number; counts?: TaxReturnChipCounts } }>(
       `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
     return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total, counts: response.meta.counts };
+  },
+  /** The open returns the same filters find, in one lane per stage. */
+  getReturnsBoard: async (
+    filters: Omit<TaxReturnFilters, 'page' | 'per_page' | 'counts' | 'refresh' | 'state'>,
+    { show = {}, lane, first, refresh }: TaxReturnsBoardOptions = {}, signal?: AbortSignal,
+  ): Promise<TaxReturnsBoardData> => {
+    const sizes = Object.entries(show).map(([key, size]) => `${key}:${size}`).join(',');
+    const { lanes, meta } = await api.get<{ lanes: TaxBoardLane[]; meta: { per_lane: number; max_per_lane: number; total: number; counts?: TaxReturnChipCounts } }>(
+      `${base}/returns/board`, { ...filters, q: filters.q || undefined, show: sizes || undefined, lane, first, refresh: refresh || undefined }, { signal });
+    return { lanes, perLane: meta.per_lane, maxPerLane: meta.max_per_lane, total: meta.total, counts: meta.counts };
   },
   /** Tax Home in one read. skip: returns put off for now. refresh: the page read itself again. */
   getHome: ({ skip = [], refresh = false }: { skip?: number[]; refresh?: boolean } = {}, signal?: AbortSignal) =>

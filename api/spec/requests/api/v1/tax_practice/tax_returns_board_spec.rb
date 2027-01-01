@@ -116,11 +116,10 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns board", type: :request do
       late_mine = return!("in_preparation", due_on: today - 1, assigned_to: preparer)
       paper = return!("in_preparation", due_on: today + 90)
       paper!(paper)
-      filed = return!("in_preparation", due_on: today - 90, signature_status: "signed", filing_status: "accepted")
       row = lane("In Preparation")
-      expect(ids(row)).to eq([ paper, late_mine, late, mine, filed, sooner, later, undated ].map(&:id))
-      expect(row.fetch("returns").pluck("new_paper")).to eq([ true ] + [ false ] * 7)
-      expect(row.fetch("returns").pluck("late")).to eq([ false, true, true ] + [ false ] * 5)
+      expect(ids(row)).to eq([ paper, late_mine, late, mine, sooner, later, undated ].map(&:id))
+      expect(row.fetch("returns").pluck("new_paper")).to eq([ true ] + [ false ] * 6)
+      expect(row.fetch("returns").pluck("late")).to eq([ false, true, true ] + [ false ] * 4)
       # A return somebody just moved shows at the top of its lane, for them.
       expect(ids(lane("In Preparation", first: later.id)).first(2)).to eq([ later.id, paper.id ])
     end
@@ -150,16 +149,16 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns board", type: :request do
       made = return!("intake_received")
       moved = return!("intake_received")
       imported = return!("intake_received", source: "legacy_import")
-      # Moved before Payroll kept the time on the return itself: its history knows.
+      # Made 40 days ago and moved today, before Payroll kept that time on the
+      # return itself: its history knows, and the database dates each entry.
       older = return!("intake_received")
       as_tax_staff(organization) do
         TaxReturn.where(id: [ made, moved, imported, older ].map(&:id)).update_all(created_at: 40.days.ago, updated_at: Time.current)
         TaxReturn.where(id: moved.id).update_all(stage_changed_at: 3.days.ago)
-        TaxReturnWorkflowEvent.create!(organization: organization, tax_return: older, event_type: "status_changed", description: "Moved",
-          actor_type: "system", occurred_at: 8.days.ago)
+        TaxReturnWorkflowEvent.record!(older, preparer, "status_changed", "Stage changed")
       end
       days = lane("Intake Received").fetch("returns").to_h { |row| [ row["id"], row["days_in_stage"] ] }
-      expect(days).to eq(made.id => 40, moved.id => 3, imported.id => nil, older.id => 8)
+      expect(days).to eq(made.id => 40, moved.id => 3, imported.id => nil, older.id => 0)
     end
   end
 

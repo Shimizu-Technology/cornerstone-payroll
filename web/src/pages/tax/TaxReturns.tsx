@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { ChevronLeft, ChevronRight, Plus, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ClipboardList, Columns3, Plus, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -9,18 +9,22 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxNewReturnDialog, type NewReturnClient } from '@/components/tax/TaxNewReturnDialog';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
-import { PersonSelect } from '@/components/tax/TaxPickers';
 import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { SearchNote } from '@/components/tax/SearchNote';
 import { TaxReturnRows } from '@/components/tax/TaxReturnRows';
+import { TaxReturnsBoard } from '@/components/tax/TaxReturnsBoard';
+import { TaxRowMoveDialog, type RowMoveChoices } from '@/components/tax/TaxRowMoveDialog';
+import { useMediaQuery } from '@/employee/useMediaQuery';
+import { appScroller } from '@/lib/app-scroll';
 import { useListSearch } from '@/hooks/useListSearch';
-import { useLiveReturns } from '@/hooks/useLiveReturns';
+import { LIST_SHAPE, useLiveReturns } from '@/hooks/useLiveReturns';
+import { BOARD_SHAPE, laneKey, startingLane, useReturnsBoard } from '@/hooks/useReturnsBoard';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { TaxReturnsBulkBar } from '@/components/tax/TaxReturnsBulkBar';
 import {
-  errorCode, guamToday, isInReviewStage, JURISDICTION_LABELS, keptListSearch, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
-  rememberReturnOrigin, returnListReturnKey, returnTitle, stageColor, TAX_LETTERS_PATH, TAX_RETURNS_PATH, TAX_STAGES_PATH, taxClientPath,
-  taxReturnPath, validationMessage, writeTaxSession,
+  asksBeforeMove, boardPlaceKey, errorCode, guamToday, isInReviewStage, isReadyForPickupStage, JURISDICTION_LABELS, keptListSearch, PAYMENT_STATUS_LABELS,
+  readReturnsView, readTaxSession, RETURN_TYPE_LABELS, type ReturnsView, rememberReturnOrigin, returnListReturnKey, returnTitle, stageColor, TAX_LETTERS_PATH, TAX_RETURNS_PATH, TAX_STAGES_PATH, taxClientPath,
+  taxReturnPath, validationMessage, writeReturnsView, writeTaxSession,
 } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -46,6 +50,9 @@ const PAYMENT_STATUSES = Object.keys(PAYMENT_STATUS_LABELS) as TaxPaymentStatus[
 const DUE_FILTERS = ['late', 'week', 'three_weeks'] as const;
 const STATE_FILTERS = ['open', 'finished', 'all'] as const;
 type StateFilter = typeof STATE_FILTERS[number];
+const VIEWS = ['list', 'board'] as const;
+// Below this width the Board shows one lane at a time.
+const SIDE_BY_SIDE = '(min-width: 48rem)';
 const QUICK_FILTERS = ['in_review', 'ready_for_pickup'] as const;
 
 const SIGNATURE_REFUSAL = 'signature_required_before_filing';
@@ -117,6 +124,51 @@ function RemovableChip({ label, onRemove }: { label: string; onRemove: () => voi
   );
 }
 
+/** Where the Board was when a return was opened from it. */
+interface BoardPlace { search: string; sizes: Record<string, number>; page: number; down: number; across: number; id: number }
+
+function readBoardPlace(key: string, search: string): BoardPlace | undefined {
+  try {
+    const place = JSON.parse(readTaxSession(key) ?? 'null') as BoardPlace | null;
+    return place && place.search === search ? place : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Brings the picked chip into view when a link or the back button picked one off screen. */
+function showPickedChip(row?: HTMLElement | null): void {
+  const picked = Array.from(row?.querySelectorAll<HTMLElement>('[aria-pressed="true"]') ?? []).pop();
+  if (!row || !picked) return;
+  const left = picked.offsetLeft - row.offsetLeft;
+  if (left < row.scrollLeft || left + picked.offsetWidth > row.scrollLeft + row.clientWidth - 32) row.scrollLeft = Math.max(0, left - 48);
+}
+
+function ViewSwitch({ view, disabled, onPick }: { view: ReturnsView; disabled: boolean; onPick: (view: ReturnsView) => void }): ReactElement {
+  return (
+    <div role="group" aria-label="Show returns as" className="inline-flex shrink-0 gap-0.5 rounded-xl bg-neutral-200 p-0.5">
+      {VIEWS.map((key) => {
+        const Icon = key === 'list' ? ClipboardList : Columns3;
+        return (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={view === key}
+            disabled={disabled}
+            onClick={() => onPick(key)}
+            className={cn(
+              'inline-flex min-h-11 items-center gap-1.5 rounded-[0.625rem] px-3 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-60 sm:min-h-9 sm:pointer-coarse:min-h-11',
+              view === key ? 'bg-white text-primary-800 shadow-sm' : 'text-neutral-700 hover:text-neutral-950',
+            )}
+          >
+            <Icon aria-hidden="true" className="hidden h-4 w-4 sm:block" />{key === 'list' ? 'List' : 'Board'}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function TaxReturns(): ReactElement {
   const [params] = useSearchParams();
   if (params.get('type') === 'notice' || params.get('new') === 'notice') {
@@ -174,8 +226,13 @@ function TaxReturnsList(): ReactElement {
   const savingRef = useRef(false);
   const [inlineError, setInlineError] = useState<{ message: string; returnId?: number }>();
   const [inlineNotice, setInlineNotice] = useState<string>();
-  const [reviewPrompt, setReviewPrompt] = useState<{ item: TaxReturnSummary; stage: TaxWorkflowStage; open: boolean }>();
-  const [promptReviewerId, setPromptReviewerId] = useState('');
+  const [movePrompt, setMovePrompt] = useState<{ item: TaxReturnSummary; stage: TaxWorkflowStage; open: boolean; turn: number }>();
+  // Everyone starts on the List; after that, each person gets the view they last chose. The address wins over both.
+  const askedView = oneOf(params.get('view'), VIEWS);
+  const [chosenView, setChosenView] = useState(() => readReturnsView(context));
+  const lane = params.get('lane') ?? undefined;
+  const sideBySide = useMediaQuery(SIDE_BY_SIDE);
+  const [boardPlace] = useState(() => readBoardPlace(boardPlaceKey(context), location.search));
 
   // A message that something worked has done its job after a few seconds.
   useEffect(() => {
@@ -228,18 +285,22 @@ function TaxReturnsList(): ReactElement {
   }, [clientId]);
 
   const selectedStage = useMemo(() => stages.find((stage) => stage.id === stageId), [stages, stageId]);
-  const effectiveState: StateFilter = rawState ?? (selectedStage?.is_terminal ? 'all' : 'open');
+  // Only the List has finished returns, so an address that asks for them opens it.
+  const asksFinished = (rawState && rawState !== 'open') || selectedStage?.is_terminal;
+  const view: ReturnsView = askedView ?? (asksFinished ? 'list' : chosenView ?? 'list');
+  const board = view === 'board';
+  const effectiveState: StateFilter = board ? 'open' : rawState ?? (selectedStage?.is_terminal ? 'all' : 'open');
   const reviewerFilter: TaxReturnFilters['reviewed_by_id'] = reviewerParam === 'me'
     ? context.user_id
     : reviewerParam === 'unassigned' ? 'none' : positiveId(reviewerParam);
 
   // Every filter runs on the server, so the list, its pages and its total stay right at any size.
   const serverFilters = useMemo<Omit<TaxReturnFilters, 'page' | 'per_page'>>(() => ({
-    q: query || undefined, tax_year: year, tax_workflow_stage_id: stageId, return_type: returnType, jurisdiction,
+    q: query || undefined, tax_year: year, tax_workflow_stage_id: board ? undefined : stageId, return_type: returnType, jurisdiction,
     payment_status: payment, assigned_to_id: assigned === 'me' ? context.user_id : assigned, tax_client_id: clientId,
-    state: effectiveState, due: dueFilter, balance: unpaidOnly ? 'unpaid' : undefined, quick: quickStage,
+    state: board ? undefined : effectiveState, due: dueFilter, balance: unpaidOnly ? 'unpaid' : undefined, quick: board ? undefined : quickStage,
     review: reviewMine ? 'me' : undefined, reviewed_by_id: reviewerFilter,
-  }), [query, year, stageId, returnType, jurisdiction, payment, assigned, clientId, effectiveState, dueFilter, unpaidOnly,
+  }), [board, query, year, stageId, returnType, jurisdiction, payment, assigned, clientId, effectiveState, dueFilter, unpaidOnly,
     quickStage, reviewMine, reviewerFilter, context.user_id]);
   const filterKey = JSON.stringify(serverFilters);
 
@@ -274,6 +335,12 @@ function TaxReturnsList(): ReactElement {
   );
 
   useEffect(() => {
+    if (board) {
+      setResult(undefined);
+      setLoadError(undefined);
+      setLoading(false);
+      return undefined;
+    }
     const controller = new AbortController();
     setLoading(true);
     setLoadError(undefined);
@@ -289,20 +356,32 @@ function TaxReturnsList(): ReactElement {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [filterKey, page, attempt]);
+  }, [board, filterKey, page, attempt]);
+
+  const lanes = useReturnsBoard({ enabled: board, filterKey, attempt, startWith: boardPlace?.sizes });
 
   // A change by somebody else shows by itself, without moving the list under whoever is using it.
   const listRef = useRef<HTMLDivElement>(null);
   const readAgain = useCallback((signal: AbortSignal) => taxPracticeApi.listReturns({
     ...(JSON.parse(filterKey) as Omit<TaxReturnFilters, 'page' | 'per_page'>), counts: true, page, per_page: PER_PAGE, refresh: true,
   }, signal), [filterKey, page]);
-  const live = useLiveReturns({
-    listRef, result, setResult, read: readAgain, listKey: `${page}:${filterKey}`, choosing: selectedIds.size > 0,
-    paused: loading || savingRowId !== null || bulkBusy || allMatching || params.has('new') || Boolean(reviewPrompt?.open) || Boolean(bulkConfirm?.open),
+  const moving = savingRowId !== null || bulkBusy || params.has('new') || Boolean(movePrompt?.open);
+  const liveList = useLiveReturns({
+    shape: LIST_SHAPE, listRef, result, setResult, read: readAgain, listKey: `${page}:${filterKey}`, choosing: selectedIds.size > 0,
+    paused: loading || moving || allMatching || Boolean(bulkConfirm?.open),
     onRefused: () => setAttempt((value) => value + 1),
   });
+  const boardRef = useRef<HTMLDivElement>(null);
+  const boardScrollRef = useRef<HTMLDivElement>(null);
+  const liveBoard = useLiveReturns({
+    shape: BOARD_SHAPE, listRef: boardRef, result: lanes.board, setResult: lanes.setBoard, read: lanes.read, listKey: filterKey, choosing: false,
+    paused: lanes.loading || moving || lanes.loadingLane !== undefined,
+    onRefused: () => setAttempt((value) => value + 1),
+  });
+  const live = board ? liveBoard : liveList;
 
-  const staffPeople = useTaxStaffPeople(context, { seedReturns: result?.items, skipReturnsFetch: true });
+  const boardItems = useMemo(() => lanes.board?.lanes.flatMap((entry) => entry.returns), [lanes.board]);
+  const staffPeople = useTaxStaffPeople(context, { seedReturns: board ? boardItems : result?.items, skipReturnsFetch: true });
 
   const meName = useMemo(
     () => staffPeople.find((person) => person.id === context.user_id)?.name,
@@ -313,7 +392,7 @@ function TaxReturnsList(): ReactElement {
     [staffPeople, context.user_id],
   );
 
-  const counts = result?.counts;
+  const counts = board ? lanes.board?.counts : result?.counts;
   // Every stage in use, plus one that was turned off while returns are still in it.
   const stageChips = useMemo(() => {
     const byStage = new Map(counts?.by_stage.map((row) => [row.stage_id, row.count]));
@@ -328,13 +407,53 @@ function TaxReturnsList(): ReactElement {
   const pickedChip = WORK_CHIPS.find((chip) => workValues[chip.param] === chip.value);
   // A saved link can mix filters no single chip stands for. The chip still
   // shows as picked, without a count, since its count is for the chip alone.
-  const exactChip = pickedChip && workCount === 1 && !quickStage && (rawState ?? 'open') === (pickedChip.state ?? 'open') ? pickedChip : undefined;
-  const allOpen = workCount === 0 && !stageId && !quickStage && effectiveState === 'open';
+  const exactChip = pickedChip && workCount === 1 && (board || (!quickStage && (rawState ?? 'open') === (pickedChip.state ?? 'open'))) ? pickedChip : undefined;
+  const allOpen = workCount === 0 && (board || (!stageId && !quickStage && effectiveState === 'open'));
 
   function pickWork(chip: WorkChip): void {
-    const off = exactChip === chip && !stageId;
-    setParam({ ...NO_CHIPS, ...(off ? {} : { [chip.param]: chip.value, state: chip.state ?? null }) });
+    const off = exactChip === chip && (board || !stageId);
+    setParam({ ...NO_CHIPS, ...(off ? {} : { [chip.param]: chip.value, state: (!board && chip.state) || null }) });
   }
+
+  // Finished returns the filters would also find. They have no lane, so the Board says where they are.
+  const finishedBeside = useMemo(() => {
+    const finished = new Set(stages.filter((stage) => stage.is_terminal).map((stage) => stage.id));
+    return counts?.by_stage.reduce((sum, row) => (row.stage_id && finished.has(row.stage_id) ? sum + row.count : sum), 0) ?? 0;
+  }, [stages, counts]);
+
+  // The lane a picked status becomes: the Board shows every stage, so it goes there instead of hiding the rest.
+  const laneOfStage = useCallback((): string | null => {
+    if (stageId) return String(stageId);
+    const quick = quickStage && stages.find((stage) => (quickStage === 'in_review' ? isInReviewStage(stage) : isReadyForPickupStage(stage)));
+    return quick ? String(quick.id) : null;
+  }, [stageId, quickStage, stages]);
+
+  // Says in the address which view this is once someone has chosen one, so a link or Back opens the same one.
+  useEffect(() => {
+    if ((stageId || quickStage) && stages.length === 0 && (board || !askedView)) return;
+    if (board && (stageId || quickStage)) setParam({ view: 'board', lane: lane ?? laneOfStage(), stage: null, quick: null, page: null });
+    else if (!askedView && chosenView && !asksFinished) setParam({ view: chosenView });
+  }, [askedView, asksFinished, board, chosenView, lane, laneOfStage, quickStage, setParam, stageId, stages.length]);
+
+  function switchView(next: ReturnsView): void {
+    if (next === view) return;
+    writeReturnsView(context, next);
+    setChosenView(next);
+    setInlineError(undefined);
+    setInlineNotice(undefined);
+    const ticked = selectedCount;
+    clearSelection();
+    if (next === 'board') {
+      const finished = selectedStage?.is_terminal;
+      setParam({ view: next, lane: finished ? null : laneOfStage(), stage: null, quick: null, page: null, state: finished ? 'finished' : unpaidOnly ? null : rawState ?? null });
+      if (ticked > 0) setSelectionHint(`${ticked === 1 ? 'The return you’d selected isn’t' : `The ${ticked} returns you’d selected aren’t`} selected any more. Choosing several is on the List.`);
+    } else {
+      // Every stage was on the Board, so the List shows every stage too.
+      setParam({ view: next, lane: null, stage: null, state: unpaidOnly ? 'all' : rawState ?? null });
+    }
+  }
+
+  const seeFinished = () => setParam({ view: 'list', lane: null, stage: null, quick: null, page: null, state: unpaidOnly ? 'all' : 'finished' });
 
   function pickStage(id: number): void {
     setParam({ stage: id === stageId ? null : String(id), quick: null, state: unpaidOnly ? 'all' : null, page: null });
@@ -343,13 +462,57 @@ function TaxReturnsList(): ReactElement {
   // Bring the picked chip into view when a link or the back button picked one off screen. Counts make
   // the chips wider when they arrive, so look again then.
   const pickedKey = `${exactChip?.label ?? pickedChip?.label ?? ''}:${stageId ?? ''}:${stageChips.length}:${Boolean(counts)}`;
+  useEffect(() => { showPickedChip(chipsRef.current?.querySelector<HTMLElement>('[data-scroll-row]')); }, [pickedKey]);
+
+  // One lane at a time: the one in the address, or the one that makes sense for this person.
+  const boardLanes = lanes.board?.lanes;
+  const askedLane = boardLanes?.find((entry) => laneKey(entry) === lane);
+  const shownLane = askedLane ?? (boardLanes && startingLane(boardLanes));
+  const settledFor = useRef<string>(undefined);
   useEffect(() => {
-    const row = chipsRef.current?.querySelector<HTMLElement>('[data-scroll-row]');
-    const picked = Array.from(row?.querySelectorAll<HTMLElement>('[aria-pressed="true"]') ?? []).pop();
-    if (!row || !picked) return;
-    const left = picked.offsetLeft - row.offsetLeft;
-    if (left < row.scrollLeft || left + picked.offsetWidth > row.scrollLeft + row.clientWidth - 32) row.scrollLeft = Math.max(0, left - 48);
-  }, [pickedKey]);
+    if (sideBySide || !boardLanes || !shownLane || lanes.loadedKey !== filterKey) return;
+    // New filters can empty the lane on screen; go where there is something. Nothing else ever changes the lane.
+    const emptied = settledFor.current !== undefined && settledFor.current !== filterKey && shownLane.total === 0;
+    settledFor.current = filterKey;
+    const next = emptied ? startingLane(boardLanes) : shownLane;
+    if (next && laneKey(next) !== lane) setParam({ lane: laneKey(next) });
+  }, [boardLanes, filterKey, lane, lanes.loadedKey, setParam, shownLane, sideBySide]);
+  const shownLaneKey = shownLane && laneKey(shownLane);
+  useEffect(() => {
+    if (!sideBySide) showPickedChip(boardRef.current?.parentElement?.querySelector<HTMLElement>('[data-scroll-row]'));
+  }, [shownLaneKey, sideBySide]);
+
+  // Back from a return, the Board opens at the same place; from the List or a link, at the lane picked there.
+  const boardShown = boardLanes !== undefined;
+  const placeToShow = useRef(boardPlace);
+  const laneShown = useRef<string>(undefined);
+  useEffect(() => { writeTaxSession(boardPlaceKey(context), null); }, [context]);
+  useLayoutEffect(() => {
+    if (!boardShown) {
+      laneShown.current = undefined;
+      return;
+    }
+    const across = boardScrollRef.current;
+    const place = placeToShow.current;
+    placeToShow.current = undefined;
+    if (place && boardRef.current) {
+      if (across) Object.assign(across, { scrollTop: place.down, scrollLeft: place.across });
+      appScroller(boardRef.current).scrollTop = place.page;
+      boardRef.current.querySelector<HTMLElement>(`[data-return-row="${place.id}"] [data-board-link]`)?.focus({ preventScroll: true });
+    } else if (across && lane && laneShown.current !== lane) {
+      const column = across.querySelector<HTMLElement>(`[data-lane="${lane}"]`);
+      if (column) across.scrollLeft += column.getBoundingClientRect().left - across.getBoundingClientRect().left - (column.previousElementSibling ? 40 : 0);
+    }
+    laneShown.current = lane ?? '';
+  }, [boardShown, lane]);
+
+  function openFromBoard(item: TaxReturnSummary): void {
+    const across = boardScrollRef.current;
+    const place: BoardPlace = {
+      search: location.search, sizes: lanes.sizes(), page: appScroller(boardRef.current).scrollTop, down: across?.scrollTop ?? 0, across: across?.scrollLeft ?? 0, id: item.id,
+    };
+    writeTaxSession(boardPlaceKey(context), JSON.stringify(place));
+  }
 
   // Saving turns the pickers off for a moment, which drops keyboard focus: put it back on the one just used.
   const lastPicker = useRef<string | null>(null);
@@ -560,7 +723,10 @@ function TaxReturnsList(): ReactElement {
   const activeMoreCount = [year, reviewerParam, returnType, jurisdiction, payment, effectiveState !== 'open' && !stageId && exactChip?.state !== effectiveState].filter(Boolean).length;
   const clearFilters = () => {
     setSearchText('');
-    setParams(new URLSearchParams(), { replace: true });
+    const next = new URLSearchParams();
+    if (askedView) next.set('view', askedView);
+    if (board && lane) next.set('lane', lane);
+    setParams(next, { replace: true });
   };
 
   async function handleInlineStageChange(item: TaxReturnSummary, nextStageValue: string): Promise<void> {
@@ -568,35 +734,38 @@ function TaxReturnsList(): ReactElement {
     if (!nextStageId || nextStageId === item.stage?.id || savingRef.current) return;
     lastPicker.current = `status-${item.id}`;
     const targetStage = stages.find((stage) => stage.id === nextStageId);
-    // Same as Send for review on the return: with no reviewer yet, ask who first.
-    if (targetStage && isInReviewStage(targetStage) && !item.reviewed_by?.id) {
+    // Same as on the return: with no reviewer yet, ask who first, and say so before the client is emailed.
+    if (targetStage && asksBeforeMove(item, targetStage)) {
       setInlineError(undefined);
       setInlineNotice(undefined);
-      setPromptReviewerId('');
-      setReviewPrompt({ item, stage: targetStage, open: true });
+      setMovePrompt((current) => ({ item, stage: targetStage, open: true, turn: (current?.turn ?? 0) + 1 }));
       return;
     }
     await moveReturn(item, nextStageId, targetStage);
   }
 
   // The prompt's text stays while the dialog fades out, so it never flashes empty.
-  const closeReviewPrompt = (): void => setReviewPrompt((current) => (current ? { ...current, open: false } : current));
+  const closeMovePrompt = (): void => setMovePrompt((current) => (current ? { ...current, open: false } : current));
 
-  async function confirmReviewPrompt(): Promise<void> {
-    if (!reviewPrompt?.open || savingRef.current) return;
-    await moveReturn(reviewPrompt.item, reviewPrompt.stage.id, reviewPrompt.stage, promptReviewerId ? Number(promptReviewerId) : null);
-    closeReviewPrompt();
+  async function confirmMove(choices: RowMoveChoices): Promise<void> {
+    if (!movePrompt?.open || savingRef.current) return;
+    await moveReturn(movePrompt.item, movePrompt.stage.id, movePrompt.stage, choices);
+    closeMovePrompt();
   }
 
-  async function moveReturn(item: TaxReturnSummary, nextStageId: number, targetStage?: TaxWorkflowStage, reviewerId: number | null = null): Promise<void> {
+  async function moveReturn(item: TaxReturnSummary, nextStageId: number, targetStage?: TaxWorkflowStage, { reviewerId = null, skipEmail, emailInMinutes }: RowMoveChoices = {}): Promise<void> {
     if (savingRef.current) return;
+    const nextCard = board ? cardAfter(item.id) : undefined;
     let moved = false;
     savingRef.current = true;
     setSavingRowId(item.id);
     setInlineError(undefined);
     setInlineNotice(undefined);
     try {
-      const saved = await taxPracticeApi.transitionReturn(item.id, nextStageId);
+      const saved = skipEmail
+        ? await taxPracticeApi.transitionReturn(item.id, nextStageId, { skipClientEmail: true })
+        : await taxPracticeApi.transitionReturn(item.id, nextStageId);
+      lanes.applyMove(item, saved);
       const removed = Boolean(stageId && saved.stage?.id !== stageId);
       setResult((current) => {
         if (!current) return current;
@@ -618,10 +787,16 @@ function TaxReturnsList(): ReactElement {
         };
       });
       moved = true;
+      // The card has gone to its new lane: go on with the one that took its place.
+      if (nextCard) lastPicker.current = nextCard;
       const clientLabel = item.client_display_name ?? 'Return';
       const stageName = saved.stage?.name ?? targetStage?.name ?? 'new stage';
+      const also = [
+        skipEmail && 'The client wasn’t emailed.', emailInMinutes && `The client will be emailed in ${emailInMinutes} minutes.`,
+        board && (saved.stage ?? targetStage)?.is_terminal && 'It’s finished, so it’s on the List now.',
+      ].filter(Boolean).map((sentence) => ` ${sentence}`).join('');
       if (reviewerId === null) {
-        setInlineNotice(`${clientLabel} moved to ${stageName}.`);
+        setInlineNotice(`${clientLabel} moved to ${stageName}.${also}`);
         return;
       }
       try {
@@ -633,8 +808,8 @@ function TaxReturnsList(): ReactElement {
           } : current));
         }
         setInlineNotice(updated.reviewed_by?.name
-          ? `Sent ${clientLabel} to ${stageName} for ${updated.reviewed_by.name}.`
-          : `${clientLabel} moved to ${stageName}.`);
+          ? `Sent ${clientLabel} to ${stageName} for ${updated.reviewed_by.name}.${also}`
+          : `${clientLabel} moved to ${stageName}.${also}`);
       } catch (error) {
         setInlineError({
           returnId: item.id,
@@ -663,6 +838,15 @@ function TaxReturnsList(): ReactElement {
         setAttempt((current) => current + 1);
       }
     }
+  }
+
+  /** The picker that takes the focus when this card leaves its lane: the next card's, the one before, or the lane's name. */
+  function cardAfter(id: number): string | undefined {
+    const from = boardLanes?.find((entry) => entry.returns.some((card) => card.id === id));
+    if (!from) return undefined;
+    const at = from.returns.findIndex((card) => card.id === id);
+    const next = from.returns[at + 1] ?? from.returns[at - 1];
+    return next ? `status-${next.id}` : `lane-${laneKey(from)}`;
   }
 
   // A row edited inline may fall outside the list's filters once the page
@@ -712,13 +896,21 @@ function TaxReturnsList(): ReactElement {
   const finishedCount = counts?.finished ?? 0;
   const offerFinished = allOpen && finishedCount > 0;
   const showFinished = () => setParam({ ...NO_CHIPS, state: 'finished' });
+  // What the page shows, whichever view it is.
+  const shownError = board ? lanes.error : loadError;
+  const shownTotal = board ? lanes.board?.total : result?.total;
+  const busyLoading = board ? lanes.loading : loading;
+  const nothing = board ? lanes.board?.total === 0 : Boolean(result) && displayedItems.length === 0;
   const hasMessage = Boolean(inlineError || inlineNotice || selectionHint || bulkReport || live.waiting || live.outOfDate);
   const narrowed = query !== '' || Boolean(clientId || year || reviewerParam || returnType || jurisdiction || payment);
 
   return (
     <div className="mx-auto max-w-7xl space-y-3">
       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-        <h1 className="mr-auto font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950">Returns</h1>
+        <div className="mr-auto flex min-w-0 items-center gap-2 sm:gap-3">
+          <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950">Returns</h1>
+          <ViewSwitch view={view} disabled={bulkBusy} onPick={switchView} />
+        </div>
         {/* Search and filters stay put while a change runs, so its result matches the list on screen. */}
         <fieldset disabled={bulkBusy} className="order-last flex w-full min-w-0 items-center gap-2 sm:order-none sm:w-auto">
           <legend className="sr-only">Search and filter returns</legend>
@@ -733,7 +925,7 @@ function TaxReturnsList(): ReactElement {
           </Button>
         </fieldset>
         <Button type="button" onClick={() => setParam({ new: 'return' }, false)}>
-          <Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />New return
+          <Plus aria-hidden="true" className="h-4 w-4 sm:mr-1.5" /><span className="max-sm:sr-only">New return</span>
         </Button>
       </div>
 
@@ -759,19 +951,19 @@ function TaxReturnsList(): ReactElement {
                 {years.map((value) => <option key={value} value={value}>{value}</option>)}
               </Select>
             </div>
-            <div className="min-w-0 sm:w-40">
+            {!board && <div className="min-w-0 sm:w-40">
               <Select label="Open or finished" value={effectiveState} onChange={(event) => setParam({ state: event.target.value === 'open' && !selectedStage?.is_terminal ? null : event.target.value, page: null })}>
                 <option value="open">Open</option>
                 <option value="finished">Finished</option>
                 <option value="all">Open and finished</option>
               </Select>
-            </div>
-            <div className="min-w-0 sm:w-44">
+            </div>}
+            {!board && <div className="min-w-0 sm:w-44">
               <Select label="Status" value={stageId ? String(stageId) : ''} onChange={(event) => setParam({ stage: event.target.value || null, quick: null, state: unpaidOnly ? 'all' : null, page: null })}>
                 <option value="">Any status</option>
                 {stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}{stage.is_active ? '' : ' (turned off)'}</option>)}
               </Select>
-            </div>
+            </div>}
             <div className="min-w-0 sm:w-44">
               <Select label="Reviewer" value={reviewerParam} onChange={(event) => setParam({ reviewer: event.target.value || null, page: null })}>
                 <option value="">Any reviewer</option>
@@ -820,15 +1012,15 @@ function TaxReturnsList(): ReactElement {
             );
           })}
           {dueFilter === 'week' && <RemovableChip label="Due in 7 days" onRemove={() => setParam({ due: null, page: null })} />}
-          {quickStage && <RemovableChip label={quickStage === 'in_review' ? 'In review' : 'Ready for pickup'} onRemove={() => setParam({ quick: null, page: null })} />}
-          {rawState === 'finished' && <RemovableChip label="Finished" onRemove={() => setParam({ state: null, page: null })} />}
+          {!board && quickStage && <RemovableChip label={quickStage === 'in_review' ? 'In review' : 'Ready for pickup'} onRemove={() => setParam({ quick: null, page: null })} />}
+          {!board && rawState === 'finished' && <RemovableChip label="Finished" onRemove={() => setParam({ state: null, page: null })} />}
           {filtered && (
             <button type="button" onClick={clearFilters} className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
               <X aria-hidden="true" className="h-4 w-4" />Clear filters
             </button>
           )}
-          <FilterChipDivider />
-          {stageChips.map(({ stage, count }) => (
+          {!board && <FilterChipDivider />}
+          {!board && stageChips.map(({ stage, count }) => (
             <FilterChip
               key={stage.id}
               plainCount
@@ -842,27 +1034,35 @@ function TaxReturnsList(): ReactElement {
         </FilterChipRow>
       </fieldset>
 
-      <div aria-live="polite" className="sr-only">{!loading && result ? `${result.total} returns` : ''}</div>
+      <div aria-live="polite" className="sr-only">{!busyLoading && shownTotal !== undefined ? `${shownTotal} returns` : ''}</div>
 
-      {loadError ? (
+      {board && finishedBeside > 0 && !allOpen && !nothing && !shownError && <FinishedNote count={finishedBeside} onSee={seeFinished} />}
+
+      {shownError ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>{loadError}</span>
+          <span>{shownError}</span>
           <span className="flex flex-col gap-2 sm:flex-row">
             {filtered && <Button type="button" variant="ghost" onClick={clearFilters}>Clear filters</Button>}
             <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
           </span>
         </Alert>
-      ) : loading && !result ? (
+      ) : busyLoading && shownTotal === undefined ? (
         <div className="space-y-2" role="status" aria-label="Loading returns">
           {[0, 1, 2, 3, 4, 5].map((row) => <Skeleton key={row} className="h-11 w-full rounded-xl" />)}
         </div>
-      ) : result && displayedItems.length === 0 ? (
+      ) : nothing ? (
         <div className="space-y-3">
           <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
             {pastEnd ? (
               <>
                 <h2 className="text-base font-bold text-neutral-950">This page is past the end of the list</h2>
                 <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ page: null })}>Back to page 1</Button>
+              </>
+            ) : board && finishedBeside > 0 ? (
+              <>
+                <h2 className="text-base font-bold text-neutral-950">{filtered ? 'No open returns match' : 'No open returns right now'}</h2>
+                <p className="mt-1 text-sm text-neutral-700">{finishedBeside === 1 ? '1 finished return' : `${finishedBeside} finished returns`}{filtered ? (finishedBeside === 1 ? ' does.' : ' do.') : finishedBeside === 1 ? ' is on the List.' : ' are on the List.'}</p>
+                <Button type="button" variant="outline" className="mt-4" onClick={seeFinished}>Show {finishedBeside} finished</Button>
               </>
             ) : offerFinished ? (
               <>
@@ -893,7 +1093,7 @@ function TaxReturnsList(): ReactElement {
               </>
             )}
           </div>
-          {pageCount > 1 && (
+          {!board && pageCount > 1 && (
             <nav aria-label="Return pages" className="flex items-center justify-end gap-2 text-sm text-neutral-600">
               <Button type="button" variant="outline" disabled={page <= 1 || bulkBusy} onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)} aria-label="Previous page">
                 <ChevronLeft aria-hidden="true" className="h-4 w-4" />
@@ -903,6 +1103,28 @@ function TaxReturnsList(): ReactElement {
               </Button>
             </nav>
           )}
+        </div>
+      ) : board && lanes.board ? (
+        <div className={cn(lanes.loading && 'opacity-60 transition-opacity motion-reduce:transition-none')} aria-busy={lanes.loading || undefined}>
+          <TaxReturnsBoard
+            lanes={lanes.board.lanes}
+            perLane={lanes.board.perLane}
+            maxPerLane={lanes.board.maxPerLane}
+            phone={!sideBySide}
+            shownLane={shownLane}
+            onPickLane={(entry) => setParam({ lane: laneKey(entry) })}
+            stages={stages}
+            busy={savingRowId !== null || bulkBusy}
+            listRef={boardRef}
+            scrollRef={boardScrollRef}
+            loadingLane={lanes.loadingLane}
+            failedLane={lanes.failedLane}
+            onShowMore={lanes.showMore}
+            onSeeInList={(entry) => setParam({ view: 'list', lane: null, stage: entry.stage_id ? String(entry.stage_id) : null, state: unpaidOnly ? 'all' : null })}
+            onStage={(item, value) => { void handleInlineStageChange(item, value); }}
+            onOpen={openFromBoard}
+          />
+          {finishedBeside > 0 && allOpen && <div className="mt-1"><FinishedNote count={finishedBeside} onSee={seeFinished} /></div>}
         </div>
       ) : result ? (
         <div ref={listRef} tabIndex={-1} className={cn('outline-none', loading && 'opacity-60 transition-opacity motion-reduce:transition-none')} aria-busy={loading || undefined}>
@@ -963,13 +1185,13 @@ function TaxReturnsList(): ReactElement {
           {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
           {live.outOfDate && (
             <Alert className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <span>We couldn’t check for changes, so this list may be out of date. We’ll keep trying.</span>
+              <span>We couldn’t check for changes, so {board ? 'the Board' : 'this list'} may be out of date. We’ll keep trying.</span>
               <Button type="button" variant="outline" loading={live.checking} onClick={live.checkNow}>Check now</Button>
             </Alert>
           )}
           {live.waiting && !live.outOfDate && (
             <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <span>The list changed while you were using it.</span>
+              <span>The {board ? 'Board' : 'list'} changed while you were using it.</span>
               <Button type="button" variant="outline" onClick={live.showLatest}>Show the latest</Button>
             </Alert>
           )}
@@ -979,7 +1201,7 @@ function TaxReturnsList(): ReactElement {
               <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                 <span>{bulkReport.message}</span>
                 <span className="flex flex-col gap-2 sm:flex-row">
-                  {bulkReport.retryIds && (
+                  {bulkReport.retryIds && !board && (
                     <Button type="button" variant="outline" disabled={selectionLocked} onClick={() => selectForRetry(bulkReport.retryIds ?? [])}>
                       Select the {bulkReport.retryIds.length} that didn’t change
                     </Button>
@@ -1064,34 +1286,31 @@ function TaxReturnsList(): ReactElement {
         onStarted={(started) => navigate(taxReturnPath(started.id), { replace: true })}
       />
 
-      <TaxDialog
-        open={Boolean(reviewPrompt?.open)}
-        onOpenChange={(open) => { if (!open) closeReviewPrompt(); }}
-        busy={savingRowId !== null}
-        title="Who should review this return?"
-        description={reviewPrompt
-          ? `${reviewPrompt.item.client_display_name ?? 'This return'} (${returnTitle(reviewPrompt.item)}) is moving to ${reviewPrompt.stage.name}. Choose a reviewer, or send it now and pick one later.`
-          : undefined}
-        footer={(
-          <>
-            <Button type="button" variant="ghost" disabled={savingRowId !== null} onClick={closeReviewPrompt}>Cancel</Button>
-            <Button type="button" loading={savingRowId !== null} onClick={() => { void confirmReviewPrompt(); }}>
-              Send to {reviewPrompt?.stage.name ?? 'review'}
-            </Button>
-          </>
-        )}
-      >
-        {reviewPrompt && (
-          <PersonSelect
-            label="Reviewer (optional)"
-            value={promptReviewerId}
-            people={staffPeople}
-            userId={context.user_id}
-            disabled={savingRowId !== null}
-            onChange={setPromptReviewerId}
-          />
-        )}
-      </TaxDialog>
+      {movePrompt && (
+        <TaxRowMoveDialog
+          key={movePrompt.turn}
+          item={movePrompt.item}
+          stage={movePrompt.stage}
+          open={movePrompt.open}
+          people={staffPeople}
+          userId={context.user_id}
+          busy={savingRowId !== null}
+          onCancel={closeMovePrompt}
+          onConfirm={(choices) => { void confirmMove(choices); }}
+        />
+      )}
     </div>
+  );
+}
+
+/** Finished returns have no lane: says how many there are, and opens them on the List. */
+function FinishedNote({ count, onSee }: { count: number; onSee: () => void }): ReactElement {
+  return (
+    <p className="text-sm text-neutral-700">
+      The Board has open returns only.{' '}
+      <button type="button" onClick={onSee} className="inline-flex min-h-11 items-center rounded font-semibold text-primary-800 underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-0 sm:pointer-coarse:min-h-11">
+        Show {count} finished on the List
+      </button>
+    </p>
   );
 }

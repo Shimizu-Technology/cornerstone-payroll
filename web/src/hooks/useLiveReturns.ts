@@ -9,8 +9,8 @@ export const RETURNS_REFRESH_MS = 60_000;
 const ROW = '[data-return-row]';
 
 /** What a row shows, to tell a changed one from the same one read again. */
-const shownIn = (row?: TaxReturnSummary) => JSON.stringify([row?.stage?.id, row?.assigned_to?.id, row?.next_step?.text, row?.due_on, row?.late]);
-const order = (items: TaxReturnSummary[]) => items.map((item) => item.id).join(',');
+export const shownIn = (row?: TaxReturnSummary) => JSON.stringify([row?.stage?.id, row?.assigned_to?.id, row?.next_step?.text, row?.due_on, row?.late]);
+export const order = (items: TaxReturnSummary[]) => items.map((item) => item.id).join(',');
 
 /**
  * The newest answer, without moving anything: the same rows in the same order,
@@ -27,7 +27,7 @@ export function updateInPlace(current: TaxReturnPage, next: TaxReturnPage, picki
 }
 
 /** The element that scrolls around this one: the page's own on a phone, the main column on a computer. */
-function scrollerOf(element: HTMLElement): Element {
+export function scrollerOf(element: HTMLElement): Element {
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     if (/auto|scroll/.test(getComputedStyle(parent).overflowY) && parent.scrollHeight > parent.clientHeight) return parent;
   }
@@ -58,13 +58,33 @@ function restorePlace(list: HTMLElement | null, place: Place): void {
   }
 }
 
-export interface UseLiveReturnsOptions {
+/** What keeping a page of returns current needs to know about how it is laid out. */
+export interface LiveShape<T> {
+  hasRows: (page: T) => boolean;
+  /** The newest answer without moving anything, and whether something still waits to move. */
+  updateInPlace: (current: T, next: T, pickingId?: number) => { page: T; waiting: boolean };
+  /** Notes what's in view before a new answer shows, and gives back how to return to it. */
+  rememberPlace: (rows: HTMLElement | null) => (() => void) | null;
+}
+
+/** The List: one run of rows. */
+export const LIST_SHAPE: LiveShape<TaxReturnPage> = {
+  hasRows: (page) => page.items.length > 0,
+  updateInPlace,
+  rememberPlace: (list) => {
+    const place = rememberPlace(list);
+    return place && (() => restorePlace(list, place));
+  },
+};
+
+export interface UseLiveReturnsOptions<T> {
+  shape: LiveShape<T>;
   /** The rows on screen. */
   listRef: RefObject<HTMLElement | null>;
-  result: TaxReturnPage | undefined;
-  setResult: Dispatch<SetStateAction<TaxReturnPage | undefined>>;
+  result: T | undefined;
+  setResult: Dispatch<SetStateAction<T | undefined>>;
   /** Reads the same list and page again. */
-  read: (signal: AbortSignal) => Promise<TaxReturnPage>;
+  read: (signal: AbortSignal) => Promise<T>;
   /** Names the list and page; a different one starts over. */
   listKey: string;
   /** Loading, saving, a form open, or every return chosen: leave the list alone. */
@@ -76,12 +96,12 @@ export interface UseLiveReturnsOptions {
 }
 
 /**
- * Keeps an open Returns list current without moving it under anyone. While
+ * Keeps an open Returns list or Board current without moving it under anyone. While
  * nobody is using the rows a refresh shows at once, at the same place on the
  * page. While somebody is, rows change only where they stand, and the new
  * order waits until they're done or ask for it.
  */
-export function useLiveReturns({ listRef, result, setResult, read, listKey, paused, choosing, onRefused }: UseLiveReturnsOptions): {
+export function useLiveReturns<T>({ shape, listRef, result, setResult, read, listKey, paused, choosing, onRefused }: UseLiveReturnsOptions<T>): {
   /** A newer order is waiting. */
   waiting: boolean;
   /** The last check failed. */
@@ -91,11 +111,11 @@ export function useLiveReturns({ listRef, result, setResult, read, listKey, paus
   checkNow: () => void;
 } {
   const loaded = result !== undefined;
-  const touched = useInUse(listRef, loaded && result.items.length > 0);
+  const touched = useInUse(listRef, loaded && shape.hasRows(result));
   const inUse = touched || choosing;
-  const [next, setNext] = useState<TaxReturnPage>();
+  const [next, setNext] = useState<T>();
   const [outOfDate, setOutOfDate] = useState(false);
-  const place = useRef<Place | null>(null);
+  const backToPlace = useRef<(() => void) | null>(null);
   const resultRef = useRef(result);
   const inUseRef = useRef(inUse);
   useLayoutEffect(() => {
@@ -103,11 +123,11 @@ export function useLiveReturns({ listRef, result, setResult, read, listKey, paus
     inUseRef.current = inUse;
   });
 
-  const show = useCallback((page: TaxReturnPage) => {
-    place.current = rememberPlace(listRef.current);
+  const show = useCallback((page: T) => {
+    backToPlace.current = shape.rememberPlace(listRef.current);
     setNext(undefined);
     setResult(page);
-  }, [listRef, setResult]);
+  }, [listRef, setResult, shape]);
 
   // Another list, or this one loaded again: what was waiting is old.
   useEffect(() => {
@@ -121,14 +141,14 @@ export function useLiveReturns({ listRef, result, setResult, read, listKey, paus
   }, [next, inUse, paused, show]);
 
   useLayoutEffect(() => {
-    const kept = place.current;
-    if (!kept) return undefined;
-    place.current = null;
-    restorePlace(listRef.current, kept);
+    const restore = backToPlace.current;
+    if (!restore) return undefined;
+    backToPlace.current = null;
+    restore();
     // Once more after the browser's own scroll anchoring has had its turn.
-    const frame = requestAnimationFrame(() => restorePlace(listRef.current, kept));
+    const frame = requestAnimationFrame(restore);
     return () => cancelAnimationFrame(frame);
-  }, [result, listRef]);
+  }, [result]);
 
   const live = useLiveRefresh({
     intervalMs: RETURNS_REFRESH_MS,
@@ -144,7 +164,7 @@ export function useLiveReturns({ listRef, result, setResult, read, listKey, paus
         return;
       }
       const picker = document.activeElement instanceof HTMLSelectElement ? document.activeElement.closest<HTMLElement>(ROW) : null;
-      const update = updateInPlace(resultRef.current, page, picker ? Number(picker.dataset.returnRow) : undefined);
+      const update = shape.updateInPlace(resultRef.current, page, picker ? Number(picker.dataset.returnRow) : undefined);
       setResult(update.page);
       setNext(update.waiting ? page : undefined);
     },
