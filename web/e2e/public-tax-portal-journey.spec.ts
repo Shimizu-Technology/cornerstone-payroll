@@ -389,8 +389,9 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       // The firm revokes the spouse link: the next request for it is a 404 and the first profile opens instead.
       state.revokedLinks.push(12);
       await page.goto('/returns?profile=12');
+      // Their own profile opens instead, on the one return that is still open, and the notice stays.
+      await expect(page).toHaveURL(/\/returns\/71\?profile=11$/);
       await expect(page.getByText(/That profile isn’t available anymore/)).toBeVisible();
-      await expect(page).toHaveURL(/\/returns\?profile=11$/);
     });
 
     test('an invitation link replaced by a newer one points the client to the newest email', async ({ page }) => {
