@@ -77,7 +77,7 @@ module Books
       when /\A(?:payroll_field|deduction_type):\d+:[a-z_]+:([a-z_]+)(?::[[:alnum:] ]+)?\z/, /\Apayroll_field:snapshot:\d+:[a-z_]+:([a-z_]+):.+\z/m
         $1 == "loan" ? LOAN : ACCOUNT
       when /\Aemployer_contribution:(?:payroll_field|deduction_type):\d+:[a-z_]+:[[:alnum:] ]+\z/,
-          /\Aemployer_contribution:payroll_field:snapshot:[a-z_]+:[[:alnum:] ]+:.+\z/m
+          /\Aemployer_contribution:payroll_field:snapshot:\d+:[a-z_]+:[[:alnum:] ]+:.+\z/m
         %w[employer_contribution]
       end
     end

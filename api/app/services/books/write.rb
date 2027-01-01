@@ -8,8 +8,9 @@ module Books
   # This takes the firm and the client in that order too, and only FOR KEY
   # SHARE (what any insert about them takes), so they can't deadlock. The
   # firm's lock can't wait: the activity log entry would take it after the
-  # client's. Never lock the person or a pay period here, and read payroll
-  # before entering, not inside.
+  # client's. Payroll that locks the client does wait for a save here, and the
+  # save for it, so keep it short: never lock the person or a pay period here,
+  # and read payroll before entering, not inside.
   module Write
     KEY = ModuleSwitch::ACCOUNTING_ENTRIES_KEY
     MOVED = "This client moved to another firm. Reload and try again."

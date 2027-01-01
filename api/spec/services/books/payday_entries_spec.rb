@@ -162,6 +162,26 @@ RSpec.describe Books::PaydayEntries do
     expect(books_entries(period).sole.missing.pluck(:key)).to eq([ "loan:#{other.id}" ])
   end
 
+  # Older payrolls could cap a payment at the loan's balance, below its deduction.
+  it "never gives a payment to another loan's deduction because the amounts match" do
+    period = books_run
+    item = books_paycheck(period, loan_payment: 80, total_deductions: 80, net_pay: 20)
+    capped = books_deduction(item, "loan", 50, label: "Nearly repaid")
+    books_deduction(item, "loan", 30, label: "Unrelated")
+    loan = EmployeeLoan.create!(company: company, employee: item.employee, name: "Nearly repaid", tracking_mode: "recurring_no_balance", payment_amount: 50,
+      first_deduction_date: period.pay_date, deduction_type: capped.deduction_type)
+    LoanTransaction.create!(employee_loan: loan, transaction_type: "payment", amount: 30, transaction_date: period.pay_date, pay_period: period, payroll_item: item)
+    post_books_run!(period)
+    match_simple_accounts!
+    advances = books_account("Advances", "asset")
+    books_entries(period).sole.missing.pluck(:key).compact.each { |key| choose_books_account(key, advances, treatment: "company_advance") }
+
+    entry = books_entries(period).sole
+    expect(entry.lines.select { |row| row["category"] == "loan" }.map { |row| row["source_ids"]["employee_loan_id"] }).to eq([ nil, nil ])
+    expect(entry.status).to eq("not_ready")
+    expect(entry.missing.pluck(:message)).to eq([ "Nearly repaid: payroll recorded a loan payment that isn't in this entry." ])
+  end
+
   it "asks again when the account an answer uses changes to a type it can't use" do
     period = books_run
     item = books_paycheck(period, loan_deduction: 30, loan_payment: 30, total_deductions: 30, net_pay: 70)
@@ -263,7 +283,7 @@ RSpec.describe Books::PaydayEntries do
     expect(counts.first).to be < 50
   end
 
-  # Payroll must never wait on, or call into, a client's accounting.
+  # Payroll must never call into a client's accounting.
   it "is not used anywhere in payroll's own code" do
     own = %r{/(?:services/books/|models/books_|controllers/api/v1/admin/books/)}
     users = Dir[Rails.root.join("app/**/*.rb")].reject { |path| path.match?(own) }.select { |path| File.read(path).gsub(/^\s*#.*/, "").match?(/\bBooks::|\bBooks(?:Account|Signed)/) }

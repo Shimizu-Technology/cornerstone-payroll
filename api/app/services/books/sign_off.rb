@@ -14,8 +14,9 @@ module Books
     # save finds it, and the entry returned says payroll changed. A correction
     # after that shows the next time the entry is opened.
     #
-    # Part C must check the same way: never export an entry whose payroll
-    # changed (Entry#payroll_changed?), even though it was signed.
+    # Part C must check the same way: read payroll again and export only an
+    # entry whose status is "signed". Entry#payroll_changed? covers changed
+    # lines and a register, liability or loan tie-out that no longer matches.
     def sign!(user:, company:, pay_period_id:, kind:, source_id:, fingerprint:)
       entries = PaydayEntries.new(user: user, company: company)
       payroll = entries.payroll(pay_period_id)

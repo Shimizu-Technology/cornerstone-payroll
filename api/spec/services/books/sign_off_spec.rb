@@ -97,6 +97,25 @@ RSpec.describe Books::SignOff do
     expect(sign_books_entry!(period)).to have_attributes(revision: 2, payroll_fingerprint: satisfy { |value| value != copy.payroll_fingerprint })
   end
 
+  { register: "Gross pay", liabilities: "Guam income tax withheld" }.each do |name, label|
+    it "stops counting as signed while the #{name} tie-out fails, though no line changed" do
+      copy = sign_books_entry!(period)
+      failing = true
+      allow(Books::TieOuts).to receive(:new).and_wrap_original do |original, *args|
+        original.call(*args).tap do |ties|
+          allow(ties).to receive(name).and_wrap_original { |check| failing ? [ check.call.first.with(payroll_cents: 1) ] : check.call }
+        end
+      end
+
+      entry = books_entries(period).sole
+      expect(entry).to have_attributes(status: "payroll_changed", signed: copy, payroll_fingerprint: copy.payroll_fingerprint)
+      expect(entry.missing.pluck(:message)).to eq([ "#{label} in this entry doesn't match the payroll record." ])
+
+      failing = false
+      expect(books_entries(period).sole).to have_attributes(status: "signed", missing: [])
+    end
+  end
+
   it "still shows the signed copy when payroll can no longer make the entry" do
     copy = sign_books_entry!(period)
     PayPeriodPayDateCorrectionService.call(pay_period: period, new_pay_date: period.pay_date + 1, reason: "Practice date correction", actor: actor)

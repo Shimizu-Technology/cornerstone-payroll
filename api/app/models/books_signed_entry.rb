@@ -3,7 +3,7 @@
 # A payroll entry as a person signed it, with its own copy of every line.
 # Never changed or deleted (BooksSignedEntryGuards). An event closes it:
 # withdrawn now, exported when part C adds the file. Part C must refuse to
-# export one whose payroll changed since (Books::SignOff.sign!).
+# export one whose payroll changed or stopped tying out (Books::SignOff.sign!).
 class BooksSignedEntry < ApplicationRecord
   belongs_to :company
   belongs_to :pay_period

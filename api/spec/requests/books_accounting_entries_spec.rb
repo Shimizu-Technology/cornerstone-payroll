@@ -108,6 +108,33 @@ RSpec.describe "Books accounting entries", type: :request do
     )
   end
 
+  it "says payroll changed while a loan record no longer matches a signed entry, and signed again once it does" do
+    open_books_switch!
+    run = books_run
+    item = books_paycheck(run, loan_payment: 30, total_deductions: 30, net_pay: 70)
+    loan = EmployeeLoan.create!(company: company, employee: item.employee, name: "Practice advance", tracking_mode: "recurring_no_balance",
+      payment_amount: 30, first_deduction_date: run.pay_date)
+    books_deduction(item, "loan", 30, loan: loan)
+    pay = -> { LoanTransaction.create!(employee_loan: loan, transaction_type: "payment", amount: 30, transaction_date: run.pay_date, pay_period: run, payroll_item: item) }
+    payment = pay.call
+    post_books_run!(run)
+    match_simple_accounts!
+    choose_books_account("loan:#{loan.id}", books_account("Advances", "asset"), treatment: "company_advance")
+    entry = call(:get, "entries/#{run.id}")["entries"].sole
+    expect(entry["status"]).to eq("ready")
+
+    # The loan record changes after the save and before payroll is read again.
+    allow(Books::Write).to receive(:call).and_wrap_original { |original, **args, &block| original.call(**args, &block).tap { payment.destroy! } }
+    changed = { "status" => "payroll_changed", "message" => "Payroll changed after this was signed",
+                "missing" => [ { "key" => nil, "message" => "Loan: the amount in this entry doesn't match the loan record.", "treatments" => [] } ] }
+    expect(call(:post, "entries/#{run.id}/sign", **entry.slice("kind", "source_id", "fingerprint").symbolize_keys)).to include(changed)
+    expect(response).to have_http_status(:created)
+    expect(call(:get, "entries/#{run.id}")["entries"].sole).to include(changed.merge("lines" => entry["lines"]))
+
+    pay.call
+    expect(call(:get, "entries/#{run.id}")["entries"].sole).to include("status" => "signed", "message" => nil, "missing" => [])
+  end
+
   it "answers 403 module_off everywhere while the switch is off, as it is for every client" do
     endpoints.each do |method, path, params|
       expect { call(method, path, **params) }.not_to change { books_rows }

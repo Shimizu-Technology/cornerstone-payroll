@@ -13,10 +13,12 @@ module Books
     LINE_KEY = %w[category label side amount_cents source_ids choice_key].freeze
 
     Payroll = Data.define(:result, :tie_outs)
-    Entry = Data.define(:kind, :source_id, :date, :lines, :missing, :debit_cents, :credit_cents, :payroll_fingerprint, :loans, :signed) do
-      # Lines are nil when payroll no longer makes this entry at all.
+    Entry = Data.define(:kind, :source_id, :date, :lines, :missing, :debit_cents, :credit_cents, :payroll_fingerprint, :loans, :ties, :signed) do
+      # Lines are nil when payroll no longer makes this entry at all. Payroll's
+      # other records can change while the lines stay the same, so a signed entry
+      # also stops counting while a tie-out fails.
       def payroll_changed?
-        !signed.nil? && signed.payroll_fingerprint != payroll_fingerprint
+        !signed.nil? && (signed.payroll_fingerprint != payroll_fingerprint || !ties)
       end
 
       def status
@@ -108,16 +110,17 @@ module Books
       end
       # The payday comes first, and it already asks for the same accounts.
       problem ? missing = [ note(problem) ] : missing.uniq!
-      missing.concat(tie_problems(reversal ? [] : payroll.tie_outs.values_at(:register, :liabilities).flatten, loans))
+      untied = tie_problems(reversal ? [] : payroll.tie_outs.values_at(:register, :liabilities).flatten, loans)
+      missing.concat(untied)
       missing << note("This payroll has no amounts to book.") if lines.empty?
       Entry.new(kind: journal.kind.to_s, source_id: journal.source_id, date: journal.date.iso8601, lines: lines, missing: missing,
         debit_cents: journal.debit_cents, credit_cents: journal.credit_cents, payroll_fingerprint: Fingerprint.payroll(journal),
-        loans: loans, signed: copy)
+        loans: loans, ties: untied.empty?, signed: copy)
     end
 
     def gone(copy)
       Entry.new(kind: copy.kind, source_id: copy.source_id, date: copy.entry_date.iso8601, lines: nil, missing: [],
-        debit_cents: nil, credit_cents: nil, payroll_fingerprint: nil, loans: [], signed: copy)
+        debit_cents: nil, credit_cents: nil, payroll_fingerprint: nil, loans: [], ties: false, signed: copy)
     end
 
     # A void reverses the accounts that were signed, not today's answers.

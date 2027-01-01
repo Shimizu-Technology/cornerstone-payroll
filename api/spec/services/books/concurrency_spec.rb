@@ -142,7 +142,8 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     expect(Timeout.timeout(20) { adding.value }).to be_a(BooksAccount)
   end
 
-  # A sign-off must not wait for, or block, payroll work on the same client.
+  # A sign-off never locks the pay period. It does share the client's row for
+  # the short save, as any insert about the client does.
   it "does not wait for a pay period that payroll has locked" do
     period = simple_books_run
     entry = books_entries(period).sole

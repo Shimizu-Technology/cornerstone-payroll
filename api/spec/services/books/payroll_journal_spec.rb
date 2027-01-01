@@ -188,9 +188,23 @@ RSpec.describe Books::PayrollJournal, type: :request do
     entry = result(period)
     expect(entry.status).to eq(:needs_choices)
     expect(entry.choices.map(&:key)).to contain_exactly(
-      "employer_contribution:payroll_field:snapshot:benefit:benefit provider:Health contribution",
-      "employer_contribution:payroll_field:snapshot:benefit:benefit provider:Life contribution"
+      "employer_contribution:payroll_field:snapshot:#{item.employee_id}:benefit:benefit provider:Health contribution",
+      "employer_contribution:payroll_field:snapshot:#{item.employee_id}:benefit:benefit provider:Life contribution"
     )
+  end
+
+  it "asks about each person's employer contribution when only its label is left" do
+    period = run_for
+    items = Array.new(2) { paycheck(period) }
+    items.each do |item|
+      item.payroll_item_field_entries.create!(label: "Health plan", kind: "employer_contribution", category: "benefit",
+        tax_treatment: "employer_contribution", amount: 10, employee_paid: false, employer_paid: true)
+    end
+    post(period)
+
+    keys = result(period).choices.map(&:key)
+    expect(keys).to match_array(items.map { |item| "employer_contribution:payroll_field:snapshot:#{item.employee_id}:benefit:benefit provider:Health plan" })
+    expect(keys.map { |key| Books::ChoiceRules.treatments_for(key) }).to all(eq(%w[employer_contribution]))
   end
 
   it "keeps an itemized payroll field and its mirror as one garnishment" do
@@ -332,7 +346,7 @@ RSpec.describe Books::PayrollJournal, type: :request do
     expect(keys).to eq([ [ typed, field ], [ typed ], [ field ] ])
   end
 
-  # A correction's row is a difference, so it can cover a typed amount and a field.
+  # Built by hand: payroll refused the corrections that would save one row for both.
   it "says so when one amount covers two sources with one label" do
     period = run_for
     item = paycheck(period, earnings: { "other" => 100 }, custom_earnings: [ { label: "Other", amount: 60 } ])
@@ -367,8 +381,9 @@ RSpec.describe Books::PayrollJournal, type: :request do
       found.choices.map(&:key)
     end
 
-    expect(keys[0]).to eq([ "payroll_field:#{fields[0].id}:post_tax_deduction:garnishment:payee one inc",
-      "employer_contribution:payroll_field:#{fields[1].id}:benefit:payee one inc" ]).or eq(keys[0].reverse)
+    expect(keys[0]).to contain_exactly("payroll_field:#{fields[0].id}:post_tax_deduction:garnishment:payee one inc",
+      "employer_contribution:payroll_field:#{fields[1].id}:benefit:payee one inc")
+    expect(keys.map(&:size)).to all(eq(2))
     expect(keys[1]).to eq(keys[0])
     expect(keys[2] & keys[1]).to be_empty
     expect(keys[3]).to eq(keys[4])

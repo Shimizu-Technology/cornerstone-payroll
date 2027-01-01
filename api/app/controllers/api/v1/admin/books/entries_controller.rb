@@ -18,7 +18,7 @@ module Api
           def sign
             entry = ::Books::SignOff.sign!(user: current_user, company: current_company, pay_period_id: params[:id],
               kind: params[:kind], source_id: params[:source_id], fingerprint: params[:fingerprint])
-            render json: ::Books::PaydayEntries.entry_json(entry).slice(:status, :message, :signed), status: :created
+            render json: ::Books::PaydayEntries.entry_json(entry).slice(:status, :message, :missing, :signed), status: :created
           end
         end
       end

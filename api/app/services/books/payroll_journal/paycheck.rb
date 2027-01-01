@@ -102,9 +102,9 @@ module Books
       # Where an "other" earning came from: a typed amount, an adjustment or a
       # payroll field. Payroll writes a row per source under the source's exact
       # label, and a paycheck can't hold two rows with one exact label, so
-      # "Stipend" and "stipend" are told apart here. A correction's row is a
-      # difference and can cover two sources with one label: it keeps one
-      # combined key, and its question says so.
+      # "Stipend" and "stipend" are told apart here. If one row ever covers two
+      # sources with one label, it keeps one combined key, and its question
+      # says so.
       def earning_sources(row)
         exact, others = other_earnings.partition { |source| source.label == row.label }
         return exact if exact.any?
@@ -172,10 +172,12 @@ module Books
           identity, definition, row = key.split(":")
           source_key = identity == "payroll_field" ? :payroll_field_entry_id : :deduction_id
           # A field or deduction type can change category or payee later, and
-          # deleted fields keep only their label, so the key carries them all.
+          # deleted fields keep only their label, which can mean something else
+          # for another person, so the key carries them all.
           if identity == "payroll_field"
             field = @fields.find { |saved_field| saved_field.id == row.to_i }
-            definition = [ definition, field.category, payee(entry), (field.label if definition == "snapshot") ].compact.join(":")
+            deleted = definition == "snapshot"
+            definition = [ definition, (@item.employee_id if deleted), field.category, payee(entry), (field.label if deleted) ].compact.join(":")
           else
             type = @deductions.find { |saved_row| saved_row.id == row.to_i }.deduction_type
             definition = "#{definition}:#{type.sub_category || 'other'}:#{payee(entry)}"
@@ -231,7 +233,10 @@ module Books
       # finds the loan and records the payment, so the payment says which loan
       # the row is for. Nothing links the two, so match on the amount and the
       # loan's deduction type, or on an amount only one of each has. A payment
-      # left without a row stops the entry (TieOuts).
+      # can be less than its row, capped at the loan's balance. So a type with
+      # both a row and a payment left over never matches on the amount alone:
+      # either could be taken for another loan's. A payment left without a row
+      # stops the entry (TieOuts).
       def recorded_loans(rows)
         unnamed, named = rows.partition { |row| row.employee_loan_id.nil? && field_loan(row).nil? }
         taken = named.map { |row| row.employee_loan_id || field_loan(row) }
@@ -242,7 +247,10 @@ module Books
           payment = payments.find { |saved| saved.amount == row.amount && saved.deduction_type_id == row.deduction_type_id }
           found[row.id] = payments.delete(payment).loan_id if payment
         end
-        unnamed.reject { |row| found.key?(row.id) }.group_by(&:amount).each do |saved, same|
+        unnamed = unnamed.reject { |row| found.key?(row.id) }
+        unsettled = unnamed.map(&:deduction_type_id) & payments.map(&:deduction_type_id)
+        payments = payments.reject { |payment| unsettled.include?(payment.deduction_type_id) }
+        unnamed.reject { |row| unsettled.include?(row.deduction_type_id) }.group_by(&:amount).each do |saved, same|
           matches = payments.select { |payment| payment.amount == saved }
           found[same.first.id] = matches.first.loan_id if same.one? && matches.one?
         end
