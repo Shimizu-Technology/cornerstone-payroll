@@ -190,6 +190,17 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
       expect(step(closed).fetch("detail")).to eq("It’s closed. Nothing left to do.")
     end
 
+    it "never asks for a filing the server would refuse, even in a pickup stage that lets returns in early" do
+      as_tax_staff(organization) do
+        stages.fetch("ready_for_pickup").update!(requires_review_before_entry: false, requires_signature_before_entry: false)
+      end
+      unsigned = return!("ready_for_pickup")
+      expect(words(unsigned)).to eq([ "sign", "client", "Mina needs to sign" ])
+      expect(step(unsigned).fetch("detail")).to start_with("Nobody has approved it yet.")
+      expect(step(return!("ready_for_pickup", signature_status: "signed")).fetch("key")).to eq("needs_review")
+      expect(step(change!(approved!, stage: stages.fetch("ready_for_pickup"))).fetch("key")).to eq("sign")
+    end
+
     it "calls a business by its name" do
       shop = client!(client_type: "business", business_name: "Example Bakery LLC")
       expect(step(approved!(client: shop)).fetch("text")).to eq("Example Bakery LLC needs to sign")
@@ -220,6 +231,18 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
       expect(step(admins_own, admin).fetch("text")).to eq("Someone else needs to review it")
       as_tax_staff(organization) { TaxPracticeSetting.lock_for!(organization.id).update!(self_approval_policy: "anyone_with_reason") }
       expect(step(own, reviewer).fetch("text")).to eq("Ready for your review")
+    end
+
+    it "asks for the preparer when nobody is set, and never says the viewer worked on it" do
+      nobodys = return!("in_review", reviewed_by: reviewer)
+      expect(words(nobodys, reviewer)).to eq([ "set_preparer", "us", "Choose who prepared it, so it can be reviewed" ])
+      expect(step(nobodys, admin).fetch("text")).to eq("Ready for your review")
+
+      change!(nobodys, assigned_to: preparer)
+      expect(step(nobodys, reviewer).fetch("text")).to eq("Ready for your review")
+
+      as_tax_staff(organization) { TaxPracticeSetting.lock_for!(organization.id).update!(self_approval_policy: "nobody") }
+      expect(step(return!("in_review"), admin).fetch("key")).to eq("set_preparer")
     end
 
     it "says the same as the return's own review box, for every viewer and policy" do

@@ -96,8 +96,7 @@ module TaxReturns
 
       approved = tax_return.review_approval_event_id.present? || tax_return.review_rule_exempt
       return sent_back(tax_return) if !approved && sent_back_event(tax_return)
-      return pickup_without_filing(tax_return, balance) if kind == :pickup
-      return sign_or_file(tax_return) if approved
+      return ready_to_file(tax_return, kind, balance) if approved
       return review(tax_return) if tax_return.tax_workflow_stage_id == @review_queue_stage&.id
 
       not_approved(tax_return, kind)
@@ -107,7 +106,7 @@ module TaxReturns
       case kind
       when :prepare then prepare(tax_return)
       when :new, :papers then papers(tax_return)
-      when :sign, :file then tax_return.signature_complete? ? needs_review(tax_return) : needs_signature(tax_return)
+      when :sign, :file, :pickup then tax_return.signature_complete? ? needs_review(tax_return) : needs_signature(tax_return)
       when :review then needs_review(tax_return)
       else own_stage(tax_return)
       end
@@ -179,6 +178,9 @@ module TaxReturns
       elsif reviewer && reviewer.id != actor.id
         step("with_reviewer", "us", "With #{first_name(reviewer)} for review",
           [ "#{reviewer.name} will approve it or send it back." ])
+      elsif permissions[:is_own_work] && (tax_return.review_preparer_ids + [ tax_return.assigned_to_id ]).compact.empty?
+        # The server counts a return with no preparer as anyone's own work.
+        step("set_preparer", "us", "Choose who prepared it, so it can be reviewed", [ "Nobody is set as the preparer yet." ])
       elsif permissions[:is_own_work]
         step("with_reviewer", "us", "Someone else needs to review it", [ "You worked on this one, so another person has to approve it." ])
       else
@@ -193,8 +195,10 @@ module TaxReturns
       step("needs_review", "us", "It needs a review before it’s filed", [ "Nobody has approved it yet.", move ])
     end
 
-    def sign_or_file(tax_return)
-      tax_return.signature_complete? ? file(tax_return) : needs_signature(tax_return)
+    def ready_to_file(tax_return, kind, balance)
+      return needs_signature(tax_return) unless tax_return.signature_complete?
+
+      kind == :pickup ? pickup_without_filing(tax_return, balance) : file(tax_return)
     end
 
     def needs_signature(tax_return)
