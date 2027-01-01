@@ -10,7 +10,10 @@ module Books
       def initialize(row, error)
         @row = row
         @status = error.is_a?(Write::Conflict) ? :conflict : :unprocessable_entity
-        @code = "account_unavailable" if error.is_a?(AccountChoices::UnavailableAccount)
+        @code = case error
+        when AccountChoices::UnavailableAccount then "account_unavailable"
+        when Write::Stale then "stale"
+        end
         super(error.message)
       end
     end
@@ -33,16 +36,19 @@ module Books
     end
 
     class Batch
+      NumberInput = Data.define(:number, :row)
+
       def initialize(actor, company, switch, choices)
         @actor = actor
         @company = company
         @switch = switch
         @new_accounts = {}
         @numbers = {}
+        @used_numbers = Set.new
         @keys = Set.new
-        choices.each do |row|
-          remember_number(row[:new_account])
-          remember_number(row[:new_expense_account]) if row[:treatment] == "employer_contribution"
+        choices.each_with_index do |row, index|
+          remember_number(row[:new_account], index)
+          remember_number(row[:new_expense_account], index) if row[:treatment] == "employer_contribution"
         end
       end
 
@@ -64,23 +70,33 @@ module Books
 
         identity = identity_for(new_account)
         number = new_account[:number].to_s.strip.presence
-        chosen_number = @numbers[identity]
+        source = @numbers[identity]
+        chosen_number = source&.number
         if number && number.downcase != chosen_number&.downcase
           raise Write::Conflict, "Use the same number each time you enter this account."
         end
 
         (@new_accounts[identity] ||= Accounts.create_under_lock!(@actor, @company, @switch, new_account.merge(number: chosen_number))).id
+      rescue Accounts::InvalidNumber, Accounts::TakenNumber => error
+        raise RowError.new(source.row, error)
       end
 
       def identity_for(account)
         [ account[:name].to_s.strip.downcase, account[:account_type] ]
       end
 
-      def remember_number(account)
+      def remember_number(account, row)
         return unless account
 
         number = account[:number].to_s.strip.presence
-        @numbers[identity_for(account)] ||= number if number
+        identity = identity_for(account)
+        return if !number || @numbers.key?(identity)
+
+        unless @used_numbers.add?(number.downcase)
+          raise RowError.new(row, Accounts::TakenNumber.new(Accounts::TAKEN))
+        end
+
+        @numbers[identity] = NumberInput.new(number:, row:)
       end
     end
   end

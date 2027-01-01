@@ -2,10 +2,9 @@ import { useCallback, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatGuamDateTimeShort } from '@/lib/utils';
-import { ApiError } from '@/services/api';
 import type { AccountChoiceInput, AccountType, BooksAccount, BooksApi, NewBooksAccount, SavedChoice } from '@/services/books';
 import { ChoiceFields } from './AccountPicker';
-import { accountName, choiceNames, errorMessage, field, panel, target, typeLabel, useBooksLoad, useBooksSave } from './review';
+import { accountName, choiceNames, errorMessage, field, isStaleBooksConflict, panel, target, typeLabel, useBooksLoad, useBooksSave } from './review';
 
 const effectOfChanging = 'This applies to entries you sign from now on. Signed entries keep the account they were signed with.';
 
@@ -77,7 +76,7 @@ function AccountRow({ account, types, uses, api, readOnly, onSaved, reload }: {
         await onSaved(mode === 'edit' ? 'Account saved.' : mode === 'restore' ? 'Account brought back.' : 'Account retired.');
       } catch (problem) {
         setError(errorMessage(problem, 'Could not update this account. Try again.'));
-        if (problem instanceof ApiError && problem.status === 409) {
+        if (isStaleBooksConflict(problem)) {
           setConflict(true);
           await reload();
         }
@@ -160,7 +159,7 @@ function ChoiceRow({ choice, accounts, types, api, readOnly, onSaved, reload }: 
         await onSaved('Account choice saved.');
       } catch (problem) {
         setError(errorMessage(problem, 'Could not change this account. Try again.'));
-        if (problem instanceof ApiError && problem.status === 409) {
+        if (isStaleBooksConflict(problem)) {
           setConflict(true);
           await reload();
         }

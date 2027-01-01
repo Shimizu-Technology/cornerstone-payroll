@@ -25,7 +25,7 @@ module Books
       raise Write::Invalid, "Choose how to treat this amount." unless allowed.include?(treatment)
 
       before = BooksAccountChoice.current.find_by(company_id: company.id, choice_key: key)
-      raise Write::Conflict, STALE unless before&.id.to_s == expected_id.to_s
+      raise Write::Stale, STALE unless before&.id.to_s == expected_id.to_s
 
       account = find_account!(company, account_id, ChoiceRules::TREATMENTS.fetch(treatment))
       expense = find_account!(company, expense_account_id, ChoiceRules::EXPENSE) if treatment == "employer_contribution"
@@ -47,7 +47,7 @@ module Books
     def add!(**attributes)
       ApplicationRecord.transaction(requires_new: true) { BooksAccountChoice.create!(**attributes) }
     rescue ActiveRecord::RecordNotUnique
-      raise Write::Conflict, STALE
+      raise Write::Stale, STALE
     end
 
     # An open question's key can hold a person's ID and a typed label, such as a

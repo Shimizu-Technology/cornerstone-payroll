@@ -10,6 +10,7 @@ const company = { id: recorded.company_id, organization_id: recorded.organizatio
 const alternativeWages = { id: 90_001, name: 'Hourly payroll', number: '6010', account_type: 'expense', active: true, lock_version: 0 };
 const reviewingSigner = 'Kai Example';
 const unavailableAccount = { row: 0, code: 'account_unavailable', error: "Choose one of this client's active accounts." };
+const takenAccount = 'Another active account already uses that name or number.';
 
 type World = 'first_time' | 'ready' | 'signed' | 'changed' | 'ready_again' | 'signed_again' | 'support';
 type Views = { detail: PaydayDetail; status: PaydayStatus };
@@ -78,7 +79,11 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
       if (staleEdit) {
         staleEdit = false;
         Object.assign(account, { name: 'Wages updated by Tina', lock_version: account.lock_version + 1 });
-        return json(route, { error: 'This account changed since you opened it. Reload and try again.' }, 409);
+        return json(route, { code: 'stale', error: 'This account changed since you opened it. Reload and try again.' }, 409);
+      }
+      if (accounts.accounts.some((other) => other.id !== account.id && other.active
+        && (other.name === patch.name || (patch.number && other.number === patch.number)))) {
+        return json(route, { error: takenAccount }, 409);
       }
       Object.assign(account, patch, { lock_version: account.lock_version + 1 });
       [...choices.choices, ...history.choices].filter((row) => row.account.id === account.id)
@@ -95,10 +100,18 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
         if (staleChoice) {
           staleChoice = false;
           Object.assign(current, { id: current.id + 100, account: alternativeWages });
-          return json(route, { row: 0, error: 'Someone else changed this since you opened it. Reload and check it.' }, 409);
+          return json(route, { row: 0, code: 'stale', error: 'Someone else changed this since you opened it. Reload and check it.' }, 409);
         }
-        const nextAccount = accounts.accounts.find((row) => row.id === input.account_id)!;
-        expect(nextAccount.active).toBe(true);
+        let nextAccount = accounts.accounts.find((account) => account.id === input.account_id);
+        if (input.new_account) {
+          const { name, number, account_type } = input.new_account;
+          if (accounts.accounts.some((account) => account.active && (account.name === name || (number && account.number === number)))) {
+            return json(route, { row: 0, error: takenAccount }, 409);
+          }
+          nextAccount = { id: 90_002, name, number: number || null, account_type, active: true, lock_version: 0 };
+          accounts.accounts.push(nextAccount);
+        }
+        expect(nextAccount?.active).toBe(true);
         Object.assign(current, { id: current.id + 100, account: nextAccount });
         history.choices.unshift(structuredClone(current));
         return json(route, { choices: [current] }, 201);
@@ -389,6 +402,43 @@ test('reloads stale account edits and choices before reopening the dialogs', asy
   await expect(dialog.getByLabel('Account for Regular wages')).toHaveValue(String(alternativeWages.id));
   await dialog.getByRole('button', { name: 'Save choice', exact: true }).click();
   await expect(dialog).toHaveCount(0);
+});
+
+test('keeps account editing available after a duplicate name', async ({ page }) => {
+  await mockBooks(page, 'ready', { manageAccounts: true });
+  await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit Wages expense' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit account' });
+  const saveAccount = edit.getByRole('button', { name: 'Save account', exact: true });
+  await edit.getByLabel('Account name').fill(alternativeWages.name);
+  await saveAccount.click();
+  await expect(edit.getByRole('alert')).toContainText(takenAccount);
+  await expect(saveAccount).toBeEnabled();
+  await expect(edit.getByRole('alert')).toHaveText(takenAccount);
+  await edit.getByLabel('Account name').fill('Current wages');
+  await saveAccount.click();
+  await expect(edit).toHaveCount(0);
+});
+
+test('keeps choice saving available after a duplicate number', async ({ page }) => {
+  await mockBooks(page, 'ready', { manageAccounts: true });
+  await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+  await page.getByRole('button', { name: 'Change account for Regular wages' }).click();
+  const choice = page.getByRole('dialog', { name: 'Change account' });
+  const saveChoice = choice.getByRole('button', { name: 'Save choice', exact: true });
+  await choice.getByLabel('Account for Regular wages').selectOption('new');
+  await choice.getByLabel('Account name').fill('New wages');
+  await choice.getByLabel('Account type').selectOption('expense');
+  const number = choice.getByLabel('Account number (optional)');
+  await number.fill(alternativeWages.number);
+  await saveChoice.click();
+  await expect(choice.getByRole('alert')).toContainText(takenAccount);
+  await expect(saveChoice).toBeEnabled();
+  await expect(choice.getByRole('alert')).toHaveText(takenAccount);
+  await number.fill('6020');
+  await saveChoice.click();
+  await expect(choice).toHaveCount(0);
+  await expect(page.getByText('6020 · New wages', { exact: true }).first()).toBeVisible();
 });
 
 test('hides Accounting entries from Find when the client switch is off', async ({ page }) => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '@/services/api';
 import type { AccountType, EntryIdentity, EntrySummary, PaydayStatus, Treatment } from '@/services/books';
 
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -38,7 +39,22 @@ export function paydaySummary(status: PaydayStatus): EntrySummary | undefined {
 }
 
 export function errorMessage(error: unknown, fallback: string) {
+  const body = booksConflict(error);
+  if (body && 'error' in body && typeof body.error === 'string') return body.error;
+
   return error instanceof Error ? error.message : fallback;
+}
+
+export function isStaleBooksConflict(error: unknown): boolean {
+  const body = booksConflict(error);
+  return Boolean(body && 'code' in body && body.code === 'stale');
+}
+
+function booksConflict(error: unknown) {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+
+  const body = error.data;
+  return body && typeof body === 'object' ? body : null;
 }
 
 export const panel = 'min-w-0 rounded-xl border border-gray-200 bg-white p-4 sm:p-6';

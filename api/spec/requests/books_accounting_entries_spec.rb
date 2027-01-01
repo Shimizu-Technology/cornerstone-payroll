@@ -350,6 +350,55 @@ RSpec.describe "Books accounting entries", type: :request do
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to eq("row" => 2, "error" => "Use the same number each time you enter this account.")
     end
+
+    it "points to the row that supplied a number an existing account uses" do
+      books_account("Other payable", "liability", number: "L-200")
+      rows = [ tax_row("guam_income_tax_withheld", ""), tax_row("medicare_employee", "l-200") ]
+
+      expect { call(:post, "choices/bulk", choices: rows) }.not_to change { books_rows }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq("row" => 1, "error" => Books::Accounts::TAKEN)
+    end
+
+    it "points to the second row that supplied a shared number for a different new account" do
+      different = tax_row("medicare_employee", "L-200")
+      different[:new_account][:name] = "Other payable"
+      rows = [ tax_row("guam_income_tax_withheld", ""), different, tax_row("social_security_employee", "l-200") ]
+
+      expect { call(:post, "choices/bulk", choices: rows) }.not_to change { books_rows }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq("row" => 2, "error" => Books::Accounts::TAKEN)
+    end
+
+    it "points to the row that supplied an invalid number" do
+      rows = [ tax_row("guam_income_tax_withheld", ""), tax_row("medicare_employee", "1" * 51) ]
+
+      expect { call(:post, "choices/bulk", choices: rows) }.not_to change { books_rows }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("row" => 1, "error" => /Number is too long/)
+    end
+  end
+
+  it "distinguishes stale account or choice writes from a taken account name or number" do
+    open_books_switch!
+    account = books_account("Payroll expense", number: "6000")
+    taken = books_account("Other expense", number: "6010")
+    path = "accounts/#{account.id}"
+
+    expect(call(:patch, path, name: "Payroll wages", lock_version: 7)).to eq("error" => Books::Accounts::STALE, "code" => "stale")
+    expect(response).to have_http_status(:conflict)
+    expect(call(:patch, path, name: taken.name, lock_version: 0)).to eq("error" => Books::Accounts::TAKEN)
+    expect(response).to have_http_status(:conflict)
+    expect(call(:patch, path, number: taken.number, lock_version: 0)).to eq("error" => Books::Accounts::TAKEN)
+    expect(response).to have_http_status(:conflict)
+    call(:patch, path, name: "Payroll wages", lock_version: 0)
+    expect(response).to have_http_status(:ok)
+
+    key = "category:wages_regular"
+    choose_books_account(key, account)
+    call(:post, "choices/bulk", choices: [ { key: key, treatment: "use_account", account_id: taken.id } ])
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to eq("row" => 0, "error" => Books::AccountChoices::STALE, "code" => "stale")
   end
 
   it "says why a payroll can't make an entry, and 404 for one that isn't there" do

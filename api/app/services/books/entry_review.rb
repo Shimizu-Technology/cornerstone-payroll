@@ -44,7 +44,7 @@ module Books
         line = lines.first
         group, suggestion, type = describe(line["category"], key)
         {
-          key: key, label: (key.start_with?("category:") ? ChoiceRules.label(line["category"]) : line["description"]),
+          key: key, label: (key.start_with?("category:") ? choice_label(key) : line["description"]),
           group: group, suggestion: suggestion, new_account_type: type,
           messages: choice ? items.pluck(:message).uniq : [], expected_id: choice&.id,
           amounts: lines.group_by { |row| row["side"] }.transform_values { |rows| rows.sum { |row| row["amount_cents"] } },
@@ -77,7 +77,7 @@ module Books
         label = ChoiceRules.label(category)
         source = line["label"]
         short_label = category.sub(/\A(?:wages|contractor)_/, "").humanize
-        description = if source.blank? || source.casecmp?(short_label) || source.casecmp?(label)
+        description = if source.blank? || [ short_label, "#{short_label} pay", label ].any? { |name| source.casecmp?(name) }
           label
         else
           "#{label} · #{source}"
