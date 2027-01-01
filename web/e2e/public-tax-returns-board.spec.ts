@@ -192,8 +192,8 @@ for (const viewport of VIEWPORTS) {
       await expect.poll(() => asked(page)).toMatchObject({ assigned: 'me', q: 'o', view: 'board' });
       await expect(chips(page).getByRole('button', { name: /^Mine/ })).toHaveAttribute('aria-pressed', 'true');
       await expect(chips(page).getByRole('button', { name: /In Preparation/ })).toHaveCount(0);
-      expect(Object.fromEntries(state.boards[0])).toEqual({ q: 'o', assigned_to_id: String(ME) });
       await expect(cards(page, heading('In Preparation', 2))).toHaveCount(2);
+      expect(Object.fromEntries(state.boards[0])).toEqual({ q: 'o', assigned_to_id: String(ME) });
       await page.reload();
       await expect(view(page, 'Board')).toHaveAttribute('aria-pressed', 'true');
       await view(page, 'List').click();
