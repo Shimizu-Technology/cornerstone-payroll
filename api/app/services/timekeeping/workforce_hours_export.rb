@@ -128,7 +128,9 @@ module Timekeeping
         "workers" => workers(rows, open_shifts),
         "totals" => totals,
         "notes" => notes(rows, open_shifts),
-        "reference" => Digest::SHA256.hexdigest(JSON.generate([ rows, totals, open_shifts.map { |row| row["shift_id"] } ]))[0, 12],
+        "reference" => Digest::SHA256.hexdigest(JSON.generate([
+          rows.map { |row| row.except("clock_out_missing") }, totals, open_shifts.map { |row| row["shift_id"] }
+        ]))[0, 12],
         "generated_at" => @now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601
       }
     end
@@ -163,7 +165,7 @@ module Timekeeping
       scope = scope.where.not(id: exclude_ids) if exclude_ids.present?
       scope
         .preload(:breaks, :punches, :recovery_events, :shift_exceptions, :corrections, :review_decisions,
-          :work_choice_record, clock_subject: :employee)
+          :work_choice_record, :auto_closure, clock_subject: :employee)
         .order(:clocked_in_at, :id)
         .limit(MAX_SHIFTS + 1)
     end
@@ -389,6 +391,7 @@ module Timekeeping
         "original_clocked_out_at" => format_time(shift.clocked_out_at, shift.timezone),
         "timezone" => effective.timezone,
         "corrected" => correction.present?,
+        "clock_out_missing" => correction.nil? && shift.auto_closure.present?,
         "correction_revision" => correction&.revision_number,
         "entry_source" => shift.entry_source,
         "recovered" => shift.recovery_events.any?,

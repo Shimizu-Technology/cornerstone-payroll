@@ -483,7 +483,11 @@ function W4HomeTask({ initial }: { initial: W4HomeState }): ReactElement | null 
     <Card title="Complete your W-4">
       {task.state === 'submitted' ? <p>Submitted. {sentenceStart(firm)} is reviewing your form.</p> : (
         <>
-          <p>{task.dueOn ? `Due before your first payday, ${longDate(task.dueOn)}.` : 'Due before your first payday.'}</p>
+          <p>{task.dueOn
+            ? (task.dueOn < today()
+              ? `This was due ${longDate(task.dueOn)}. Complete it as soon as you can.`
+              : `Please complete it by ${longDate(task.dueOn)}.`)
+            : 'Your employer asked you to fill out this form.'}</p>
           <EmpButtonLink to="/taxes/withholding">Open Withholding</EmpButtonLink>
         </>
       )}

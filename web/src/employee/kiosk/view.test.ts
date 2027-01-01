@@ -131,5 +131,7 @@ describe('workerHoursTotals and sinceLine leave out unpaid meals (Dec 19 QA)', (
     const out = worker({ status: 'clocked_out', active_shift: null });
     expect(endedUnpaidBreakSeconds(out)).toBe(0);
     expect(workerHoursTotals(out, now)).toEqual({ today: '0 min', week: '1 h 0 min' });
+    const finished = { ...out, hours_summary: { ...out.hours_summary!, today_completed_seconds: 28_799, week_completed_seconds: 28_799 } };
+    expect(workerHoursTotals(finished, now)).toEqual({ today: '8 h 0 min', week: '8 h 0 min' });
   });
 });

@@ -570,7 +570,7 @@ export function ShiftFixDrawer({
               </DialogDescription>
             ) : (
               <DialogDescription className="mt-1 text-xs text-neutral-500">
-                Guam time (ChST)
+                Guam time
               </DialogDescription>
             )}
           </div>
@@ -900,7 +900,7 @@ export function ShiftFixDrawer({
                   <section aria-label="Shift times and breaks" className="min-w-0 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-neutral-900">Shift times &amp; breaks</h3>
-                      <span className="text-xs text-neutral-500">Guam time (ChST)</span>
+                      <span className="text-xs text-neutral-500">Guam time</span>
                     </div>
 
                     <LunchPaidActions

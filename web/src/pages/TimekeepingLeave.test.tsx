@@ -65,6 +65,17 @@ function workspace(requests: ReviewLeaveRequest[], overrides: Partial<LeaveRevie
 const conflict = { id: 901, work_date: '2026-12-21', starts_at: '2026-12-21T09:00:00+10:00', ends_at: '2026-12-21T17:00:00+10:00', worked: false };
 
 describe('TimekeepingLeave review', () => {
+  it.each(['staff', 'supervisor'] as const)('marks passed days using the Guam date for %s', async (audience) => {
+    const past = request({ start_date: '2026-12-07', end_date: '2026-12-07', day_count: 1 });
+    const today = request({ id: 42, start_date: '2026-12-08', end_date: '2026-12-08', day_count: 1 });
+    vi.spyOn(timekeepingLeaveApi, 'getWorkspace').mockResolvedValue(workspace([past, today], {
+      server_time: '2026-12-07T14:00:00Z',
+    }));
+    render(<TimekeepingLeave audience={audience} leaveApi={timekeepingLeaveApi} />);
+
+    expect(await screen.findByText('This day has passed')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Approve' })).toHaveLength(2);
+  });
   it('approves a request with no schedule conflict in one tap and shows the result as a toast', async () => {
     const user = userEvent.setup();
     const getWorkspace = vi.spyOn(timekeepingLeaveApi, 'getWorkspace')

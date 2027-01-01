@@ -270,7 +270,7 @@ describe('phone clock fixes (PR-D)', () => {
   // The statuses the API sends: 409 for a shift that can't take the note, 422 for a missing check box.
   it.each([
     ['meal_waiver_ineligible_duration', 409, 'You can only note a skipped lunch on a workday of 6 hours or less.'],
-    ['work_date_required', 409, 'Choose which workday (ChST) this skipped lunch is for.'],
+    ['work_date_required', 409, 'Choose which workday (Guam time) this skipped lunch is for.'],
     ['split_shift_required', 409, 'A long-day note needs another shift within 24 hours.'],
     ['split_shift_not_completed', 409, 'Finish both shifts before saving a long-day note.'],
     ['ambiguous_split_shift_pair', 409, 'More than one shift fits this 24-hour span. Pick which shift it goes with.'],

@@ -924,19 +924,22 @@ module Timekeeping
       requests = requests.where.not(requested_by_user_id: actor.id)
       requests = requests.where.not(employee_id: self_employee_ids.to_a) if self_employee_ids.any?
 
-      pending_rows = requests.select(:id, :start_date).to_a
-      pending_count = pending_rows.size
       today = PayrollBusinessClock.date_for(now)
-      upcoming_soon = pending_rows.count { |row| row.start_date <= today + 7.days }
+      pending_rows = requests.select(:id, :start_date, :end_date).to_a
+      pending_count = pending_rows.size
+      upcoming_soon = pending_rows.count { |row| row.start_date.between?(today, today + 7.days) }
+      past = pending_rows.count { |row| row.end_date < today }
 
       review_path = staff?(scope) ? "/companies/#{company.id}/timekeeping-leave" : "/supervisor/leave"
 
       summary = if pending_count.zero?
         "No leave requests waiting for review."
-      elsif upcoming_soon.positive?
-        "#{pluralize(pending_count, 'leave request')} waiting (#{upcoming_soon} starting within 7 days)"
       else
-        "#{pluralize(pending_count, 'leave request')} waiting for a decision"
+        timing = []
+        timing << "#{upcoming_soon} starting within 7 days" if upcoming_soon.positive?
+        timing << (past == 1 ? "This day has passed" : "#{past} for dates that have passed") if past.positive?
+        waiting = "#{pluralize(pending_count, 'leave request')} waiting for a decision"
+        timing.empty? ? waiting : "#{waiting}. #{timing.join('; ')}."
       end
 
       {

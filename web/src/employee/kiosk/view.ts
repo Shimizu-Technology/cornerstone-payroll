@@ -98,8 +98,8 @@ export function workerHoursTotals(worker: KioskWorker, serverNow: number | null)
   const activeCountsToday = !activeShift?.clock_in_work_date || activeShift.clock_in_work_date === summary.today_date;
   const activeCountsWeek = !activeShift?.workweek_started_on || activeShift.workweek_started_on === summary.week_start_date;
   return {
-    today: durationShort(Math.max(0, summary.today_completed_seconds) + (activeCountsToday ? activeSec : 0)),
-    week: durationShort(Math.max(0, summary.week_completed_seconds) + (activeCountsWeek ? activeSec : 0)),
+    today: durationShort(Math.max(0, summary.today_completed_seconds) + (activeCountsToday ? activeSec : 0), activeShift !== null && activeCountsToday),
+    week: durationShort(Math.max(0, summary.week_completed_seconds) + (activeCountsWeek ? activeSec : 0), activeShift !== null && activeCountsWeek),
   };
 }
 
@@ -123,14 +123,14 @@ export function checkFact(state: WorkerState, serverNow: number | null, timeZone
 
 /** "This shift is only 12 min." (4.21), in paid time like the screen before it. */
 export function shortShiftLength(state: WorkerState, serverNow: number | null): string {
-  return durationShort(activeShiftPaidSeconds(state.session.data.worker, serverNow));
+  return durationShort(activeShiftPaidSeconds(state.session.data.worker, serverNow), true);
 }
 
 /** The meal question's eyebrow length, "34 min" or "1 h 15 min" past an hour, never "75 minutes" (4.9). */
 export function mealLength(state: WorkerState, serverNow: number | null): string {
   const start = isoMs(state.session.data.worker.active_break?.started_at);
   if (start === null || serverNow === null) return durationShort(0);
-  return durationShort((serverNow - start) / 1000);
+  return durationShort((serverNow - start) / 1000, true);
 }
 
 /** The break tiles in the spec's order, rest then meal, whatever order the server sends (4.8). */
@@ -209,7 +209,7 @@ export function pendingDetail(pending: PendingAction, session: Session, serverNo
   const { body } = pending;
   const since = (iso: string | null | undefined) => {
     const start = isoMs(iso);
-    return start !== null && serverNow !== null ? durationShort((serverNow - start) / 1000) : durationShort(0);
+    return start !== null && serverNow !== null ? durationShort((serverNow - start) / 1000, true) : durationShort(0);
   };
   switch (pending.kind) {
     case 'clock_in':

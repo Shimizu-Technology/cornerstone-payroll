@@ -7,6 +7,8 @@
 // client and a category, and a task only when the task setting is on and the
 // category has active tasks.
 
+import { workDurationParts } from './work-duration';
+
 export type PeriodType = 'month' | 'quarter' | 'year';
 export type MissingDetail = 'client' | 'category' | 'task';
 
@@ -90,10 +92,8 @@ export function draftMinutes(line: Pick<WorkLineDraft, 'hours' | 'minutes'>): nu
 
 /** Whole hours and minutes, with one leading minus for a negative total ("-1 h 30 min", never "-1 h -30 min"). */
 export function durationLabel(minutes: number): string {
-  const sign = minutes < 0 ? '-' : '';
-  const total = Math.abs(minutes);
-  const hours = Math.floor(total / 60);
-  const rest = total % 60;
+  const { negative, hours, minutes: rest } = workDurationParts(minutes * 60);
+  const sign = negative ? '-' : '';
   if (hours === 0) return `${sign}${rest} min`;
   return rest === 0 ? `${sign}${hours} h` : `${sign}${hours} h ${rest} min`;
 }

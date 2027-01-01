@@ -136,6 +136,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/lib/useStepUpPost.ts",
     "web/src/lib/useStepUpRequest.ts",
     "web/src/lib/utils.ts",
+    "web/src/lib/work-duration.ts",
     "web/src/lib/work-lines.ts",
     "web/src/lib/year-end.ts",
     "web/src/services/api.ts",

@@ -125,6 +125,20 @@ RSpec.describe "Client portal Time workspace", type: :request do
       expected_revision_token: rev.fetch("revision_token") }
   end
 
+  it "keeps the hours preview restricted to staff and authorized time managers" do
+    other = create_live_demo_company(organization: organization, name: "Other Kitchen", fixture_key: "other-hours-preview")
+    employee_login = create(:user, role: :portal_employee, organization: organization, company: company)
+    recorded_shift
+
+    call_time(:get, "workforce_exports", range)
+    expect(response.parsed_body.fetch("rows").sole).to include("clock_out_missing" => false)
+    [ headers_for(viewer), headers_for(employee_login), headers_for(manager, target: other) ].each do |headers|
+      get "/api/v1/client/timekeeping_workforce_exports", params: range, headers: headers
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(response.body).not_to include("clock_out_missing", worker.full_name)
+    end
+  end
+
   it "offers Time only to the assigned manager and keeps explicit company selection mandatory" do
     [ manager, viewer ].each do |user|
       get "/api/v1/companies", headers: headers_for(user)

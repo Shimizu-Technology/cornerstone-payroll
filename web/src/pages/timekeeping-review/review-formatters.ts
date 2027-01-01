@@ -35,6 +35,32 @@ export const OT_STATUS_LABEL: Record<OvertimeAuthorizationStatus, string> = {
 
 export const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+export function weeklyOvertimeSummaries(shifts: readonly TimekeepingShiftReviewItem[]) {
+  const summaries = new Map<string, { name: string; startsOn: string; worked: number; overtime: number; scoped: boolean }>();
+  for (const shift of shifts) {
+    const time = shift.compensable_time;
+    const weeks = time.workweek_breakdown ?? {
+      [shift.pay_policy.workweek.workweek_started_on]: {
+        worked_seconds: time.weekly_worked_seconds,
+        weekly_overtime_seconds: time.weekly_overtime_seconds,
+      },
+    };
+    for (const [startsOn, week] of Object.entries(weeks)) {
+      const overtime = week.weekly_overtime_seconds ?? 0;
+      const key = `${shift.clock_subject_id}:${startsOn}`;
+      if (overtime <= 0 || summaries.has(key)) continue;
+      summaries.set(key, {
+        name: workerDisplayName(shift),
+        startsOn,
+        worked: week.worked_seconds,
+        overtime,
+        scoped: time.weekly_totals_scope === 'review_group_scoped',
+      });
+    }
+  }
+  return summaries;
+}
+
 export const REVIEW_EXCEPTION_LABELS: Record<string, string> = {
   long_break_review: 'Long break',
   stale_shift_review: 'Forgotten clock-out',

@@ -209,7 +209,7 @@ describe('plain words', () => {
     const active = shift({ status: 'working', clocked_in_at: '2026-12-06T08:05:00+10:00', clocked_out_at: null, clock_in_work_date: '2026-12-06', clock_out_work_date: null, worked_seconds: null });
     show([active], { status: 'working', active_shift: active });
     expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in at 8:05 AM');
-    expect(screen.getByTestId('clock-live-time').textContent).toMatch(/^Now Sun, Dec 6, 10:00 AM ChST$/);
+    expect(screen.getByTestId('clock-live-time').textContent).toMatch(/^Now Sun, Dec 6, 10:00 AM Guam time$/);
   });
 
   it('says what staff changed without audit words, and never a raw time zone name', async () => {
@@ -432,7 +432,7 @@ describe('asking again after an approved change', () => {
       }));
       render(<EmployeeApp />);
       const answers = within(await screen.findByRole('region', { name: 'Time change answers' }));
-      expect(answers.getByText('Shift starting Dec 5, 2026, 8:05 AM ChST')).toBeTruthy();
+      expect(answers.getByText('Shift starting Dec 5, 2026, 8:05 AM Guam time')).toBeTruthy();
       expect(answers.getByText(label)).toBeTruthy();
       expect(answers.getByText('Reviewer note: Checked the closing log.')).toBeTruthy();
     },

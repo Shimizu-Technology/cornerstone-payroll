@@ -98,6 +98,7 @@ import {
   shiftStatusBadge,
   shiftStatusLabel,
   shiftNeedsAttention,
+  weeklyOvertimeSummaries,
   shiftSourceLabel,
   stillClockedInNames,
   toGuamLocalInput,
@@ -1487,6 +1488,8 @@ function TimekeepingShiftReviewContent({
       return name.includes(q) || group.includes(q);
     });
   }, [searchQuery, workspace]);
+  const missingClockOutCount = visibleShifts.filter((shift) => shift.auto_closure && !shift.effective.corrected).length;
+  const overtimeWeeks = weeklyOvertimeSummaries(visibleShifts);
 
   useEffect(() => {
     const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
@@ -1661,7 +1664,7 @@ function TimekeepingShiftReviewContent({
         {showTimeLock ? (
           <>
             <Alert tone="info">
-              You aren’t in a review group for this client, so its shifts don’t show here. You can still lock its time below.
+              You aren’t assigned to review this client’s teams, so its shifts don’t show here. You can still lock its time below.
             </Alert>
             <TimeLockPanel
               key={`time-lock-${activeCompanyId}`}
@@ -1716,7 +1719,7 @@ function TimekeepingShiftReviewContent({
         <div className="flex shrink-0 items-center gap-2">
           <span className="hidden items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 sm:inline-flex">
             <Clock className="h-3.5 w-3.5 text-neutral-400" aria-hidden="true" />
-            Guam time (ChST)
+            Guam time
           </span>
           {activeTab === 'review' && (
             <Button
@@ -1738,12 +1741,11 @@ function TimekeepingShiftReviewContent({
       {/* Single-line two-tab switcher for staff: Review shifts (?tab=review / default) & Hours report (?tab=report) */}
       {showReportTab && (
         <div
-          data-scroll-row
           role="tablist"
           aria-label="Time review sections"
           data-testid="review-workspace-tabs"
           onKeyDown={handleTabKeyDown}
-          className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-neutral-200 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="grid grid-cols-2 items-stretch gap-1 border-b border-neutral-200 sm:flex sm:gap-2"
         >
           {WORKSPACE_TABS.map((item) => {
             const selected = activeTab === item.id;
@@ -1761,7 +1763,7 @@ function TimekeepingShiftReviewContent({
                 aria-controls={`timekeeping-panel-${item.id}`}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => onSelectTab(item.id)}
-                className={`inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 ${
+                className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-t-lg border-b-2 px-2 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:gap-2 sm:px-4 ${
                   selected
                     ? 'border-primary-600 text-primary-700'
                     : 'border-transparent text-neutral-600 hover:bg-neutral-900/5 hover:text-neutral-900'
@@ -1878,6 +1880,12 @@ function TimekeepingShiftReviewContent({
 
       {workspace && (
         <>
+          {missingClockOutCount > 0 && (
+            <Alert tone="warning">
+              {missingClockOutCount === 1 ? '1 shift is missing a clock-out.' : `${missingClockOutCount} shifts are missing a clock-out.`}{' '}
+              The time shown for those shifts is an estimate and can affect the totals below. Enter the actual clock-out before approving.
+            </Alert>
+          )}
           {/* Summary Metric Strip */}
           <section aria-label="Shift summary" className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Card>
@@ -1948,7 +1956,7 @@ function TimekeepingShiftReviewContent({
                 </div>
                 <div className="min-w-0">
                   <select
-                    aria-label="Filter by review group"
+                    aria-label="Filter by team"
                     className={controlClassName('w-full')}
                     value={groupFilter}
                     onChange={(e) => {
@@ -1956,7 +1964,7 @@ function TimekeepingShiftReviewContent({
                       setGroupFilter(e.target.value);
                     }}
                   >
-                    <option value="">{audience === 'client' ? 'All review groups' : 'All assigned groups'}</option>
+                    <option value="">{audience === 'client' ? 'All teams' : 'All teams you review'}</option>
                     {workspace.assigned_review_groups.map((group) => (
                       <option key={group.id} value={String(group.id)}>
                         {group.name}
@@ -2026,13 +2034,12 @@ function TimekeepingShiftReviewContent({
                 })}
               </div>
 
-              {/* Single-line horizontally scrollable filter chip row (Leon's app-wide UI rule + data-scroll-row for mobile CI) */}
+              {/* Keep every status visible on a phone. */}
               <div
-                data-scroll-row
                 role="group"
                 aria-label="Filter by review status"
                 data-testid="review-filter-chips"
-                className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                className="grid grid-cols-2 items-stretch gap-2 py-0.5 sm:flex sm:flex-wrap"
               >
                 {STATUS_FILTER_CHIPS.map((chip) => {
                   const active = statusFilter === chip.value;
@@ -2050,7 +2057,7 @@ function TimekeepingShiftReviewContent({
                         changeQueuePage(pageCursors);
                         setStatusFilter(chip.value);
                       }}
-                      className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
+                      className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-full border px-2 text-sm font-semibold transition sm:min-h-9 sm:px-3.5 sm:text-xs ${
                         active
                           ? 'border-primary-700 bg-primary-700 text-white'
                           : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
@@ -2072,7 +2079,7 @@ function TimekeepingShiftReviewContent({
                   );
                 })}
 
-                <span className="h-5 w-px shrink-0 bg-neutral-200" aria-hidden="true" />
+                <span className="hidden h-5 w-px shrink-0 self-center bg-neutral-200 sm:block" aria-hidden="true" />
 
                 <button
                   type="button"
@@ -2081,7 +2088,7 @@ function TimekeepingShiftReviewContent({
                     changeQueuePage([undefined]);
                     setExceptionsOnly((prev) => !prev);
                   }}
-                  className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
+                  className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-full border px-2 text-sm font-semibold transition sm:min-h-9 sm:px-3.5 sm:text-xs ${
                     exceptionsOnly
                       ? 'border-warning-600 bg-warning-600 text-white'
                       : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
@@ -2109,10 +2116,9 @@ function TimekeepingShiftReviewContent({
           {canBulkReview && (
             <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5">
               <div
-                data-scroll-row
                 aria-label="Bulk review"
                 data-testid="bulk-review-bar"
-                className="flex flex-nowrap items-center gap-2.5 overflow-x-auto whitespace-nowrap text-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
+                className="grid grid-cols-2 items-center gap-2 text-sm sm:flex sm:flex-wrap sm:gap-2.5"
               >
                 <label className="inline-flex min-h-11 items-center gap-2 text-neutral-800 sm:min-h-9">
                   <input
@@ -2133,12 +2139,13 @@ function TimekeepingShiftReviewContent({
                   />
                   <span className="font-medium tabular-nums">{selectedBulkItems.length} selected</span>
                 </label>
-                <span className={selectedBulkItems.length > BULK_REVIEW_LIMIT ? 'text-xs font-medium text-danger-700' : 'text-xs text-neutral-500'}>
-                  Up to {BULK_REVIEW_LIMIT} at a time{workspace.review_batches_available === true ? ' · all or nothing' : ''}
+                <span className={selectedBulkItems.length > BULK_REVIEW_LIMIT ? 'text-xs font-medium text-danger-700' : 'text-xs text-neutral-600'}>
+                  Up to {BULK_REVIEW_LIMIT} shifts at a time
                 </span>
                 <Button
                   type="button"
                   variant="success"
+                  wrap
                   disabled={selectedBulkApproveItems.length === 0 || selectedBulkApproveItems.length > BULK_REVIEW_LIMIT}
                   title={
                     selectedBulkItems.length > 0 && selectedBulkApproveItems.length === 0
@@ -2152,6 +2159,7 @@ function TimekeepingShiftReviewContent({
                 <Button
                   type="button"
                   variant="outline"
+                  wrap
                   disabled={selectedBulkItems.length === 0 || selectedBulkItems.length > BULK_REVIEW_LIMIT}
                   onClick={() => setBulkStatus('needs_correction')}
                 >
@@ -2167,6 +2175,9 @@ function TimekeepingShiftReviewContent({
                   </Button>
                 )}
               </div>
+              {workspace.review_batches_available === true && (
+                <p className="mt-1 text-xs text-neutral-600">If a shift can’t be saved, none in the group will be saved.</p>
+              )}
               {approveSkipNote && (
                 <p className="mt-1.5 text-xs text-neutral-600" role="status" data-testid="bulk-approve-skip-note">
                   {approveSkipNote}
@@ -2218,6 +2229,22 @@ function TimekeepingShiftReviewContent({
 
           {/* Shift Queue List */}
           <section aria-label="Shifts list" aria-busy={loading || undefined} className="space-y-3">
+            {overtimeWeeks.size > 0 && (!loading || shownQueryKey === currentQueryKey) && (
+              <Card>
+                <CardContent className="space-y-2 p-4">
+                  <h2 className="text-sm font-semibold">Weekly overtime</h2>
+                  <ul className="space-y-2 text-sm">
+                    {Array.from(overtimeWeeks, ([key, week]) => (
+                      <li key={key}>
+                        <p className="break-words font-medium">{week.name} · Week of {formatGuamWorkDate(week.startsOn)}</p>
+                        <p>{Math.round(week.worked / 36) / 100} hours this week, {Math.round(week.overtime / 36) / 100} overtime</p>
+                        {week.scoped && <p className="text-xs text-neutral-600">Hours for the teams you review.</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            )}
             {loading && shownQueryKey !== currentQueryKey ? (
               <Card>
                 <CardContent className="py-8 text-center text-sm text-neutral-500">
@@ -2248,6 +2275,7 @@ function TimekeepingShiftReviewContent({
                 {visibleShifts.map((shift) => {
                   const name = workerDisplayName(shift);
                   const stillClockedIn = isShiftStillClockedIn(shift);
+                  const missingClockOut = Boolean(shift.auto_closure && !shift.effective.corrected);
                   const needsAttn = shiftNeedsAttention(shift);
                   const enteredStop = workerEnteredStop(shift);
                   const canQuickApprove = canOneClickApprove(shift);
@@ -2328,11 +2356,7 @@ function TimekeepingShiftReviewContent({
                                   <p className="text-base font-bold tabular-nums text-neutral-900">
                                     {formatSecondsAsHours(shift.compensable_time.known_compensable_worked_seconds)}
                                   </p>
-                                  {shift.compensable_time.weekly_overtime_seconds > 0 && (
-                                    <p className="text-[11px] font-semibold tabular-nums text-warning-800">
-                                      Week OT +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)}
-                                    </p>
-                                  )}
+                                  {missingClockOut && <p className="text-xs font-medium text-warning-800">Estimated</p>}
                                 </div>
                               </div>
 
@@ -2343,6 +2367,7 @@ function TimekeepingShiftReviewContent({
                                 {' – '}
                                 {stillClockedIn
                                   ? 'Still clocked in'
+                                  : missingClockOut ? <span className="text-warning-800">Clock-out missing</span>
                                   : shift.effective.clocked_out_at
                                     ? formatGuamClockTime(shift.effective.clocked_out_at)
                                     : humanizeStatus(shift.status)}
@@ -2366,7 +2391,6 @@ function TimekeepingShiftReviewContent({
                                 </Badge>
                                 {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
                                 {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
-                                {shift.auto_closure && <Badge variant="warning">Closed automatically</Badge>}
                                 {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
                                 {shift.hours_alert?.triggered && <Badge variant="warning">Hours alert</Badge>}
                                 {(shift.work_category?.switches.length ?? 0) > 0 && <Badge variant="outline">Switched work</Badge>}
@@ -2428,11 +2452,7 @@ function TimekeepingShiftReviewContent({
                               <p className="text-base font-bold tabular-nums text-neutral-900">
                                 {formatSecondsAsHours(shift.compensable_time.known_compensable_worked_seconds)}
                               </p>
-                              {shift.compensable_time.weekly_overtime_seconds > 0 && (
-                                <p className="text-[11px] font-semibold tabular-nums text-warning-800">
-                                  Week OT +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)}
-                                </p>
-                              )}
+                              {missingClockOut && <p className="text-xs font-medium text-warning-800">Estimated</p>}
                             </div>
 
                             {/* Two equal halves on every row: Approve on the left, the drawer action always on the right. */}

@@ -299,6 +299,32 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
   end
 
   describe "four agreeing downloads" do
+    it "keeps the system estimate in totals and marks it until the clock-out is corrected" do
+      shift = create_shift!(subject: @subject_a, in_at: ts("2026-12-10", "06:00"), out_at: ts("2026-12-10", "18:00"))
+      path = export_path("supervisor")
+      range = { from_date: from_date, to_date: to_date }
+      get path, params: range, headers: headers_for(supervisor)
+      reference = response.parsed_body.fetch("reference")
+
+      TenantScope.with_company(company.id) do
+        TimekeepingShiftAutoClosure.create!(company: company, clock_subject: shift.clock_subject, shift: shift,
+          prior_status: "working", threshold_seconds: 43_200, original_clocked_in_at: shift.clocked_in_at,
+          closed_at: shift.clocked_out_at, detected_at: Time.current, worked_seconds: shift.worked_seconds,
+          reason: "No clock-out after 12 hours")
+      end
+
+      get path, params: range, headers: headers_for(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      report = response.parsed_body
+      expect(report.fetch("rows").sole).to include("clock_out_missing" => true, "worked_seconds" => 43_200, "counted" => true)
+      expect(report.fetch("totals")).to include("worked_hours" => "12.00", "pending_hours" => "12.00")
+      expect(report.fetch("reference")).to eq(reference)
+
+      correct!(shift, in_at: shift.clocked_in_at, out_at: ts("2026-12-10", "14:00"), reason: "Checked the closing roster")
+      get path, params: range, headers: headers_for(supervisor)
+      expect(response.parsed_body.fetch("rows").sole).to include("clock_out_missing" => false, "worked_seconds" => 28_800)
+    end
+
     it "gives the same totals in the summary PDF, timesheets PDF, summary CSV and the sum of the detailed CSV" do
       shifts = build_team!
 
