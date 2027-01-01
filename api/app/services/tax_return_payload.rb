@@ -40,7 +40,7 @@ module TaxReturnPayload
 
   def detail(tax_return, income_sources:, events:, document_count: nil)
     bill = TaxReturns::Bill.for(tax_return)
-    summary(tax_return, bill: bill).merge(
+    payload = summary(tax_return, bill: bill).merge(
       document_count: document_count,
       drt_confirmation: tax_return.drt_confirmation, irs_confirmation: tax_return.irs_confirmation,
       signature_requested_at: tax_return.signature_requested_at&.iso8601, signed_at: tax_return.signed_at&.iso8601,
@@ -56,6 +56,15 @@ module TaxReturnPayload
       payroll_notice_reference: tax_return.payroll_notice_reference, related_tax_return_id: tax_return.related_tax_return_id,
       income_sources: income_sources.map { |source| income_source(source) }, events: events.map { |item| event(item) }
     )
+    if tax_return.notice?
+      letter = tax_return.workflow_events.where(event_type: "return_created").order(:id).pick(:metadata)&.fetch("letter", nil)
+      if letter
+        payload[:notice_routing] = payload.fetch(:notice_routing).merge(
+          letter: letter.merge("received_on" => payload[:notice_received_on], "number" => payload[:notice_number], "answer_by" => payload[:due_on])
+        )
+      end
+    end
+    payload
   end
 
   def income_source(source)

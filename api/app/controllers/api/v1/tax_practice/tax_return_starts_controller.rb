@@ -29,6 +29,7 @@ module Api
         LOCK_NAMESPACE = 0x54535254
         MAX_MATCHES = 20
         DIGEST_SALT = "tax return start request v1"
+        LETTER_AGENCIES = { "guam_drt" => "guam", "irs" => "federal", "ssa" => "federal", "other" => "other" }.freeze
 
         # What stopped the start, once its transaction has rolled back.
         class Stopped < StandardError
@@ -42,7 +43,8 @@ module Api
 
         # POST /api/v1/tax_practice/returns/start
         # { request_key, tax_client_id or client: {...}, confirmed_client_ids: [...],
-        #   tax_return: {...}, requests: [{ label, category, note, needed_by }] }
+        #   tax_return: {...}, requests: [{ label, category, note, needed_by }],
+        #   letter: { agency, subject, printed_on, no_answer_by } }
         def create
           return unless valid_start?
 
@@ -103,7 +105,41 @@ module Api
           end
           return refuse("tax_return_required", "Say which return to start") unless params[:tax_return].respond_to?(:permit)
 
-          valid_reference_ids? && valid_fee_line_items_shape?
+          valid_reference_ids? && valid_fee_line_items_shape? && valid_letter?
+        end
+
+        def letter_details
+          return unless params[:letter].respond_to?(:permit)
+
+          params[:letter].permit(:agency, :subject, :printed_on, :no_answer_by).to_h
+        end
+
+        def valid_letter?
+          return true unless params.key?(:letter)
+
+          letter = letter_details
+          unless letter && params.dig(:tax_return, :return_type) == "notice"
+            return refuse("letter_invalid", "Choose what the letter is about")
+          end
+          return refuse("letter_agency_invalid", "Choose who sent the letter") unless LETTER_AGENCIES.key?(letter["agency"])
+          unless letter["subject"].is_a?(String) && letter["subject"].squish.length.between?(1, 200)
+            return refuse("letter_subject_invalid", "Enter what the letter is about")
+          end
+          if letter["printed_on"].present? && !letter_date?(letter["printed_on"])
+            return refuse("letter_printed_on_invalid", "Check the date on the letter")
+          end
+
+          answer_by = params.dig(:tax_return, :due_on)
+          if letter["no_answer_by"] == true ? answer_by.present? : !letter_date?(answer_by)
+            return refuse("letter_answer_by_required", "Enter the answer-by date or say the letter has no date")
+          end
+          true
+        end
+
+        def letter_date?(value)
+          value.is_a?(String) && value.match?(/\A\d{4}-\d{2}-\d{2}\z/) && Date.iso8601(value).year.positive?
+        rescue Date::Error
+          false
         end
 
         def refuse(code, error)
@@ -159,15 +195,26 @@ module Api
         end
 
         def return_attributes(client)
-          return_params.merge(organization: tax_organization, tax_client: client,
+          attributes = return_params.merge(organization: tax_organization, tax_client: client,
             tax_workflow_stage_id: tax_record_id(params.dig(:tax_return, :tax_workflow_stage_id)))
+          letter = letter_details
+          return attributes unless letter
+
+          # Keep the existing return uniqueness rule. Two physical letters can
+          # have the same subject, so use a distinct form label on a collision.
+          form = letter["subject"].squish.first(60)
+          same_form = TaxReturn.for_organization(tax_organization).exists?(tax_client_id: client.id,
+            tax_year: attributes[:tax_year], return_type: "notice", form_type: form)
+          form = "#{form.first(24)} · #{request_key}" if same_form
+          attributes.merge(form_type: form, jurisdiction: LETTER_AGENCIES.fetch(letter["agency"]))
         end
 
         def add_return!(tax_return)
           lock_stage_for_share!(tax_return)
           tax_return.save!
-          record_return_write!(tax_return, created: true,
-            event_metadata: { request_key: request_key, request_digest: request_digest })
+          metadata = { request_key: request_key, request_digest: request_digest }
+          metadata[:letter] = letter_details.slice("agency", "subject", "printed_on") if letter_details
+          record_return_write!(tax_return, created: true, event_metadata: metadata)
         end
 
         def ask_for(tax_return, items)
@@ -183,7 +230,8 @@ module Api
             JSON.generate(TimeTracking::CanonicalPayload.canonicalize(
               tax_client_id: params[:tax_client_id].to_s, client: (client_params.to_h if new_client?),
               tax_return: return_params.to_h, stage: params.dig(:tax_return, :tax_workflow_stage_id).to_s,
-              requests: (params[:requests].presence || []).map { |item| item.permit(*DOCUMENT_REQUEST_FIELDS).to_h }
+              requests: (params[:requests].presence || []).map { |item| item.permit(*DOCUMENT_REQUEST_FIELDS).to_h },
+              **(letter_details ? { letter: letter_details } : {})
             )))
         end
 
