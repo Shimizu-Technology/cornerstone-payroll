@@ -1,0 +1,106 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '@/services/api';
+import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
+
+/** To the microsecond when the server sends it, so two saves in one second still have an order. */
+const versionOf = (record: TaxReturnDetail): string => record.review?.expected_updated_at ?? record.updated_at ?? '';
+
+/** An answer written before what the page already shows, such as a slow save that lands after a quicker one. */
+function isOlder(next: TaxReturnDetail, current: TaxReturnDetail): boolean {
+  const [nextVersion, currentVersion] = [versionOf(next), versionOf(current)];
+  return nextVersion.length === currentVersion.length && nextVersion < currentVersion;
+}
+
+export interface TaxReturnRecordState {
+  /** Only ever the return asked for, so nothing from the last one shows while the next one loads. */
+  taxReturn?: TaxReturnDetail;
+  loadError?: { message: string; missing: boolean };
+  /** Loads the return again, and says so if that fails. */
+  reload: () => void;
+  /** Loads it again without a word: something outside the return changed what comes next. */
+  refresh: () => void;
+  /** Takes in the whole return a save answered with. */
+  saved: (next: TaxReturnDetail) => void;
+  /** A list the server keeps with the return changed, without the whole return coming back. */
+  patch: (changes: Partial<TaxReturnDetail>) => void;
+  /** Files added here (positive) or deleted (negative). */
+  documentsChanged: (delta: number) => void;
+}
+
+/**
+ * The one copy of a return its page works from. Every card saves through
+ * it, so an answer that is older than what shows, or for a return the
+ * reader has left, never puts old facts back.
+ */
+export function useTaxReturnRecord(returnId: number, valid: boolean): TaxReturnRecordState {
+  const [loaded, setLoaded] = useState<TaxReturnDetail>();
+  const taxReturn = loaded?.id === returnId ? loaded : undefined;
+  const [loadError, setLoadError] = useState<{ message: string; missing: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  // A quiet refresh may replace a load that hasn't answered; a failure is still worth saying then.
+  const quiet = useRef(false);
+  const shown = useRef<number>(undefined);
+  useEffect(() => { shown.current = taxReturn?.id; }, [taxReturn?.id]);
+  // Counts uploads and deletes made here, so a count read before one never puts the old number back.
+  const countChanges = useRef(0);
+
+  useEffect(() => {
+    if (!valid) return undefined;
+    const controller = new AbortController();
+    const started = countChanges.current;
+    if (!quiet.current) setLoadError(undefined);
+    taxPracticeApi.getReturn(returnId, controller.signal)
+      // A late answer for a return the user has left is dropped (the abort may not reach a finished request).
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        quiet.current = false;
+        setLoadError(undefined);
+        const countIsOld = countChanges.current !== started;
+        setLoaded((current) => {
+          if (current?.id !== next.id) return next;
+          if (isOlder(next, current)) return current;
+          return countIsOld ? { ...next, document_count: current.document_count } : next;
+        });
+        if (countIsOld) {
+          quiet.current = true;
+          setAttempt((value) => value + 1);
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        const silent = quiet.current && shown.current === returnId;
+        quiet.current = false;
+        if (silent) return;
+        const missing = error instanceof ApiError && error.status === 404;
+        setLoadError({
+          missing,
+          message: missing ? 'This return isn’t in your practice, or the link is out of date.' : 'This return couldn’t be loaded. Check your connection and try again.',
+        });
+      });
+    return () => controller.abort();
+  }, [returnId, valid, attempt]);
+
+  // A save answers with the whole return. Its document_count is a snapshot from when the save ran, so the count kept
+  // here (from the load and this page's uploads and deletes) wins: a slow save landing after an upload must not take
+  // the count back and take the packet button away.
+  const saved = useCallback((next: TaxReturnDetail) => {
+    setLoaded((current) => {
+      if (!current) return next;
+      if (current.id !== next.id || isOlder(next, current)) return current;
+      return { ...next, document_count: current.document_count ?? next.document_count };
+    });
+  }, []);
+  const reload = useCallback(() => { quiet.current = false; setAttempt((value) => value + 1); }, []);
+  const refresh = useCallback(() => { quiet.current = true; setAttempt((value) => value + 1); }, []);
+  const patch = useCallback((changes: Partial<TaxReturnDetail>) => {
+    setLoaded((current) => (current?.id === returnId ? { ...current, ...changes } : current));
+  }, [returnId]);
+  const documentsChanged = useCallback((delta: number) => {
+    countChanges.current += 1;
+    setLoaded((current) => (current?.id === returnId
+      ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
+      : current));
+  }, [returnId]);
+
+  return { taxReturn, loadError, reload, refresh, saved, patch, documentsChanged };
+}

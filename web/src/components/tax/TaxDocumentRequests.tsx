@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { FileQuestion, Mail, Plus, X } from 'lucide-react';
+import { Mail, Plus, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,7 +43,7 @@ function changeProblem(error: unknown): string {
 }
 
 function plural(count: number): string {
-  return count === 1 ? '1 document' : `${count} documents`;
+  return count === 1 ? '1 paper' : `${count} papers`;
 }
 
 /** Whether the client hears about it, before and after asking. */
@@ -152,11 +152,11 @@ function AskDialog({ open, returnId, email, portal, onClose, onAsked }: {
       open={open}
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
-      title="Ask for a document"
+      title="Ask for papers"
       description={askSentence(portal)}
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button type="submit" form={formId} loading={busy} loadingLabel="Asking…">{count > 1 ? `Ask for ${count} documents` : 'Ask the client'}</Button>
+        <Button type="submit" form={formId} loading={busy} loadingLabel="Asking…">{count > 1 ? `Ask for ${count} papers` : 'Ask the client'}</Button>
       </>}
     >
       <form id={formId} noValidate onSubmit={submit} className="space-y-4">
@@ -233,9 +233,14 @@ async function allFiles(returnId: number, signal: AbortSignal): Promise<TaxDocum
 }
 
 /** Mark one received: with a file already on the return, or on paper. */
-function ReceiveDialog({ returnId, request, onClose, onDone, onStale }: {
+function ReceiveDialog({ returnId, request, choices, onPick, onAddFile, onClose, onDone, onStale }: {
   returnId: number;
   request: TaxDocumentRequest;
+  /** Everything still waiting, when the page asked what came in rather than a row. */
+  choices?: TaxDocumentRequest[];
+  onPick: (request: TaxDocumentRequest) => void;
+  /** Staff have the file, but it isn't on the return yet. */
+  onAddFile?: () => void;
   onClose: () => void;
   onDone: (state: TaxDocumentRequestState) => void;
   onStale: (error: unknown) => boolean;
@@ -291,6 +296,14 @@ function ReceiveDialog({ returnId, request, onClose, onDone, onStale }: {
       </>}
     >
       <div className="space-y-3">
+        {choices && choices.length > 1 && (
+          <Select label="What came in?" value={request.id} disabled={busy} onChange={(event) => {
+            const picked = choices.find((item) => String(item.id) === event.target.value);
+            if (picked) onPick(picked);
+          }}>
+            {choices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </Select>
+        )}
         <fieldset className="space-y-2" disabled={busy}>
           <legend className={cn(FIELD_LABEL, 'mb-1.5')}>How did it come in?</legend>
           <label className={choice}>
@@ -311,6 +324,9 @@ function ReceiveDialog({ returnId, request, onClose, onDone, onStale }: {
               </option>
             ))}
           </Select>
+        )}
+        {onAddFile && (files || failed) && (
+          <Button type="button" variant="ghost" size="sm" className="-ml-3" disabled={busy} onClick={onAddFile}>Not on the return yet? Add the file first</Button>
         )}
         {!files && !failed && <p role="status" className="text-sm text-neutral-600">Loading this return’s files…</p>}
         {failed && <Alert tone="warning">This return’s files couldn’t be loaded, so you can only mark it as paper for now.</Alert>}
@@ -414,8 +430,8 @@ function RequestRow({ request, today, onAction }: { request: TaxDocumentRequest;
   const closed = request.status === 'cancelled' && request.file_problem ? CLOSED[request.file_problem] : undefined;
   const late = needed && request.needed_by !== null && request.needed_by < today;
   return (
-    <li id={`tax-request-${request.id}`} tabIndex={-1} className="flex flex-col gap-3 px-4 py-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0 space-y-1 text-sm text-neutral-700">
+    <li id={`tax-request-${request.id}`} tabIndex={-1} className="flex flex-col gap-2 py-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 @min-[32rem]:flex-row @min-[32rem]:items-start @min-[32rem]:justify-between">
+      <div className="min-w-0 space-y-0.5 text-sm text-neutral-700">
         <p className="flex flex-wrap items-center gap-2">
           <span className={cn('break-words font-semibold [overflow-wrap:anywhere]', request.status === 'cancelled' ? 'text-neutral-600' : 'text-neutral-950')}>{request.label}</span>
           <Badge variant={STATUS[request.status].variant}>{closed ? 'Closed' : STATUS[request.status].label}</Badge>
@@ -434,10 +450,10 @@ function RequestRow({ request, today, onAction }: { request: TaxDocumentRequest;
           <p>Taken off the list {formatGuamDate(request.cancelled_at)}{request.cancelled_by ? ` by ${request.cancelled_by.name}` : ''}</p>
         )}
       </div>
-      <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
-        {needed && <Button type="button" variant="outline" className="col-span-2" aria-label={`Mark received: ${request.label}`} onClick={() => onAction('receive', request)}>Mark received</Button>}
-        <Button type="button" variant="ghost" className={needed ? undefined : 'col-span-2'} aria-label={`Ask again: ${request.label}`} onClick={() => onAction('again', request)}>Ask again</Button>
-        {needed && <Button type="button" variant="ghost" aria-label={`Not needed: ${request.label}`} onClick={() => onAction('cancel', request)}>Not needed</Button>}
+      <div className="flex shrink-0 flex-wrap gap-1 @min-[32rem]:justify-end">
+        {needed && <Button type="button" size="sm" variant="outline" aria-label={`It’s here: ${request.label}`} onClick={() => onAction('receive', request)}>It’s here</Button>}
+        <Button type="button" size="sm" variant="ghost" aria-label={`Ask again: ${request.label}`} onClick={() => onAction('again', request)}>Ask again</Button>
+        {needed && <Button type="button" size="sm" variant="ghost" aria-label={`Not needed: ${request.label}`} onClick={() => onAction('cancel', request)}>Not needed</Button>}
       </div>
     </li>
   );
@@ -473,7 +489,7 @@ function PortalNotice({ portal, busy, onTurnOn }: {
  * show the file. receiveId opens "mark received" for that request (staff
  * deleted a duplicate below and kept another copy).
  */
-export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, onRequests, receiveId, onReceiveOpened, onReturnSaved, refreshKey = 0 }: {
+export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClientFile, onRequests, receiveId, receiveAny = false, onReceiveOpened, onReturnSaved, onChanged, onAddFile, refreshKey = 0 }: {
   returnId: number;
   asking: boolean;
   onAskingChange: (asking: boolean) => void;
@@ -481,7 +497,12 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   /** The list, each time it is loaded or changed, and whether the client can see it. */
   onRequests?: (requests: TaxDocumentRequest[], clientSees: boolean) => void;
   receiveId?: number;
+  /** receiveId is only the likeliest: let staff choose what came in from everything still waiting. */
+  receiveAny?: boolean;
   onReceiveOpened?: () => void;
+  /** After something asked for changed here, so what comes next is worked out again. */
+  onChanged?: () => void;
+  onAddFile?: () => void;
   /** The return after it was shown to the client or files were let in, so the rest of the page agrees. */
   onReturnSaved?: (saved: TaxReturnDetail) => void;
   /** A new value loads the list again (a file below was deleted, which puts what it answered back). */
@@ -490,7 +511,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   const [state, setState] = useState<TaxDocumentRequestState>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [open, setOpen] = useState<{ action: Action; request: TaxDocumentRequest }>();
+  const [open, setOpen] = useState<{ action: Action; request: TaxDocumentRequest; any?: boolean }>();
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string }>();
   const [cancelProblem, setCancelProblem] = useState<string>();
   const [focusId, setFocusId] = useState<number>();
@@ -530,7 +551,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     if (receiveId === undefined) return undefined;
     const controller = new AbortController();
     // At once: a smooth scroll stops where it is when the dialog opens, and the result shows up here.
-    section.current?.scrollIntoView?.({ behavior: 'instant', block: 'start' });
+    if (!receiveAny) section.current?.scrollIntoView?.({ behavior: 'instant', block: 'start' });
     taxPracticeApi.listDocumentRequests(returnId, controller.signal)
       .then((next) => {
         if (controller.signal.aborted) return;
@@ -538,17 +559,17 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
         const request = show(next) ? next.document_requests.find((item) => item.id === receiveId) : undefined;
         if (request?.status === 'needed') {
           setNotice(undefined);
-          setOpen({ action: 'receive', request });
+          setOpen({ action: 'receive', request, any: receiveAny });
         } else setNotice({ tone: 'warning', text: request ? `“${request.label}” is no longer waiting, so there’s nothing to choose. The list below is up to date.` : 'That is no longer on this list.' });
         onReceiveOpened?.();
       })
       .catch(() => {
         if (controller.signal.aborted) return;
-        setNotice({ tone: 'error', text: 'We couldn’t open that just now. Choose Mark received on the list below to try again.' });
+        setNotice({ tone: 'error', text: 'We couldn’t open that just now. Choose It’s here on the list below to try again.' });
         onReceiveOpened?.();
       });
     return () => controller.abort();
-  }, [returnId, receiveId, onReceiveOpened, show]);
+  }, [returnId, receiveId, receiveAny, onReceiveOpened, show]);
 
   const waiting = state?.document_requests.filter((item) => item.status === 'needed').length ?? 0;
   // A file that fails its virus check puts its request back, so the list isn't finished until the checks are.
@@ -578,6 +599,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     setFocusId(open?.request.id);
     setOpen(undefined);
     setNotice({ tone: 'success', text });
+    onChanged?.();
   }
 
   /** Someone (or the client) got there first: show what's true now and close the dialog. */
@@ -587,6 +609,7 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
     if (!show((error as ApiError).data)) setAttempt((value) => value + 1);
     setFocusId(open?.request.id);
     setOpen(undefined);
+    onChanged?.();
     setNotice({ tone: 'warning', text: validationMessage(error, 'That changed since you opened this page. Nothing was changed.') });
     return true;
   }
@@ -620,20 +643,12 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
   const live = requests.filter((item) => item.status !== 'cancelled').length;
   const today = guamToday();
   return (
-    <section ref={section} aria-labelledby="tax-requests-title" className="scroll-mt-24 space-y-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h2 id="tax-requests-title" className="text-base font-bold text-neutral-950">Asked of the client</h2>
-          <p className="mt-1 max-w-3xl text-sm text-neutral-600">
-            {live === 0 ? (state && !clientSeesList(state.portal) ? 'Ask for what’s missing, and keep track of what came in.' : 'Ask for what’s missing, and the client sees it in their portal.')
-              : waiting === 0 ? 'Everything you asked for is in.'
-                : `Waiting for ${waiting} of ${plural(live)}.`}
-          </p>
-        </div>
-        <Button type="button" className="w-full sm:w-auto" disabled={!state} onClick={() => { setNotice(undefined); onAskingChange(true); }}>
-          <FileQuestion aria-hidden="true" className="mr-2 h-4 w-4" />Ask for a document
-        </Button>
-      </div>
+    <section ref={section} aria-label="Asked of the client" className="space-y-2">
+      {live > 0 && (
+        <p className="text-sm text-neutral-700">
+          {waiting === 0 ? 'Everything you asked for is in.' : `Waiting for ${waiting} of ${plural(live)}.`}
+        </p>
+      )}
       <div aria-live="polite">{notice && <Alert tone={notice.tone}>{notice.text}</Alert>}</div>
       {failed && !state ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -641,14 +656,12 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
       ) : !state ? (
-        <WorkspaceLoader label="Loading what you asked for" minHeightClassName="min-h-24" />
+        <WorkspaceLoader label="Loading what you asked for" minHeightClassName="min-h-12" />
       ) : (
         <>
           {waiting > 0 && <PortalNotice portal={state.portal} busy={busy} onTurnOn={turnOn} />}
-          {requests.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">You haven’t asked this client for anything on this return.</p>
-          ) : (
-            <ul aria-label="Documents asked for" className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
+          {requests.length > 0 && (
+            <ul aria-label="Papers asked for" className="divide-y divide-neutral-200">
               {requests.map((request) => (
                 <RequestRow key={request.id} request={request} today={today} onAction={(action, item) => { setNotice(undefined); setCancelProblem(undefined); setOpen({ action, request: item }); }} />
               ))}
@@ -672,8 +685,12 @@ export function TaxDocumentRequests({ returnId, asking, onAskingChange, onClient
       )}
       {open?.action === 'receive' && (
         <ReceiveDialog
+          key={open.request.id}
           returnId={returnId}
           request={open.request}
+          choices={open.any ? requests.filter((item) => item.status === 'needed') : undefined}
+          onPick={(request) => setOpen({ action: 'receive', request, any: true })}
+          onAddFile={onAddFile && (() => { setOpen(undefined); onAddFile(); })}
           onClose={() => setOpen(undefined)}
           onDone={(next) => changed(next, `“${open.request.label}” is marked received.`)}
           onStale={stale}

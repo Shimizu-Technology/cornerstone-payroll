@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent, type ReactElement } from 'react';
-import { ArrowDown, Plus } from 'lucide-react';
+import { ArrowDown } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,9 +27,17 @@ interface Props {
   state: ReturnPaymentsState;
   /** After a payment is recorded, removed or corrected, so the fee summary and history reload. */
   onReturnChanged: () => void;
+  /** Open to record a payment: from the card's own button or the page's next step. */
+  recording: boolean;
+  onRecordingChange: (recording: boolean) => void;
+  /** What the return itself says is owed, until the payments have loaded. */
+  balanceCents: number;
+  onGoToInvoice: () => void;
+  /** True when the page itself says it was recorded. */
+  onRecorded: (message: string) => boolean;
 }
 
-type Open = { kind: 'record' } | { kind: 'remove'; payment: TaxReturnPayment } | { kind: 'before' } | null;
+type Open = { kind: 'remove'; payment: TaxReturnPayment } | { kind: 'before' } | null;
 
 /**
  * What the client has paid for this return, one line per payment. The total
@@ -37,22 +45,24 @@ type Open = { kind: 'record' } | { kind: 'remove'; payment: TaxReturnPayment } |
  * payments were listed. With a linked invoice, payments go on the invoice
  * instead, so the same money is never counted twice.
  */
-export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): ReactElement {
+export function TaxReturnPayments({ returnId, state, onReturnChanged, recording, onRecordingChange, balanceCents, onGoToInvoice, onRecorded }: Props): ReactElement {
   const { data, failed: loadFailed } = state;
   const [open, setOpen] = useState<Open>(null);
   const [notice, setNotice] = useState<string>();
   const [already, setAlready] = useState<string>();
 
-  function done(next: Payments, message: string): void {
+  function done(next: Payments, message: string, wasRecorded = false): void {
     state.replace(next);
     setOpen(null);
-    setNotice(message);
+    onRecordingChange(false);
+    setNotice(wasRecorded && onRecorded(message) ? undefined : message);
     onReturnChanged();
   }
 
   /** The payment had already been saved, with other details: say so, and show the list as it is. */
   function alreadySaved(message: string): void {
     setOpen(null);
+    onRecordingChange(false);
     setAlready(message);
     state.retry();
     onReturnChanged();
@@ -60,51 +70,37 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
 
   const onInvoice = data?.recorded_on === 'invoice';
   const bill = data && billOf(data);
-  const waived = data?.payment_status === 'waived';
   const start = (next: Open) => { setNotice(undefined); setAlready(undefined); setOpen(next); };
 
   return (
-    <section aria-labelledby="tax-payments-title" className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h2 id="tax-payments-title" className="text-base font-bold text-neutral-950">Payments received</h2>
-          {data && !onInvoice && (
-            <p className="mt-1 text-sm text-neutral-600">
-              {formatCents(data.amount_paid_cents)} paid{waived ? '. The fee is waived, so nothing is owed.' : ` · ${formatCents(data.balance_due_cents)} still owed`}
-            </p>
-          )}
-        </div>
-        {data && !onInvoice && !waived && (
-          <Button type="button" onClick={() => start({ kind: 'record' })}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Record a payment</Button>
-        )}
-      </div>
+    <div className="space-y-2">
       <div aria-live="polite">
         {notice && <Alert tone="success">{notice}</Alert>}
         {already && <Alert tone="warning">{already}</Alert>}
       </div>
       {loadFailed && (
-        <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <Alert tone="error" className="flex flex-col items-start gap-3">
           <span>The payments couldn’t be loaded.</span>
           <Button type="button" variant="outline" onClick={state.retry}>Try again</Button>
         </Alert>
       )}
-      {!data && !loadFailed && <WorkspaceLoader label="Loading payments" minHeightClassName="min-h-20" />}
+      {!data && !loadFailed && <WorkspaceLoader label="Loading payments" minHeightClassName="min-h-10" />}
       {onInvoice && bill && (
-        <Alert tone={bill.source === 'voided_invoice' ? 'warning' : 'info'} className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <Alert tone={bill.source === 'voided_invoice' ? 'warning' : 'info'} className="flex flex-col items-start gap-1">
           <span>
             {bill.source === 'voided_invoice' ? INVOICE_VOIDED : 'This return is billed with an invoice, so its payments are recorded on the invoice, in one place.'}
             {bill.source === 'invoice' && ` The invoice shows ${formatCents(bill.paid_cents)} paid and ${formatCents(bill.balance_cents)} still owed.`}
           </span>
-          <a href="#tax-invoice-title" className="inline-flex min-h-11 shrink-0 items-center gap-1.5 font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0">
-            Go to the invoice<ArrowDown aria-hidden="true" className="h-4 w-4" />
-          </a>
+          <Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={onGoToInvoice}>
+            Go to the invoice<ArrowDown aria-hidden="true" className="ml-1.5 h-4 w-4" />
+          </Button>
         </Alert>
       )}
       {data && (data.payments.length > 0 || data.paid_before_cents > 0) && (
-        <ul aria-label="Payments" className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+        <ul aria-label="Payments" className="divide-y divide-neutral-200 border-t border-neutral-200">
           {data.payments.map((payment) => <PaymentRow key={payment.id} payment={payment} onRemove={() => start({ kind: 'remove', payment })} />)}
           {data.paid_before_cents > 0 && (
-            <li className="flex items-start justify-between gap-3 px-3.5 py-3 text-sm">
+            <li className="flex items-start justify-between gap-3 py-2 text-sm">
               <div className="min-w-0">
                 <p className="font-semibold text-neutral-950">Paid before</p>
                 <p className="mt-0.5 text-neutral-600">Entered before payments were listed one by one.</p>
@@ -117,15 +113,12 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
           )}
         </ul>
       )}
-      {data && !onInvoice && !waived && data.payments.length === 0 && data.paid_before_cents === 0 && (
-        <p className="text-sm text-neutral-700">No payments yet. Record one when the client pays by cash, check or card.</p>
-      )}
 
       <RecordPaymentDialog
-        open={open?.kind === 'record'} returnId={returnId} balanceCents={data?.balance_due_cents ?? 0}
-        onClose={() => setOpen(null)}
+        open={recording} returnId={returnId} balanceCents={data?.balance_due_cents ?? balanceCents}
+        onClose={() => onRecordingChange(false)}
         onAlreadySaved={alreadySaved}
-        onDone={(next, saved) => done(next, `${saved ? formatCents(saved.amount_cents) : 'The payment is'} recorded. ${next.balance_due_cents > 0 ? `${formatCents(next.balance_due_cents)} still owed.` : 'Nothing more is owed.'}`)}
+        onDone={(next, saved) => done(next, `${saved ? formatCents(saved.amount_cents) : 'The payment is'} recorded. ${next.balance_due_cents > 0 ? `${formatCents(next.balance_due_cents)} still owed.` : 'Nothing more is owed.'}`, true)}
       />
       <RemovePaymentDialog
         payment={open?.kind === 'remove' ? open.payment : null} returnId={returnId} onClose={() => setOpen(null)}
@@ -135,7 +128,7 @@ export function TaxReturnPayments({ returnId, state, onReturnChanged }: Props): 
         open={open?.kind === 'before'} returnId={returnId} current={data?.paid_before_cents ?? 0} onClose={() => setOpen(null)}
         onDone={(next) => done(next, `“Paid before” is now ${formatCents(next.paid_before_cents)}.`)}
       />
-    </section>
+    </div>
   );
 }
 
@@ -146,7 +139,7 @@ function PaymentRow({ payment, onRemove }: { payment: TaxReturnPayment; onRemove
     ? payment.payment_method === 'check' ? `check ${payment.reference}` : payment.payment_method === 'other' ? payment.reference : `receipt ${payment.reference}`
     : undefined;
   return (
-    <li className="flex items-start justify-between gap-3 px-3.5 py-3 text-sm">
+    <li className="flex items-start justify-between gap-3 py-2 text-sm">
       <div className="min-w-0">
         <p className="font-semibold text-neutral-950">
           {formatDate(payment.received_on)} · {how}{reference ? <span className="break-words font-normal text-neutral-700">, {reference}</span> : null}

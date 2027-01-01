@@ -37,9 +37,9 @@ const INVOICE_STATUS: Record<string, string> = {
 function invoiceProblem(error: unknown): string {
   switch (errorCode(error)) {
     case 'tax_consent_required':
-      return 'Billing an existing Invoice Center customer shares this taxpayer’s information outside Tax Practice, so it needs their signed Use consent for other firm services covering this return. Record it on the Consents tab, or bill the tax client instead. Nothing was created.';
+      return 'Billing an existing Invoice Center customer shares this taxpayer’s information outside Tax Practice, so it needs their signed Use consent for other firm services covering this return. Record it under Signed permissions, or bill the tax client instead. Nothing was created.';
     case 'invoice_fee_missing':
-      return 'Add the return’s fee on this tab before invoicing it. Nothing was created.';
+      return 'Add the return’s fee before invoicing it. Nothing was created.';
     case 'invoice_payments_on_return':
       return 'Payments are already recorded on this return, and an invoice would count them again. Record the rest of the payments here, or remove those payments first and record them on the invoice. Nothing was created.';
     case 'invoice_credit_counts':
@@ -125,7 +125,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         setState({
           kind: 'refused',
           message: error instanceof ApiError && error.status === 404 && !errorCode(error)
-            ? 'Invoices aren’t available yet. Track this return’s fee and payments above.'
+            ? 'Invoices aren’t available yet. Track this return’s fee and payments here.'
             : error instanceof ApiError && error.status >= 500
               ? 'Invoice Center couldn’t be reached. Try again in a few minutes.'
               : invoiceProblem(error),
@@ -169,8 +169,8 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
 
   const heading = (
     <div>
-      <h2 id="tax-invoice-title" tabIndex={-1} className="scroll-mt-24 text-base font-bold text-neutral-950">Invoice</h2>
-      <p className="mt-1 max-w-3xl text-sm text-neutral-600">
+      <h3 id="tax-invoice-title" tabIndex={-1} className="rounded text-base font-bold text-neutral-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">Invoice</h3>
+      <p className="mt-1 text-sm text-neutral-600">
         Make an invoice when you want to send the client a bill. Tax bills are kept apart: they never show in Payroll reports, AI features or outside finance tools.
       </p>
     </div>
@@ -178,7 +178,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
 
   if (!mayBill) {
     return (
-      <section aria-labelledby="tax-invoice-title" className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+      <section aria-labelledby="tax-invoice-title" className="@container space-y-3">
         {heading}
         <Alert tone="info">{NO_BILLING_ACCESS}</Alert>
       </section>
@@ -292,17 +292,17 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
   }
 
   return (
-    <section aria-labelledby="tax-invoice-title" className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+    <section aria-labelledby="tax-invoice-title" className="@container space-y-3">
       {heading}
       {!state ? (
         <WorkspaceLoader label="Checking Invoice Center" minHeightClassName="min-h-20" />
       ) : state.kind === 'refused' ? (
-        <Alert tone="info" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <Alert tone="info" className="flex flex-col items-start gap-3">
           <span>{state.message}</span>
           <Button type="button" variant="outline" onClick={() => { setState(undefined); setAttempt((value) => value + 1); }}>Check again</Button>
         </Alert>
       ) : state.kind === 'choose_book' ? (
-        <div className="space-y-2 sm:w-96">
+        <div className="max-w-96 space-y-2">
           <Select label="Financial book for tax invoices" value="" onChange={(event) => chooseBook(event.target.value)}>
             <option value="">Choose a financial book</option>
             {state.books.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
@@ -315,7 +315,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
         </div>
       ) : state.link.linked ? (
         <div className="space-y-3">
-          <dl className="grid grid-cols-2 gap-3 rounded-xl bg-neutral-50 p-3 text-sm sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-3 rounded-xl bg-neutral-50 p-3 text-sm @min-[30rem]:grid-cols-4">
             <div>
               <dt className="text-xs font-semibold text-neutral-600">Invoice</dt>
               <dd className="flex flex-wrap items-center gap-1.5 font-semibold text-neutral-950">
@@ -336,7 +336,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
           {behind && (
             <Alert tone="warning">The invoice shows {dollars(state.link.amount_paid)} paid, but this return’s own record says {formatCents(taxReturn.amount_paid_cents)}. Update the paid amount to match.</Alert>
           )}
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-wrap gap-2">
             {state.link.invoice_id && state.link.finance_book_id && (
               <ButtonLink
                 to={`/tools/invoices?invoice=${state.link.invoice_id}&finance_book_id=${state.link.finance_book_id}&organization_id=${context.organization_id}`}
@@ -353,7 +353,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
           </div>
         </div>
       ) : taxReturn.payment_status === 'waived' ? (
-        <p className="text-sm text-neutral-700">The fee is waived, so there’s nothing to invoice. To bill the client after all, turn off “Waive the fee” above and save.</p>
+        <p className="text-sm text-neutral-700">The fee is waived, so there’s nothing to invoice. To bill the client after all, turn off “Waive the fee” in the fee and save.</p>
       ) : taxReturn.final_fee_cents && taxReturn.final_fee_cents > 0 ? (
         <form noValidate onSubmit={create} className="space-y-3">
           <Segmented<'client' | 'customer'>
@@ -363,23 +363,23 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
             onChange={(value) => { setBillTo(value); setProblem(undefined); }}
           />
           {billTo === 'customer' && (
-            <div className="space-y-1 sm:w-96">
+            <div className="max-w-96 space-y-1">
               <Select label="Invoice Center customer" value={customerId} disabled={!customers} onChange={(event) => setCustomerId(event.target.value)}>
                 <option value="">{customers ? 'Choose a customer' : 'Loading customers'}</option>
                 {customers?.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}
               </Select>
               <p className="text-sm text-neutral-600">
                 Needs the taxpayer’s signed Use consent for other firm services covering this return (
-                <Link to={taxReturnPath(returnId, 'consents')} className="font-semibold text-primary-800 underline underline-offset-4">Consents tab</Link>).
+                <Link to={taxReturnPath(returnId, 'consents')} className="font-semibold text-primary-800 underline underline-offset-4">Signed permissions</Link>).
               </p>
             </div>
           )}
-          <div className="grid gap-3 sm:grid-cols-2 lg:w-[36rem]">
+          <div className="grid gap-3 @min-[26rem]:grid-cols-2">
             <Input label="Invoice date" type="date" value={invoiceDate} onChange={(event) => setInvoiceDate(event.target.value)} />
             <Input label="Due date (optional)" type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
           </div>
           <p className="text-sm text-neutral-600">Nothing is sent yet. The draft lists the base fee and each fee line, less any discount: {formatCents(taxReturn.final_fee_cents)} in all.</p>
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-wrap gap-2">
             <Button type="submit" loading={busy}><ReceiptText aria-hidden="true" className="mr-2 h-4 w-4" />Make the draft invoice</Button>
             {bookId && (
               <Button type="button" variant="ghost" disabled={busy} onClick={() => forgetBook(false)}>Choose another financial book</Button>
@@ -387,7 +387,7 @@ export function TaxInvoiceLinkPanel({ taxReturn, onReturnChanged }: Props): Reac
           </div>
         </form>
       ) : (
-        <p className="text-sm text-neutral-700">Add the return’s fee above, then you can invoice it here.</p>
+        <p className="text-sm text-neutral-700">Add the return’s fee, then you can invoice it here.</p>
       )}
       <div aria-live="polite" className="space-y-2">
         {problem && !unlinking && <Alert tone="error">{problem}</Alert>}

@@ -65,7 +65,7 @@ function DueDate({ item }: { item: TaxReturnSummary }): ReactElement {
   return <span className="text-neutral-800">{formatDate(item.due_on)}</span>;
 }
 
-function StatusPicker({ item, stages, busy, onStage }: Pick<TaxReturnRowsProps, 'stages' | 'busy' | 'onStage'> & { item: TaxReturnSummary }): ReactElement {
+export function StatusPicker({ item, stages, busy, onStage }: Pick<TaxReturnRowsProps, 'stages' | 'busy' | 'onStage'> & { item: TaxReturnSummary }): ReactElement {
   const active = stages.filter((stage) => stage.is_active);
   // A stage that has been turned off still shows on the returns left in it.
   const own = item.stage && !active.some((stage) => stage.id === item.stage?.id) ? item.stage : null;
@@ -86,7 +86,7 @@ function StatusPicker({ item, stages, busy, onStage }: Pick<TaxReturnRowsProps, 
   );
 }
 
-function PersonPicker({ item, people, userId, busy, onPerson }: Pick<TaxReturnRowsProps, 'people' | 'userId' | 'busy' | 'onPerson'> & { item: TaxReturnSummary }): ReactElement {
+export function PersonPicker({ item, people, userId, busy, onPerson }: Pick<TaxReturnRowsProps, 'people' | 'userId' | 'busy' | 'onPerson'> & { item: TaxReturnSummary }): ReactElement {
   const me = people.find((person) => person.id === userId) ?? (item.assigned_to?.id === userId ? item.assigned_to : undefined);
   const others = people.filter((person) => person.id !== userId);
   const own = item.assigned_to?.id && item.assigned_to.id !== userId && !others.some((person) => person.id === item.assigned_to?.id) ? item.assigned_to : null;

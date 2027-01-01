@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { INCOME_SOURCE_LABELS, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxIncomeSource } from '@/services/tax-practice';
+import { ReturnCard } from './ReturnCard';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -68,23 +69,16 @@ export function TaxReturnIncomeSources({ returnId, sources, onChange }: Props): 
   }
 
   return (
-    <section aria-labelledby="tax-income-title" className="space-y-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 id="tax-income-title" className="text-base font-bold text-neutral-950">Income sources</h2>
-          <p className="text-sm text-neutral-600">Employers and payers whose W-2s and 1099s go on this return.</p>
-        </div>
-        <Button type="button" variant="outline" onClick={() => open('new')}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add income source</Button>
-      </div>
-      {sources.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">No income sources yet.</p>
-      ) : (
-        <ul className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
+    <ReturnCard part="income" title="Income sources" badge={sources.length === 0 ? <span className="text-sm text-neutral-600">None yet</span> : undefined}
+      actions={<Button type="button" variant="outline" size="sm" onClick={() => open('new')}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Add income source</Button>}
+    >
+      {sources.length > 0 && (
+        <ul aria-label="Income sources" className="mt-1 divide-y divide-neutral-200">
           {sources.map((source) => (
-            <li key={source.id} className="flex items-center justify-between gap-3 px-4 py-2">
+            <li key={source.id} className="flex items-center justify-between gap-3 py-1.5">
               <span className="min-w-0">
-                <span className="block truncate font-semibold text-neutral-950">{source.payer_name}</span>
-                <span className="block truncate text-sm text-neutral-600">
+                <span className="block font-semibold text-neutral-950 wrap-anywhere">{source.payer_name}</span>
+                <span className="block text-sm text-neutral-600 wrap-anywhere">
                   {INCOME_SOURCE_LABELS[source.source_type ?? 'other'] ?? 'Other income'}{source.notes ? ` · ${source.notes}` : ''}
                 </span>
               </span>
@@ -129,6 +123,6 @@ export function TaxReturnIncomeSources({ returnId, sources, onChange }: Props): 
         onCancel={() => setRemoving(null)}
         onConfirm={remove}
       />
-    </section>
+    </ReturnCard>
   );
 }
