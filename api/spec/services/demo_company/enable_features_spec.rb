@@ -267,6 +267,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         timekeeping.clock_rules
         timekeeping.final_pay_rehearsal
         payroll.certified_payroll.portal_exports
+        payroll.accounting_entries
       ])
       expect(result.switches_left_off.fetch("timekeeping.phone_clock"))
         .to eq(described_class::RESERVED_SWITCH_REASONS.fetch("timekeeping.phone_clock"))

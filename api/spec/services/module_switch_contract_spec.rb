@@ -18,7 +18,8 @@ RSpec.describe ModuleSwitch do
       "timekeeping.cutoff_controls",
       "timekeeping.clock_rules",
       "timekeeping.final_pay_rehearsal",
-      "payroll.certified_payroll.portal_exports"
+      "payroll.certified_payroll.portal_exports",
+      "payroll.accounting_entries"
     )
   end
 

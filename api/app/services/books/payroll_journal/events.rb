@@ -3,8 +3,9 @@
 module Books
   class PayrollJournal
     class Events
-      def initialize(period)
+      def initialize(period, loan_payments)
         @period = period
+        @loan_payments = loan_payments
         @items = period.payroll_items.sort_by(&:id)
         @postings = period.payroll_liability_postings.to_a
       end
@@ -13,7 +14,7 @@ module Books
         original, other_postings = original_posting
         entries = original.entries.group_by(&:payroll_item_id)
         lines_by_item = @items.to_h do |item|
-          [ item.id, Paycheck.new(item, @period.pay_date, entries.fetch(item.id, [])).lines ]
+          [ item.id, Paycheck.new(item, @period.pay_date, entries.fetch(item.id, []), @loan_payments.fetch(item.id, [])).lines ]
         end
 
         [ journal(:payday, @period.pay_date, @period.id, lines_by_item.values.flatten),
