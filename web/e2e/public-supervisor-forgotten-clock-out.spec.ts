@@ -232,20 +232,29 @@ for (const viewport of VIEWPORTS) {
 
     test('P273 Review shifts shows estimates and weekly overtime with every approval control in reach', async ({ page }) => {
       await mockSupervisor(page);
+      const estimatedEnd = '2026-12-15T20:00:00+10:00';
+      const week = {
+        ...cleanWaitingShift.pay_policy,
+        workweek: { ...cleanWaitingShift.pay_policy.workweek, workweek_started_on: DATES.workweek_started_on },
+      };
       const estimated = reviewShift('301', 'Employee 01', {
+        original: { ...cleanWaitingShift.original, ...DATES, clocked_in_at: IN, clocked_out_at: estimatedEnd, worked_seconds: 43_200 },
+        effective: { ...cleanWaitingShift.effective, ...DATES, clocked_in_at: IN, clocked_out_at: estimatedEnd, worked_seconds: 43_200 },
+        pay_policy: week,
         compensable_time: {
           ...cleanWaitingShift.compensable_time, known_compensable_worked_seconds: 43_200,
           weekly_worked_seconds: 153_000, weekly_overtime_seconds: 9_000,
         },
         auto_closure: {
           id: '51', author: 'system', threshold_hours: 12, original_clocked_in_at: IN,
-          closed_at: '2026-12-15T20:00:00+10:00', detected_at: '2026-12-15T20:05:00+10:00',
+          closed_at: estimatedEnd, detected_at: '2026-12-15T20:05:00+10:00',
           prior_status: 'working', required_details_missing: false, missing_details: [], period_locked: false,
           reason: 'No clock-out after 12 hours',
         },
       });
       const shift = reviewShift('302', 'Employee 01', {
         clock_subject_id: estimated.clock_subject_id,
+        pay_policy: week,
         compensable_time: { ...estimated.compensable_time, known_compensable_worked_seconds: 28_799 },
       });
       await page.route(/\/api\/v1\/supervisor\/timekeeping_reviews(\?.*)?$/, (route) => route.fulfill(json({
