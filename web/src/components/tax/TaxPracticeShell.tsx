@@ -9,7 +9,7 @@ import { ApiError } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
 import {
-  localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_HOME_PATH, type TaxAccessProblem,
+  localTaxAccessProblem, rememberReturnOrigin, supportViewProblem, taxAccessProblem, TAX_HOME_PATH, type TaxAccessProblem,
 } from '@/lib/tax-practice';
 import { TaxAccessNotice } from './TaxAccessNotice';
 import { TaxPanelErrorBoundary } from './TaxPanelErrorBoundary';
@@ -71,6 +71,13 @@ export function TaxPracticeShell(): ReactElement {
       });
     return () => controller.abort();
   }, [activeOrganizationId, attempt, blockedRole, localState, user?.id, waitingForActiveOrg]);
+
+  const userId = context?.user_id;
+  const organizationId = context?.organization_id;
+  useEffect(() => {
+    if (!userId || !organizationId) return;
+    rememberReturnOrigin({ user_id: userId, organization_id: organizationId }, `${location.pathname}${location.search}`);
+  }, [userId, organizationId, location.pathname, location.search]);
 
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const checkAgain = useCallback(async () => {

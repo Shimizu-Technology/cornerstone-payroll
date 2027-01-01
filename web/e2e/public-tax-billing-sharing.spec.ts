@@ -298,6 +298,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const panel = page.getByRole('region', { name: 'Invoice', exact: true });
       await panel.getByRole('button', { name: 'Make the draft invoice' }).click();
       await expect(panel.getByText(/The draft invoice is made. Nothing has been sent yet/)).toBeVisible();
+      await page.getByRole('heading', { name: 'Our fee' }).evaluate((heading) => heading.scrollIntoView({ block: 'center' }));
       await expect(page.getByText(/its payments are recorded on the invoice, in one place/)).toBeVisible();
       await expect(page.getByRole('button', { name: 'Record a payment' })).toHaveCount(0);
       await shot(page, 'draft-made', width, panel);
@@ -337,7 +338,9 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByRole('region', { name: 'Invoice', exact: true }).getByText('$150.00')).toBeVisible();
       // The invoice's own amounts are the bill everywhere on the return.
       await expect(page.getByTestId('client-bill-preview')).toContainText('Fee $400.00, paid $150.00, still owed $250.00, due Jan 15, 2027.');
-      await expect(page.getByRole('region', { name: 'Fee', exact: true }).getByText(/Changing the fee here doesn’t change that invoice/)).toBeVisible();
+      await page.getByRole('button', { name: 'Change the fee' }).click();
+      await expect(page.getByRole('dialog').getByText(/Changing the fee here doesn’t change that invoice/)).toBeVisible();
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
       expect(state.payments).toHaveLength(0);
       await noSidewaysScroll(page);
     });
@@ -522,19 +525,19 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await noSidewaysScroll(page);
     });
 
-    test('adding the signed Form 8879 offers to mark the return signed, and a refused move goes to the setting', async ({ page }) => {
+    test('adding the signed Form 8879 offers to mark the return signed, and a refused move says what puts it right', async ({ page }) => {
       const state = await mockStaff(page);
       await page.goto('/tax/returns/71');
-      await page.getByLabel('Move to').selectOption({ label: 'Filing (needs signature)' });
-      await page.getByRole('button', { name: 'Move return' }).click();
-      await expect(page.getByText('The taxpayer’s signature comes first.')).toBeVisible();
-      await shot(page, 'move-refused', width, page.getByText('The taxpayer’s signature comes first.'));
-      await page.getByRole('link', { name: 'Go to the Taxpayer’s signature setting' }).last().click();
-      await expect(page.getByLabel('Taxpayer’s signature')).toBeFocused();
+      await page.getByRole('combobox', { name: /^Status for/ }).selectOption({ label: 'Filing' });
+      await expect(page.getByText(/It stayed where it was\./)).toBeVisible();
+      await shot(page, 'move-refused', width, page.getByText(/It stayed where it was\./));
+      await page.getByRole('button', { name: 'Signature not needed' }).click();
+      await page.getByRole('dialog', { name: 'Signature not needed?' }).getByRole('button', { name: 'Cancel' }).click();
 
-      await page.goto('/tax/returns/71/documents');
+      // From the refusal straight to the form, where the file is already taken as the signed one.
+      await page.getByRole('button', { name: 'Add the signed form' }).click();
       await page.getByLabel('Choose files').setInputFiles({ name: 'signed-8879.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF synthetic') });
-      await page.getByLabel('What is signed-8879.pdf?').selectOption({ label: 'Signed signature form (Form 8879)' });
+      await expect(page.getByLabel('What is signed-8879.pdf?').locator('option:checked')).toHaveText('Signed signature form (Form 8879)');
       await page.getByRole('button', { name: 'Upload', exact: true }).click();
       const offer = page.getByRole('group', { name: 'Signed form added' });
       await expect(offer).toBeVisible();
@@ -542,7 +545,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await offer.getByLabel('Day they signed').fill('2026-12-05');
       await shot(page, 'signed-8879-offer', width, offer);
       await offer.getByRole('button', { name: 'Mark the return signed on Dec 5, 2026' }).click();
-      await expect(offer.getByText(/marked signed on Dec 5, 2026/)).toBeVisible();
+      await expect(page.getByText(/marked signed on Dec 5, 2026/)).toBeVisible();
       expect(state.record.signature_status).toBe('signed');
       await noSidewaysScroll(page);
     });
@@ -551,13 +554,13 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await mockStaff(page);
       await page.goto('/app/agency-notices');
       await expect(page.getByRole('heading', { name: 'Tax agency letters' })).toBeVisible();
-      const pointer = page.getByText(/Letters about a client’s tax return are under/);
-      await expect(pointer.getByRole('link', { name: 'Tax Practice' })).toHaveAttribute('href', '/tax/returns?type=notice');
+      const pointer = page.getByText(/See tax and payroll letters together in/);
+      await expect(pointer.getByRole('link', { name: 'Letters' })).toHaveAttribute('href', '/tax/letters');
       await shot(page, 'tax-agency-letters', width);
       if (mobile) await page.getByRole('button', { name: 'Open navigation' }).or(page.getByRole('button', { name: 'Open menu' })).first().click();
       const menu = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Inbox' }) }).first();
       const tax = menu.getByRole('group', { name: 'Tax', exact: true });
-      await expect(tax.getByRole('link', { name: 'Letters' })).toHaveAttribute('href', '/tax/returns?type=notice');
+      await expect(tax.getByRole('link', { name: 'Letters' })).toHaveAttribute('href', '/tax/letters');
       await expect(menu.getByRole('link', { name: 'Year-end filing' })).toBeVisible();
       await shot(page, 'menu', width);
     });

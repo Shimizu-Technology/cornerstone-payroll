@@ -33,7 +33,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const firm = new SampleFirm();
       await firm.openStaff(page, '/tax/clients/11');
       await page.getByRole('link', { name: 'Ask for a document' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Ask for a document' });
+      const dialog = page.getByRole('dialog', { name: 'Ask for papers' });
       await expect(dialog).toBeVisible();
       await dialog.getByRole('button', { name: '1099-INT', exact: true }).click();
       await dialog.getByLabel('Note to the client (optional)').fill('The one from Sample Bank');
@@ -41,8 +41,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await dialog.getByRole('button', { name: 'Photo ID' }).click();
       await expect(dialog.getByText(/The client will be emailed in about 5 minutes/)).toBeVisible();
       await checkPage(page, '1-staff-asking', false);
-      await dialog.getByRole('button', { name: 'Ask for 2 documents' }).click();
-      await expect(page.getByText(/^You asked for 2 documents\./)).toBeVisible();
+      await dialog.getByRole('button', { name: 'Ask for 2 papers' }).click();
+      await expect(page.getByText(/^You asked for 2 papers\./)).toBeVisible();
       await expect(page).toHaveURL(/\/tax\/returns\/71\/documents$/);
       expect(firm.asks).toEqual([
         { label: '1099-INT', category: '1099_int', note: 'The one from Sample Bank', needed_by: '2027-01-31' },
@@ -92,7 +92,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await again.getByLabel('Why do you need it again?').fill('the picture was blurry');
       await checkPage(page, '8-staff-asking-again', false);
       await again.getByRole('button', { name: 'Ask again' }).click();
-      await expect(page.getByText('Waiting for 1 of 2 documents.')).toBeVisible();
+      await expect(page.getByText('Waiting for 1 of 2 papers.')).toBeVisible();
       await client.reload();
       await expect(client.getByText('We need this again: the picture was blurry')).toBeVisible();
       await expect(client.getByText(ALL_DONE)).toHaveCount(0);
@@ -107,11 +107,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       firm.add('W-2', 'w2', { status: 'received', via: 'paper' });
       firm.add('Property tax bill', 'other', { status: 'cancelled' });
       await firm.openStaff(page, '/tax/returns/71/documents');
-      await expect(page.getByText('Waiting for 2 of 4 documents.')).toBeVisible();
+      await expect(page.getByText('Waiting for 2 of 4 papers.')).toBeVisible();
       await expect(page.getByText('Late', { exact: true })).toBeVisible();
       await checkPage(page, '2-staff-list');
 
-      const mark = page.getByRole('button', { name: 'Mark received: 1099-INT' });
+      const mark = page.getByRole('button', { name: 'It’s here: 1099-INT' });
       if (mobile) await expectTouchTarget(mark);
       await mark.focus();
       await page.keyboard.press('Enter');
@@ -143,7 +143,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.locator('#root')).not.toHaveAttribute('inert');
       const another = page.getByRole('button', { name: 'We have it in another file' });
       await expect(another).toBeVisible();
-      await expect(page.getByText('Waiting for 1 of 1 document.')).toBeVisible();
+      await expect(page.getByText('Waiting for 1 of 1 paper.')).toBeVisible();
       if (mobile) await expectTouchTarget(another);
       await another.scrollIntoViewIfNeeded();
       await checkPage(page, '14-staff-deleted-a-copy', false);

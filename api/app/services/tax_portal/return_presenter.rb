@@ -56,9 +56,10 @@ module TaxPortal
       @returns.map { |tax_return| summary(tax_return) }
     end
 
-    # One return on its own page, with how many others the person can open.
+    # One return on its own page: which letter it is, and how many others the
+    # person can open.
     def detail(tax_return)
-      summary(tax_return).merge(other_returns_count: [ title_parts.size - 1, 0 ].max)
+      summary(tax_return).merge(letter_about: letter_about(tax_return), other_returns_count: [ title_returns.size - 1, 0 ].max)
     end
 
     def summary(tax_return)
@@ -89,14 +90,14 @@ module TaxPortal
       words = Words.for(tax_return)
       rest = owed ? BILL_BELOW : NOTHING_TO_DO
       if waiting.positive?
-        Said.new(papers_headline(waiting), with_signature(papers_line(waiting, tax_return, words), tax_return), papers.present?)
+        Said.new(papers_headline(waiting), with_signature(papers_line(waiting, tax_return, words), tax_return, progress), papers.present?)
       elsif papers == :nothing
-        with_papers_to_bring(tax_return, any_asked, rest)
+        with_papers_to_bring(tax_return, progress, any_asked, rest)
       elsif progress.stage&.portal_action_kind == "ready_to_sign" && !tax_return.signature_complete?
         Said.new(words.ready_to_sign, sign_line)
       elsif to_pick_up?(progress)
         Said.new(words.ready_for_pickup,
-          with_signature(@can_upload ? "Come by our office to get your copy." : "It’s ready at our office.", tax_return))
+          with_signature(@can_upload ? "Come by our office to get your copy." : "It’s ready at our office.", tax_return, progress))
       elsif tax_return.signature_status == "requested"
         Said.new(@can_upload ? "We need your signature" : "We’re waiting for a signature", sign_line,
           progress.stage.present? && progress.stage.requests_signature_on_entry)
@@ -136,7 +137,7 @@ module TaxPortal
     end
 
     # The stage itself asks for papers and nothing is named.
-    def with_papers_to_bring(tax_return, asked_before, rest)
+    def with_papers_to_bring(tax_return, progress, asked_before, rest)
       headline, line = if !@can_upload
         [ asked_before ? "We’re waiting for something more" : "We’re waiting for papers", rest ]
       elsif asked_before
@@ -145,7 +146,7 @@ module TaxPortal
         [ "We need papers from you",
           tax_return.documents_enabled ? "Send them here, or bring them to our office." : "Bring them to our office, or call us." ]
       end
-      Said.new(headline, with_signature(line, tax_return))
+      Said.new(headline, with_signature(line, tax_return, progress))
     end
 
     # A stage that asks for papers, once it isn't waiting for any. What came in
@@ -163,8 +164,8 @@ module TaxPortal
       @can_upload ? "Come by our office to sign, or call us to set a time." : "We’re waiting for the taxpayer to sign."
     end
 
-    def with_signature(line, tax_return)
-      return line unless tax_return.signature_status == "requested"
+    def with_signature(line, tax_return, progress)
+      return line unless to_sign?(tax_return, progress)
 
       "#{line} #{@can_upload ? "We also need your signature." : "We’re also waiting for a signature."}"
     end
@@ -199,35 +200,43 @@ module TaxPortal
       words unless progress.asks_to_sign? && tax_return.signature_complete?
     end
 
-    # "2026 tax return", with its form only when another one has the same
-    # title, and what kind it is when that has the same form too.
+    # "2026 tax return", with its form (or what a letter is about) only when
+    # another one has the same title, and what kind it is when that is the same too.
     def title(tax_return)
-      year, type, form = title_part(tax_return)
-      plain = plain_title(year, type)
-      alike = title_parts.select { |other| plain_title(*other.first(2)) == plain }
+      plain = plain_title(tax_return)
+      alike = title_returns.select { |other| plain_title(other) == plain }
       return plain if alike.size < 2
 
-      label = form_label(type, form)
-      kind = KINDS[type] if alike.count { |_, other_type, other_form| form_label(other_type, other_form) == label } > 1
-      [ plain, [ label, kind ].compact.join(", ").presence&.then { |more| "(#{more})" } ].compact.join(" ")
+      name = form_name(tax_return)
+      kind = KINDS[tax_return.return_type] if alike.count { |other| form_name(other) == name } > 1
+      more = [ name, kind ].compact.join(", ")
+      more.present? ? "#{plain} (#{more})" : plain
     end
 
-    def plain_title(year, type)
-      "#{year} #{TITLES.fetch(type, "tax return")}"
+    def plain_title(tax_return)
+      "#{tax_return.tax_year} #{TITLES.fetch(tax_return.return_type, "tax return")}"
     end
 
-    def form_label(type, form)
-      return if form.blank? || form == "general"
+    # Nil when staff haven't named it. A letter's name never carries the code an
+    # imported one is stored with (TaxReturn#display_form_type).
+    def form_name(tax_return)
+      name = tax_return.display_form_type
+      return if name.blank? || name.in?([ "general", "Letter to read" ])
 
-      type == "notice" || form.match?(/\Aform\b/i) ? form : "Form #{form}"
+      tax_return.notice? || name.match?(/\Aform\b/i) ? name : "Form #{name}"
     end
 
-    def title_part(tax_return)
-      [ tax_return.tax_year, tax_return.return_type, tax_return.form_type ]
+    # Which letter it is, as staff recorded it: what it's about, who sent it
+    # and the date on it.
+    def letter_about(tax_return)
+      return unless tax_return.notice?
+
+      dated = tax_return.letter_printed_on&.strftime("dated %b %-d, %Y")
+      [ form_name(tax_return), tax_return.display_agency, dated ].compact.join(" · ").presence
     end
 
-    def title_parts
-      @title_parts ||= @visible ? @visible.pluck(:tax_year, :return_type, :form_type) : @returns.map { |item| title_part(item) }
+    def title_returns
+      @title_returns ||= @visible ? @visible.select(:id, :tax_year, :return_type, :form_type, :letter_subject).to_a : @returns
     end
 
     def stages

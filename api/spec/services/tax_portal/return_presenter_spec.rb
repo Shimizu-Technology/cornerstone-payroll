@@ -134,6 +134,19 @@ RSpec.describe TaxPortal::ReturnPresenter do
         line: "#{nothing} We’re also waiting for a signature.")
     end
 
+    # The stage itself asks for the signature, whether or not anyone marked it asked for.
+    it "still says the return needs a signature in the stage that asks for one" do
+      ready = tax_return!("ready_to_sign")
+      ask!(ready)
+      expect(seen(ready)).to include(headline: "We need one paper from you",
+        line: "We still need it for your return. We also need your signature.")
+      expect(seen(ready, can_upload: false)).to include(headline: "We’re waiting for one paper",
+        line: "We still need it for your return. We’re also waiting for a signature.")
+      waived = tax_return!("ready_to_sign", tax_year: 2025, signature_status: "waived")
+      ask!(waived)
+      expect(seen(waived)).to include(line: "We still need it for your return.")
+    end
+
     it "says they are in, without claiming more, once every one came" do
       tax_return = tax_return!("documents_pending")
       request = ask!(tax_return, status: "received", received_at: Time.current, received_via: "paper")
@@ -393,6 +406,32 @@ RSpec.describe TaxPortal::ReturnPresenter do
     staff do
       presenter = described_class.new(organization_id: org.id, returns: general, can_upload: true, bills: instance_double(TaxPortal::BillPresenter, bill: nil))
       expect(presenter.summaries.pluck(:title)).to eq([ "2026 tax return", "2026 tax return (past-year return)" ])
+    end
+  end
+
+  it "tells alike letters apart by what they are about, never by the code an old one is stored with" do
+    code = "0123456789abcdef" * 2
+    letters = staff do
+      [ { form_type: "CP2000 · #{code}" }, { form_type: "general · #{code}" }, { form_type: "general" }, { letter_subject: "Missing page" } ]
+        .map.with_index do |attributes, index|
+          letter = TaxReturn.create!(organization: org, tax_client: client, tax_year: 2026, return_type: "notice", form_type: "letter #{index}",
+            portal_visible: true, stage: stages.fetch("in_preparation"))
+          letter.update_columns(attributes)
+          letter
+        end
+    end
+    titles = [ "2026 tax letter (CP2000)", "2026 tax letter", "2026 tax letter", "2026 tax letter (Missing page)" ]
+    staff do
+      bills = instance_double(TaxPortal::BillPresenter, bill: nil)
+      listed = described_class.new(organization_id: org.id, returns: letters, can_upload: true, bills: bills).summaries
+      expect(listed.pluck(:title)).to eq(titles)
+      pages = letters.map do |letter|
+        described_class.new(organization_id: org.id, returns: [ letter ], can_upload: true, bills: bills,
+          visible: TaxReturn.for_organization(org).where(tax_client_id: client.id)).detail(letter)
+      end
+      expect(pages.pluck(:title)).to eq(titles)
+      expect(pages.pluck(:letter_about)).to eq([ "CP2000", nil, nil, "Missing page" ])
+      expect((listed + pages).to_json).not_to include(code, "general", "Letter to read")
     end
   end
 

@@ -5,11 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FIELD_LABEL, ICON_CONTROL_SIZE } from '@/components/ui/field-styles';
 import { Textarea } from '@/components/ui/textarea';
-import { billOf, centsToDollarsInput, formatCents, hasBillToShow, parseDollarsToCents, PAYMENT_STATUS_LABELS, validationMessage } from '@/lib/tax-practice';
-import { formatGuamDate } from '@/lib/utils';
+import { billOf, centsToDollarsInput, parseDollarsToCents, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
-import { ShareBillOffer } from './TaxBillSharing';
-import { CheckboxRow, FieldGroup } from './TaxFormParts';
+import { CheckboxRow, FieldGroup, TaxDialog } from './TaxFormParts';
 import { useReturnDraft } from './useReturnDraft';
 
 interface LineDraft { key: number; label: string; amount: string }
@@ -39,30 +37,18 @@ type FieldErrors = Record<string, string>;
 /**
  * The return's fee: a base fee, itemized lines and a discount with its
  * reason. The server works out the totals, payment status and balance due; a
- * waived fee stays waived. Payments are listed below it (TaxReturnPayments).
+ * waived fee stays waived.
  */
-export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDetail; onSaved: (saved: TaxReturnDetail) => void }): ReactElement {
+export function FeeDialog({ taxReturn, onSaved, onClose }: { taxReturn: TaxReturnDetail; onSaved: (saved: TaxReturnDetail) => void; onClose: () => void }): ReactElement {
   // Unsaved fee edits survive a reload (a recorded payment, an invoice payment sync); untouched fields follow it.
   const { draft, edit, settle } = useReturnDraft(taxReturn, draftFrom);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
-  const [saved, setSavedNote] = useState(false);
-  // Offered after a save that leaves a fee the client can't see, with whether their portal shows the return.
-  const [offerShare, setOfferShare] = useState<{ portalVisible: boolean }>();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const nextKey = useRef(1000);
 
-  const bill = billOf(taxReturn);
-  const onIssuedInvoice = bill.source === 'invoice';
-  const paymentStatus = !onIssuedInvoice ? taxReturn.payment_status ?? 'unpaid'
-    : bill.balance_cents <= 0 ? 'paid' : bill.paid_cents > 0 ? 'partially_paid' : 'unpaid';
-
-  const update = (changes: Partial<FeeDraft>) => {
-    edit(changes);
-    setSavedNote(false);
-    setOfferShare(undefined);
-  };
+  const update = edit;
   const updateLine = (key: number, changes: Partial<LineDraft>) =>
     update({ lines: draft.lines.map((line) => (line.key === key ? { ...line, ...changes } : line)) });
 
@@ -99,41 +85,30 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
       });
       settle();
       onSaved(next);
-      setSavedNote(true);
-      const hidden = !next.bill_shared && hasBillToShow(next) && next.payment_status !== 'waived';
-      setOfferShare(hidden ? { portalVisible: next.portal_visible === true } : undefined);
     } catch (error) {
       setFailure(`${validationMessage(error, 'The fees couldn’t be saved.')} Nothing was saved.`);
-    } finally {
       running.current = false;
       setBusy(false);
     }
   }
 
   return (
-    <section aria-labelledby="tax-fees-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
-      <h2 id="tax-fees-title" className="text-base font-bold text-neutral-950">Fee</h2>
-      <dl className="mt-3 grid grid-cols-2 gap-3 rounded-xl bg-neutral-50 p-3 text-sm sm:grid-cols-4">
-        <div><dt className="text-xs font-semibold text-neutral-600">{onIssuedInvoice ? 'Invoice total' : 'Fee after discount'}</dt><dd className="font-semibold tabular-nums text-neutral-950">{formatCents(bill.fee_cents)}</dd></div>
-        <div><dt className="text-xs font-semibold text-neutral-600">Paid</dt><dd className="font-semibold tabular-nums text-neutral-950">{formatCents(bill.paid_cents)}</dd></div>
-        <div><dt className="text-xs font-semibold text-neutral-600">Balance due</dt><dd className="font-semibold tabular-nums text-neutral-950">{formatCents(bill.balance_cents)}</dd></div>
-        <div>
-          <dt className="text-xs font-semibold text-neutral-600">Status</dt>
-          <dd className="font-semibold text-neutral-950">
-            {PAYMENT_STATUS_LABELS[paymentStatus]}
-            {taxReturn.paid_at && paymentStatus !== 'unpaid' ? <span className="block text-xs font-normal text-neutral-600">Paid {formatGuamDate(taxReturn.paid_at)}</span> : null}
-          </dd>
-        </div>
-        {bill.credit_cents > 0 && <div className="col-span-2 sm:col-span-4 text-sm text-neutral-700">Credit of {formatCents(bill.credit_cents)}.</div>}
-        {bill.overpaid_cents > 0 && <div className="col-span-2 sm:col-span-4 text-sm text-neutral-700">Overpaid by {formatCents(bill.overpaid_cents)}.</div>}
-      </dl>
-      {onIssuedInvoice && (
-        <p className="mt-3 text-sm text-neutral-700">
-          These amounts are the invoice’s. Changing the fee here doesn’t change that invoice: void it in Invoices, then make a new one.
-        </p>
-      )}
-      <form noValidate onSubmit={(event) => { void submit(event); }} className="mt-4 space-y-5">
+    <TaxDialog
+      open
+      wide
+      busy={busy}
+      onOpenChange={(open) => { if (!open) onClose(); }}
+      title="Our fee"
+      footer={<>
+        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button type="submit" form="tax-fee-form" loading={busy}>Save fees</Button>
+      </>}
+    >
+      <form id="tax-fee-form" noValidate onSubmit={(event) => { void submit(event); }} className="space-y-5">
         {failure && <Alert tone="error">{failure}</Alert>}
+        {billOf(taxReturn).source === 'invoice' && (
+          <Alert tone="info">This return’s bill is an invoice. Changing the fee here doesn’t change that invoice: void it in Invoices, then make a new one.</Alert>
+        )}
         <FieldGroup title="Fee">
           <div className="sm:w-60">
             <Input label="Base fee ($)" inputMode="decimal" value={draft.base} error={errors.base} onChange={(event) => update({ base: event.target.value })} />
@@ -168,12 +143,7 @@ export function TaxReturnFees({ taxReturn, onSaved }: { taxReturn: TaxReturnDeta
             <Textarea id={`tax-payment-notes-${taxReturn.id}`} rows={2} value={draft.paymentNotes} onChange={(event) => update({ paymentNotes: event.target.value })} />
           </div>
         </FieldGroup>
-        <div className="flex items-center gap-3">
-          <Button type="submit" loading={busy}>Save fees</Button>
-          <span role="status" className="min-h-5 text-sm text-success-800">{saved ? 'Saved.' : ''}</span>
-        </div>
-        {offerShare && <ShareBillOffer returnId={taxReturn.id} portalVisible={offerShare.portalVisible} onShared={onSaved} />}
       </form>
-    </section>
+    </TaxDialog>
   );
 }

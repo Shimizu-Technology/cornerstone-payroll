@@ -1,8 +1,12 @@
 import { useEffect, useState, type ReactElement } from 'react';
+import { Link } from 'react-router';
+import { Alert } from '@/components/ui/alert';
+import { taxClientPath } from '@/lib/tax-practice';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { taxPracticeApi, type TaxClientSummary, type TaxClientType, type TaxPersonReference } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxClientMatch, type TaxClientSummary, type TaxClientType, type TaxPersonReference } from '@/services/tax-practice';
 
 /** "Nobody yet", "Me", the person already chosen, plus any known staff members from the workspace. */
 export function PersonSelect({ label, value, current, userId, onChange, people = [], disabled = false, ariaLabel }: {
@@ -42,7 +46,7 @@ function ClientDetails({ client }: { client: TaxClientSummary }): ReactElement |
 }
 
 /** Searches active Tax clients; once one is chosen it shows with a way to change it. */
-export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible, showDetails = false }: {
+export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible, showDetails = false, wrapName = false }: {
   value: number | null; name: string; onPick: (client: TaxClientSummary | null) => void; error?: string; label?: string; emptyHint?: string;
   /** Only this kind of client. */
   clientType?: TaxClientType;
@@ -50,6 +54,7 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
   eligible?: (client: TaxClientSummary) => boolean;
   /** Adds each client's business and phone, to tell two people with one name apart. */
   showDetails?: boolean;
+  wrapName?: boolean;
 }): ReactElement {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TaxClientSummary[]>();
@@ -72,7 +77,7 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
       <div className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2">
         <span className="min-w-0">
           <span className="block text-xs font-semibold text-neutral-600">{label}</span>
-          <span className="block truncate text-sm font-semibold text-neutral-950">{name || 'Chosen client'}</span>
+          <span className={cn('block text-sm font-semibold text-neutral-950', wrapName ? '[overflow-wrap:anywhere]' : 'truncate')}>{name || 'Chosen client'}</span>
         </span>
         <Button type="button" variant="ghost" onClick={() => onPick(null)}>Change</Button>
       </div>
@@ -100,5 +105,36 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
         </ul>
       ) : null}
     </div>
+  );
+}
+
+/** The firm already has someone by this name, phone or business: use them, or say it's someone else. */
+export function KnownClients({ message, matches, name, busy, onUse, onAddAnother }: {
+  message: string; matches: TaxClientMatch[]; name: string; busy: boolean; onUse: (match: TaxClientMatch) => void; onAddAnother: () => void;
+}): ReactElement {
+  return (
+    <Alert role="alert" className="space-y-3">
+      <p><span className="font-semibold">{message}</span> Nothing was saved yet.</p>
+      <ul aria-label="Clients we have" className="space-y-2">
+        {matches.map((match) => (
+          <li key={match.id} className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+            <span className="min-w-0">
+              <span className="block break-words font-semibold text-neutral-950">{match.name}</span>
+              <span className="block break-words text-xs text-neutral-600">
+                {[match.business_name !== match.name && match.business_name, match.phone, match.archived && 'Archived'].filter(Boolean).join(' · ') || 'No phone saved'}
+              </span>
+            </span>
+            {match.archived ? (
+              <Link to={taxClientPath(match.id)} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-4">
+                Open to make active
+              </Link>
+            ) : (
+              <Button type="button" variant="outline" disabled={busy} onClick={() => onUse(match)}>Use this client</Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <Button type="button" variant="outline" wrap disabled={busy} onClick={onAddAnother}>It’s someone else. Add another {name}</Button>
+    </Alert>
   );
 }

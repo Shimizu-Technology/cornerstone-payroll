@@ -318,7 +318,49 @@ export interface TaxPersonReference { id: number | null; name: string }
 /** One active Tax staff member from the firm directory, for preparer and reviewer pickers. */
 export interface TaxStaffMember { id: number; name: string; tax_role: TaxPracticeContext['tax_role'] }
 
+export type LetterAgency = 'guam_drt' | 'irs' | 'ssa' | 'other';
+export type TaxLetterTab = 'to_answer' | 'mine' | 'answered';
+
+export interface TaxLetter {
+  kind: 'tax' | 'payroll';
+  id: number;
+  client_name: string;
+  agency: string;
+  number: string | null;
+  subject: string;
+  assigned_to_id: number | null;
+  assignee_name: string | null;
+  due_on: string | null;
+  answered: boolean;
+}
+
+export interface TaxLetterPage {
+  letters: TaxLetter[];
+  counts: Record<TaxLetterTab, number>;
+  meta: {
+    today: string;
+    after: string | null;
+    can_open_payroll: boolean;
+    can_log_payroll: boolean;
+  };
+}
+
+export interface TaxLetterStartInput {
+  agency: LetterAgency;
+  subject: string;
+  printed_on: string | null;
+  no_answer_by: boolean;
+}
+
 export interface TaxNoticeRouting {
+  letter?: {
+    agency: string;
+    subject: string;
+    printed_on: string | null;
+    received_on: string | null;
+    number: string | null;
+    answer_by: string | null;
+  };
   handled_in_tax_practice: string[];
   payroll_agency_notice_forms: string[];
   payroll_destination: string;
@@ -344,6 +386,7 @@ export interface TaxReturnSummary {
   return_type: TaxReturnType | string;
   form_type: string | null;
   jurisdiction: TaxJurisdiction | string;
+  agency_name?: string | null;
   source?: string;
   priority?: TaxPriority;
   /** A calendar date (YYYY-MM-DD), due in Guam (ChST). */
@@ -452,7 +495,19 @@ export interface TaxReturnReview {
   next_stage: { id: number; name: string; notify_client: boolean } | null;
 }
 
+/** How to reach the return's client. */
+export interface TaxReturnClientContact {
+  /** A person's first name, or the business's name. */
+  short_name: string;
+  phone: string | null;
+  email: string | null;
+  mailing_address: string | null;
+}
+
 export interface TaxReturnDetail extends TaxReturnSummary {
+  edit_fields?: Record<string, string | number | null>;
+  /** Missing only from a server that doesn't send it yet. */
+  client?: TaxReturnClientContact;
   review?: TaxReturnReview;
   drt_confirmation: string | null;
   irs_confirmation: string | null;
@@ -514,6 +569,8 @@ export interface TaxReturnInput {
   assigned_to_id?: number | null;
   reviewed_by_id?: number | null;
   filing_status?: TaxReturnFilingStatus;
+  /** When it was filed. Without it the server uses now for a filed status. */
+  filed_at?: string | null;
   drt_confirmation?: string | null;
   irs_confirmation?: string | null;
   signature_status?: TaxSignatureStatus;
@@ -559,6 +616,7 @@ export interface TaxReturnStartInput {
   confirmed_client_ids?: number[];
   tax_return: Omit<TaxReturnCreateInput, 'tax_client_id'>;
   requests?: TaxDocumentAsk[];
+  letter?: TaxLetterStartInput;
 }
 
 export interface TaxReturnStarted {
@@ -691,6 +749,8 @@ export interface TaxWorkflowStage {
   is_terminal: boolean;
   portal_action_kind: TaxPortalActionKind;
   platform_default_key: string | null;
+  /** Being in it means waiting for review. Only in lists of all the firm's stages. */
+  is_review_stage?: boolean;
 }
 
 export interface TaxWorkflowStageInput {
@@ -980,6 +1040,9 @@ export const taxPracticeApi = {
   listClientReturns: (clientId: number, signal?: AbortSignal) =>
     api.get<{ returns: TaxReturnSummary[]; meta: { total: number } }>(`${base}/returns`, { tax_client_id: clientId, per_page: 100 }, { signal }),
 
+  listLetters: (filters: { tab: TaxLetterTab; q?: string; client?: string; after?: string }, signal?: AbortSignal) =>
+    api.get<TaxLetterPage>(`${base}/letters`, filters, { signal }),
+
   listReturns: async (filters: TaxReturnFilters, signal?: AbortSignal): Promise<TaxReturnPage> => {
     const response = await api.get<{ returns: TaxReturnSummary[]; meta: { page: number; per_page: number; total: number; counts?: TaxReturnChipCounts } }>(
       `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
@@ -1001,8 +1064,11 @@ export const taxPracticeApi = {
     api.post<{ return: TaxReturnDetail }>(`${base}/returns`, { tax_return: input }).then((response) => response.return),
   /** Someone new or a client we have, their return, its fee and the papers to ask for, in one save. */
   startReturn: (input: TaxReturnStartInput): Promise<TaxReturnStarted> => api.post<TaxReturnStarted>(`${base}/returns/start`, input),
-  updateReturn: (id: number, input: TaxReturnInput) =>
-    api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input }).then((response) => response.return),
+  updateReturn: (id: number, input: TaxReturnInput, letterEdit?: {
+    expected_fields: Record<string, string | number | null>;
+    letter?: Partial<Pick<TaxLetterStartInput, 'subject' | 'printed_on'>> & { agency?: string };
+  }) =>
+    api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input, ...letterEdit }).then((response) => response.return),
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
   transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean; facts?: TaxReturnMoveFacts } = {}) =>
     taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),

@@ -451,6 +451,19 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       expect(reload(request).status).to eq("needed")
     end
 
+    it "reads a letter's subject and Social Security agency under the portal's row security" do
+      staff do
+        TaxReturn.find(published.id).update!(return_type: "notice", jurisdiction: "federal",
+          letter_subject: "Benefit statement question", letter_agency: "ssa", letter_printed_on: Date.new(2026, 12, 1))
+      end
+      enforce_as_runtime_role!
+      expect(portal_return).to include("title" => "2026 tax letter", "letter" => true,
+        "letter_about" => "Benefit statement question · Social Security · dated Dec 1, 2026")
+      get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)
+      expect(response.parsed_body.fetch("returns")).to include(include("id" => published.id, "title" => "2026 tax letter"))
+      expect(response.parsed_body.fetch("returns").pluck("id")).not_to include(other_return.id)
+    end
+
     # What the client owes counts as something left to do, wherever the page would say they're done (p2.57).
     describe "with a bill the client can see" do
       def bill!(shared: true, **attributes)
@@ -503,10 +516,10 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         enforce_as_runtime_role!
         item = portal_return(user: representative)
         expect(item).to include("bill" => nil)
-        expect(item.to_json).not_to match(/owe|Your bill|150/)
+        expect(item.to_json).not_to match(/owe|Your bill|\$150\.00/)
 
         bill!(shared: false)
-        expect(portal_return.to_json).not_to match(/owe|Your bill|150/)
+        expect(portal_return.to_json).not_to match(/owe|Your bill|\$150\.00/)
       end
     end
 

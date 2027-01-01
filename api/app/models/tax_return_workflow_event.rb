@@ -67,7 +67,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
         metadata: { stage_id: tax_return.tax_workflow_stage_id, signature_status: tax_return.signature_status }.merge(metadata)) ]
     end
 
-    events = []
+    events = TaxReturns::LetterDetails.record_history(tax_return, actor: actor, changes: changes)
     if changes.key?("tax_workflow_stage_id")
       previous_stage = TaxWorkflowStage.for_organization(tax_return.organization_id).find_by(id: changes["tax_workflow_stage_id"].first)
       events << record!(tax_return, actor, "status_changed",
@@ -119,7 +119,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
   end
 
   def self.return_label(tax_return)
-    "#{tax_return.tax_year} #{tax_return.return_type} #{tax_return.form_type}"
+    "#{tax_return.tax_year} #{tax_return.return_type} #{tax_return.display_form_type}"
   end
   private_class_method :actor_attributes, :return_label
 end

@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaxReturnDetail } from '@/services/tax-practice';
-import { TaxReturnReview } from './TaxReturnReview';
+import { ReviewDialog } from './TaxReturnReview';
 
 const api = vi.hoisted(() => ({ previewClientEmail: vi.fn(), approveReturn: vi.fn(), sendReturnBack: vi.fn() }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: api }));
@@ -30,8 +30,8 @@ afterEach(cleanup);
 
 async function openApproval() {
   const user = userEvent.setup();
-  render(<TaxReturnReview taxReturn={taxReturn} onSaved={vi.fn()} onReload={vi.fn()} />);
-  await user.click(screen.getByRole('button', { name: 'Approve' }));
+  if (!taxReturn.review) throw new Error('Needs a review');
+  render(<ReviewDialog taxReturn={taxReturn} review={taxReturn.review} action="approve" onSaved={vi.fn()} onReload={vi.fn()} onClose={vi.fn()} />);
   return user;
 }
 

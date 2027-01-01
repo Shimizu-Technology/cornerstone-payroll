@@ -349,23 +349,10 @@ module Api
         def require_agency_notices_access!
           response.headers["Cache-Control"] = "private, no-store"
 
-          if Current.view_as_grant
-            return render json: { error: "Staff access required" }, status: :forbidden
-          end
-
-          unless current_user && StaffRolePolicy.allowed?(current_user, :staff_workspace)
-            return render json: { error: "Staff access required" }, status: :forbidden
-          end
-
           required_capability = StaffRolePolicy.capability_for(controller_path: controller_path, action_name: action_name) || :payroll_operations
-          unless current_user.payroll_access_allowed? && StaffRolePolicy.allowed?(current_user, required_capability)
-            return render json: { error: StaffRolePolicy.error_message(required_capability) }, status: :forbidden
-          end
-
-          raw_org_id = request.headers["X-Organization-Id"].presence
-          if raw_org_id && raw_org_id != current_user.organization_id.to_s
-            render json: { error: "You do not have access to this organization" }, status: :forbidden
-          end
+          error = AgencyNotices::QueueQuery.access_denial(current_user,
+            organization_id: request.headers["X-Organization-Id"], capability: required_capability)
+          render json: { error: error }, status: :forbidden if error
         end
 
         def queue_query(query_params = {})

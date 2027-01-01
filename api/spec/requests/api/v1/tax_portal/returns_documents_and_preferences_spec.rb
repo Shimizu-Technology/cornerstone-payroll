@@ -233,11 +233,11 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       shown = response.parsed_body.fetch("return")
       list_keys = %w[id title letter headline line office_words action_needed finished steps documents_enabled papers_needed
         document_requests bill fee_for]
-      expect(shown.keys).to match_array(list_keys + %w[other_returns_count])
+      expect(shown.keys).to match_array(list_keys + %w[letter_about other_returns_count])
       expect(shown.fetch("steps").flat_map(&:keys).uniq).to match_array(%w[key state])
       expect(shown.fetch("document_requests").sole.keys).to match_array(%w[id label category note needed_by status ask_round ask_again_reason
         file_problem received_at on_paper document_id])
-      expect(shown).to include("bill" => nil, "fee_for" => nil, "office_words" => "Ask them on Friday.")
+      expect(shown).to include("bill" => nil, "fee_for" => nil, "letter_about" => nil, "office_words" => "Ask them on Friday.")
       private_facts = [ preparer.name, admin.name, "Internal", "2029", "777" ]
       expect(response.body).not_to include(*private_facts)
 
