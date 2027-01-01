@@ -59,7 +59,7 @@ While `TAX_WRITE_FENCE_STAGE` is `drain` or `locked`:
 1. Record the time the deploy went live as `drain_started_at`.
 2. Confirm on the live app that an upload is refused and a page still loads.
 3. Wait **65 minutes** from `drain_started_at`. That is the one-hour presign TTL plus five minutes for clock skew and slow uploads. Don't shorten it.
-4. While you wait, run a dry run of the portal campaign (see "Portal onboarding" below) and record its counts.
+4. Don't preview the portal campaign yet. The final links aren't migrated yet, so its counts would be wrong. Run it after the final delta (Step 11D of the [cutover run sheet](TAX_LIVE_CUTOVER_P4_08.md)).
 
 ## Step B: lock
 

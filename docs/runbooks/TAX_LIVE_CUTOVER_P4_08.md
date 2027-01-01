@@ -319,7 +319,8 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
    - the client's recorded approval of the **current** wording revision
      (Step 7);
    - no active external timekeeping source on the company (single clock);
-   - no AIRE history or held-run blocker reported by the preflight;
+   - no AIRE history or held-run blocker (the control checks both, and so does
+     the preflight after Step 8);
    - written results for both readiness checks, `workweek_and_breaks` and
      `walkthrough`, as the GA document describes;
    - the admin's own second factor verified within the last 10 minutes
@@ -516,7 +517,7 @@ TaxMigration::PostgresSource.open(snapshot_url) do |source|
       objects: objects, bank_decryptor: decryptor
     ).run!
     parity = report.parity
-    p tables: parity.tables, documents: parity.documents, bank: report.bank,
+    p tables: parity.tables, users: parity.users, documents: parity.documents, bank: report.bank,
       digit_runs: parity.unredacted_digit_runs, ok: report.ok?
     raise "Parity failed" unless report.ok? && parity.tables.size == 23
     report
