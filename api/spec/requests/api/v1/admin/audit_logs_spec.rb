@@ -242,6 +242,52 @@ RSpec.describe "Api::V1::Admin::AuditLogs", type: :request do
     expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin recorded “recheck future deposit plan”")
   end
 
+  it "says who did what to whom for an action nobody worded, from the verb in its name" do
+    worker = create(:employee, company:, first_name: "Robin", middle_name: nil, last_name: "Sample")
+    say = lambda do |action, record_type, metadata = {}, subject_name = nil|
+      log = create(:audit_log, user: admin, company:, organization:, action:, record_type:, record_id: 7, metadata:, subject_name:)
+      AuditLogPresenter.new(log, employee_names: AuditLogPresenter.preload_employee_names([ log ])).headline
+    end
+    of_robin = { "record_changes" => [ { "record_type" => "EmployeeWageRate", "record_id" => 7, "employee_id" => worker.id } ] }
+
+    expect(say.call("employee_wage_rates#update", "employee_wage_rates", of_robin)).to eq("Audit Admin updated the pay rate for Robin Sample")
+    expect(say.call("employee_wage_rates#create", "employee_wage_rates", of_robin)).to eq("Audit Admin added a pay rate for Robin Sample")
+    expect(say.call("timekeeping_worker_assignment#assign", "TimekeepingWorkerAssignment", { "employee_id" => worker.id }))
+      .to eq("Audit Admin assigned the schedule and site setup for Robin Sample")
+    expect(say.call("timekeeping_kiosk#settings_updated", "TimekeepingKioskSetting", {}, "Front counter")).to eq("Audit Admin updated the settings for Front counter")
+    expect(say.call("timekeeping_shift#staff_assisted_clock_in", "TimekeepingShift", {}, "Robin Sample")).to eq("Audit Admin clocked in Robin Sample")
+    expect(say.call("timekeeping_shift_review#correct", "TimekeepingShift")).to eq("Audit Admin corrected the time")
+    # A name that isn't a deed keeps its own words.
+    expect(say.call("migration_rehearsal#dispatch_failed", "Company", {}, "Sample Cafe")).to eq("Audit Admin recorded “dispatch failed” for Sample Cafe")
+
+    # Two people touched at once have no single name.
+    both = { "record_changes" => [ { "employee_id" => worker.id }, { "employee_id" => create(:employee, company:).id } ] }
+    expect(say.call("employee_wage_rates#update", "employee_wage_rates", both)).to eq("Audit Admin updated the pay rate")
+  end
+
+  it "never names a worker on another client's entry" do
+    stranger = create(:employee, company: create(:company), first_name: "Casey", last_name: "Elsewhere")
+    log = create(:audit_log, user: admin, company:, organization:, action: "employee_wage_rates#update", record_type: "employee_wage_rates", record_id: 7,
+      metadata: { "employee_id" => stranger.id })
+    headline = AuditLogPresenter.new(log, employee_names: AuditLogPresenter.preload_employee_names([ log ])).headline
+    expect(headline).to eq("Audit Admin updated the pay rate")
+  end
+
+  it "searches by a name or by plain words, inside the client asked for" do
+    other = create(:company, organization:)
+    create(:audit_log, user: admin, company:, organization:, action: "pay_periods#approve", record_type: "PayPeriod", record_id: 1, subject_name: "Robin Sample")
+    create(:audit_log, user: admin, company:, organization:, action: "employees#update", record_type: "employees", record_id: 2, subject_name: "Ada Example")
+    create(:audit_log, user: admin, company: other, organization:, action: "employees#update", record_type: "employees", record_id: 3, subject_name: "Ada Elsewhere")
+    found = lambda do |text|
+      get "/api/v1/admin/audit_logs", params: { company_id: company.id, action_filter: text }
+      response.parsed_body.fetch("data").pluck("subject_name")
+    end
+
+    expect(found.call("pay periods")).to eq([ "Robin Sample" ])
+    expect(found.call("ada")).to eq([ "Ada Example" ])
+    expect(found.call("100%")).to be_empty
+  end
+
   it "writes settings changes as short sentences in activity history" do
     log = build(:audit_log, user: admin, company:, organization:, action: "update_company_workweek",
       record_type: "CompanyWorkweek", record_id: 1)
@@ -253,7 +299,7 @@ RSpec.describe "Api::V1::Admin::AuditLogs", type: :request do
     expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin turned on Remittance estimates")
 
     log.action = "settings#recheck_example"
-    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin recorded “recheck example” for company module switch record")
+    expect(AuditLogPresenter.new(log).headline).to eq("Audit Admin recorded “recheck example” for the feature switch")
   end
 
   it "names organization switches and falls back to the recorded subject for unknown keys" do

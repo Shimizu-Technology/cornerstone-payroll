@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 import type { SelfApprovalGrant, SelfApprovalWorkspace } from '../src/services/timekeeping-self-approval';
 import { mockPhoneLayoutApi } from './helpers/phone-layout-fixtures';
 
@@ -81,8 +82,8 @@ for (const viewport of VIEWPORTS) {
 
       await page.goto('/companies/1/operating-profile');
       const section = page.locator('#profile-self-approval');
-      await expect(section.getByText('Approvers can approve their own time')).toBeVisible();
-      await expect(section.getByText('Off', { exact: true })).toBeVisible();
+      await openPart(page, 'Approvers can approve their own time');
+      await expect(section.getByText(/^Off\. Every approver/)).toBeVisible();
       await expect(section.getByText(/nobody else checks that person’s hours before payroll/)).toBeVisible();
       await expect(section.getByText(/Nobody can approve their own time here/)).toBeVisible();
       await section.scrollIntoViewIfNeeded();
@@ -100,7 +101,7 @@ for (const viewport of VIEWPORTS) {
 
       await expect(section.getByText('Demo Owner can now approve their own time.')).toBeVisible();
       expect(sent).toEqual({ user_id: '9', reason: 'Owner rarely clocks in; nobody else approves their time' });
-      await expect(section.getByText('On for some approvers')).toBeVisible();
+      await expect(section.getByText('On for some approvers.')).toBeVisible();
       await expect(section.getByRole('list', { name: 'Approvers who can approve their own time' }).getByText('Demo Owner')).toBeVisible();
       await expectNoSideScroll(page);
       await expectTapTargets(section, viewport.width);

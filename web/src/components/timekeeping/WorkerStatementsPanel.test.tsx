@@ -162,6 +162,14 @@ describe('WorkerStatementsPanel (#880)', () => {
     expect(within(dialog).getByRole('button', { name: 'Turn off this link for Nov 27, 2026' })).toBeTruthy();
   });
 
+  it('explains why a supervisor with no assigned team sees no workers', async () => {
+    statementsApi.getHelp.mockResolvedValue({
+      ...HELP, review_groups_assigned: false, open_request_count: 0, workers: [], requests: [],
+    });
+    renderPanel(statementsApi);
+    expect(await screen.findByText(/Your firm administrator can assign you a team to help/)).toBeTruthy();
+  });
+
   it('says pay stub sending is unavailable where pay stub links are switched off', async () => {
     statementsApi.getHelp.mockRejectedValue(new ApiError('off', 404));
     renderPanel(statementsApi);

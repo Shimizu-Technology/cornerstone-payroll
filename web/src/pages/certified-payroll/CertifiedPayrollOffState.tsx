@@ -1,4 +1,5 @@
 import { Link } from 'react-router';
+import { companyModulesPath } from '@/lib/routes';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 
@@ -17,7 +18,7 @@ export function CertifiedPayrollOffState({ companyId, canOpenModules }: { compan
         </p>
         {canOpenModules && (
           <Link
-            to={`/companies/${companyId}/operating-profile`}
+            to={companyModulesPath(companyId)}
             className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline"
           >
             Open client modules

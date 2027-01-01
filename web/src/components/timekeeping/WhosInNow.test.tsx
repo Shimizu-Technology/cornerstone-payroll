@@ -64,7 +64,7 @@ describe("Who's in now", () => {
     expect(ben.textContent).not.toMatch(/break|lunch/i);
 
     view.rerender(<WhosWorkingBoard data={{ ...data, review_groups_assigned: true }} />);
-    expect(screen.getByText('Late or not in counts your review groups only.')).toBeTruthy();
+    expect(screen.getByText('Late or not in only counts people whose time you review.')).toBeTruthy();
   });
 
   it.each([404, 403])('shows nothing when the board is not available here (%s)', async (status) => {

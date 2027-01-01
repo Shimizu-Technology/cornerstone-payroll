@@ -31,6 +31,13 @@ module PayrollIntake
         descriptors_by_key[key.to_s]
       end
 
+      # The name people see for an import's internal key, never the key turned
+      # into words ("mosa_revel" is a format many clients use, not a client).
+      # An unknown key gives nil, so the caller can show what was recorded.
+      def label_for(key)
+        find(key)&.label
+      end
+
       def fetch(key)
         find(key) || raise(UnknownAdapterError, "Unknown payroll intake adapter: #{key}")
       end

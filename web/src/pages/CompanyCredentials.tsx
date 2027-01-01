@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useParams } from 'react-router';
+import { companyModulesPath } from '@/lib/routes';
 import { Header } from '@/components/layout/Header';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Alert } from '@/components/ui/alert';
@@ -123,7 +124,7 @@ export function CompanyCredentials() {
               </p>
               {!isClient && (
                 <Link
-                  to={`/companies/${companyId}/operating-profile`}
+                  to={companyModulesPath(companyId)}
                   className="mt-3 inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline"
                 >
                   Open client modules
@@ -141,7 +142,7 @@ export function CompanyCredentials() {
                 {!isClient && (
                   <>
                     {' '}
-                    <Link to={`/companies/${companyId}/operating-profile`} className="font-medium underline">
+                    <Link to={companyModulesPath(companyId)} className="font-medium underline">
                       Open client modules
                     </Link>
                   </>
@@ -155,7 +156,7 @@ export function CompanyCredentials() {
                 {!isClient && (
                   <>
                     {' '}
-                    <Link to={`/companies/${companyId}/operating-profile`} className="font-medium underline">
+                    <Link to={companyModulesPath(companyId)} className="font-medium underline">
                       Open client modules
                     </Link>
                   </>
