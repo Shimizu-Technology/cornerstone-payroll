@@ -41,7 +41,7 @@ describe('NonEmployeeCheckEditModal', () => {
 
     expect(window.confirm).not.toHaveBeenCalled();
     expect(api.update).not.toHaveBeenCalled();
-    expect(screen.getByText(/changing the amount of the auto-generated FIT deposit/)).toBeTruthy();
+    expect(screen.getByText(/changing an income tax amount that came from payroll/)).toBeTruthy();
     expect(screen.getByText(/already been marked printed/)).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'Go back' }));
@@ -197,5 +197,28 @@ describe('NonEmployeeCheckEditModal', () => {
     await user.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(api.update).toHaveBeenCalledTimes(3));
     expect(api.update.mock.calls[2][3]).toEqual({});
+  });
+
+  it('offers only what can change on a paid payment, says why, and sends only that', async () => {
+    const user = userEvent.setup();
+    renderModal({ ...printedFit, paid_at: '2026-12-02T00:00:00Z', check_status: 'paid', list_status: 'paid' } as NonEmployeeCheck);
+
+    expect(screen.getByText(/^Paid\. Void it to change the amount\./)).toBeTruthy();
+    for (const locked of ['Payable To', 'Amount', 'Check Type', 'Check Number', 'Payment date', 'Confirmation Number']) {
+      expect(screen.queryByText(locked, { exact: false, selector: 'label, label *' })).toBeNull();
+    }
+    expect(screen.queryByPlaceholderText('e.g., 256.78')).toBeNull();
+    const memo = screen.getByPlaceholderText('e.g., May GRT payment');
+    await user.clear(memo);
+    await user.type(memo, 'Filed by hand');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }));
+
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    const sent = api.update.mock.calls[0][1];
+    expect(sent).toMatchObject({ memo: 'Filed by hand' });
+    for (const field of ['amount', 'payable_to', 'check_type', 'payment_method', 'payment_date', 'confirmation_number', 'check_number']) {
+      expect(sent).not.toHaveProperty(field);
+    }
   });
 });

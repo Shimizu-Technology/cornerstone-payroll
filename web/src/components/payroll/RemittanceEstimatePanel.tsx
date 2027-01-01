@@ -21,8 +21,10 @@ const REVIEW_TEXT: Record<RemittanceEstimateReviewReason, string> = {
 
 export type RemittanceEstimateFirstPage = Pick<RemittanceEstimates, 'rows' | 'pagination'> & { companyId: number };
 
-export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirstPage }: {
+export function RemittanceEstimatePanel({ companyId, revision, readOnly = false, onUpdated, onFirstPage }: {
   companyId: number;
+  /** View-only people see the estimates but can't use one as the due date. */
+  readOnly?: boolean;
   revision: PayrollLiabilityCenter;
   onUpdated: (center: PayrollLiabilityCenter) => void;
   onFirstPage: (result: RemittanceEstimateFirstPage | null) => void;
@@ -125,14 +127,15 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated, onFirs
           <p role="status" className="text-sm text-neutral-700">{error}</p>
           <Button variant="outline" size="sm" onClick={() => setAttempt(value => value + 1)}>Retry estimates</Button>
         </div>
-      ) : data && <EstimateResults data={data} loading={data.pagination.page !== page} onPage={setPage}
+      ) : data && <EstimateResults data={data} readOnly={readOnly} loading={data.pagination.page !== page} onPage={setPage}
         saving={saving} saveError={saveError} onAcceptDate={acceptDate} />}
     </details>
   );
 }
 
-function EstimateResults({ data, loading, onPage, saving, saveError, onAcceptDate }: {
+function EstimateResults({ data, readOnly, loading, onPage, saving, saveError, onAcceptDate }: {
   data: RemittanceEstimates;
+  readOnly: boolean;
   loading: boolean;
   onPage: (page: number) => void;
   saving: boolean;
@@ -161,7 +164,7 @@ function EstimateResults({ data, loading, onPage, saving, saveError, onAcceptDat
         <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">
           {rows.map(row => {
             const proposal = row.tax_deposit_date;
-            const canAccept = proposal?.status === 'deposit_due' && !row.typed_due_on;
+            const canAccept = !readOnly && proposal?.status === 'deposit_due' && !row.typed_due_on;
             const target = canAccept ? proposal.firm_target_on : undefined;
             return (
               <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row}>

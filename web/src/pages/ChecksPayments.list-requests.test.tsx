@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { NonEmployeeCheck } from '@/types';
 import { ChecksPayments } from './ChecksPayments';
+import { rowAction, rowActionNames } from '@/test-support/rowActions';
 
 // The Payments list and a linked payment against requests that answer late,
 // fail, or change what the list holds. Fictional demo payments only.
@@ -172,7 +173,7 @@ it('reloads the filtered page after Mark Printed, and says so when that reload f
   await waitFor(() => expect(listCalls().at(-1)?.url.searchParams.get('status')).toBe('draft'));
   const before = listCalls().length;
 
-  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed'));
   await waitFor(() => expect(listCalls().length).toBe(before + 1));
   expect(listCalls().at(-1)?.url.searchParams.get('status')).toBe('draft');
   await waitFor(() => expect(screen.queryByText('Harbor Supply Demo')).toBeNull());
@@ -182,7 +183,7 @@ it('reloads the filtered page after Mark Printed, and says so when that reload f
   printed = false;
   failReload = true;
   await user.selectOptions(screen.getByRole('combobox', { name: 'Filter payments by status' }), 'all');
-  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed'));
   expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
   failReload = false;
   await user.click(screen.getByRole('button', { name: 'Refresh the list' }));
@@ -212,7 +213,7 @@ it('warns when the reload after a delete fails, and goes back a page when a dele
   await user.click(screen.getByRole('button', { name: /Older/ }));
   await screen.findByText('Island Freight Demo');
 
-  await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/));
   await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Island Freight Demo?' })).getByRole('button', { name: 'Delete payment' }));
   // Page 2 is gone, so the list moves to page 1.
   await waitFor(() => expect(listCalls().at(-1)?.url.searchParams.get('page')).toBe('1'));
@@ -228,7 +229,7 @@ it('warns when the reload after a delete fails, and goes back a page when a dele
     }
     return original(url, options);
   })(handler);
-  await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+  await user.click(await rowAction(/^Delete the payment/));
   await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Harbor Supply Demo?' })).getByRole('button', { name: 'Delete payment' }));
   expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
   expect(screen.getAllByText('Check deleted.').length).toBeGreaterThan(0);
@@ -252,7 +253,7 @@ it('keeps the latest Taxes owed when an earlier load answers last', async () => 
   const user = userEvent.setup();
   renderPage();
   // Mark Printed reloads Taxes owed while the first load is still out.
-  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed'));
   await waitFor(() => expect(centers).toBe(2));
   await user.click(screen.getByRole('tab', { name: 'Taxes owed' }));
   expect(await screen.findByText('Taxes owed as of 2026-12-19')).toBeTruthy();
@@ -318,7 +319,7 @@ it('warns with Refresh the list when the reload after a void fails', async () =>
   const user = userEvent.setup();
   renderPage();
   await screen.findByText('Harbor Supply Demo');
-  await user.click(screen.getByRole('button', { name: 'Void' }));
+  await user.click(await rowAction('Void'));
   await user.type(screen.getByPlaceholderText('Void reason'), 'Spoiled');
   await user.click(screen.getByRole('button', { name: 'Confirm' }));
   expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
@@ -366,18 +367,17 @@ it('refreshes the payment a link opened after it is voided, so its card never sh
   };
   const user = userEvent.setup();
   renderPage('/checks-payments?tab=payments&payment=3');
-  await user.click(await screen.findByRole('button', { name: 'Void' }));
+  await user.click(await rowAction('Void'));
   await user.type(screen.getByPlaceholderText('Void reason'), 'Spoiled');
   await user.click(screen.getByRole('button', { name: 'Confirm' }));
 
   const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
-  await waitFor(() => expect(within(pinned).queryByRole('button', { name: 'Void' })).toBeNull());
-  expect(within(pinned).queryByRole('button', { name: 'Edit' })).toBeNull();
   expect(within(pinned).getAllByText(/Voided/i).length).toBeGreaterThan(0);
   // The void form closes with the void, not after the reload.
   expect(screen.queryByPlaceholderText('Void reason')).toBeNull();
   await act(async () => { slowLookup.resolve(json({ non_employee_check: afterVoid })); });
-  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).queryByRole('button', { name: 'Void' })).toBeNull();
+  // More opens again once the void and its reload are done.
+  await waitFor(() => expect(rowActionNames(screen.getByRole('region', { name: 'Payment from a link' }))).toEqual(['Preview', 'Voucher', 'Clone']));
 });
 
 it('reads the linked payment again when Mark Printed is refused because the payment changed', async () => {
@@ -399,7 +399,7 @@ it('reads the linked payment again when Mark Printed is refused because the paym
   };
   const user = userEvent.setup();
   renderPage('/checks-payments?tab=payments&payment=3');
-  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await user.click(await rowAction('Mark Printed'));
   await waitFor(() => expect(lookups).toContain('after'));
   const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
   expect(within(pinned).getAllByText(/4010/).length).toBeGreaterThan(0);

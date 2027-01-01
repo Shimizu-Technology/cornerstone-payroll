@@ -1,4 +1,5 @@
 import { apiClient, ApiError } from '@/services/api';
+import { isPayee } from '@/components/checks/savedPayeeLabels';
 import { parseDay } from '@/lib/display-date';
 import { formatCurrency, formatDate } from '@/lib/utils';
 
@@ -84,6 +85,23 @@ export function paymentLink(paymentId: number) {
   return '/checks-payments?tab=payments&payment=' + paymentId;
 }
 
+/** Catch up past payments with one saved check ready to pick. */
+export function catchUpPath(paymentId: number, companyId: number) {
+  return `/checks-payments/catch-up?payment=${paymentId}&company=${companyId}`;
+}
+
+// The first payroll end date whose Guam income tax a past check can be caught
+// up against, as the server has it (CheckCatchUps::FitLinks::START_PPE).
+const TAX_TRACKING_START = '2026-06-30';
+
+/**
+ * Whether a saved check, made for one payday's tax, can be marked paid by
+ * catching it up. The server does this only for Guam income tax.
+ */
+export function canCatchUpTaxCheck(check: { check_type: string; payable_to: string }, periodEnd: string) {
+  return check.check_type === 'tax_deposit' && isPayee(check.payable_to, 'Treasurer of Guam') && periodEnd >= TAX_TRACKING_START;
+}
+
 const path = '/admin/check_catch_ups';
 
 export const catchUps = {
@@ -118,6 +136,38 @@ export function initialChoice(row: PreviewRow): Selection {
     id: row.id, assumed_date: row.assumed_date, approve_1099: false,
     separate_instrument: false, separate_reason: '', pay_period_id: row.pay_period_id,
   };
+}
+
+/** A check someone just saved starts picked, on the paid date they entered if it can be used. */
+export function savedCheckChoice(row: PreviewRow, today: string): Selection {
+  const entered = row.original_date;
+  const usable = entered && validDate(entered, today) && !(row.link && row.end_date && entered < row.end_date);
+  return { ...initialChoice(row), ...(usable ? { assumed_date: entered } : {}) };
+}
+
+// Why a payment can't be caught up, in the words every list here uses.
+export const exclusions: Record<string, string> = {
+  not_paper: 'This payment is not a paper check.',
+  paid: 'Already paid.',
+  voided: 'Voided check.',
+  superseded: 'Already linked as a payroll duplicate.',
+  confirmation: 'A confirmation number is already on file.',
+  reconciliation: 'This check has reconciliation history.',
+  proof: 'Payment evidence is on file or pending.',
+  inconsistent_print_history: 'The print count and print history disagree.',
+  current_package: 'In a current print package.',
+  non_fit_allocation: 'Only FIT deposits can have a payroll allocation here.',
+  pre_tracking_allocation: 'This early FIT check already has a payroll allocation.',
+  wrong_recipient: 'The FIT recipient must be Treasurer of Guam.',
+  invalid_allocation: 'The existing allocation does not match one eligible FIT payroll.',
+  no_unique_fit_balance: 'No single FIT payroll balance matches this check.',
+  competing_proof: 'Another payment record for this payroll needs review.',
+  ambiguous_fit_checks: 'Multiple checks match the same FIT balance.',
+};
+
+export function exclusionReason(row: PreviewRow) {
+  if (row.exclusion) return exclusions[row.exclusion] ?? row.exclusion.replaceAll('_', ' ');
+  return 'Its number and amount match a paycheck. Review it in Payments.';
 }
 
 export function missingDecision(row: PreviewRow, choice: Selection, today: string) {

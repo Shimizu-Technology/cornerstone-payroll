@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { AlreadyPaidButton } from './AlreadyPaidButton';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -77,7 +78,10 @@ type RecordAction = (obligation: PayrollLiabilityCenterObligation) => ReactNode;
 interface RecordingProps {
   center: PayrollLiabilityCenter;
   onUpdated: (center: PayrollLiabilityCenter) => void;
-  children?: (recordAction?: RecordAction) => ReactNode;
+  /** View-only people see what was recorded and nothing to record, correct or withdraw. */
+  readOnly?: boolean;
+  /** `pending` is true while it isn't known whether this client records payments here: still loading, or it couldn't load. */
+  children?: (recordAction?: RecordAction, pending?: boolean) => ReactNode;
 }
 
 export function RemittanceRecordingPanel(props: RecordingProps) {
@@ -86,13 +90,16 @@ export function RemittanceRecordingPanel(props: RecordingProps) {
   return <CompanyRemittanceRecordingPanel key={props.center.company_id} {...props} sameClient={sameClient} />;
 }
 
-function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClient }: RecordingProps & { sameClient: boolean }) {
+function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClient, readOnly = false }: RecordingProps & { sameClient: boolean }) {
   const companyId = center.company_id;
   const flag = center.remittance_recording_enabled;
   const enabled = sameClient && flag !== false;
   const flagKnown = flag === true;
   const [recording, setRecording] = useState<RecordingContext | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  // The payday "Already paid this?" is being opened for, while the page of payrolls it is on loads.
+  const [openingKey, setOpeningKey] = useState<string | null>(null);
+  const [openProblem, setOpenProblem] = useState<{ key: string; text: string } | null>(null);
   const pagination = useRef<AbortController | null>(null);
   const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof; obligation?: PayrollLiabilityCenterObligation } | { kind: 'wages' } | { kind: 'withdraw'; proof: RecordedProof } | null>(null);
   const [notice, setNotice] = useState<SaveNotice | null>(null);
@@ -100,6 +107,9 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const focusNotice = useRef(false);
   const [fetchError, setFetchError] = useState('');
+  // An older API that leaves the flag out has answered that recording is off.
+  const [legacyOff, setLegacyOff] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const refreshController = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -116,6 +126,17 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
     focusNotice.current = false;
   }, [sameClient]);
 
+  // View-only closes whatever was open, and stops a payday still being opened.
+  useLayoutEffect(() => {
+    if (!readOnly) return;
+    scopeGeneration.current += 1;
+    pagination.current?.abort();
+    setLoadingMore(false);
+    setOpeningKey(null);
+    setOpenProblem(null);
+    setEditor(null);
+  }, [readOnly]);
+
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -127,8 +148,11 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
 
   useEffect(() => {
     pagination.current?.abort();
+    setLoadingMore(false);
+    setOpeningKey(null);
+    setOpenProblem(null);
     if (!enabled) {
-      setLoadingMore(false);
+      setRetrying(false);
       setRecording(null);
       if (!sameClient) {
         setEditor(null);
@@ -140,16 +164,17 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
     const controller = new AbortController();
     void remittanceRecording.get(companyId, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
-      setLoadingMore(false);
+      setRetrying(false);
       setFetchError('');
       setRecording(data);
     }).catch((caught: unknown) => {
       if (controller.signal.aborted) return;
-      setLoadingMore(false);
+      setRetrying(false);
       if (caught instanceof ApiError && caught.status === 404) {
         setRecording(null);
         // Older API responses omit the flag during a web-first deploy; keep legacy dark-gate 404 silent until the API sends it.
         if (!flagKnown) {
+          setLegacyOff(true);
           setFetchError('');
           return;
         }
@@ -185,7 +210,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
     }).catch(() => {
       if (controller.signal.aborted) return;
       setNotice(current => current === saveResult.notice
-        ? { ...current, text: `${current.text} Refresh the Liability Center for updated balances.` }
+        ? { ...current, text: `${current.text} Refresh this page for updated balances.` }
         : current);
     });
   }, [companyId, onUpdated, sameClient, saveResult]);
@@ -196,41 +221,82 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
     noticeRef.current.focus();
   }, [editor, notice, recording]);
 
-  if (!sameClient) return <>{children?.()}</>;
+  // The rows stay second in every state, so they keep what was typed in them.
+  if (!sameClient) return <>{null}{children?.()}</>;
 
   const saveNotice = notice && <p ref={noticeRef} tabIndex={-1} role={notice.role}
     className={notice.role === 'alert' ? 'text-sm text-danger-800' : 'text-sm text-neutral-800'}>{notice.text}</p>;
+  const retry = () => {
+    setRetrying(true);
+    setRefresh((value) => value + 1);
+  };
   if (!recording) return <>
-    {children?.()}
-    {fetchError && <p role="alert" className="p-4 text-sm">{fetchError}</p>}
+    {fetchError ? <div role="alert" className="flex flex-col gap-2 border-b border-danger-200 bg-danger-50 p-4 text-sm text-danger-900 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <span>The payments already recorded couldn’t be loaded, so a payment you already made can’t be recorded right now. {fetchError}</span>
+      <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={retry} loading={retrying} loadingLabel="Trying again…">Try again</Button>
+    </div> : null}
+    {children?.(undefined, (enabled && (flagKnown || !legacyOff)) || Boolean(fetchError))}
     {saveNotice && <div className="p-4">{saveNotice}</div>}
   </>;
 
+  // The next page, added to the ones loaded; null when a newer load replaced it.
+  const loadPage = async (loaded: RecordingContext, page: number, signal: AbortSignal): Promise<RecordingContext | null> => {
+    const next = await remittanceRecording.get(companyId, signal, page);
+    if (signal.aborted) return null;
+    setFetchError('');
+    if (loaded.withdraw_only !== next.withdraw_only) {
+      setRefresh((value) => value + 1);
+      return null;
+    }
+    const merged = {
+      withdraw_only: next.withdraw_only,
+      next_page: next.next_page,
+      periods: mergeById(loaded.periods, next.periods),
+      reservations: mergeById(loaded.reservations, next.reservations),
+      settlements: mergeById(loaded.settlements, next.settlements),
+    };
+    setRecording(merged);
+    return merged;
+  };
   const loadMore = async () => {
     if (!recording.next_page || loadingMore) return;
     const controller = new AbortController();
     pagination.current = controller;
     setLoadingMore(true);
     try {
-      const next = await remittanceRecording.get(companyId, controller.signal, recording.next_page);
-      if (!controller.signal.aborted) {
-        setFetchError('');
-        if (recording.withdraw_only !== next.withdraw_only) {
-          setRefresh((value) => value + 1);
-          return;
-        }
-        setRecording({
-          withdraw_only: next.withdraw_only,
-          next_page: next.next_page,
-          periods: mergeById(recording.periods, next.periods),
-          reservations: mergeById(recording.reservations, next.reservations),
-          settlements: mergeById(recording.settlements, next.settlements),
-        });
-      }
+      await loadPage(recording, recording.next_page, controller.signal);
     } catch (caught) {
       if (!controller.signal.aborted) setFetchError(message(caught));
     } finally {
       if (!controller.signal.aborted) setLoadingMore(false);
+    }
+  };
+
+  // Opens Record payment for a payday. Payrolls load a page at a time, so an
+  // older one may need more pages first.
+  const recordFor = async (obligation: PayrollLiabilityCenterObligation) => {
+    if (openingKey || loadingMore) return;
+    setOpenProblem(null);
+    const has = (context: RecordingContext) => context.periods.some(({ id }) => id === obligation.pay_period_id);
+    const controller = new AbortController();
+    let loaded: RecordingContext | null = recording;
+    if (!has(loaded)) {
+      pagination.current = controller;
+      setLoadingMore(true);
+      setOpeningKey(obligation.key);
+    }
+    try {
+      while (loaded && !has(loaded) && loaded.next_page) loaded = await loadPage(loaded, loaded.next_page, controller.signal);
+      if (!loaded) return;
+      if (has(loaded)) setEditor({ kind: 'payment', obligation });
+      else setOpenProblem({ key: obligation.key, text: 'A payment can’t be recorded for this payday yet. Refresh the page and try again.' });
+    } catch (caught) {
+      if (!controller.signal.aborted) setOpenProblem({ key: obligation.key, text: `This payday’s payment records couldn’t be loaded. ${message(caught)}` });
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingMore(false);
+        setOpeningKey(null);
+      }
     }
   };
 
@@ -259,18 +325,27 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
 
   const hasHistorical = center.payments.some((payment) => payment.paid_at && !payment.voided && !payment.has_remittance_proof);
 
-  const canRecord = (payPeriodId: number) => !recording.withdraw_only && recording.periods.some(({ id }) => id === payPeriodId);
+  const canRecord = (payPeriodId: number) => !readOnly && !recording.withdraw_only && recording.periods.some(({ id }) => id === payPeriodId);
   return (<>
-    {children?.((obligation) => canRecord(obligation.pay_period_id) && (
-      <Button type="button" size="sm" variant="outline" className="mt-2 min-h-11 w-full whitespace-normal"
-        onClick={() => setEditor({ kind: 'payment', obligation })}>Already paid? Record it</Button>
-    ))}
+    {null}
+    {/* Where only old evidence can be withdrawn, recording is off, so a payment is prepared instead. */}
+    {children?.(recording.withdraw_only ? undefined : (obligation) => !readOnly && <>
+      {openProblem?.key === obligation.key
+        ? <div role="alert" className="mt-2 space-y-2 text-sm text-danger-800">
+            <p>{openProblem.text}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void recordFor(obligation)}>Try again</Button>
+          </div>
+        : <AlreadyPaidButton busy={openingKey === obligation.key} onClick={() => void recordFor(obligation)} />}
+    </>)}
     <section className="space-y-4 border-t border-neutral-200 p-4 sm:p-6" aria-label="Payment and wage evidence">
-      {!recording.withdraw_only && <div className="flex flex-wrap items-center gap-2">
+      {!readOnly && !recording.withdraw_only && <div className="flex flex-wrap items-center gap-2">
         <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.some(({ pay_period_id }) => canRecord(pay_period_id))}>Record payment</Button>
         <Button type="button" variant="outline" onClick={() => setEditor({ kind: 'wages' })} disabled={!recording.periods.length}>Attest wage delivery</Button>
       </div>}
-      {fetchError && <p className="text-sm text-danger-800" role="alert">{fetchError}</p>}
+      {fetchError && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger-800">
+        <span>{fetchError}</span>
+        <Button type="button" size="sm" variant="outline" onClick={retry} loading={retrying} loadingLabel="Trying again…">Try again</Button>
+      </div>}
       {saveNotice}
       {!recording.withdraw_only && hasHistorical && <p className="text-sm text-neutral-600">Payer not recorded for historical payments without proof.</p>}
       {recording.settlements.length > 0 && (
@@ -281,13 +356,13 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
                 <p className="font-medium text-neutral-950">{proof.authority} · {formatCurrency(Number(proof.amount))}</p>
                 <p className="break-words text-sm text-neutral-700">{proof.payer_name} · {formatDate(proof.settled_on)} · {METHODS.find(({ value }) => value === proof.method)?.label} · {proof.reference}</p>
                 {proof.payer === 'cornerstone' && proof.method === 'check' && !proof.instrument_check_id && !proof.review_message &&
-                  <p className="text-sm text-neutral-600">Cornerstone check written outside Payroll. It is excluded from the check register and bank reconciliation.</p>}
+                  <p className="text-sm text-neutral-600">Cornerstone check written outside Payroll. It isn’t in the check register.</p>}
                 {Number(proof.unapplied_amount) > 0 && <p className="text-sm font-medium text-warning-900">{formatCurrency(Number(proof.unapplied_amount))} unapplied. {proof.review_message ?? 'Possible overpayment or credit. Review with the recipient.'}</p>}
                 {Number(proof.unapplied_amount) === 0 && proof.review_message && <p className="text-sm text-warning-900">{proof.review_message}</p>}
               </div>
               <div className="flex flex-wrap gap-2">
-                {!recording.withdraw_only && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>}
-                {proof.can_withdraw && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'withdraw', proof })}>Withdraw proof</Button>}
+                {!readOnly && !recording.withdraw_only && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>}
+                {!readOnly && proof.can_withdraw && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'withdraw', proof })}>Withdraw proof</Button>}
               </div>
             </li>
           ))}

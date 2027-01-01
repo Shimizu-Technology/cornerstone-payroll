@@ -59,11 +59,12 @@ class TaxReturnWorkflowEvent < ApplicationRecord
 
   # The events for a return's last save: return_created for a new return,
   # otherwise one per changed group. Call it inside the save's transaction.
-  def self.record_return_changes!(tax_return, actor:)
+  # metadata: extra IDs kept with the creation or the move.
+  def self.record_return_changes!(tax_return, actor:, metadata: {})
     changes = tax_return.saved_changes.except("updated_at", "created_at")
     if changes.key?("id")
       return [ record!(tax_return, actor, "return_created", "Return created", new_value: return_label(tax_return),
-        metadata: { stage_id: tax_return.tax_workflow_stage_id, signature_status: tax_return.signature_status }) ]
+        metadata: { stage_id: tax_return.tax_workflow_stage_id, signature_status: tax_return.signature_status }.merge(metadata)) ]
     end
 
     events = []
@@ -72,7 +73,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
       events << record!(tax_return, actor, "status_changed",
         "Stage changed from #{previous_stage&.name || 'none'} to #{tax_return.stage&.name || 'none'}",
         old_value: previous_stage&.name, new_value: tax_return.stage&.name,
-        metadata: { from_stage_id: changes["tax_workflow_stage_id"].first, to_stage_id: tax_return.tax_workflow_stage_id })
+        metadata: { from_stage_id: changes["tax_workflow_stage_id"].first, to_stage_id: tax_return.tax_workflow_stage_id }.merge(metadata))
     end
     { "assigned_to_id" => [ "assigned", :assigned_to ], "reviewed_by_id" => [ "reviewed", :reviewed_by ] }
       .each do |column, (event_type, association)|

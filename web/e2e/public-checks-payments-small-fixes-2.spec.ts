@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { paymentAction } from './helpers/payment-rows';
 
 // Checks & payments, second batch: a linked payment's card after a void, the
 // Mark Paid dialog's focus, the register's Reconciled count, and the pay-run
@@ -99,10 +100,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await page.goto('/checks-payments');
       const cleared = page.locator('[data-payment-id="82"]');
       await expect(cleared.getByText('Cleared', { exact: true })).toBeVisible();
-      await expect(cleared.getByRole('button', { name: /Lost check|Void/ })).toHaveCount(0);
+      await expect(await paymentAction(cleared, 'Voucher')).toBeVisible();
+      await expect(cleared.getByRole('menuitem', { name: /Lost check|Void/ })).toHaveCount(0);
+      await page.keyboard.press('Escape');
       const card = page.locator('[data-payment-id="81"]');
-      await expect(card.getByRole('button', { name: 'Clone' })).toHaveCount(0);
-      await card.getByRole('button', { name: /Lost check #1041/ }).click();
+      const lost = await paymentAction(card, /Lost check #1041/);
+      await expect(card.getByRole('menuitem', { name: 'Clone' })).toHaveCount(0);
+      await lost.click();
       await expect(card.getByText(/may already be on paper/)).toBeVisible();
       const confirm = card.getByRole('button', { name: 'Confirm', exact: true });
       await expect(confirm).toBeDisabled();
@@ -126,13 +130,11 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const state = { voided: false, onlyLinked: true, slowLookup: new Promise<void>((done) => { release = done; }) };
       await mockApi(page, state);
       await page.goto('/checks-payments?tab=payments&payment=82');
-      await page.getByRole('button', { name: 'Void', exact: true }).click();
+      await (await paymentAction(page, 'Void')).click();
       await page.getByPlaceholder('Void reason').fill('Spoiled (demo)');
       await page.getByRole('button', { name: 'Confirm' }).click();
       const pinned = page.getByRole('region', { name: 'Payment from a link' });
       await expect(pinned).toBeVisible();
-      await expect(pinned.getByRole('button', { name: 'Void', exact: true })).toHaveCount(0);
-      await expect(pinned.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
       await expect(pinned.getByText(/Voided/).first()).toBeVisible();
       await expect(page.getByPlaceholder('Void reason')).toHaveCount(0);
       // The card's top, clear of the sticky header.

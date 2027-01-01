@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxNewReturnDialog, type NewReturnClient } from '@/components/tax/TaxNewReturnDialog';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { PayrollAgencyLettersLink } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
@@ -134,7 +135,6 @@ export function TaxReturns(): ReactElement {
   const quickStage = oneOf(params.get('quick'), QUICK_FILTERS);
   const clientId = positiveId(params.get('client'));
   const page = positiveId(params.get('page')) ?? 1;
-  const creating = params.get('new') === 'return' || params.get('new') === 'notice';
   const [searchText, setSearchText] = useState(query);
   const [result, setResult] = useState<TaxReturnPage>();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -156,7 +156,7 @@ export function TaxReturns(): ReactElement {
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
-  const [clientName, setClientName] = useState<{ id: number; name: string }>();
+  const [clientName, setClientName] = useState<NewReturnClient>();
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
   // Set before any await, so a double tap can't start a second save before the re-render.
   const savingRef = useRef(false);
@@ -210,7 +210,7 @@ export function TaxReturns(): ReactElement {
     if (!clientId) return;
     const controller = new AbortController();
     taxPracticeApi.getClient(clientId, controller.signal)
-      .then((client) => { if (!controller.signal.aborted) setClientName({ id: client.id, name: client.display_name }); })
+      .then((client) => { if (!controller.signal.aborted) setClientName({ id: client.id, name: client.display_name, type: client.client_type }); })
       .catch(() => undefined);
     return () => controller.abort();
   }, [clientId]);
@@ -1004,14 +1004,23 @@ export function TaxReturns(): ReactElement {
       </TaxDialog>
 
       <TaxReturnFormDialog
-        open={creating}
+        open={params.get('new') === 'notice'}
         stages={stages}
         people={staffPeople}
-        startAsNotice={params.get('new') === 'notice'}
+        startAsNotice
         clientId={clientId ?? null}
         clientName={clientId && clientName?.id === clientId ? clientName.name : undefined}
         onClose={() => setParam({ new: null })}
         onSaved={(saved) => navigate(taxReturnPath(saved.id, saved.return_type === 'notice' ? 'documents' : undefined), { replace: true })}
+      />
+      <TaxNewReturnDialog
+        open={params.get('new') === 'return'}
+        stages={stages}
+        people={staffPeople}
+        clientId={clientId ?? null}
+        client={clientId && clientName?.id === clientId ? clientName : undefined}
+        onClose={() => setParam({ new: null })}
+        onStarted={(started) => navigate(taxReturnPath(started.id), { replace: true })}
       />
 
       <TaxDialog

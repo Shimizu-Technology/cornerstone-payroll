@@ -8,15 +8,11 @@ module Api
       # admin-only. Dates of birth and bank numbers are masked in every
       # response except reveal_sensitive, whose read is audited fail-closed.
       class ClientsController < BaseController
+        include TaxClientWrites
+
         PER_PAGE = 50
         MAX_PER_PAGE = 100
         ARCHIVE_FILTERS = %w[active archived all].freeze
-        PERMITTED = %i[
-          client_type first_name last_name business_name date_of_birth spouse_name spouse_dob filing_status
-          mailing_address email phone notification_preference has_tax_returns is_new_client has_prior_year_return
-          changes_from_prior_year denied_eic_actc denied_eic_actc_year has_crypto_transactions other_income comments
-          bank_routing_number bank_account_number bank_account_type wants_direct_deposit
-        ].freeze
 
         before_action :require_tax_admin!, only: :ensure_internal
         before_action :set_client, only: %i[show update archive unarchive reveal_sensitive]
@@ -64,12 +60,11 @@ module Api
         # A Payroll company is linked only through payroll_link, under an
         # active §7216 consent; linked_company_id here is refused.
         def create
-          return refuse_payroll_link if params[:client].respond_to?(:key?) && params[:client][:linked_company_id].present?
+          return refuse_payroll_link if names_payroll_company?
 
           client = TaxClient.new(client_params.merge(organization: tax_organization))
           TaxClient.transaction do
-            client.save!
-            record_mutation!(client, client.saved_changes.keys)
+            create_tax_client!(client)
           end
           TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: detail(client) }, status: :created
@@ -91,7 +86,7 @@ module Api
           TaxClient.transaction do
             @client.lock!
             @client.update!(attributes)
-            record_mutation!(@client, @client.saved_changes.keys)
+            record_client_mutation!(@client, @client.saved_changes.keys)
           end
           TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: detail(@client) }
@@ -109,7 +104,7 @@ module Api
           TaxClient.transaction do
             @client.lock!
             @client.archive!(current_user)
-            record_mutation!(@client, %w[archived_at])
+            record_client_mutation!(@client, %w[archived_at])
           end
           TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: TaxClientPayload.summary(@client) }
@@ -120,7 +115,7 @@ module Api
           TaxClient.transaction do
             @client.lock!
             @client.unarchive!
-            record_mutation!(@client, %w[archived_at])
+            record_client_mutation!(@client, %w[archived_at])
           end
           TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: TaxClientPayload.summary(@client) }
@@ -145,7 +140,7 @@ module Api
           created = false
           TaxClient.transaction do
             client, created = TaxClient.find_or_create_internal(tax_organization)
-            record_mutation!(client, %w[system_kind]) if created
+            record_client_mutation!(client, %w[system_kind]) if created
           end
           @tax_audit_tax_client_id = client.id
           tax_audit("read", resource: client) unless created
@@ -179,25 +174,9 @@ module Api
           @tax_audit_tax_client_id = @client&.id
         end
 
-        def client_params
-          params.require(:client).permit(*PERMITTED)
-        end
-
         def detail(client)
           TaxClientPayload.detail(client, contacts: client.contacts.ordered.to_a, dependents: client.dependents.ordered.to_a,
             service_types: client.service_types.ordered.to_a)
-        end
-
-        def refuse_payroll_link
-          render_tax_refused(code: "payroll_link_requires_consent", resource_type: "TaxClient",
-            error: "Link a Payroll company through the client's payroll link, under an active §7216 consent",
-            metadata: { invalid_fields: %w[linked_company_id] })
-        end
-
-        # Field names only, never values.
-        def record_mutation!(client, fields)
-          record_tax_audit!("mutation", resource: client, tax_client_id: client.id,
-            metadata: { changed_fields: (fields - %w[updated_at created_at]).sort })
         end
 
         def bounded_integer(value, min, max)

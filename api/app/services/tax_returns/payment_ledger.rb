@@ -21,6 +21,7 @@ module TaxReturns
 
     DETAILS = %i[amount_cents received_on payment_method reference note].freeze
     ON_INVOICE = "This return has an invoice. Record payments on the invoice, not here."
+    CLOSE_ON_INVOICE = "This return has an invoice. Record the payment on the invoice, then close the return by moving it to your finished stage."
 
     attr_reader :tax_return
 

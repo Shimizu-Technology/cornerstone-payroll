@@ -14,8 +14,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import { FilterRow } from '@/components/checks/FilterRow';
-import { PAYMENT_TYPE_LABELS } from './savedPayeeLabels';
+import { FILTER_CONTROL, FilterField, FilterRow } from '@/components/checks/FilterRow';
+import { cn } from '@/lib/utils';
+import { paymentTypeName } from './savedPayeeLabels';
 import { NOT_RECONCILABLE, OUTSIDE_APP, PAYMENT_STATUS, paymentLinkPath, registerStatusWord } from './paymentStatus';
 import { PaychecksPointer } from './PaychecksPointer';
 import { LOST_CHECK_LABEL, paycheckPath } from './lostCheck';
@@ -34,7 +35,6 @@ const STATUS_FILTERS: Array<{ value: CheckPaymentStatus; label: string }> = [
 ];
 
 const PAGE_SIZE = 25;
-const FILTER_CONTROL = 'h-11 rounded-xl border border-neutral-300 bg-white px-3 text-base text-neutral-900 shadow-sm focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm';
 
 type ReconciliationAction = 'cleared' | 'clearing_reversed' | 'replacement_required';
 
@@ -45,15 +45,32 @@ interface CheckRegisterProps {
   refreshVersion?: number;
 }
 
-function guamYearStart(): string {
-  return `${guamBusinessDate().slice(0, 4)}-01-01`;
+// The register opens on the last 90 days, so early in January last month's
+// checks still show.
+function ninetyDaysBack(today: string): string {
+  const day = new Date(`${today}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() - 90);
+  return day.toISOString().slice(0, 10);
+}
+
+// A blank date means no limit. The server fills a missing date with its own
+// default (this year, through today), so the open ends are sent as real dates.
+const FIRST_DATE = '1900-01-01';
+const LAST_DATE = '9999-12-31';
+
+/** "from Oct 3, 2026 through Jan 1, 2027", or "on any date". */
+function datesCovered({ from, to }: Pick<CheckRegisterData, 'from' | 'to'>): string {
+  const starts = from > FIRST_DATE;
+  const ends = to < LAST_DATE;
+  if (!starts && !ends) return 'on any date';
+  return [starts && `from ${formatDate(from)}`, ends && `through ${formatDate(to)}`].filter(Boolean).join(' ');
 }
 
 // A paycheck, or the other payment's own type (GRT, Vendor, ...), the word
 // the Payments list shows for it.
 function sourceLabel(row: CheckRegisterRow): string {
   if (row.source_type === 'payroll_item') return 'Paycheck';
-  return (row.check_type && PAYMENT_TYPE_LABELS[row.check_type]) || 'Other payment';
+  return row.check_type ? paymentTypeName(row.check_type, row.payee) : 'Other payment';
 }
 
 function formatCurrency(value: string | number): string {
@@ -76,8 +93,10 @@ function offersLostCheck(row: CheckRegisterRow): boolean {
 export function CheckRegister({ companyId, readOnly = false, refreshVersion }: CheckRegisterProps) {
   const navigate = useNavigate();
   const [register, setRegister] = useState<CheckRegisterData | null>(null);
-  const [from, setFrom] = useState(guamYearStart());
-  const [to, setTo] = useState(guamBusinessDate());
+  const [defaultTo] = useState(() => guamBusinessDate());
+  const defaultFrom = ninetyDaysBack(defaultTo);
+  const [from, setFrom] = useState(defaultFrom);
+  const [to, setTo] = useState(defaultTo);
   const [status, setStatus] = useState('');
   const [source, setSource] = useState<CheckRegisterSourceType | ''>('');
   const [search, setSearch] = useState('');
@@ -103,8 +122,11 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
     return () => window.clearTimeout(settle);
   }, [search]);
   // The filters as the server reads them, for the page and the CSV alike.
-  const filters = useMemo(() => ({ from, to, status: status || undefined, q: query || undefined, source: source || undefined }),
-    [from, query, source, status, to]);
+  // Someone looking up a check by its number rarely knows when it was written.
+  const numberSearch = /^#?\d+$/.test(query);
+  const allDates = numberSearch || (!from && !to);
+  const filters = useMemo(() => ({ from: numberSearch ? FIRST_DATE : from || FIRST_DATE, to: numberSearch ? LAST_DATE : to || LAST_DATE, status: status || undefined, q: query || undefined, source: source || undefined }),
+    [from, numberSearch, query, source, status, to]);
 
   // Only the latest request may change the rows, totals, pages, error or
   // loading state: an older search answering late is dropped.
@@ -162,7 +184,8 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = result.filename || `check_register_${from}_through_${to}.csv`;
+      const name = result.filename || `check_register_${filters.from}_through_${filters.to}.csv`;
+      link.download = name.replace(`${FIRST_DATE}_through_${LAST_DATE}`, 'all_dates');
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
@@ -180,32 +203,59 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
 
   const rows = useMemo(() => register?.rows ?? [], [register]);
   const pagination = register?.pagination;
+  // Every check handed out and not cleared, however old: the ones to chase.
+  const showingOutstanding = status === 'issued' && !from && !to && !source && !search.trim();
+  const showOutstanding = (on: boolean) => {
+    setFrom(on ? '' : defaultFrom);
+    setTo(on ? '' : defaultTo);
+    setStatus(on ? 'issued' : '');
+    setSource('');
+    setSearch('');
+    setQuery('');
+    setPage(1);
+  };
   const changeFilter = <T,>(set: (value: T) => void) => (value: T) => { set(value); setPage(1); };
 
   return (
     <Card className="overflow-hidden">
-      <div className="grid grid-cols-3 gap-2 border-b border-neutral-200 p-4 text-sm sm:p-6">
-        <Summary label="Outstanding" value={register?.summary.outstanding_count ?? 0} />
-        <Summary label="Reconciled" value={register?.summary.reconciled_count ?? 0} />
-        <Summary label="Needs action" value={register?.summary.action_required_count ?? 0} tone="danger" />
-      </div>
+      <section aria-label="Check totals" className="border-b border-neutral-200 p-4 text-sm sm:p-6">
+        <p className="mb-2 text-neutral-700">{register ? `Checks dated ${datesCovered(register)}`.replace('dated on any', 'on any') : 'Loading the totals…'}</p>
+        <div className="grid grid-cols-3 gap-2">
+          {/* The checks "Outstanding checks, any date" lists. The server's own outstanding count also has the ones not handed out yet. */}
+          <Summary label="Outstanding" value={register ? register.summary.by_status.issued?.count ?? 0 : undefined} />
+          <Summary label="Cleared" value={register?.summary.reconciled_count} />
+          <Summary label="Needs action" value={register?.summary.action_required_count} tone="danger" />
+        </div>
+      </section>
 
       <div className="space-y-4 p-4 sm:p-6">
-        <FilterRow label="Filter the register">
-          <label className="relative block w-60 sm:w-64">
-            <span className="sr-only">Search the register</span>
-            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-            <input type="search" aria-label="Search the register" placeholder="Payee or check number" value={search}
-              onChange={(event) => setSearch(event.target.value)} className={FILTER_CONTROL + ' w-full pl-9'} />
-          </label>
-          <label className="flex items-center gap-2 text-sm text-neutral-700">
-            <span>From</span>
+        <FilterRow label="Filter the register"
+          activeCount={Number(from !== defaultFrom || to !== defaultTo) + Number(Boolean(status)) + Number(Boolean(source))}
+          search={
+            <label className="relative block">
+              <span className="sr-only">Search the register</span>
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+              <input type="search" aria-label="Search the register" placeholder="Payee or check number" value={search}
+                onChange={(event) => setSearch(event.target.value)} className={cn(FILTER_CONTROL, 'pl-9 lg:w-full')} />
+            </label>
+          }
+          actions={<>
+            <Button variant="outline" aria-pressed={showingOutstanding} className={cn('w-full sm:w-auto', showingOutstanding && 'border-primary-400 bg-primary-50 text-primary-900')} onClick={() => showOutstanding(!showingOutstanding)}>
+              Outstanding checks, any date
+            </Button>
+            <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => void load()} disabled={loading}>
+              <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" /> Refresh
+            </Button>
+            <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => void exportCsv()} disabled={exporting || !register || register.summary.count === 0}>
+              <Download className="mr-1.5 h-4 w-4" aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export CSV'}
+            </Button>
+          </>}>
+          <FilterField label="From">
             <input type="date" aria-label="From" className={FILTER_CONTROL} value={from} onChange={(event) => changeFilter(setFrom)(event.target.value)} />
-          </label>
-          <label className="flex items-center gap-2 text-sm text-neutral-700">
-            <span>Through</span>
+          </FilterField>
+          <FilterField label="Through">
             <input type="date" aria-label="Through" className={FILTER_CONTROL} value={to} onChange={(event) => changeFilter(setTo)(event.target.value)} />
-          </label>
+          </FilterField>
           <select aria-label="Payment status" className={FILTER_CONTROL} value={status} onChange={(event) => changeFilter(setStatus)(event.target.value)}>
             <option value="">All statuses</option>
             {STATUS_FILTERS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
@@ -215,17 +265,16 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
             <option value="payroll_item">Paychecks only</option>
             <option value="non_employee_check">Other payments only</option>
           </select>
-          <Button variant="outline" onClick={() => void load()} disabled={loading}>
-            <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Refresh
-          </Button>
-          <Button variant="outline" onClick={() => void exportCsv()} disabled={exporting || !register || register.summary.count === 0}>
-            <Download className="mr-2 h-4 w-4" aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export CSV'}
-          </Button>
         </FilterRow>
+        {showingOutstanding && <p className="text-sm text-neutral-700">
+          Checks paid or issued that haven’t cleared. A check printed but never marked issued isn’t here.{' '}
+          <button type="button" className="min-h-11 font-semibold text-primary-800 underline underline-offset-2 sm:min-h-0" onClick={() => changeFilter(setStatus)('prepared')}>Show checks not marked issued</button>
+        </p>}
+        {numberSearch && <p className="text-sm text-neutral-700">A check number search looks at every date.</p>}
         {register && (
           <p className="text-sm text-neutral-700" aria-live="polite">
-            {register.summary.count} check{register.summary.count === 1 ? '' : 's'} from {formatDate(register.from)} through {formatDate(register.to)} · <span className="font-semibold text-neutral-900">{formatCurrency(register.summary.active_amount ?? register.summary.amount)}</span> total
-            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}. Includes checks not issued yet and checks needing replacement.
+            {register.summary.count} check{register.summary.count === 1 ? '' : 's'} {datesCovered(register)} · <span className="font-semibold text-neutral-900">{formatCurrency(register.summary.active_amount ?? register.summary.amount)}</span> total
+            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}.{status ? '' : ' Includes checks not issued yet and checks needing replacement.'}
           </p>
         )}
 
@@ -248,7 +297,9 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
         {loading ? (
           <div className="py-8 text-center text-sm text-neutral-500">Loading check register…</div>
         ) : error && rows.length === 0 ? null : rows.length === 0 ? (
-          <div className="space-y-2 rounded-xl border border-dashed border-neutral-300 px-4 py-8 text-center text-sm text-neutral-500"><p>{query || status || source ? 'No checks match these filters.' : 'No paper checks fall in this date range.'}</p><PaychecksPointer companyId={companyId} /></div>
+          <div className="space-y-2 rounded-xl border border-dashed border-neutral-300 px-4 py-8 text-center text-sm text-neutral-500"><p>{query || status || source ? 'No checks match these filters' : 'No paper checks'}{register ? ` ${datesCovered(register)}` : ''}.</p>
+            {!allDates && <Button size="sm" variant="outline" onClick={() => { setFrom(''); setTo(''); setPage(1); }}>Search all dates</Button>}
+            <PaychecksPointer companyId={companyId} /></div>
         ) : (
           <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
             {rows.map((row) => {
@@ -303,13 +354,13 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                   {row.latest_reconciliation_event?.reason && <p className="text-danger-700">{row.latest_reconciliation_event.reason}</p>}
                 </div>
                 <div className="grid grid-cols-2 gap-2 lg:flex lg:justify-end">
-                  {row.status === 'issued' && (
+                  {!readOnly && row.status === 'issued' && (
                     <>
                       <Button size="sm" onClick={() => openAction(row, 'cleared')}>Mark Cleared</Button>
                       <Button size="sm" variant="outline" onClick={() => openAction(row, 'replacement_required')}>Needs Replacement</Button>
                     </>
                   )}
-                  {row.status === 'cleared' && <Button size="sm" variant="outline" onClick={() => openAction(row, 'clearing_reversed')}>Correct Clearing</Button>}
+                  {!readOnly && row.status === 'cleared' && <Button size="sm" variant="outline" onClick={() => openAction(row, 'clearing_reversed')}>Correct Clearing</Button>}
                   {lostPath && (
                     <Button size="sm" variant={row.status === 'replacement_required' ? 'primary' : 'outline'} aria-label={`${LOST_CHECK_LABEL} #${row.check_number} for ${row.payee}`} onClick={() => navigate(lostPath)}>{LOST_CHECK_LABEL}</Button>
                   )}
@@ -358,10 +409,11 @@ export function issueLine(row: CheckRegisterRow): string | null {
   return on ? `Planned${date} · not issued yet` : 'Not issued yet';
 }
 
-function Summary({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'danger' }) {
+function Summary({ label, value, tone = 'default' }: { label: string; value?: number; tone?: 'default' | 'danger' }) {
+  const alert = tone === 'danger' && Boolean(value);
   return (
-    <div className={`rounded-xl border p-3 sm:p-4 ${tone === 'danger' && value > 0 ? 'border-danger-200 bg-danger-50' : 'border-neutral-200 bg-neutral-50'}`}>
-      <p className={`text-2xl font-semibold ${tone === 'danger' && value > 0 ? 'text-danger-800' : 'text-neutral-950'}`}>{value}</p>
+    <div className={`rounded-xl border p-3 sm:p-4 ${alert ? 'border-danger-200 bg-danger-50' : 'border-neutral-200 bg-neutral-50'}`}>
+      <p className={`text-2xl font-semibold ${alert ? 'text-danger-800' : 'text-neutral-950'}`}>{value ?? '–'}</p>
       <p className="mt-1 text-xs text-neutral-600">{label}</p>
     </div>
   );
@@ -393,7 +445,7 @@ function ReconciliationDialog({ row, action, onClose, onSaved }: { row: CheckReg
       });
       await onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save reconciliation evidence.');
+      setError(err instanceof Error ? err.message : 'Could not save this. Try again.');
     } finally {
       setSaving(false);
     }

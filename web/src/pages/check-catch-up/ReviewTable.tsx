@@ -1,25 +1,6 @@
 import { Input } from '@/components/ui/input';
 import { formatCurrency, formatDate, formatGuamDate } from '@/lib/utils';
-import { earliest, missingDecision, type PreviewRow, type Selection } from './catchUps';
-
-const exclusions: Record<string, string> = {
-  not_paper: 'This payment is not a paper check.',
-  paid: 'Already paid.',
-  voided: 'Voided check.',
-  superseded: 'Already linked as a payroll duplicate.',
-  confirmation: 'A confirmation number is already on file.',
-  reconciliation: 'This check has reconciliation history.',
-  proof: 'Payment evidence is on file or pending.',
-  inconsistent_print_history: 'The print count and print history disagree.',
-  current_package: 'In a current print package.',
-  non_fit_allocation: 'Only FIT deposits can have a payroll allocation here.',
-  pre_tracking_allocation: 'This early FIT check already has a payroll allocation.',
-  wrong_recipient: 'The FIT recipient must be Treasurer of Guam.',
-  invalid_allocation: 'The existing allocation does not match one eligible FIT payroll.',
-  no_unique_fit_balance: 'No single FIT payroll balance matches this check.',
-  competing_proof: 'Another payment record for this payroll needs review.',
-  ambiguous_fit_checks: 'Multiple checks match the same FIT balance.',
-};
+import { earliest, exclusions, missingDecision, type PreviewRow, type Selection } from './catchUps';
 
 const types: Record<string, string> = { grt: 'GRT', tax_deposit: 'FIT deposit', w1_balance: 'W-1 balance', swica: 'SWICA' };
 const toggle = 'flex min-h-11 cursor-pointer items-center gap-2 font-medium';

@@ -117,7 +117,7 @@ test('a busy tax evidence save asks before the client picker, search, and Back',
 
   await page.goto('/checks-payments?tab=payments');
   await page.getByRole('tab', { name: 'Taxes owed' }).click();
-  await page.getByRole('button', { name: 'Already paid? Record it' }).click();
+  await page.getByRole('button', { name: 'Already paid this?' }).click();
   const payment = page.getByRole('dialog', { name: 'Record payment' });
   await payment.getByLabel('Confirmation number').fill('DEMO-EFTPS');
   await payment.getByLabel('Total payment').fill('120');
@@ -328,7 +328,7 @@ for (const width of [390, 1280]) {
       const savedReceipts = await fixtures(page);
       await page.goto('/checks-payments?tab=taxes-owed&company=1');
       const prepare = page.getByRole('button', { name: 'Prepare $120.00', exact: true });
-      if (!before) await expect(page.getByRole('button', { name: 'Already paid? Record it' })).toBeVisible();
+      if (!before) await expect(page.getByRole('button', { name: 'Already paid this?' })).toBeVisible();
       await capture(page, prepare, 'tax-receipt');
       if (before) return;
       const history = page.getByRole('region', { name: 'Paid history' });
@@ -342,7 +342,7 @@ for (const width of [390, 1280]) {
         expect(date.x + date.width).toBeLessThanOrEqual(historyBox.x + historyBox.width);
       }
       if (evidenceDir) await capture(page, history, 'paid-history');
-      const action = page.getByRole('button', { name: 'Already paid? Record it' });
+      const action = page.getByRole('button', { name: 'Already paid this?' });
       await action.press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Record payment' });
       await expect(dialog.getByLabel('Payment date', { exact: true })).toBeVisible();
