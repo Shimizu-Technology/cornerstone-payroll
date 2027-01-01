@@ -1,4 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { clientReturn, NOTHING_TO_DO } from '../src/test-support/tax-client-return';
+import type { TaxPortalReturn } from '../src/services/tax-portal';
 
 // Phase 3 Journey J1 (#990), at 390px and 1280px: a Tax admin invites a
 // taxpayer and a spouse with recorded authority; the taxpayer accepts on the
@@ -119,24 +121,15 @@ const SELF = portalLink(11, 'self', 'self');
 const SPOUSE = portalLink(12, 'spouse', 'joint_return_spouse');
 const VIEW_ONLY = portalLink(13, 'parent', 'form_8821');
 
-function portalReturn(documentsEnabled: boolean, documentsReceived: boolean): Json {
-  return {
-    id: 71, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', filing_status: 'not_filed', signature_status: 'not_needed',
-    documents_enabled: documentsEnabled, received_at: '2026-12-01T00:00:00Z', completed_at: null,
-    current_stage: { id: 2, name: 'Waiting on documents', description: null, color: null, portal_action_kind: 'documents_needed', is_terminal: false },
-    progress: [
-      { id: 1, name: 'Received', color: null, state: 'complete' },
-      { id: 2, name: 'Waiting on documents', color: null, state: 'current' },
-      { id: 3, name: 'In review', color: null, state: 'upcoming' },
-      { id: 4, name: 'Ready for pickup', color: null, state: 'upcoming' },
-    ],
-    action_items: [{
-      kind: documentsReceived ? 'documents_received' : 'documents_needed',
-      message: documentsReceived ? 'We received an upload for this return. Your tax preparer can tell you if anything else is needed.' : 'Upload the documents your tax preparer asked for.',
-      upload_allowed: documentsEnabled,
-    }],
-    documents: { available_count: 0, processing_count: 0, blocked_count: 0 },
-  };
+function portalReturn(documentsEnabled: boolean, documentsReceived: boolean, viewOnly: boolean): TaxPortalReturn {
+  if (documentsReceived) {
+    return clientReturn({
+      headline: 'We got what you sent', line: `We’re looking it over. If we need anything else, it will show here. ${NOTHING_TO_DO}`,
+      action_needed: false, papers_needed: null,
+    });
+  }
+  if (viewOnly) return clientReturn({ headline: 'We’re waiting for papers', line: NOTHING_TO_DO });
+  return clientReturn(documentsEnabled ? {} : { documents_enabled: false, line: 'Bring them to our office, or call us.' });
 }
 
 async function mockPortalApi(page: Page, options: { links?: Json[]; role?: string; inviteReplaced?: boolean } = {}) {
@@ -193,8 +186,8 @@ async function mockPortalApi(page: Page, options: { links?: Json[]; role?: strin
         active_link: chosen, links: active,
       });
     }
-    if (path === '/tax_portal/returns') return json({ returns: state.published && linkId !== 12 ? [portalReturn(state.documentsEnabled, state.documents.length > 0)] : [] });
-    if (path === '/tax_portal/returns/71') return json({ return: portalReturn(state.documentsEnabled, state.documents.length > 0) });
+    if (path === '/tax_portal/returns') return json({ returns: state.published && linkId !== 12 ? [portalReturn(state.documentsEnabled, state.documents.length > 0, linkId === 13)] : [] });
+    if (path === '/tax_portal/returns/71') return json({ return: portalReturn(state.documentsEnabled, state.documents.length > 0, linkId === 13) });
     if (path === '/tax_portal/returns/71/documents' && request.method() === 'GET') {
       // The virus check finishes on the second look after an upload.
       if (state.documents.some((doc) => doc.scan_status === 'pending') && ++state.scanChecks >= 2) {
@@ -206,7 +199,7 @@ async function mockPortalApi(page: Page, options: { links?: Json[]; role?: strin
       if (!state.documentsEnabled) return json({ error: 'Document uploads are turned off for this return', code: 'documents_upload_disabled' }, 403);
       state.uploads.push(request.headers()['content-type'] ?? '');
       const doc = {
-        id: 801, tax_return_id: 71, category: 'w2', filename: 'photo-of-w2.jpg', content_type: 'image/jpeg', byte_size: 4096, description: null,
+        id: 801, tax_return_id: 71, category: 'w2', filename: 'photo-of-w2.jpg', content_type: 'image/jpeg', byte_size: 4096,
         scan_status: 'pending', downloadable: false, upload_source: 'portal', uploaded_by_you: true, created_at: '2026-12-11T00:00:00Z',
       };
       state.scanChecks = 0;
@@ -329,34 +322,39 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       // The firm publishes the return with documents turned off: read only.
       state.published = true;
       await page.reload();
-      await page.getByRole('link', { name: /2026 Individual return \(Form 1040\)/ }).click();
+      // One return still open: it opens by itself, and the list stays one tap away.
       await expect(page).toHaveURL(/\/returns\/71\?profile=11$/);
-      const progress = page.getByRole('list', { name: 'Return progress' });
+      await expect(page.getByRole('heading', { level: 1, name: 'We need papers from you' })).toBeVisible();
+      const progress = page.getByRole('list', { name: 'Where your return is' });
       await expect(progress.getByRole('listitem')).toHaveCount(4);
-      await expect(progress.locator('[aria-current="step"]')).toContainText('Waiting on documents');
-      await expect(page.getByText(/This return isn’t taking documents right now/)).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Send document' })).toHaveCount(0);
+      await expect(progress.locator('[aria-current="step"]')).toContainText('Papers');
+      await expect(page.getByText('Bring them to our office, or call us.')).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Send/ })).toHaveCount(0);
       await expectNoSidewaysScroll(page);
 
-      // Documents turned on: a photo from the phone's camera, checked for viruses, then downloadable.
+      // Documents turned on: a photo of the paper, checked for viruses, then downloadable.
       state.documentsEnabled = true;
       await page.reload();
       await expect(page).toHaveURL(/\/returns\/71\?profile=11$/);
-      await page.getByLabel('Take a photo').setInputFiles({ name: 'photo-of-w2.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic image') });
+      const start = page.getByRole('button', { name: 'Send a paper' });
+      await expectTouchTarget(page, start);
+      const chooser = page.waitForEvent('filechooser');
+      await start.click();
+      await (await chooser).setFiles({ name: 'photo-of-w2.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic image') });
       await page.getByLabel('What is it?').selectOption('w2');
-      const send = page.getByRole('button', { name: 'Send document' });
-      if (mobile) await expectTouchTarget(page, send);
+      const send = page.getByRole('button', { name: 'Send it' });
+      await expectTouchTarget(page, send);
       await send.click();
       await expect.poll(() => state.uploads.length).toBe(1);
       expect(state.uploads[0]).toContain('multipart/form-data');
-      await expect(page.getByRole('heading', { name: 'Documents update' })).toBeVisible();
-      await expect(page.getByText('Upload the documents your tax preparer asked for.')).toHaveCount(0);
+      await expect(page.getByRole('heading', { level: 1, name: 'We got what you sent' })).toBeVisible();
+      await expect(page.getByText('Thanks, we got “photo-of-w2.jpg”. If there’s a problem with the file, it will say so here.')).toBeVisible();
       const row = page.getByRole('listitem').filter({ hasText: 'photo-of-w2.jpg' });
-      await expect(row.getByText('Checking for viruses')).toBeVisible();
-      await expect(row.getByRole('button', { name: 'Download' })).toHaveCount(0);
-      await expect(row.getByText('Ready', { exact: true })).toBeVisible({ timeout: 20_000 });
+      await expect(row.getByText(/We’re checking this file for viruses/)).toBeVisible();
+      await expect(row.getByRole('button', { name: 'Download photo-of-w2.jpg' })).toHaveCount(0);
+      await expect(row.getByRole('button', { name: /^Download/ })).toBeVisible({ timeout: 20_000 });
       const download = page.waitForEvent('download');
-      await row.getByRole('button', { name: 'Download' }).click();
+      await row.getByRole('button', { name: 'Download photo-of-w2.jpg' }).click();
       expect((await download).suggestedFilename()).toBe('photo-of-w2.jpg');
       await expectNoSidewaysScroll(page);
 
@@ -413,8 +411,10 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       state.published = true;
       state.documentsEnabled = true;
       await page.goto(`/returns/71?profile=13&portalHost=${PORTAL_HOST}`);
-      await expect(page.getByText(/Your access is view and download only, so you can’t send documents here/)).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Send document' })).toHaveCount(0);
+      await expect(page.getByText(/Only the taxpayer can send papers, sign or share\./)).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: 'We’re waiting for papers' })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Send/ })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Share with someone' })).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'Payroll' })).toHaveCount(0);
 
       await page.goto('/consents?profile=13');

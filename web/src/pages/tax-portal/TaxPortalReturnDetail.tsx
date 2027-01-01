@@ -1,29 +1,40 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, useParams } from 'react-router';
-import { ArrowLeft, CircleAlert, CircleCheck } from 'lucide-react';
+import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { PortalBill } from '@/components/tax-portal/PortalBill';
 import { PortalDocumentRequests } from '@/components/tax-portal/PortalDocumentRequests';
 import { PortalDocuments } from '@/components/tax-portal/PortalDocuments';
-import { PortalReturnStepper } from '@/components/tax-portal/PortalReturnStepper';
+import { PortalSteps } from '@/components/tax-portal/PortalSteps';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
-import { isDoneItem, JURISDICTION_LABELS, PORTAL_RETURNS_PATH, parseProfileId, portalPath, returnTitle } from '@/lib/tax-portal';
+import { ALL_RETURNS, parseProfileId, PORTAL_CONSENTS_PATH, PORTAL_RETURNS_PATH, PORTAL_SETTINGS_PATH, PORTAL_SHARE_PATH, portalPath } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
-import { taxPortalApi, type TaxPortalActionItem, type TaxPortalReturn, type TaxPortalUploadResult } from '@/services/tax-portal';
-
-function isRequestItem(item: TaxPortalActionItem): boolean {
-  return item.kind === 'document_requests' || item.kind === 'all_documents_received';
-}
+import { isViewOnlyLink, taxPortalApi, type TaxPortalReturn, type TaxPortalUploadResult } from '@/services/tax-portal';
 
 /** The return with the request the file was for as the server now has it. */
 function withAnswer(taxReturn: TaxPortalReturn, { document_request: answer }: TaxPortalUploadResult): TaxPortalReturn {
   const answered = answer?.request;
   if (!answered) return taxReturn;
-  return { ...taxReturn, document_requests: taxReturn.document_requests?.map((item) => (item.id === answered.id ? answered : item)) };
+  return { ...taxReturn, document_requests: taxReturn.document_requests.map((item) => (item.id === answered.id ? answered : item)) };
 }
 
+function MoreLink({ to, label, detail }: { to: string; label: string; detail: string }): ReactElement {
+  return (
+    <li>
+      <Link to={to} className="flex min-h-14 items-center gap-3 px-4 py-3 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:px-5">
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold text-neutral-950">{label}</span>
+          <span className="block text-sm text-neutral-600">{detail}</span>
+        </span>
+        <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-neutral-500" />
+      </Link>
+    </li>
+  );
+}
+
+/** One return on a phone: what we need from them, or that there's nothing to do, before anything else. */
 export function TaxPortalReturnDetail(): ReactElement {
   const link = useActingLink();
   const { branding } = useTaxPortalSession();
@@ -55,24 +66,24 @@ export function TaxPortalReturnDetail(): ReactElement {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [refreshReturn]);
 
-  const back = (
-    <Link to={portalPath(PORTAL_RETURNS_PATH, link.id)} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-neutral-700 hover:text-neutral-950">
-      <ArrowLeft aria-hidden="true" className="h-4 w-4" />All returns
+  const others = (label: string) => (
+    <Link to={portalPath(PORTAL_RETURNS_PATH, link.id, ALL_RETURNS)} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-neutral-700 hover:text-neutral-950">
+      <ArrowLeft aria-hidden="true" className="h-4 w-4 shrink-0" />{label}
     </Link>
   );
 
   if (!returnId || problem?.missing) {
     return (
-      <div className="space-y-4">
-        {back}
+      <div className="mx-auto max-w-2xl space-y-4">
+        {others('Your returns')}
         <Alert tone="warning">This return isn’t available. It may not be shared with you yet, or the link is out of date.</Alert>
       </div>
     );
   }
   if (problem && !taxReturn) {
     return (
-      <div className="space-y-4">
-        {back}
+      <div className="mx-auto max-w-2xl space-y-4">
+        {others('Your returns')}
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>This return couldn’t be loaded. Check your internet connection and try again.</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
@@ -82,7 +93,7 @@ export function TaxPortalReturnDetail(): ReactElement {
   }
   if (!taxReturn) {
     return (
-      <LoadingRegion label="Loading your return" className="space-y-4">
+      <LoadingRegion label="Loading your return" className="mx-auto max-w-2xl space-y-4">
         <Skeleton className="h-8 w-2/3" />
         <Skeleton className="h-16 w-full" />
         <Skeleton className="h-32 w-full" />
@@ -90,67 +101,47 @@ export function TaxPortalReturnDetail(): ReactElement {
     );
   }
 
-  const requests = taxReturn.document_requests ?? [];
-  // The line about the requests sits on their own list, so it isn't said twice.
-  const actions = taxReturn.action_items.filter((item) => requests.length === 0 || !isRequestItem(item));
+  const firmName = branding?.name ?? 'our office';
+  const viewOnly = isViewOnlyLink(link);
+  const canSend = !viewOnly && taxReturn.documents_enabled;
 
   return (
-    <div className="space-y-6">
-      {back}
-      <div>
-        <h1 className="font-display text-2xl font-extrabold text-neutral-950 sm:text-3xl">{returnTitle(taxReturn)}</h1>
-        <p className="mt-1 text-sm text-neutral-600">
-          {JURISDICTION_LABELS[taxReturn.jurisdiction] ?? taxReturn.jurisdiction}
-          {taxReturn.current_stage ? ` · ${taxReturn.current_stage.name}` : ''}
-        </p>
-        {taxReturn.current_stage?.description && <p className="mt-2 text-sm leading-6 text-neutral-700">{taxReturn.current_stage.description}</p>}
+    <div className="mx-auto max-w-2xl space-y-4">
+      {(taxReturn.other_returns_count ?? 0) > 0 && others('Your other returns')}
+      <div className="pb-1 [overflow-wrap:anywhere]">
+        <p className="text-sm font-semibold text-neutral-600">{taxReturn.title}</p>
+        <h1 className="mt-0.5 font-display text-2xl font-extrabold leading-tight text-neutral-950 sm:text-3xl">{taxReturn.headline}</h1>
+        <p className="mt-2 text-base leading-7 text-neutral-700">{taxReturn.line}</p>
+        {taxReturn.office_words && <p className="mt-2 whitespace-pre-line text-base leading-7 text-neutral-700">{taxReturn.office_words}</p>}
+        {viewOnly && <p className="mt-2 text-base leading-7 text-neutral-700">You can look at this and download its papers. Only the taxpayer can send papers, sign or share.</p>}
+        {!viewOnly && !taxReturn.documents_enabled && taxReturn.papers_needed === 'named' && (
+          <p className="mt-2 text-base leading-7 text-neutral-700">You can’t send papers here right now. Bring them to our office, or call us.</p>
+        )}
       </div>
-
-      <section aria-labelledby="portal-progress-title" className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
-        <h2 id="portal-progress-title" className="text-lg font-bold text-neutral-950">Progress</h2>
-        <PortalReturnStepper steps={taxReturn.progress} />
-      </section>
-
-      {actions.length > 0 && (
-        <section aria-labelledby="portal-actions-title" className="space-y-2">
-          <h2 id="portal-actions-title" className="text-lg font-bold text-neutral-950">
-            {actions.every(isDoneItem) ? 'Documents update' : 'What you need to do'}
-          </h2>
-          <ul className="space-y-2">
-            {actions.map((item) => {
-              const received = isDoneItem(item);
-              const Icon = received ? CircleCheck : CircleAlert;
-              return (
-                <li key={item.kind} className={`flex gap-3 rounded-xl border p-4 text-sm leading-6 ${received ? 'border-neutral-200 bg-white text-neutral-800' : 'border-warning-200 bg-warning-50 text-warning-950'}`}>
-                  <Icon aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />
-                  <span>
-                    {item.message}
-                    {item.kind === 'documents_needed' && item.upload_allowed && <span className="block">Use Send a document below.</span>}
-                    {item.kind === 'bill_due' && <span className="block">See Your bill below.</span>}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
 
       <PortalDocumentRequests
         link={link}
         taxReturn={taxReturn}
-        requests={requests}
-        status={taxReturn.action_items.find(isRequestItem)}
+        canSend={canSend}
         onUploaded={(result) => {
           setSent(result);
-          // The row says so at once; the refresh brings the rest of the page along.
+          // The page says so at once; the refresh brings the rest of it along.
           setLoaded((current) => current && withAnswer(current, result));
           refreshReturn();
         }}
       />
 
-      {taxReturn.bill && <PortalBill bill={taxReturn.bill} firmName={branding?.name ?? 'your tax preparer'} />}
+      {taxReturn.steps && <PortalSteps steps={taxReturn.steps} />}
 
-      <PortalDocuments link={link} taxReturn={taxReturn} sent={sent} onDocumentsChanged={refreshReturn} />
+      {taxReturn.bill && <PortalBill bill={taxReturn.bill} firmName={firmName} letter={taxReturn.letter} />}
+
+      <PortalDocuments link={link} taxReturn={taxReturn} firmName={firmName} canSend={canSend} sent={sent} onDocumentsChanged={refreshReturn} />
+
+      <ul aria-label="More" className="divide-y divide-neutral-200 overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+        {!viewOnly && <MoreLink to={portalPath(PORTAL_SHARE_PATH, link.id)} label="Share with someone" detail="Like your husband or wife" />}
+        <MoreLink to={portalPath(PORTAL_CONSENTS_PATH, link.id)} label="Permissions" detail="What you’ve agreed to, and who can see your taxes" />
+        <MoreLink to={portalPath(PORTAL_SETTINGS_PATH, link.id)} label="Settings" detail="Choose which emails you get" />
+      </ul>
     </div>
   );
 }

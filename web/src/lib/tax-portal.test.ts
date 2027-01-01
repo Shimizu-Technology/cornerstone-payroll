@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isViewOnlyLink } from '@/services/tax-portal';
-import { basisChoices, parseProfileId, portalPath, profileLabels, returnTitle } from './tax-portal';
+import { basisChoices, parseProfileId, plainDay, plainMoment, portalPath, profileLabels } from './tax-portal';
 
 describe('portalPath', () => {
   it('keeps the acting profile and extra values in the query', () => {
@@ -30,10 +30,14 @@ describe('profileLabels', () => {
   });
 });
 
-describe('returnTitle', () => {
-  it('reads as a person would say it', () => {
-    expect(returnTitle({ tax_year: 2026, return_type: 'individual', form_type: '1040' })).toBe('2026 Individual return (Form 1040)');
-    expect(returnTitle({ tax_year: 2025, return_type: 'notice', form_type: null })).toBe('2025 Response to a tax notice');
+describe('plainDay and plainMoment', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  it('leaves the year out only for a day close by, and uses Guam’s calendar for a moment', () => {
+    vi.useFakeTimers({ now: new Date('2027-02-20T00:00:00Z') });
+    expect(plainDay('2027-03-10')).toBe('Mar 10');
+    expect(plainDay('2026-03-10')).toBe('Mar 10, 2026');
+    expect(plainMoment('2027-02-17T20:00:00Z')).toBe('Feb 18');
+    expect(plainMoment('2025-02-17T20:00:00Z')).toBe('Feb 18, 2025');
   });
 });
 

@@ -10,7 +10,7 @@ const VIEWPORTS = [
   { name: 'phone', viewport: { width: 390, height: 844 }, mobile: true },
   { name: 'desktop', viewport: { width: 1280, height: 900 }, mobile: false },
 ] as const;
-const FINISHED = /Nothing else is needed|Nothing is needed/;
+const NOTHING = /Nothing for you to do right now\.$/;
 
 async function checkPage(page: Page, name: string): Promise<void> {
   const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
@@ -41,8 +41,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
       const client = await context.newPage();
       await firm.openPortal(client, '/returns/71?profile=11');
-      await expect(client.getByText('1 thing is waiting for you to send.')).toBeVisible();
-      await expect(client.getByText('We still need your signature. Contact your tax preparer to sign.')).toBeVisible();
+      await expect(client.getByRole('heading', { level: 1, name: 'We need one paper from you' })).toBeVisible();
+      await expect(client.getByText('We can start once it’s here. We also need your signature.')).toBeVisible();
       await expect(client.getByRole('heading', { name: 'Your bill' })).toHaveCount(0);
 
       // Then the bill, from the same kind of box.
@@ -56,34 +56,37 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await checkPage(page, 'all-left-staff-overview');
 
-      await firm.openPortal(client, '/returns');
-      await expect(client.getByText('1 thing is waiting for you to send.')).toBeVisible();
-      await expect(client.getByText(/\$150\.00/)).toHaveCount(1);
-      await expect(client.getByText(FINISHED)).toHaveCount(0);
+      await firm.openPortal(client, '/returns?all=1');
+      await expect(client.getByRole('link', { name: /We need one paper from you/ })).toBeVisible();
+      await expect(client.getByText('You owe Sample Tax Firm $150.00')).toBeVisible();
+      await expect(client.getByText(NOTHING)).toHaveCount(0);
       await checkPage(client, 'all-left-client-returns');
-      await client.getByRole('link', { name: /2026 Individual return/ }).click();
-      await expect(client.getByText('1 thing is waiting for you to send.')).toBeVisible();
-      await expect(client.getByText('We still need your signature. Contact your tax preparer to sign.')).toBeVisible();
-      await expect(client.getByText(/You still owe your tax preparer \$150\.00 for this return\./)).toBeVisible();
-      await expect(client.getByRole('heading', { name: 'Your bill' })).toBeVisible();
-      await expect(client.getByText(FINISHED)).toHaveCount(0);
+      await client.getByRole('link', { name: /2026 tax return/ }).click();
+      await expect(client.getByRole('heading', { level: 1, name: 'We need one paper from you' })).toBeVisible();
+      await expect(client.getByText('We can start once it’s here. We also need your signature.')).toBeVisible();
+      await expect(client.getByRole('region', { name: 'Your bill' }).getByText('$150.00', { exact: true })).toBeVisible();
+      await expect(client.getByText(NOTHING)).toHaveCount(0);
       await checkPage(client, 'all-left-client-return');
 
-      // The document in: that part is done, and the page still says what is left.
-      await client.getByRole('button', { name: 'Send this: 1099-INT' }).click();
-      const form = client.getByRole('form', { name: 'Send “1099-INT”' });
-      await form.locator('input[type=file]').first().setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
-      await form.getByRole('button', { name: 'Send document' }).click();
-      await expect(client.getByText('You’ve sent everything we asked for.', { exact: true })).toBeVisible();
-      await expect(client.getByText(/You still owe your tax preparer \$150\.00/)).toBeVisible();
-      await expect(client.getByText(FINISHED)).toHaveCount(0);
+      // The paper in: that part is done, and the page still says what is left.
+      const form = client.getByRole('form', { name: 'Send 1099-INT' });
+      await form.locator('input[type=file]').setInputFiles({ name: 'interest-form.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
+      await form.getByRole('button', { name: 'Send it' }).click();
+      await expect(client.getByRole('heading', { level: 1, name: 'We need your signature' })).toBeVisible();
+      await expect(client.getByRole('region', { name: 'Your bill' }).getByText('$150.00', { exact: true })).toBeVisible();
+      await expect(client.getByText(NOTHING)).toHaveCount(0);
       await checkPage(client, 'all-left-client-document-sent');
 
-      // Signed and paid: only now is nothing else needed.
-      Object.assign(firm, { signature: 'signed', paid: 15_000 });
+      // Signed: the bill is all that is left, and the page says so.
+      Object.assign(firm, { signature: 'signed' });
       await client.reload();
-      await expect(client.getByText('You’ve sent everything we asked for. Nothing else is needed from you right now.')).toBeVisible();
-      await expect(client.getByText(/still owe|still need your signature/)).toHaveCount(0);
+      await expect(client.getByText(/Your bill is below\. Nothing else for you to do right now\.$/)).toBeVisible();
+
+      // Paid too: only now is there nothing to do.
+      Object.assign(firm, { paid: 15_000 });
+      await client.reload();
+      await expect(client.getByText(NOTHING)).toBeVisible();
+      await expect(client.getByText(/You owe|need your signature/)).toHaveCount(0);
     });
   });
 }

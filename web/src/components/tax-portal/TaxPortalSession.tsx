@@ -62,15 +62,15 @@ const TaxPortalSessionContext = createContext<TaxPortalSessionValue | null>(null
 const MFA_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
 
 function problemFrom(error: unknown): { status: TaxPortalStatus; problem: string | null } {
-  if (!(error instanceof ApiError)) return { status: 'error', problem: 'The portal couldn’t be reached. Check your internet connection and try again.' };
+  if (!(error instanceof ApiError)) return { status: 'error', problem: 'This page couldn’t be reached. Check your internet connection and try again.' };
   const code = error.data && typeof error.data === 'object' ? (error.data as { code?: unknown }).code : undefined;
   if (error.status === 403 && typeof code === 'string' && MFA_CODES.has(code)) return { status: code as TaxPortalStatus, problem: null };
   if (error.status === 401 && code === 'session_revoked') return { status: 'session_ended', problem: error.message };
   if (error.status === 401) return { status: 'session_ended', problem: 'Your sign-in ended. Sign in again to continue.' };
   if (error.status === 404) return { status: 'no_profile', problem: null };
-  if (error.status === 503) return { status: 'unavailable', problem: error.message || 'The portal is briefly unavailable. Try again in a few minutes.' };
-  if (error.status === 403) return { status: 'error', problem: error.message || 'This sign-in can’t open the portal.' };
-  return { status: 'error', problem: 'The portal couldn’t be loaded. Try again.' };
+  if (error.status === 503) return { status: 'unavailable', problem: error.message || 'This page is briefly unavailable. Try again in a few minutes.' };
+  if (error.status === 403) return { status: 'error', problem: error.message || 'This sign-in can’t open this page.' };
+  return { status: 'error', problem: 'This page couldn’t be loaded. Try again.' };
 }
 
 /** Payroll's address (VITE_PAYROLL_APP_URL); a local development build serves Payroll from this same origin. */

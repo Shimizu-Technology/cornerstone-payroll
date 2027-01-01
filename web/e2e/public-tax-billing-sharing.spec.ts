@@ -1,4 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { BILL_BELOW, NOTHING_TO_DO, quietReturn } from '../src/test-support/tax-client-return';
+import type { TaxPortalBill } from '../src/services/tax-portal';
 
 // Tax bills, payments, the client's bill, sharing and paper consents, at 390px
 // and 1280px. The first journey is the whole path a preparer takes: make the
@@ -240,15 +242,13 @@ async function mockStaff(page: Page) {
   return state;
 }
 
-async function mockPortal(page: Page, bill: Json | null) {
+async function mockPortal(page: Page, bill: TaxPortalBill | null) {
   const link = { id: 11, organization_id: 1, organization_name: 'Sample Tax Firm', portal_host_label: 'sample-firm', portal_url: `https://${PORTAL_HOST}`, tax_client_id: 11, relationship: 'self', authorization_basis: 'self', notification_preference: 'email', accepted_at: '2026-12-10T00:00:00Z' };
   const state = { bill, signed: null as Json | null };
-  const taxReturn = () => ({
-    id: 71, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'both', filing_status: 'not_filed', signature_status: 'not_needed', documents_enabled: false,
-    received_at: '2026-12-01T00:00:00Z', completed_at: null, current_stage: { id: 2, name: 'In review', description: null, color: null, portal_action_kind: 'none', is_terminal: false },
-    progress: [{ id: 1, name: 'Received', color: null, state: 'complete' }, { id: 2, name: 'In review', color: null, state: 'current' }, { id: 3, name: 'Ready for pickup', color: null, state: 'upcoming' }],
-    action_items: [], documents: { available_count: 0, processing_count: 0, blocked_count: 0 }, bill: state.bill,
-  });
+  const taxReturn = () => {
+    const owed = state.bill && state.bill.status !== 'waived' && state.bill.balance_cents > 0;
+    return quietReturn({ documents_enabled: false, bill: state.bill, action_needed: Boolean(owed), line: owed ? BILL_BELOW : NOTHING_TO_DO });
+  };
   const consent = () => ({
     id: 32, consent_kind: 'disclosure', purpose_key: 'portal_third_party_access', tax_year: null, tax_return_id: null, recipient_name: state.signed?.recipient_name, disclosure_version: '2026.1',
     disclosure_text_sha256: 'b'.repeat(64), disclosure_text: CONSENT_TEXT, disclosure_text_verified: true, signature_method: 'portal_esign', signer_name: 'Rosa Sample', signed_by_you: true,
@@ -397,31 +397,33 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
     test('the client finds what they owe and how to pay', async ({ page }) => {
       const state = await mockPortal(page, null);
       await page.goto(`/returns/71?profile=11&portalHost=${PORTAL_HOST}`);
-      await expect(page.getByRole('heading', { name: '2026 Individual return (Form 1040)' })).toBeVisible();
+      await expect(page.getByText('2026 tax return')).toBeVisible();
+      await expect(page.getByText(NOTHING_TO_DO)).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Your bill' })).toHaveCount(0);
 
       state.bill = { status: 'partially_paid', fee_cents: 40000, paid_cents: 25000, credit_cents: 0, overpaid_cents: 0, balance_cents: 15000, due_on: '2027-01-31', how_to_pay: PAY_AT_OFFICE };
-      await page.goto('/returns?profile=11');
+      await page.goto('/returns?profile=11&all=1');
       await expect(page.getByText('You owe Sample Tax Firm $150.00')).toBeVisible();
       await shot(page, 'client-returns', width);
-      await page.getByRole('link', { name: /2026 Individual return/ }).click();
+      await page.getByRole('link', { name: /2026 tax return/ }).click();
+      await expect(page.getByText(BILL_BELOW)).toBeVisible();
       const bill = page.getByRole('region', { name: 'Your bill' });
-      await expect(bill.getByText('$400.00')).toBeVisible();
-      await expect(bill.getByText('$250.00')).toBeVisible();
-      await expect(bill.getByText('$150.00')).toBeVisible();
-      await expect(bill.getByText('Please pay by Jan 31, 2027')).toBeVisible();
+      await expect(bill.getByText('You owe Sample Tax Firm')).toBeVisible();
+      await expect(bill.getByText('$150.00', { exact: true })).toBeVisible();
+      await expect(bill.getByText(/This is our fee for preparing your return\. It isn’t your tax\. Please pay by Jan 31(, 2027)?\./)).toBeVisible();
+      await expect(bill.getByText('The fee is $400.00, and you’ve paid $250.00.')).toBeVisible();
       await expect(bill.getByText(/Make checks payable to Sample Tax Firm/)).toBeVisible();
-      await shot(page, 'client-bill', width, bill.getByRole('heading', { name: 'How to pay' }));
+      await shot(page, 'client-bill', width, bill);
       await noSidewaysScroll(page);
 
       state.bill = { status: 'partially_paid', fee_cents: 40000, paid_cents: 25000, credit_cents: 5000, overpaid_cents: 0, balance_cents: 10000, due_on: null, how_to_pay: PAY_AT_OFFICE };
       await page.reload();
-      await expect(bill.getByText('Credit', { exact: true })).toBeVisible();
-      await expect(bill.getByText('You paid extra')).toHaveCount(0);
+      await expect(bill.getByText('The fee is $400.00, and you’ve paid $250.00 and we took off $50.00.')).toBeVisible();
 
       state.bill = { status: 'waived' };
       await page.reload();
-      await expect(page.getByRole('region', { name: 'Your bill' }).getByText('Nothing owed')).toBeVisible();
+      await expect(bill.getByText('You don’t owe Sample Tax Firm anything.')).toBeVisible();
+      await expect(page.getByText(NOTHING_TO_DO)).toBeVisible();
     });
 
     test('the client shares with someone, and sees that the firm still has to invite them', async ({ page }) => {

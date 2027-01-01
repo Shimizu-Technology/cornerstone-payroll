@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Camera, FileUp } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { Camera } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,51 +15,53 @@ const REQUEST_VALUE = 'request:';
 
 function uploadProblem(error: unknown): string {
   switch (portalApiCode(error)) {
-    case 'documents_upload_disabled': return 'This return isn’t taking documents right now. Nothing was uploaded.';
-    case 'portal_view_only_link': return 'Your access is view and download only, so you can’t upload. Nothing was uploaded.';
-    case 'document_request_not_found': return 'Your tax preparer isn’t asking for this any more. Nothing was uploaded. To send it anyway, use Send a document below.';
-    case 'tax_document_file_invalid': return `${error instanceof Error ? error.message : 'That file can’t be used'}. Try a PDF or a photo.`;
-    case 'tax_document_file_required': return 'Choose a file to upload.';
+    case 'documents_upload_disabled': return 'You can’t send papers here right now, so nothing was sent. Bring it to our office instead.';
+    case 'portal_view_only_link': return 'Only the taxpayer can send papers, so nothing was sent.';
+    case 'document_request_not_found': return 'We don’t need this any more, so nothing was sent. To send it anyway, use “Send another paper” below.';
+    case 'tax_document_file_invalid': return `${error instanceof Error ? error.message : 'That file can’t be used'}. Nothing was sent. Choose a PDF or take a photo.`;
+    case 'tax_document_file_required': return 'Choose a file to send.';
     default:
-      if (error instanceof ApiError && error.status === 503) return 'Uploads are briefly unavailable. Nothing was uploaded; try again in a few minutes.';
+      if (error instanceof ApiError && error.status === 503) return 'We can’t take files for a moment, so nothing was sent. Try again in a few minutes.';
       if (error instanceof ApiError && error.status === 0) return error.message;
-      return 'The file couldn’t be uploaded. Nothing was saved; try again.';
+      return 'The file couldn’t be sent. Try again.';
   }
 }
 
 /**
- * Sends one file. With `request` it's for that one thing and asks nothing
- * else; without, the client says what it is, and anything still asked for
- * (`requests`) is first in that list, so the file is matched to it.
+ * Sends one file. One button opens the phone's camera or files; then the
+ * client sees which file it is and sends it, or picks a different one, because
+ * they can't take a file back. With `request` it's for that one paper and asks
+ * nothing else; without, the client says what it is, and anything still asked
+ * for (`requests`) is first in that list, so the file is matched to it.
  *
  * A file answers a request as it stood when the file was chosen. If staff ask
  * for it again after that, the file is dropped and the client is told why, so
  * the page never sends an old picture as the answer to the new ask.
  */
-export function PortalUploadForm({ link, taxReturn, request, requests = [], onUploaded, onCancel, onBusyChange }: {
+export function PortalUploadForm({ link, taxReturn, request, requests = [], startLabel, primary = true, locked = false, onUploaded, onBusyChange }: {
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
   request?: TaxPortalDocumentRequest;
   requests?: TaxPortalDocumentRequest[];
-  onUploaded: (result: TaxPortalUploadResult) => void;
-  onCancel?: () => void;
+  /** What the one button says: "Send W-2". */
+  startLabel: string;
+  primary?: boolean;
+  /** Another file is on its way. */
+  locked?: boolean;
+  /** The saved file, with what to tell the client about it. */
+  onUploaded: (result: TaxPortalUploadResult, message: { answered: boolean; text: string }) => void;
   /** Told when a file starts being sent, and when that has finished either way. */
   onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
-  const formId = useId();
-  const fileRef = useRef<HTMLInputElement>(null);
-  const cameraRef = useRef<HTMLInputElement>(null);
-  const chooseRef = useRef<HTMLButtonElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const [picked, setPicked] = useState<{ file: File; rounds: Map<number, number> } | null>(null);
   const [what, setWhat] = useState('');
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
-  const [done, setDone] = useState<string>();
-  const inline = Boolean(request);
-
-  // Opened from "Send this": the next step is choosing the file.
-  useEffect(() => { if (inline) chooseRef.current?.focus({ preventScroll: true }); }, [inline]);
+  // Choosing a file swaps the buttons, so the next thing to do takes the focus the old button had.
+  const [moveFocus, setMoveFocus] = useState(0);
 
   // Something chosen in "What is it?" may stop being asked for while the page is open.
   const chosenRequest = request ?? requests.find((item) => what === `${REQUEST_VALUE}${item.id}`);
@@ -69,13 +71,17 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
   const askedAgain = !busy && picked !== null && round !== chosenRequest?.ask_round;
   const file = askedAgain ? null : picked?.file ?? null;
 
+  useEffect(() => {
+    if (moveFocus > 0) formRef.current?.querySelector<HTMLElement>('[data-next]')?.focus({ preventScroll: true });
+  }, [moveFocus]);
+
   const pick = (chosen: File | undefined) => {
-    setDone(undefined);
     setProblem(undefined);
     if (!chosen) return;
+    setMoveFocus((value) => value + 1);
     if (chosen.size > TAX_PORTAL_UPLOAD_MAX_BYTES) {
       setPicked(null);
-      setProblem(`${chosen.name} is ${formatBytes(chosen.size)}. Files can be up to 50 MB.`);
+      setProblem(`${chosen.name} is too big (${formatBytes(chosen.size)}). Files can be up to 50 MB. Take a photo of it, or choose a smaller file.`);
       return;
     }
     if (chosen.size === 0) {
@@ -86,18 +92,17 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
     setPicked({ file: chosen, rounds: new Map((request ? [request] : requests).map((item) => [item.id, item.ask_round])) });
   };
 
-  // Emptied first, so choosing the same file again counts as choosing it.
-  const choose = (input: HTMLInputElement | null) => {
-    if (!input) return;
-    input.value = '';
-    input.click();
+  const choose = () => {
+    if (!inputRef.current) return;
+    // Emptied first, so choosing the same file again counts as choosing it.
+    inputRef.current.value = '';
+    inputRef.current.click();
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || askedAgain) return;
-    if (!file) return setProblem('Choose a file or take a photo first.');
-    if (!chosenRequest && !choice) return setProblem('Choose what kind of document this is.');
+    if (busy || !file) return;
+    if (!chosenRequest && !choice) return setProblem('Choose what this is first.');
     setBusy(true);
     onBusyChange?.(true);
     setProblem(undefined);
@@ -106,69 +111,59 @@ export function PortalUploadForm({ link, taxReturn, request, requests = [], onUp
         file, category: chosenRequest?.category ?? choice, description: description.trim() || undefined,
         ...(chosenRequest ? { request: { id: chosenRequest.id, ask_round: round ?? chosenRequest.ask_round } } : {}),
       });
-      setDone(sentMessage(result, chosenRequest?.label).text);
       setPicked(null);
       setWhat('');
       setDescription('');
-      if (fileRef.current) fileRef.current.value = '';
-      if (cameraRef.current) cameraRef.current.value = '';
-      onUploaded(result);
+      onUploaded(result, sentMessage(result, chosenRequest?.label));
     } catch (error) {
       setProblem(uploadProblem(error));
+      // A file the server won't take can't be sent again, so the next thing to do is pick another.
+      if (portalApiCode(error) === 'tax_document_file_invalid') {
+        setPicked(null);
+        setMoveFocus((value) => value + 1);
+      }
     } finally {
       setBusy(false);
       onBusyChange?.(false);
     }
   };
 
-  const note = <Input label="Note for your tax preparer (optional)" value={description} maxLength={500} onChange={(event) => setDescription(event.target.value)} />;
   return (
-    <form
-      noValidate
-      aria-labelledby={`${formId}-title`}
-      onSubmit={(event) => { void submit(event); }}
-      className={inline ? 'space-y-4 border-t border-neutral-200 pt-4' : 'space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5'}
-    >
-      <div>
-        <h3 id={`${formId}-title`} className={inline ? 'break-words text-sm font-bold text-neutral-950 [overflow-wrap:anywhere]' : 'text-base font-bold text-neutral-950'}>
-          {request ? `Send “${request.label}”` : 'Send a document'}
-        </h3>
-        <p className="mt-1 text-sm text-neutral-600">PDFs, photos, Word or Excel files, up to 50 MB each.</p>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Button ref={chooseRef} type="button" variant="outline" className="w-full" onClick={() => choose(fileRef.current)} disabled={busy}>
-          <FileUp aria-hidden="true" className="mr-2 h-4 w-4" />Choose a file
+    <form ref={formRef} noValidate aria-label={startLabel} onSubmit={(event) => { void submit(event); }} className="flex flex-col gap-3">
+      <input ref={inputRef} type="file" accept={PORTAL_UPLOAD_ACCEPT} className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => pick(event.target.files?.[0])} />
+      {askedAgain && <Alert tone="warning">We asked for this again after you chose a file. Check what we need, then choose the file to send.</Alert>}
+      {problem && !askedAgain && <Alert tone="error" className="[overflow-wrap:anywhere]">{problem}</Alert>}
+      {!file ? (
+        <Button type="button" size="lg" wrap variant={primary ? 'primary' : 'outline'} className="w-full" disabled={locked} data-next onClick={choose}>
+          <Camera aria-hidden="true" className="mr-2 h-5 w-5 shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{startLabel}</span>
         </Button>
-        <Button type="button" variant="outline" className="w-full" onClick={() => choose(cameraRef.current)} disabled={busy}>
-          <Camera aria-hidden="true" className="mr-2 h-4 w-4" />Take a photo
-        </Button>
-        <input ref={fileRef} type="file" accept={PORTAL_UPLOAD_ACCEPT} className="sr-only" tabIndex={-1} aria-label="Choose a file" onChange={(event) => pick(event.target.files?.[0])} />
-        <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="sr-only" tabIndex={-1} aria-label="Take a photo" onChange={(event) => pick(event.target.files?.[0])} />
-      </div>
-      {file && <p className="break-words text-sm text-neutral-800 [overflow-wrap:anywhere]">Ready to send: <span className="font-semibold">{file.name}</span> ({formatBytes(file.size)})</p>}
-      {inline ? note : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Select label="What is it?" value={choice} onChange={(event) => setWhat(event.target.value)}>
-            <option value="" disabled>Choose one</option>
-            {requests.length > 0 && (
-              <optgroup label="What we asked for">
-                {requests.map((item) => <option key={item.id} value={`${REQUEST_VALUE}${item.id}`}>{item.label}</option>)}
-              </optgroup>
-            )}
-            {requests.length > 0
-              ? <optgroup label="Something else">{categoryOptions()}</optgroup>
-              : categoryOptions()}
-          </Select>
-          {note}
-        </div>
+      ) : (
+        <>
+          <p className="text-base text-neutral-800 [overflow-wrap:anywhere]">Ready to send: <span className="font-semibold text-neutral-950">{file.name}</span> ({formatBytes(file.size)})</p>
+          {!request && (
+            <>
+              <Select label="What is it?" value={choice} disabled={busy} data-next onChange={(event) => { setWhat(event.target.value); setProblem(undefined); }}>
+                <option value="" disabled>Choose one</option>
+                {requests.length > 0 && (
+                  <optgroup label="What we asked for">
+                    {requests.map((item) => <option key={item.id} value={`${REQUEST_VALUE}${item.id}`}>{item.label}</option>)}
+                  </optgroup>
+                )}
+                {requests.length > 0
+                  ? <optgroup label="Something else">{categoryOptions()}</optgroup>
+                  : categoryOptions()}
+              </Select>
+              <Input label="Note for our office (optional)" value={description} maxLength={500} disabled={busy} onChange={(event) => setDescription(event.target.value)} />
+            </>
+          )}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Button type="submit" size="lg" className="w-full" disabled={locked} loading={busy} loadingLabel="Sending…" data-next={request ? '' : undefined}>Send it</Button>
+            <Button type="button" size="lg" variant="outline" wrap className="w-full" disabled={busy} onClick={choose}>Choose a different one</Button>
+          </div>
+        </>
       )}
-      {askedAgain && <Alert tone="warning">Your tax preparer asked for this again after you chose a file. Check what they need, then choose the file to send.</Alert>}
-      {problem && !askedAgain && <Alert tone="error">{problem}</Alert>}
-      {done && <Alert tone="success">{done}</Alert>}
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <Button type="submit" className="w-full sm:w-auto" loading={busy} loadingLabel="Sending…">Send document</Button>
-        {onCancel && <Button type="button" variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={onCancel}>Not now</Button>}
-      </div>
+      <p role="status" className={busy ? 'text-sm text-neutral-700' : 'sr-only'}>{busy ? 'Sending your file. Keep this page open until it’s done.' : ''}</p>
     </form>
   );
 }

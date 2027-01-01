@@ -1,7 +1,9 @@
+import { formatDate, shortDate } from '@/lib/display-date';
 import { formatCents } from '@/lib/tax-practice';
+import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import type {
-  TaxPortalAccountLink, TaxPortalActionItem, TaxPortalAuthorizationBasis, TaxPortalBill, TaxPortalConsent, TaxPortalLink, TaxPortalRelationship,
+  TaxPortalAccountLink, TaxPortalAuthorizationBasis, TaxPortalBill, TaxPortalConsent, TaxPortalLink, TaxPortalRelationship,
   TaxPortalRequestOutcome, TaxPortalScanStatus, TaxPortalUploadResult,
 } from '@/services/tax-portal';
 
@@ -11,10 +13,14 @@ import type {
 
 export const PORTAL_RETURNS_PATH = '/returns';
 export const PORTAL_CONSENTS_PATH = '/consents';
+/** The permission to let someone else see their taxes, read and signed on its own page. */
+export const PORTAL_SHARE_PATH = `${PORTAL_CONSENTS_PATH}/sign/portal_third_party_access`;
 export const PORTAL_SETTINGS_PATH = '/settings';
 export const PORTAL_SIGN_IN_PATH = '/sign-in';
 export const PORTAL_INVITE_PATH = '/invite';
 export const PROFILE_PARAM = 'profile';
+/** Asks for the whole list: /returns alone opens the one return that is still open. */
+export const ALL_RETURNS = { all: '1' };
 
 export const RELATIONSHIP_LABELS: Record<TaxPortalRelationship, string> = {
   self: 'You',
@@ -54,27 +60,18 @@ export const CONSENT_STATUS: Record<TaxPortalConsent['status'], { label: string;
   revoked: { label: 'Revoked', variant: 'default' },
 };
 
-export const PORTAL_SCAN_LABELS: Record<TaxPortalScanStatus, { label: string; detail: string; variant: 'success' | 'warning' | 'danger' }> = {
-  clean: { label: 'Ready', detail: 'The virus check found it clean.', variant: 'success' },
-  pending: { label: 'Checking for viruses', detail: 'This usually takes about a minute. It opens once the check finds it clean.', variant: 'warning' },
-  not_scanned: { label: 'Waiting for virus check', detail: 'It opens once the check finds it clean.', variant: 'warning' },
-  infected: { label: 'Blocked: virus found', detail: 'Nobody can open this file. Send a clean copy instead.', variant: 'danger' },
-  error: { label: 'Virus check failed', detail: 'This file can’t be opened. Upload it again.', variant: 'danger' },
+/** What to say about a file that can't be opened (yet), and what the client can do about it. */
+export const PORTAL_FILE_STATUS: Record<Exclude<TaxPortalScanStatus, 'clean'>, { what: string; next?: string }> = {
+  pending: { what: 'We’re checking this file for viruses. It usually takes about a minute.' },
+  not_scanned: { what: 'We’re checking this file for viruses. You can open it after that.' },
+  infected: { what: 'This file has a virus, so nobody can open it.', next: 'Please send a clean copy.' },
+  error: { what: 'We couldn’t check this file, so it can’t be opened.', next: 'Please send it again.' },
 };
 
 export const PORTAL_CATEGORY_LABELS: Record<string, string> = {
   w2: 'W-2', '1099_int': '1099-INT (interest)', '1099_div': '1099-DIV (dividends)', '1099': 'Other 1099', id: 'Photo ID', prior_return: 'Last year’s return', draft_return: 'Draft return',
   final_return: 'Final return', tax_notice: 'Letter from a tax agency', organizer: 'Tax organizer',
   supporting_statement: 'Supporting statement', other: 'Other',
-};
-
-export const RETURN_TYPE_LABELS: Record<string, string> = {
-  individual: 'Individual return', business: 'Business return', amended: 'Amended return', prior_year: 'Prior-year return',
-  extension: 'Extension', notice: 'Response to a tax notice', other: 'Tax return',
-};
-
-export const JURISDICTION_LABELS: Record<string, string> = {
-  guam: 'Guam', federal: 'Federal', both: 'Guam and federal', other: 'Other',
 };
 
 export const CONSENT_PURPOSE_LABELS: Record<string, { title: string; detail: string }> = {
@@ -95,11 +92,6 @@ export const CONSENT_PURPOSE_LABELS: Record<string, { title: string; detail: str
     detail: 'Lets your tax preparer give your tax information to the party named in the consent.',
   },
 };
-
-export function returnTitle(item: { tax_year: number; return_type: string; form_type: string | null }): string {
-  const kind = RETURN_TYPE_LABELS[item.return_type] ?? 'Tax return';
-  return `${item.tax_year} ${kind}${item.form_type ? ` (Form ${item.form_type})` : ''}`;
-}
 
 export function consentTitle(purposeKey: string): string {
   return CONSENT_PURPOSE_LABELS[purposeKey]?.title ?? 'Consent about your tax information';
@@ -133,8 +125,12 @@ export function profileLabels(links: Pick<TaxPortalLink, 'id' | 'relationship'>[
   }));
 }
 
-/** What the portal's upload accepts (ClientDocumentFileValidator::TYPES). */
-export const PORTAL_UPLOAD_ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx';
+/**
+ * What the portal's upload accepts (ClientDocumentFileValidator::TYPES). The
+ * picture types are spelled out so a phone offers its camera beside its files,
+ * and an iPhone hands over a JPEG instead of a HEIC, which the server refuses.
+ */
+export const PORTAL_UPLOAD_ACCEPT = 'image/jpeg,image/png,image/webp,.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx';
 
 /** The bases a relationship can have for a client (TaxPortal::StaffPortalAccessService). */
 export function basisChoices(
@@ -172,22 +168,29 @@ export function portalApiCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-/** Action items that only say something is in: nothing for the client to do. */
-export function isDoneItem(item: Pick<TaxPortalActionItem, 'kind'>): boolean {
-  return item.kind === 'documents_received' || item.kind === 'all_documents_received' || item.kind === 'nothing_needed';
+const HALF_A_YEAR_MS = 183 * 86_400_000;
+const isNear = (time: number) => Math.abs(time - Date.now()) < HALF_A_YEAR_MS;
+
+/** "Mar 10", with the year only when it's more than half a year away. */
+export function plainDay(day: string): string {
+  return isNear(new Date(day).getTime()) ? shortDate(day) : formatDate(day);
 }
 
-/** What the file did for the request it was sent for, when that isn't simply "we got it". */
+/** When something happened, on Guam's calendar: "Feb 18", or with its year when that's long ago. */
+export function plainMoment(timestamp: string): string {
+  return formatGuamDate(timestamp, isNear(new Date(timestamp).getTime()) ? { year: undefined } : undefined);
+}
+
+/** What the file did for the paper it was sent for, when that isn't simply "we got it". */
 const OUTCOME_TEXT: Record<Exclude<TaxPortalRequestOutcome, 'received'>, (label: string) => string> = {
-  already_received: (label) => `Your file was sent. We already had “${label}”, so your tax preparer now has both.`,
-  asked_again: (label) => `Your file was sent, but your tax preparer asked for “${label}” again while you were sending it. Check what they need now.`,
-  not_needed: (label) => `Your file was sent. Your tax preparer no longer needs “${label}”, so there’s nothing more to do for it.`,
+  already_received: (label) => `Your file was sent. We already had “${label}”, so now we have both.`,
+  asked_again: (label) => `Your file was sent, but we asked for “${label}” again while you were sending it. Check what we need now.`,
+  not_needed: (label) => `Your file was sent. We don’t need “${label}” any more, so there’s nothing else to do for it.`,
 };
 
-/** What to tell the client once a file is in, and whether it answered the request (called `label`) it was for. */
+/** What to tell the client once a file is in, and whether it answered what we asked for (called `label`). */
 export function sentMessage(result: TaxPortalUploadResult, label = ''): { answered: boolean; text: string } {
   const outcome = result.document_request?.outcome;
-  if (!outcome) return { answered: false, text: `${result.document.filename} was sent. We’re checking it for viruses now.` };
-  if (outcome === 'received') return { answered: true, text: `Thanks, we got “${label}”. We’re checking the file for viruses now.` };
-  return { answered: false, text: OUTCOME_TEXT[outcome](label) };
+  if (outcome && outcome !== 'received') return { answered: false, text: OUTCOME_TEXT[outcome](label) };
+  return { answered: Boolean(outcome), text: `Thanks, we got “${outcome ? label : result.document.filename}”. If there’s a problem with the file, it will say so here.` };
 }

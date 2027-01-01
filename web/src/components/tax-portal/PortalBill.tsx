@@ -1,50 +1,44 @@
 import type { ReactElement } from 'react';
-import { Badge } from '@/components/ui/badge';
-import { formatDate } from '@/lib/display-date';
+import { plainDay } from '@/lib/tax-portal';
 import { formatCents } from '@/lib/tax-practice';
 import type { TaxPortalBill } from '@/services/tax-portal';
 
-function Amount({ label, cents, strong = false }: { label: string; cents: number; strong?: boolean }): ReactElement {
+/** What the client owes the firm, only once the firm shows it. There is no online payment. */
+export function PortalBill({ bill, firmName, letter }: { bill: TaxPortalBill; firmName: string; letter: boolean }): ReactElement {
   return (
-    <div className={`flex items-baseline justify-between gap-4 py-2 ${strong ? 'text-lg font-bold text-neutral-950' : 'text-sm text-neutral-800'}`}>
-      <dt>{label}</dt>
-      <dd className="tabular-nums">{formatCents(cents)}</dd>
-    </div>
+    <section aria-labelledby="portal-bill-title" className="space-y-1 rounded-2xl border border-neutral-200 bg-white p-4 text-base leading-7 text-neutral-700 [overflow-wrap:anywhere] sm:p-5">
+      <h2 id="portal-bill-title" className="font-display text-lg font-bold text-neutral-950">Your bill</h2>
+      {bill.status === 'waived' ? <p>You don’t owe {firmName} anything.</p> : <Amounts bill={bill} firmName={firmName} letter={letter} />}
+    </section>
   );
 }
 
-/** "Your bill" on a return, only once the firm shares it. There is no online payment. */
-export function PortalBill({ bill, firmName }: { bill: TaxPortalBill; firmName: string }): ReactElement {
+function Amounts({ bill, firmName, letter }: { bill: Exclude<TaxPortalBill, { status: 'waived' }>; firmName: string; letter: boolean }): ReactElement {
+  if (bill.balance_cents <= 0) {
+    return (
+      <p>
+        <span className="font-semibold text-neutral-950">Paid, thank you.</span> Our fee was {formatCents(bill.fee_cents)}.
+        {bill.overpaid_cents > 0 && ` You paid ${formatCents(bill.overpaid_cents)} extra.`}
+      </p>
+    );
+  }
+  // What already came off the fee, so the amount owed adds up.
+  const soFar = [
+    bill.paid_cents > 0 && `you’ve paid ${formatCents(bill.paid_cents)}`,
+    bill.credit_cents > 0 && `we took off ${formatCents(bill.credit_cents)}`,
+  ].filter(Boolean);
   return (
-    <section aria-labelledby="portal-bill-title" className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="portal-bill-title" className="text-lg font-bold text-neutral-950">Your bill</h2>
-        {bill.status !== 'waived' && bill.balance_cents <= 0 && <Badge variant="success">Paid</Badge>}
-      </div>
-      {bill.status === 'waived' ? (
-        <p className="text-base font-semibold text-neutral-950">Nothing owed</p>
-      ) : (
-        <>
-          <dl className="divide-y divide-neutral-200">
-            <Amount label="Fee" cents={bill.fee_cents} />
-            <Amount label="Paid so far" cents={bill.paid_cents} />
-            {bill.credit_cents > 0 && <Amount label="Credit" cents={bill.credit_cents} />}
-            <Amount label="You owe" cents={bill.balance_cents} strong />
-            {bill.overpaid_cents > 0 && <Amount label="You paid extra" cents={bill.overpaid_cents} />}
-          </dl>
-          {bill.balance_cents > 0 && (
-            <>
-              {bill.due_on && <p className="text-sm font-semibold text-neutral-950">Please pay by {formatDate(bill.due_on)}</p>}
-              <div className="rounded-xl bg-neutral-50 p-3">
-                <h3 className="text-sm font-bold text-neutral-950">How to pay</h3>
-                <p className="mt-1 whitespace-pre-line break-words text-sm leading-6 text-neutral-800">
-                  {bill.how_to_pay ?? `Ask ${firmName} how to pay. You can’t pay in this portal.`}
-                </p>
-              </div>
-            </>
-          )}
-        </>
-      )}
-    </section>
+    <>
+      <p className="flex flex-wrap items-baseline justify-between gap-x-4 font-semibold text-neutral-950">
+        <span className="min-w-0">You owe {firmName}</span>
+        <span className="text-xl font-bold tabular-nums">{formatCents(bill.balance_cents)}</span>
+      </p>
+      <p>
+        This is our fee for {letter ? 'answering your letter' : 'preparing your return'}. It isn’t your tax.
+        {bill.due_on && <strong className="font-semibold text-neutral-950"> Please pay by {plainDay(bill.due_on)}.</strong>}
+      </p>
+      {soFar.length > 0 && <p>The fee is {formatCents(bill.fee_cents)}, and {soFar.join(' and ')}.</p>}
+      <p className="whitespace-pre-line">{bill.how_to_pay ?? `Ask ${firmName} how to pay. You can’t pay here.`}</p>
+    </>
   );
 }

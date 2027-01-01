@@ -3,9 +3,9 @@
 module Api
   module V1
     module TaxPortal
-      # The acting client's published Tax returns (#984), with a progress
-      # stepper over the organization's active stages and action items from
-      # the current stage's portal_action_kind. A return that isn't published
+      # The acting client's published Tax returns (#984): one headline each,
+      # four plain steps, the papers still needed and the bill, all worked out
+      # by TaxPortal::ReturnPresenter. A return that isn't published
       # (portal_visible false), or belongs to another client, is the same
       # uniform 404 as one that doesn't exist; the tax_portal_select policy
       # hides it in SQL too. A person the client shared with sees only the returns
@@ -30,7 +30,7 @@ module Api
           end
 
           tax_audit("read", resource: tax_return)
-          render json: { return: presenter([ tax_return ]).summary(tax_return) }
+          render json: { return: presenter([ tax_return ], visible: published_returns).detail(tax_return) }
         end
 
         private
@@ -39,9 +39,9 @@ module Api
           ::TaxPortal::VisibleReturns.for(current_portal_link)
         end
 
-        def presenter(returns)
+        def presenter(returns, visible: nil)
           ::TaxPortal::ReturnPresenter.new(organization_id: current_portal_link.organization_id, returns: returns,
-            can_upload: !::TaxPortal::LinkPermissions.view_only?(current_portal_link), bills: bill_presenter(returns))
+            can_upload: !::TaxPortal::LinkPermissions.view_only?(current_portal_link), bills: bill_presenter(returns), visible: visible)
         end
 
         # An archived client has no row here (tax_clients' portal policy), so
