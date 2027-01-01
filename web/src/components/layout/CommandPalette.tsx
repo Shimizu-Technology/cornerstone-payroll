@@ -600,11 +600,11 @@ export function CommandPalette({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2">
-                        <span className="truncate text-sm font-semibold">{command.label}</span>
+                        <span className="truncate text-sm font-semibold">{command.label}</span>{' '}
                         <span className="shrink-0 rounded-full bg-white/80 px-2 py-0.5 text-xs font-bold text-neutral-600 ring-1 ring-neutral-200/80">
                           {command.group}
                         </span>
-                      </span>
+                      </span>{' '}
                       <span className="mt-0.5 block truncate text-xs text-neutral-600">
                         {showsFormerLabel(command, normalizedQuery) ? `Used to be called “${command.formerLabel}”. ` : ''}{command.description}
                       </span>

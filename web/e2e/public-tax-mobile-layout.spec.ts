@@ -207,21 +207,21 @@ for (const viewport of [PHONE, { width: 1280, height: 800 }]) {
     await find.click();
     const input = page.getByRole('textbox', { name: 'Find a page or client' });
     await input.fill('6715550100');
-    await expect(page.getByRole('button', { name: /Sample Taxpayer Tax return/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Sample Taxpayer.*Tax return/ })).toBeVisible();
     await input.press('Enter');
     await expect(page).toHaveURL(/\/tax\/clients\/11$/);
     await expect(page.getByRole('heading', { level: 1, name: 'Sample Taxpayer' })).toBeVisible();
 
     await find.click();
     await input.fill('671-555-0100');
-    await expect(page.getByRole('button', { name: /Sample Taxpayer Tax client/ })).toBeVisible();
-    await page.getByRole('button', { name: /Sample Taxpayer Tax return/ }).click();
+    await expect(page.getByRole('button', { name: /Sample Taxpayer.*Tax client/ })).toBeVisible();
+    await page.getByRole('button', { name: /Sample Taxpayer.*Tax return/ }).click();
     await expect(page).toHaveURL(/\/tax\/returns\/71$/);
     await expect(page.getByRole('heading', { level: 1, name: /Sample Taxpayer/ })).toBeVisible();
 
     await find.click();
     await input.fill('DRT-EXAMPLE-143');
-    await page.getByRole('button', { name: /Sample Taxpayer Tax letter.*DRT-EXAMPLE-143/ }).click();
+    await page.getByRole('button', { name: /Sample Taxpayer.*Tax letter.*DRT-EXAMPLE-143/ }).click();
     await expect(page).toHaveURL(/\/tax\/returns\/72$/);
     await expect(page.getByRole('region', { name: 'Notice details' })).toContainText('DRT-EXAMPLE-143');
     await expectNoSidewaysScroll(page);

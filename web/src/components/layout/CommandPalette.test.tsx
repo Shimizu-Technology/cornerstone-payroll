@@ -129,7 +129,7 @@ describe('Tax results in Find', () => {
     vi.useFakeTimers();
     access.tax = true;
     try {
-      let finishOldSearch = (_result: { items: Array<{ id: number; display_name: string }> }) => {};
+      let finishOldSearch: (result: { items: Array<{ id: number; display_name: string }> }) => void = () => undefined;
       access.listClients.mockImplementationOnce(() => new Promise((resolve) => { finishOldSearch = resolve; }));
       access.listClients.mockResolvedValueOnce({ items: [] });
       access.listReturns.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ items: [{
@@ -148,7 +148,7 @@ describe('Tax results in Find', () => {
       fireEvent.change(box, { target: { value: 'DRT-EXAMPLE-143' } });
       expect(access.listClients.mock.calls[0][1].aborted).toBe(true);
       await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-      expect(screen.getByRole('button', { name: /Sample Taxpayer Tax letter.*DRT-EXAMPLE-143/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Sample Taxpayer.*Tax letter.*DRT-EXAMPLE-143/ })).toBeTruthy();
       await act(async () => { finishOldSearch({ items: [{ id: 34, display_name: 'Old Search Example' }] }); });
       expect(screen.queryByText('Old Search Example')).toBeNull();
       expect(screen.getByText('Tax letter')).toBeTruthy();

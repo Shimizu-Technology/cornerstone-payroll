@@ -77,6 +77,7 @@ function renderShell(path = '/tax/clients') {
 const refusal = (code: string, status = 403) => new ApiError('Refused', status, undefined, { code });
 
 beforeEach(() => {
+  localStorage.removeItem('sidebar-open-groups:3');
   vi.resetAllMocks();
   mocks.support = null;
   mocks.user = {
