@@ -304,7 +304,9 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
           </Alert>
         )}
         <div className="grid gap-3 sm:grid-cols-2">
-          <Input label="Amount received ($)" inputMode="decimal" autoComplete="off" value={draft.amount} error={errors.amount} onChange={(event) => change({ amount: event.target.value })} />
+          <Input label="Amount received ($)" inputMode="decimal" autoComplete="off" value={draft.amount} error={errors.amount}
+            helperText={owedNow > 0 && left < 0 ? `That’s ${formatCents(-left)} more than what’s owed. The extra will show as a credit.` : undefined}
+            onChange={(event) => change({ amount: event.target.value })} />
           <Input label="Date received" type="date" max={guamToday()} value={draft.receivedOn} error={errors.date} onChange={(event) => change({ receivedOn: event.target.value })} />
         </div>
         <Segmented<TaxPaymentMethod> label="How they paid" value={draft.method} options={METHODS.map((value) => ({ value, label: PAYMENT_METHOD_LABELS[value] }))} onChange={(method) => change({ method })} />
@@ -312,7 +314,6 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
           helperText={draft.method === 'card' ? 'Never enter a card number here.' : undefined} onChange={(event) => change({ reference: event.target.value })} />
         <Input label="Note for your team (optional)" autoComplete="off" maxLength={500} helperText="The client doesn’t see this." value={draft.note} onChange={(event) => change({ note: event.target.value })} />
         {stage && left > 0 && <p className="text-sm text-neutral-800">{formatCents(left)} will still be owed. Closing the return keeps that on it.</p>}
-        {owedNow > 0 && left < 0 && <p className="text-sm text-neutral-800">That’s {formatCents(-left)} more than what’s owed. The extra will show as a credit.</p>}
         {email.notice}
       </form>
     </TaxDialog>

@@ -42,12 +42,22 @@ async function settled(page: Page, desk: ReturnDesk): Promise<void> {
     await page.waitForTimeout(400);
   }
 }
-/** A minute that passes second by second, so answers arrive while it does, as they would. */
+/** A minute that passes second by second, and never ahead of an answer: this clock is much faster than a busy computer. */
 async function aMinutePasses(page: Page): Promise<void> {
+  const waiting = new Set<unknown>();
+  const asked = (request: unknown) => { waiting.add(request); };
+  const answered = (request: unknown) => { waiting.delete(request); };
+  page.on('request', asked);
+  page.on('requestfinished', answered);
+  page.on('requestfailed', answered);
   for (let second = 0; second < MINUTE; second += 1_000) {
     await page.clock.runFor(1_000);
     await page.waitForTimeout(20);
+    await expect.poll(() => waiting.size, { intervals: [10] }).toBe(0);
   }
+  page.off('request', asked);
+  page.off('requestfinished', answered);
+  page.off('requestfailed', answered);
 }
 const reads = (desk: ReturnDesk) => desk.requests.filter((item) => item.startsWith('GET'));
 
@@ -399,6 +409,10 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(dialog(page).getByText('What’s owed changed while you had this open: it’s $25.00 now. Nothing was recorded.')).toBeVisible();
         await expect(dialog(page).getByText('$25.00 is still owed on this return.')).toBeVisible();
         await shot(page, 'payment-two-people');
+        const credit = dialog(page).getByText('That’s $200.00 more than what’s owed. The extra will show as a credit.');
+        await credit.scrollIntoViewIfNeeded();
+        await expect(credit).toBeVisible();
+        await shot(page, 'payment-more-than-owed');
         await button(page, 'Use what’s owed now').click();
         await expect(dialog(page).getByLabel('Amount received ($)')).toHaveValue('25.00');
         await button(page, 'Take payment and close').click();
@@ -616,7 +630,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await step(page, 'Prepare the return');
         const history = page.getByRole('heading', { name: 'History', exact: true });
         // Low on the screen: the page can't scroll past its own end to keep something higher up than that.
-        await history.evaluate((element) => element.scrollIntoView({ block: 'end' }));
+        const lookAtIt = () => history.evaluate((element) => element.scrollIntoView({ block: 'end' }));
+        await lookAtIt();
+        // The cards on the way there load as they come into view, and can push it off the screen again.
+        await aMinutePasses(page);
+        await lookAtIt();
         await history.focus();
         await page.clock.runFor(3_000);
         const top = () => history.evaluate((element) => Math.round(element.getBoundingClientRect().top));
@@ -626,7 +644,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await aMinutePasses(page);
         await expect(page.getByText('added-by-ray-6.pdf')).toBeAttached();
         await expect(history).toBeFocused();
-        expect(Math.abs(await top() - before)).toBeLessThanOrEqual(2);
+        // The page puts it back once the longer list is drawn.
+        await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2);
       });
 
       test('at the top of the page, what has the focus stays put too', async ({ page }) => {
@@ -646,7 +665,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await aMinutePasses(page);
         await expect(page.getByText('added-by-ray.pdf')).toBeAttached();
         await expect(history).toBeFocused();
-        expect(Math.abs(await top() - before)).toBeLessThanOrEqual(2);
+        await expect.poll(async () => Math.abs(await top() - before)).toBeLessThanOrEqual(2);
       });
 
       test('a check that fails says the page may be old, and trying again clears it', async ({ page }) => {
