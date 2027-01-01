@@ -75,10 +75,22 @@ function neededModules(item: CompanyModule): string {
     .map((key) => moduleLabel(key)).join(' or ');
 }
 
-export function CompanyModules({ companyId, canManage, supportSessionNote = true }: {
+function modulesSummary(status: ModuleSwitchStatus): string {
+  if (status.practice_copy) return 'Off in practice copies.';
+  const on = status.modules.filter((item) => item.on).map((item) => item.label);
+  if (!on.length) return 'None turned on.';
+  const named = on.length > 4 ? [...on.slice(0, 3), `${on.length - 3} more`] : on;
+  return `On: ${named.join(', ')}.`;
+}
+
+export function CompanyModules({ companyId, canManage, supportSessionNote = true, embedded = false, onSummary }: {
   companyId: number; canManage: boolean;
   /** False when the page around it already says why once. */
   supportSessionNote?: boolean;
+  /** Inside a section that already has the title, the border and this card's address. */
+  embedded?: boolean;
+  /** Which modules are on, in one line. */
+  onSummary?: (summary: string) => void;
 }) {
   const { refreshCompanies } = useCompany();
   // Sign in as: a client's modules (client portal, team access, employee app, phone clock and the
@@ -132,8 +144,11 @@ export function CompanyModules({ companyId, canManage, supportSessionNote = true
   // Company package links here by anchor; the card loads after the page, so scroll once it has content.
   const loaded = Boolean(status);
   useEffect(() => {
-    if (loaded && window.location.hash === `#${MODULES_ANCHOR}`) cardRef.current?.scrollIntoView?.({ block: 'start' });
-  }, [loaded]);
+    if (!embedded && loaded && window.location.hash === `#${MODULES_ANCHOR}`) cardRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [embedded, loaded]);
+
+  const summary = status && modulesSummary(status);
+  useEffect(() => { if (summary) onSummary?.(summary); }, [summary, onSummary]);
 
   function reload() {
     setStatus(undefined);
@@ -190,15 +205,19 @@ export function CompanyModules({ companyId, canManage, supportSessionNote = true
     }
   }
 
+  const Frame = embedded ? 'div' : Card;
+  const Body = embedded ? 'div' : CardContent;
+  // The same note under 15 modules reads as 15 problems: say it once, and name the plan on each one it's about.
+  const anyOutsidePlan = Boolean(status && !status.practice_copy && status.modules.some((item) => item.advisory === true && item.entitled === false));
   return (
-    <Card id={MODULES_ANCHOR} ref={cardRef} className="scroll-mt-24">
-      <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <CardTitle>Modules</CardTitle>
+    <Frame id={embedded ? undefined : MODULES_ANCHOR} ref={cardRef} className={embedded ? undefined : 'scroll-mt-24'}>
+      <CardHeader className={embedded ? 'border-0 p-0! pb-2!' : 'flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'}>
+        {!embedded && <CardTitle>Modules</CardTitle>}
         <AppLink to={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary-700 underline-offset-4 hover:underline sm:min-h-0">
           Company package <ArrowRight aria-hidden="true" className="h-4 w-4" />
         </AppLink>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <Body className="space-y-3">
         {loadError && <div className="space-y-2">
           <Alert tone="error" role="alert">{loadError}</Alert>
           <Button type="button" variant="outline" onClick={reload}>Retry loading modules</Button>
@@ -208,6 +227,7 @@ export function CompanyModules({ companyId, canManage, supportSessionNote = true
           {status.practice_copy
             ? <p className="text-sm text-neutral-600">Modules are off in practice copies.</p>
             : <p className="text-sm text-neutral-600">{canSwitch && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
+          {anyOutsidePlan && <p className="text-sm text-neutral-700">Modules marked “Not in {status.modules.every((item) => item.enforcement_scope !== 'organization') ? 'this client’s plan' : 'the plan'}” still work, and can be turned on, because the plan isn’t enforced yet.</p>}
           {supportSessionNote && canManage && supportSession && !status.practice_copy && <SupportSessionNote />}
           {saved && <ActionFeedback tone="success" message={saved} />}
           {status.w4_readiness && <section aria-labelledby="w4-readiness-heading" className="rounded-md border border-neutral-200 p-4">
@@ -252,9 +272,7 @@ export function CompanyModules({ companyId, canManage, supportSessionNote = true
                       <AppLink to={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">See company package</AppLink>
                     </p>}
                     {outsideAdvisoryPlan && <p className="text-sm text-neutral-600">
-                      {item.on
-                        ? `Not in ${planOwner(item)} (${neededModules(item)}). It stays on because the plan isn’t enforced yet.`
-                        : `Not in ${planOwner(item)} (${neededModules(item)}). It can still be turned on because the plan isn’t enforced yet.`}
+                      Not in {planOwner(item)} ({neededModules(item)}).
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                     {!status.practice_copy && !item.on && item.activation_blocker && (item.activation_blocker_runs ?? []).length > 0 && (
@@ -405,8 +423,8 @@ export function CompanyModules({ companyId, canManage, supportSessionNote = true
               onWordingApprovalChange={() => setAttempt(value => value + 1)}
             />}
         </>}
-      </CardContent>
-    </Card>
+      </Body>
+    </Frame>
   );
 }
 

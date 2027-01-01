@@ -133,7 +133,7 @@ for (const viewport of VIEWPORTS) {
       if (!after) {
         await page.keyboard.press('Escape');
         await page.goto('/reports');
-        await expect(page.getByRole('heading', { level: 2, name: 'Report catalog' })).toBeVisible();
+        await expect(page.getByRole('heading', { level: 1, name: 'Reports' })).toBeVisible();
         await shot(page, 'reports-staff-w2s', viewport.width);
         return;
       }

@@ -542,7 +542,7 @@ module ActivityOverview
             kind_label: "Payroll import",
             company_id: session.company_id,
             company_name: session.company.name,
-            label: "#{session.source_label.presence || session.source_type.humanize} (#{period_str})",
+            label: "#{session.source_label.presence || PayrollIntake::Registry.label_for(session.source_type) || session.source_type.humanize} (#{period_str})",
             status: session.status,
             status_label: session.status.humanize,
             updated_at: session.updated_at.iso8601,

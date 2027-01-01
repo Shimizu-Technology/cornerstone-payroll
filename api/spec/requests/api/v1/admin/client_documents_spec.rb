@@ -47,6 +47,23 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
     expect(response.parsed_body).to include("code" => "write_maintenance", "error" => /Download the original/)
   end
 
+  it "lists one sender's files at a time and counts both sides" do
+    from_client = create(:client_document, company: company, uploaded_by: create(:user, company: company, role: "client"),
+      shared_by_staff: false, title: "From the client")
+    document.update!(shared_by_staff: true)
+
+    get "/api/v1/admin/client_documents", params: { sent_by: "client" }
+    expect(response.parsed_body.fetch("data").pluck("id")).to eq([ from_client.id ])
+    expect(response.parsed_body.fetch("meta")).to include("from_client_count" => 1, "from_firm_count" => 1, "total_count" => 1)
+
+    get "/api/v1/admin/client_documents", params: { sent_by: "firm" }
+    expect(response.parsed_body.fetch("data").pluck("id")).to eq([ document.id ])
+
+    # Anything else keeps the whole list, as before.
+    get "/api/v1/admin/client_documents"
+    expect(response.parsed_body.fetch("data").pluck("id")).to contain_exactly(from_client.id, document.id)
+  end
+
   it "allows staff to upload a document for client portal sharing" do
     expect do
       post "/api/v1/admin/client_documents",

@@ -4,10 +4,20 @@ module Api
   module V1
     module Admin
       # Staff ask a client for a specific file, then accept the answer, ask
-      # again, or withdraw a request that is no longer needed.
+      # again, or withdraw a request that is no longer needed. The list is the
+      # requests still open for the selected client, newest first.
       class PortalFileRequestsController < BaseController
         include PortalFileRequestActions
-        before_action :set_file_request, except: [ :create ]
+        include BoundedListPagination
+        before_action :set_file_request, except: [ :index, :create ]
+
+        def index
+          requests = bounded_page(PortalFileRequest.outstanding.where(company_id: current_company_id)
+            .includes(:employee, :requested_by, :responded_by, :resolved_by, :payroll_submission_period)
+            .order(created_at: :desc, id: :desc))
+          serializer.preload_file_request_marks(requests.map(&:id))
+          render json: { data: requests.map { |request| serializer.file_request(request) }, meta: bounded_page_meta(requests) }
+        end
 
         def create
           request, replayed = file_request_actions.create!(params.permit(:title, :category, :employee_id, :payroll_submission_period_ref,
