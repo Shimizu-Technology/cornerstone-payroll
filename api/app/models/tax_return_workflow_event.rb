@@ -59,7 +59,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
 
   # The events for a return's last save: return_created for a new return,
   # otherwise one per changed group. Call it inside the save's transaction.
-  # metadata: extra IDs kept with the creation or the move.
+  # metadata: extra IDs kept with the creation, the move or the changed groups.
   def self.record_return_changes!(tax_return, actor:, metadata: {})
     changes = tax_return.saved_changes.except("updated_at", "created_at")
     if changes.key?("id")
@@ -98,7 +98,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
       cents = (CENTS_FIELDS & changed).to_h { |field| [ field, changes[field] ] }
       events << record!(tax_return, actor, event_type, "#{event_type.delete_suffix('_updated').humanize} updated: " \
         "#{changed.join(', ')}", old_value: old_value, new_value: new_value,
-        metadata: { changed_fields: changed.sort, cents: cents.presence }.compact)
+        metadata: { changed_fields: changed.sort, cents: cents.presence }.compact.merge(metadata))
     end
     events
   end

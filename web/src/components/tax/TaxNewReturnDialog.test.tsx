@@ -8,7 +8,7 @@ import type { TaxWorkflowStage } from '@/services/tax-practice';
 import { TaxNewReturnDialog } from './TaxNewReturnDialog';
 import { TaxPracticeContextProvider } from './TaxPracticeContext';
 
-const mocks = vi.hoisted(() => ({ api: { startReturn: vi.fn(), listClients: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ api: { startReturn: vi.fn(), listClients: vi.fn(), listWorkflowStages: vi.fn() } }));
 vi.mock('@/services/tax-practice', async (original) => ({ ...(await original<object>()), taxPracticeApi: mocks.api }));
 
 const DRAFT = 'tax-practice:3:1:start-return-draft';
@@ -67,7 +67,7 @@ describe('TaxNewReturnDialog', () => {
     await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ id: 99 }));
     expect(mocks.api.startReturn).toHaveBeenCalledTimes(1);
     expect(sent()).toMatchObject({
-      client: { first_name: 'Mina', last_name: 'Demo' }, tax_return: { base_fee_cents: 17500, assigned_to_id: 3, tax_workflow_stage_id: 2 },
+      client: { first_name: 'Mina', last_name: 'Demo' }, tax_return: { base_fee_cents: 17500, assigned_to_id: null, tax_workflow_stage_id: 2 },
       requests: [{ label: 'W-2', category: 'w2' }, { label: 'Bank statement', category: 'other' }],
     });
     expect(sessionStorage.getItem(DRAFT)).toBeNull();
@@ -85,7 +85,7 @@ describe('TaxNewReturnDialog', () => {
   });
 
   it('offers the client we have, and starts for them without touching their record', async () => {
-    const match = { id: 8, name: 'Mina Demo', business_name: null, phone: '671-555-0123', archived: false };
+    const match = { id: 8, name: 'Mina Demo', client_type: 'business', business_name: null, phone: '671-555-0123', archived: false };
     mocks.api.startReturn.mockRejectedValueOnce(refused(409, 'tax_client_exists', { matches: [match] }, 'We already have a Mina Demo.'));
     const { dialog } = open();
     await typePerson();
@@ -95,6 +95,8 @@ describe('TaxNewReturnDialog', () => {
     expect(known.getByText('671-555-0123')).toBeTruthy();
     await userEvent.click(known.getByRole('button', { name: 'Use this client' }));
     expect(dialog.queryByRole('list', { name: 'Clients we have' })).toBeNull();
+    expect(value('Form')).toBe(''); // a business: nobody guesses its form
+    await userEvent.selectOptions(screen.getByLabelText('Form'), '1120');
     await userEvent.click(dialog.getByRole('button', { name: 'Start the return' }));
     await waitFor(() => expect(onStarted).toHaveBeenCalled());
     expect(sent(1).tax_client_id).toBe(8);
@@ -102,7 +104,7 @@ describe('TaxNewReturnDialog', () => {
   });
 
   it('adds another person with the same name only after staff have seen every match', async () => {
-    const match = (id: number, archived = false) => ({ id, name: 'Mina Demo', business_name: null, phone: null, archived });
+    const match = (id: number, archived = false) => ({ id, name: 'Mina Demo', client_type: 'individual', business_name: null, phone: null, archived });
     mocks.api.startReturn
       .mockRejectedValueOnce(refused(409, 'tax_client_exists', { matches: [match(8, true)] }, 'We already have a Mina Demo.'))
       .mockRejectedValueOnce(refused(409, 'tax_client_exists', { matches: [match(12)] }, 'We already have a Mina Demo.'));
@@ -118,6 +120,66 @@ describe('TaxNewReturnDialog', () => {
     await waitFor(() => expect(onStarted).toHaveBeenCalled());
     expect(sent(2).confirmed_client_ids).toEqual([8, 12]);
     expect(new Set([0, 1, 2].map((call) => sent(call).request_key)).size).toBe(1);
+  });
+
+  it('asks again about someone else once the name or phone changes', async () => {
+    const match = { id: 8, name: 'Mina Demo', client_type: 'individual', business_name: null, phone: '671-555-0123', archived: false };
+    mocks.api.startReturn
+      .mockRejectedValueOnce(refused(409, 'tax_client_exists', { matches: [match] }, 'We already have a Mina Demo.'))
+      .mockRejectedValueOnce(refused(422, 'tax_client_invalid', { errors: ['Phone is invalid'] }));
+    const { dialog } = open();
+    await typePerson();
+    await userEvent.click(dialog.getByRole('button', { name: 'Add Mina and start' }));
+    await userEvent.click(await dialog.findByRole('button', { name: /Add another Mina Demo/ }));
+    await dialog.findByText('Phone is invalid. Nothing was saved.');
+    await userEvent.type(screen.getByLabelText('Phone (optional)'), '671-555-0123');
+    await userEvent.click(dialog.getByRole('button', { name: 'Add Mina and start' }));
+    await waitFor(() => expect(mocks.api.startReturn).toHaveBeenCalledTimes(3));
+    expect([1, 2].map((call) => sent(call).confirmed_client_ids)).toEqual([[8], []]);
+  });
+
+  it('loads the stages before starting when the page has none, and saves nothing when it can’t', async () => {
+    mocks.api.listWorkflowStages.mockRejectedValueOnce(new ApiError('Offline', 0)).mockResolvedValue(stages);
+    const { dialog } = open({ stages: [] });
+    await typePerson();
+    await userEvent.click(dialog.getByRole('button', { name: 'Add Mina and start' }));
+    expect(await dialog.findByText(/We couldn’t load your stages, so nothing was saved/)).toBeTruthy();
+    expect(mocks.api.startReturn).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole('button', { name: 'Add Mina and start' }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalled());
+    expect(sent().tax_return.tax_workflow_stage_id).toBe(1);
+  });
+
+  it('guesses no form until the client whose page it opened from has loaded', async () => {
+    const { dialog } = open({ clientId: 5 });
+    expect(value('Form')).toBe('');
+    await userEvent.click(dialog.getByRole('button', { name: 'Start the return' }));
+    expect(await dialog.findByText('Choose the form.')).toBeTruthy();
+    expect(mocks.api.startReturn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the key across a reload when a save with nothing typed was lost, and an agency staff chose', async () => {
+    mocks.api.startReturn.mockRejectedValueOnce(new ApiError('Offline', 0));
+    const rosa = { clientId: 5, client: { id: 5, name: 'Rosa Demo', type: 'individual' as const } };
+    const first = open(rosa);
+    await userEvent.click(first.dialog.getByRole('button', { name: 'Start the return' }));
+    await first.dialog.findByText(/Try again: it won’t be added twice/);
+    first.unmount();
+    const { dialog } = open(rosa);
+    await userEvent.selectOptions(screen.getByLabelText('Agency'), 'federal');
+    await userEvent.selectOptions(screen.getByLabelText('Form'), '1120');
+    await userEvent.click(dialog.getByRole('button', { name: 'Start the return' }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalled());
+    expect(sent(1).request_key).toBe(sent(0).request_key);
+    expect(sent(1).tax_return).toMatchObject({ form_type: '1120', jurisdiction: 'federal' });
+  });
+
+  it('says so when the chosen client is archived', async () => {
+    mocks.api.startReturn.mockRejectedValueOnce(refused(422, 'tax_client_archived'));
+    const { dialog } = open({ clientId: 5, client: { id: 5, name: 'Rosa Demo', type: 'individual' } });
+    await userEvent.click(dialog.getByRole('button', { name: 'Start the return' }));
+    const alert = await dialog.findByText(/This client is archived. Make them active on their page/);
+    await waitFor(() => expect(document.activeElement).toBe(alert));
   });
 
   it('finds a client we have by phone and tells two people with one name apart', async () => {

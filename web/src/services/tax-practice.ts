@@ -560,6 +560,7 @@ export interface TaxReturnStarted {
 export interface TaxClientMatch {
   id: number;
   name: string;
+  client_type: TaxClientType;
   business_name: string | null;
   phone: string | null;
   archived: boolean;
@@ -968,7 +969,7 @@ export const taxPracticeApi = {
   createReturn: (input: TaxReturnCreateInput) =>
     api.post<{ return: TaxReturnDetail }>(`${base}/returns`, { tax_return: input }).then((response) => response.return),
   /** Someone new or a client we have, their return, its fee and the papers to ask for, in one save. */
-  startReturn: (input: TaxReturnStartInput) => api.post<TaxReturnStarted>(`${base}/returns/start`, input),
+  startReturn: (input: TaxReturnStartInput): Promise<TaxReturnStarted> => api.post<TaxReturnStarted>(`${base}/returns/start`, input),
   updateReturn: (id: number, input: TaxReturnInput) =>
     api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input }).then((response) => response.return),
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */

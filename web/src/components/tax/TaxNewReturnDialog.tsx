@@ -29,6 +29,8 @@ import { useSingleFlight } from './useSingleFlight';
 
 const FORM_ID = 'tax-start-return-form';
 const PAPER_MAX = 120;
+/** What the firm's clients are matched on. */
+const IDENTITY: readonly (keyof StartDraft)[] = ['who', 'client_type', 'first_name', 'last_name', 'business_name', 'phone'];
 const JURISDICTIONS: TaxJurisdiction[] = ['guam', 'federal', 'both', 'other'];
 
 /** A client chosen before the form opens. */
@@ -158,7 +160,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
   const draftKey = startReturnDraftKey(context);
   const userId = context.user_id;
   const today = guamToday();
-  const [draft, setDraft] = useState<StartDraft>(() => emptyStartDraft(userId));
+  const [draft, setDraft] = useState<StartDraft>(() => emptyStartDraft());
   const [restored, setRestored] = useState(false);
   const [errors, setErrors] = useState<StartErrors>({});
   const [failure, setFailure] = useState<string>();
@@ -175,15 +177,15 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
     setFailure(undefined);
     setKnown(undefined);
     setSaved(undefined);
-    let stored = readStartDraft(readTaxSession(draftKey), userId);
+    let stored = readStartDraft(readTaxSession(draftKey));
     // What was typed for someone else never carries over to this client.
     if (stored && clientId && (stored.who !== 'have' || stored.tax_client_id !== clientId)) {
       writeTaxSession(draftKey, null);
       stored = null;
     }
     setRestored(Boolean(stored));
-    setDraft(stored ?? { ...emptyStartDraft(userId), ...(clientId ? { who: 'have' as const, tax_client_id: clientId } : {}) });
-  }, [open, draftKey, userId, clientId]);
+    setDraft(stored ?? { ...emptyStartDraft(), ...(clientId ? { who: 'have' as const, tax_client_id: clientId } : {}) });
+  }, [open, draftKey, clientId]);
 
   // The client's name arrives after the form opens when it starts from the client's page.
   useEffect(() => {
@@ -200,10 +202,12 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
   }, [refusals]);
 
   const update = (changes: Partial<StartDraft>) => {
-    const next = { ...draft, ...changes };
+    const fixed = Object.keys(changes) as (keyof StartDraft)[];
+    // Saying "someone else" was about the person typed then.
+    const otherPerson = fixed.some((field) => IDENTITY.includes(field));
+    const next = { ...draft, ...(otherPerson ? { confirmed_client_ids: [] } : {}), ...changes };
     writeTaxSession(draftKey, storedStartDraft(next));
     setDraft(next);
-    const fixed = Object.keys(changes) as (keyof StartDraft)[];
     setErrors((current) => {
       const left = { ...current };
       fixed.forEach((field) => { delete left[field === 'tax_client_id' ? 'client' : field as StartField]; });
@@ -212,7 +216,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
       if (fixed.includes('papers')) delete left.paper;
       return left;
     });
-    if (fixed.some((field) => ['who', 'client_type', 'first_name', 'last_name', 'business_name', 'phone'].includes(field))) setKnown(undefined);
+    if (otherPerson) setKnown(undefined);
     return next;
   };
 
@@ -238,7 +242,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
           form: `${subject} already has a ${sent.tax_year} ${RETURN_TYPE_LABELS[startReturnType(sent)].toLowerCase()} return${form ? ` on Form ${form}` : ''}. Change the year or form.`,
         });
       case 'tax_client_archived':
-        return refuse({ client: 'This client is archived. Make them active on their page before adding a return.' });
+        return refuse({}, 'This client is archived. Make them active on their page before adding a return. Nothing was saved.');
       default: {
         if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
           return refuse({}, 'We couldn’t tell whether that saved. Try again: it won’t be added twice.');
@@ -258,8 +262,19 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
       const found = checkStartDraft(sending, today);
       if (Object.keys(found).length > 0) return refuse(found);
       setErrors({});
+      // The key outlives a reload, even when nothing was typed.
+      writeTaxSession(draftKey, storedStartDraft(sending));
+      let known = stages;
+      if (known.length === 0 && sending.stage_id === null) {
+        // The page's list hasn't loaded, or couldn't. Without it the return would start in no stage.
+        try {
+          known = await taxPracticeApi.listWorkflowStages();
+        } catch {
+          return refuse({}, 'We couldn’t load your stages, so nothing was saved. Check your connection and try again.');
+        }
+      }
       try {
-        const started = await taxPracticeApi.startReturn(startInput(sending, stages, today));
+        const started = await taxPracticeApi.startReturn(startInput(sending, known, today));
         writeTaxSession(draftKey, null);
         onStarted(started.return);
       } catch (error) {
@@ -314,7 +329,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
               matches={known.matches}
               name={newClientName(draft)}
               busy={busy}
-              onUse={(match) => update({ who: 'have', tax_client_id: match.id, client_name: match.name, chosen_type: draft.client_type })}
+              onUse={(match) => update({ who: 'have', tax_client_id: match.id, client_name: match.name, chosen_type: match.client_type })}
               onAddAnother={() => {
                 // Only the people shown here; anyone new to the list is asked about again.
                 const ids = [...new Set([...draft.confirmed_client_ids, ...known.matches.map((match) => match.id)])];
@@ -380,7 +395,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
           <legend className="float-left mb-3 w-full text-sm font-bold text-neutral-950">The return</legend>
           <div className="clear-both grid grid-cols-2 gap-3">
             <Input label="Tax year" inputMode="numeric" maxLength={4} value={draft.tax_year} error={errors.tax_year} onChange={(event) => update({ tax_year: event.target.value.replace(/\D/g, '') })} />
-            <Select label="Form" value={form} error={errors.form} onChange={(event) => update({ form: event.target.value, jurisdiction: null })}>
+            <Select label="Form" value={form} error={errors.form} onChange={(event) => update({ form: event.target.value })}>
               {form === '' && <option value="" disabled>Choose the form</option>}
               {START_FORMS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
               <option value={OTHER_FORM}>Something else</option>

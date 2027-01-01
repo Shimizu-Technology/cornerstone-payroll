@@ -13,7 +13,7 @@ const stage = (id: number, extra: Partial<TaxWorkflowStage> = {}): TaxWorkflowSt
   platform_default_key: null, ...extra,
 } as TaxWorkflowStage);
 const draft = (changes: Partial<StartDraft> = {}): StartDraft => ({
-  ...emptyStartDraft(3), tax_year: '2026', first_name: 'Mina', last_name: 'Demo', ...changes,
+  ...emptyStartDraft(), tax_year: '2026', first_name: 'Mina', last_name: 'Demo', ...changes,
 });
 
 describe('the New return form', () => {
@@ -39,13 +39,15 @@ describe('the New return form', () => {
     expect(startForm(business)).toBe('');
     expect(checkStartDraft(business, TODAY)).toEqual({ form: 'Choose the form.' });
     expect(startForm(draft({ who: 'have', tax_client_id: 5, chosen_type: 'business' }))).toBe('');
+    expect(startForm(draft({ who: 'have', tax_client_id: 5 }))).toBe(''); // not read yet
     expect(startForm(draft({ who: 'have', tax_client_id: 5, chosen_type: 'individual' }))).toBe('1040');
   });
 
   it('starts with the client when papers are asked for, and never in a stage that is off, final or needs a review or signature', () => {
     const stages = [
       stage(9, { position: 0, is_active: false }), stage(1, { requires_signature_before_entry: true }),
-      stage(2, { requires_review_before_entry: true }), stage(3), stage(4, { portal_action_kind: 'documents_needed' }), stage(5, { is_terminal: true }),
+      stage(2, { requires_review_before_entry: true }),
+      stage(6, { position: 25, requests_signature_on_entry: true }), stage(3), stage(4, { portal_action_kind: 'documents_needed' }), stage(5, { is_terminal: true }),
     ];
     expect(startStage(draft(), stages)?.id).toBe(3);
     expect(startStage(draft({ papers: ['W-2'] }), stages)?.id).toBe(4);
@@ -76,7 +78,7 @@ describe('the New return form', () => {
       confirmed_client_ids: [8],
       tax_return: {
         tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'both', priority: 'normal', due_on: '2027-04-15',
-        base_fee_cents: 117550, assigned_to_id: 3, reviewed_by_id: null, notes: null, tax_workflow_stage_id: 4,
+        base_fee_cents: 117550, assigned_to_id: null, reviewed_by_id: null, notes: null, tax_workflow_stage_id: 4,
       },
       requests: [{ label: 'W-2', category: 'w2' }, { label: 'Bank statement', category: 'other' }],
     });
@@ -96,8 +98,8 @@ describe('the New return form', () => {
     const typed = draft({ date_of_birth: '1990-01-02', fee: '175' });
     const stored = storedStartDraft(typed);
     expect(stored).not.toContain('1990');
-    expect(readStartDraft(stored, 3)).toEqual({ ...typed, date_of_birth: '' });
-    expect(readStartDraft('not json', 3)).toBeNull();
-    expect(readStartDraft('[]', 3)).toBeNull();
+    expect(readStartDraft(stored)).toEqual({ ...typed, date_of_birth: '' });
+    expect(readStartDraft('not json')).toBeNull();
+    expect(readStartDraft('[]')).toBeNull();
   });
 });

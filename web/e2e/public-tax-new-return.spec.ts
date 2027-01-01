@@ -47,7 +47,7 @@ class Firm {
       : [];
     if (known.length > 0) {
       return { status: 409, body: { code: 'tax_client_exists', error: `We already have a ${known[0].display_name}.`,
-        matches: known.map((item) => ({ id: item.id, name: item.display_name, business_name: item.business_name, phone: item.phone, archived: false })) } };
+        matches: known.map((item) => ({ id: item.id, name: item.display_name, client_type: item.client_type, business_name: item.business_name, phone: item.phone, archived: false })) } };
     }
     let who = this.clients.find((item) => item.id === input.tax_client_id);
     if (!who) {
@@ -57,7 +57,7 @@ class Firm {
     const started: Json = {
       ...input.tax_return, id: 71 + this.returns.length, tax_client_id: who.id, client_display_name: who.display_name,
       stage: { id: input.tax_return.tax_workflow_stage_id, name: 'Documents Pending', color: null, is_terminal: false },
-      assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: null, signature_status: 'not_needed', payment_status: 'unpaid',
+      assigned_to: input.tax_return.assigned_to_id ? { id: 3, name: 'Example Preparer' } : null, reviewed_by: null, signature_status: 'not_needed', payment_status: 'unpaid',
     };
     this.returns.push(started);
     return { status: 201, body: { return: started, client: who, document_requests: input.requests, client_email: null, repeated: false } };
@@ -128,8 +128,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
   test.describe(`New return at ${viewport.width}px (${name})`, () => {
     test.use({ viewport, hasTouch: mobile, isMobile: mobile });
 
-    const form = (page: Page) => page.getByRole('dialog', { name: 'New return' });
-    const typePerson = async (dialog: Locator, first: string, last: string) => {
+    const form = (page: Page): Locator => page.getByRole('dialog', { name: 'New return' });
+    const typePerson = async (dialog: Locator, first: string, last: string): Promise<void> => {
       await dialog.getByLabel('First name').fill(first);
       await dialog.getByLabel('Last name').fill(last);
     };
@@ -165,7 +165,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       expect(firm.starts).toHaveLength(1);
       expect(firm.starts[0]).toMatchObject({
         client: { first_name: 'Mina', last_name: 'Example', phone: '671-555-0123', mailing_address: '12 Sample Street, Hagåtña' },
-        tax_return: { tax_year: 2026, form_type: '1040', due_on: '2027-04-15', base_fee_cents: 17500, assigned_to_id: 3, tax_workflow_stage_id: 2 },
+        tax_return: { tax_year: 2026, form_type: '1040', due_on: '2027-04-15', base_fee_cents: 17500, assigned_to_id: null, tax_workflow_stage_id: 2 },
         requests: [{ label: 'W-2', category: 'w2' }, { label: 'Photo ID', category: 'id' }],
       });
     });

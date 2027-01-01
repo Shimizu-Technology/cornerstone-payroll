@@ -56,12 +56,13 @@ export interface StartDraft {
   confirmed_client_ids: number[];
 }
 
-export function emptyStartDraft(userId: number): StartDraft {
+/** Nobody is assigned until someone says who prepares it: whoever is assigned, even briefly, can't be its second pair of eyes. */
+export function emptyStartDraft(): StartDraft {
   return {
     key: requestKey(), who: 'new', tax_client_id: null, client_name: '', chosen_type: null, client_type: 'individual',
     first_name: '', last_name: '', business_name: '', mailing_address: '', phone: '', email: '', date_of_birth: '',
     tax_year: defaultTaxYear(), form: null, other_type: 'amended', other_form: '', due_on: null, fee: '',
-    assigned_to_id: String(userId), reviewed_by_id: '', stage_id: null, jurisdiction: null, priority: 'normal', notes: '',
+    assigned_to_id: '', reviewed_by_id: '', stage_id: null, jurisdiction: null, priority: 'normal', notes: '',
     papers: [], paper: '', confirmed_client_ids: [],
   };
 }
@@ -71,21 +72,21 @@ export function storedStartDraft(draft: StartDraft): string {
   return JSON.stringify({ ...draft, date_of_birth: undefined });
 }
 
-export function readStartDraft(raw: string | null, userId: number): StartDraft | null {
+export function readStartDraft(raw: string | null): StartDraft | null {
   if (!raw) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return { ...emptyStartDraft(userId), ...(parsed as Partial<StartDraft>), date_of_birth: '' };
+    return { ...emptyStartDraft(), ...(parsed as Partial<StartDraft>), date_of_birth: '' };
   } catch {
     return null;
   }
 }
 
-/** The form as it stands. A business could file any of several, so nobody's guess is filled in for one. */
+/** The form as it stands: 1040 for a person. A business could file any of several, and a client not chosen or read yet could be one. */
 export function startForm(draft: StartDraft): string {
   if (draft.form !== null) return draft.form;
-  return (draft.who === 'new' ? draft.client_type : draft.chosen_type) === 'business' ? '' : '1040';
+  return (draft.who === 'new' ? draft.client_type : draft.chosen_type) === 'individual' ? '1040' : '';
 }
 
 export function startReturnType(draft: StartDraft): TaxReturnType {
@@ -126,7 +127,8 @@ export function startStage(draft: StartDraft, stages: TaxWorkflowStage[]): TaxWo
   const active = stages.filter((stage) => stage.is_active);
   if (draft.stage_id !== null) return active.find((stage) => String(stage.id) === draft.stage_id);
   const open = active
-    .filter((stage) => !stage.is_terminal && !stage.requires_signature_before_entry && !stage.requires_review_before_entry)
+    .filter((stage) => !stage.is_terminal && !stage.requires_signature_before_entry && !stage.requires_review_before_entry
+      && !stage.requests_signature_on_entry)
     .sort((a, b) => a.position - b.position);
   return (startPapers(draft).length > 0 ? open.find((stage) => stage.portal_action_kind === 'documents_needed') : undefined)
     ?? open.find((stage) => stage.portal_action_kind === 'none') ?? open[0];
@@ -164,7 +166,7 @@ export function checkStartDraft(draft: StartDraft, today: string = guamToday()):
   }
   const year = Number(draft.tax_year);
   if (!Number.isInteger(year) || year < 1990 || year > 2100) errors.tax_year = 'Enter a four-digit tax year.';
-  if (!startForm(draft)) errors.form = 'Choose the form.';
+  if (!startForm(draft) && !errors.client) errors.form = 'Choose the form.';
   if (parseDollarsToCents(draft.fee) === null) errors.fee = 'Enter an amount like 175 or 175.00.';
   if (startPapers(draft).length > MAX_PAPERS) errors.paper = `You can ask for up to ${MAX_PAPERS} papers here. Ask for the rest on the return.`;
   return errors;

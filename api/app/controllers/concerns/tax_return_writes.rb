@@ -34,14 +34,15 @@ module TaxReturnWrites
     nil
   end
 
-  # Staff may say which day the taxpayer signed (a paper form is often
-  # recorded later). It never falls after today in Guam.
-  def refuse_future_signing!
-    return unless @tax_return.signed_at_changed? && @tax_return.signed_at.present?
-    return if @tax_return.signed_at <= Time.current.in_time_zone("Pacific/Guam").end_of_day
+  # Staff may say which day the taxpayer signed or the return was filed
+  # (both are often recorded later). Neither falls after today in Guam.
+  def refuse_future_dates!(tax_return)
+    today_ends = Time.current.in_time_zone("Pacific/Guam").end_of_day
+    future = %i[signed_at filed_at].select { |field| tax_return.attribute_changed?(field) && tax_return[field]&.after?(today_ends) }
+    return if future.empty?
 
-    @tax_return.errors.add(:signed_at, "can't be in the future")
-    raise ActiveRecord::RecordInvalid, @tax_return
+    future.each { |field| tax_return.errors.add(field, "can't be in the future") }
+    raise ActiveRecord::RecordInvalid, tax_return
   end
 
   def refuse_archived_client
@@ -133,6 +134,8 @@ module TaxReturnWrites
         render_signature_refused(tax_return)
       elsif (code = tax_return.review_refusal)
         render_review_refused(tax_return, code)
+      elsif tax_return.errors.of_kind?(:tax_year, :taken)
+        render_tax_refused(code: "tax_return_duplicate", record: tax_return)
       else
         render_tax_refused(code: "tax_return_invalid", record: tax_return)
       end

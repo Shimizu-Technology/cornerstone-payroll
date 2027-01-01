@@ -16,9 +16,9 @@ module Api
       # - A new client with the name or phone of one the firm has is offered
       #   back (409 tax_client_exists, with matches) until confirmed_client_ids
       #   names every match, so the second yes is about clients staff have seen.
-      # - request_key makes a repeated request answer with what the first one
-      #   saved (200, repeated), or 409 start_already_saved when the details
-      #   changed in between. It is kept in the return's "created" history
+      # - request_key makes a person's repeated request answer with what their
+      #   first one saved (200, repeated), or 409 start_already_saved when the
+      #   details changed in between. It is kept in the return's "created" history
       #   entry, which nothing can edit, with a keyed digest of the details.
       # - Starts in one firm take turns, so two people can't both miss the other.
       class TaxReturnStartsController < BaseController
@@ -58,6 +58,7 @@ module Api
             stop_if_repeated!
             client = client ? add_client!(client) : existing_client!
             tax_return.assign_attributes(return_attributes(client))
+            refuse_future_dates!(tax_return)
             add_return!(tax_return)
             requests = ask_for(tax_return, items) { |recorded| notice = recorded } if items.any?
           end
@@ -117,9 +118,12 @@ module Api
           )
         end
 
+        # Only among this person's own starts: a key is theirs, and their
+        # entries are found by index while the firm's lock is held.
         def stop_if_repeated!
           event = TaxReturn.uncached do
-            TaxReturnWorkflowEvent.for_organization(tax_organization).where(event_type: "return_created")
+            TaxReturnWorkflowEvent.for_organization(tax_organization)
+              .where(actor_user_id: current_user.id, event_type: "return_created")
               .find_by("tax_return_workflow_events.metadata ->> 'request_key' = ?", request_key)
           end
           return unless event
@@ -151,7 +155,7 @@ module Api
 
         def confirmed_client_ids
           ids = params[:confirmed_client_ids]
-          ids.is_a?(Array) ? ids.first(500).filter_map { |id| tax_record_id(id) } : []
+          ids.is_a?(Array) ? ids.filter_map { |id| tax_record_id(id) } : []
         end
 
         def return_attributes(client)
@@ -179,7 +183,7 @@ module Api
             JSON.generate(TimeTracking::CanonicalPayload.canonicalize(
               tax_client_id: params[:tax_client_id].to_s, client: (client_params.to_h if new_client?),
               tax_return: return_params.to_h, stage: params.dig(:tax_return, :tax_workflow_stage_id).to_s,
-              requests: Array(params[:requests]).map { |item| item.permit(*DOCUMENT_REQUEST_FIELDS).to_h }
+              requests: (params[:requests].presence || []).map { |item| item.permit(*DOCUMENT_REQUEST_FIELDS).to_h }
             )))
         end
 
@@ -203,7 +207,8 @@ module Api
           error = same_name ? "We already have a #{same_name.spoken_name}." :
             "We already have #{known.first.spoken_name} with the same phone or business."
           render json: { error: error, code: "tax_client_exists", matches: known.map { |match|
-            { id: match.id, name: match.spoken_name, business_name: match.business_name, phone: match.phone, archived: match.archived? }
+            { id: match.id, name: match.spoken_name, client_type: match.client_type, business_name: match.business_name, phone: match.phone,
+              archived: match.archived? }
           } }, status: :conflict
         end
 
