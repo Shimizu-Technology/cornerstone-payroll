@@ -18,6 +18,11 @@ const VIEWPORTS = [
 const EVIDENCE_DIR = '../evidence/supervisor-forgotten-clock-out';
 const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
+async function captureTimePages(page: Page, name: string, width: number): Promise<void> {
+  const dir = process.env.P273_EVIDENCE_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/${width}-${name}.png`, animations: 'disabled' });
+}
+
 async function capture(page: Page, name: string, width: number): Promise<void> {
   if (process.env.CAPTURE_EVIDENCE !== '1') return;
   mkdirSync(EVIDENCE_DIR, { recursive: true });
@@ -124,7 +129,7 @@ const hours = (from: string, to: string): WorkforceHoursPreview => ({
   reference: 'demo0ref0001', generated_at: '2026-12-17T10:00:00+10:00',
 });
 
-async function mockSupervisor(page: Page): Promise<{ clockOuts: unknown[] }> {
+async function mockSupervisor(page: Page, leaveAvailable = false): Promise<{ clockOuts: unknown[] }> {
   const clockOuts: unknown[] = [];
   let closed = false;
   await mockPhoneLayoutApi(page);
@@ -133,7 +138,7 @@ async function mockSupervisor(page: Page): Promise<{ clockOuts: unknown[] }> {
   })));
   await page.route('**/api/v1/supervisor/context', (route) => route.fulfill(json({
     user: { id: 4, name: 'Demo Supervisor', email: 'supervisor@example.test' },
-    companies: [{ id: 1, name: 'Demo Bakery Co', demo: true, leave_requests_available: false, today_available: true, statements_available: false }],
+    companies: [{ id: 1, name: 'Demo Bakery Co', demo: true, leave_requests_available: leaveAvailable, today_available: true, statements_available: false }],
     employee_app_url: null,
   })));
   await page.route('**/api/v1/supervisor/today', (route) => route.fulfill(json(today(closed ? [worker(2), onLunch] : [forgot, worker(2), onLunch]))));
@@ -225,6 +230,103 @@ for (const viewport of VIEWPORTS) {
       await capture(page, 'review-drawer-clock-out', viewport.width);
     });
 
+    test('P273 Review shifts shows estimates and weekly overtime with every approval control in reach', async ({ page }) => {
+      await mockSupervisor(page);
+      const estimatedEnd = '2026-12-15T20:00:00+10:00';
+      const week = {
+        ...cleanWaitingShift.pay_policy,
+        workweek: { ...cleanWaitingShift.pay_policy.workweek, workweek_started_on: DATES.workweek_started_on },
+      };
+      const estimated = reviewShift('301', 'Employee 01', {
+        original: { ...cleanWaitingShift.original, ...DATES, clocked_in_at: IN, clocked_out_at: estimatedEnd, worked_seconds: 43_200 },
+        effective: { ...cleanWaitingShift.effective, ...DATES, clocked_in_at: IN, clocked_out_at: estimatedEnd, worked_seconds: 43_200 },
+        pay_policy: week,
+        compensable_time: {
+          ...cleanWaitingShift.compensable_time, known_compensable_worked_seconds: 43_200,
+          weekly_worked_seconds: 153_000, weekly_overtime_seconds: 9_000,
+        },
+        auto_closure: {
+          id: '51', author: 'system', threshold_hours: 12, original_clocked_in_at: IN,
+          closed_at: estimatedEnd, detected_at: '2026-12-15T20:05:00+10:00',
+          prior_status: 'working', required_details_missing: false, missing_details: [], period_locked: false,
+          reason: 'No clock-out after 12 hours',
+        },
+      });
+      const shift = reviewShift('302', 'Employee 01', {
+        clock_subject_id: estimated.clock_subject_id,
+        pay_policy: week,
+        compensable_time: { ...estimated.compensable_time, known_compensable_worked_seconds: 28_799 },
+      });
+      await page.route(/\/api\/v1\/supervisor\/timekeeping_reviews(\?.*)?$/, (route) => route.fulfill(json({
+        ...workspace([estimated, shift]), review_batches_available: true,
+      })));
+      await page.goto('/supervisor/shifts');
+      const bulk = page.getByTestId('bulk-review-bar');
+      await expect(bulk).toBeVisible();
+      await page.getByTestId('review-filter-chips').evaluate((node) => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      await captureTimePages(page, 'review-controls', viewport.width);
+      const row = page.getByTestId('shift-row-301');
+      await row.evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await captureTimePages(page, 'review-shifts', viewport.width);
+      const overflow = await bulk.evaluate((node) => node.scrollWidth - node.clientWidth);
+      expect.soft(overflow).toBe(0);
+      await expect.soft(row.getByText('Clock-out missing')).toBeVisible({ timeout: 2_000 });
+      await expect(page.getByText('42.5 hours this week, 2.5 overtime')).toHaveCount(1);
+      await expectNoSidewaysScroll(page);
+    });
+
+    test('P273 Team hours calls out estimated totals and exposes all figures', async ({ page }) => {
+      await mockSupervisor(page);
+      const report = hours('2026-12-10', '2026-12-17');
+      const [workerWithEstimate, otherWorker] = report.workers;
+      await page.route('**/api/v1/supervisor/timekeeping_workforce_exports?**', (route) => route.fulfill(json({
+        ...report,
+        workers: [
+          { ...workerWithEstimate, totals: { ...workerWithEstimate.totals, approved_hours: '63.15', pending_hours: '12.00' } },
+          otherWorker,
+        ],
+        totals: { ...report.totals, approved_hours: '138.29', pending_hours: '12.00' },
+        rows: [{
+          shift_id: 301, clock_subject_id: 702, employee_id: 2, worker_name: 'Employee 02',
+          review_group: { id: 3, name: 'North Operations' }, work_date: '2026-12-15',
+          clocked_in_at: IN, clocked_out_at: '2026-12-15T20:00:00+10:00', corrected: false,
+          clock_out_missing: true, review_status: 'pending', counted: true, worked_seconds: 43_200,
+        }],
+      })));
+      await page.goto('/supervisor/hours');
+      const figures = page.getByRole('region', { name: 'Totals' });
+      await expect(figures).toBeVisible();
+      await figures.evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await captureTimePages(page, 'team-hours-totals', viewport.width);
+      const byWorker = page.getByRole('table');
+      await byWorker.evaluate((node) => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      await captureTimePages(page, 'team-hours-workers', viewport.width);
+      await expect(byWorker.getByText(/Clock-out missing · 12.00 h estimated/)).toBeVisible();
+      expect(await byWorker.getByRole('cell').first().evaluate((cell) => getComputedStyle(cell).whiteSpace)).toBe('normal');
+      await expect(figures.getByText('Includes 12.00 h of unconfirmed time')).toBeVisible();
+      expect(await byWorker.evaluate((node) => node.parentElement!.scrollWidth - node.parentElement!.clientWidth)).toBe(0);
+      await expectNoSidewaysScroll(page);
+    });
+
+    test('P273 a passed time-off date stays visible with a clear label', async ({ page }) => {
+      await mockSupervisor(page, true);
+      await page.route('**/api/v1/supervisor/timekeeping_leave_requests?**', (route) => route.fulfill(json({
+        company_id: 1, status_filter: 'open', supervisor_view: true, can_resolve_schedule_conflicts: false,
+        undo_minutes: 15, leave_types: [], server_time: '2026-12-17T10:00:00+10:00', requests: [{
+          id: 1, version: 0, leave_type: 'vacation', leave_type_label: 'Vacation', other_description: null, note: null,
+          start_date: '2026-12-16', end_date: '2026-12-16', partial_day: false, day_count: 1,
+          starts_at: '2026-12-16T00:00:00+10:00', ends_at: '2026-12-17T00:00:00+10:00',
+          status: 'pending', status_label: 'Waiting for review', employee: { id: 1, full_name: 'Employee 01' },
+          can_decide: true, self_review_blocked: false, schedule_conflicts: [], history: [],
+        }],
+      })));
+      await page.goto('/supervisor/leave');
+      await expect(page.getByText('Employee 01', { exact: true })).toBeVisible();
+      await captureTimePages(page, 'passed-time-off', viewport.width);
+      await expect(page.getByText('This day has passed')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
+    });
+
     test('Team hours: this and last pay period with their dates, and the rounding note beside the total', async ({ page }) => {
       await mockSupervisor(page);
       await page.goto('/supervisor/hours');
@@ -237,7 +339,7 @@ for (const viewport of VIEWPORTS) {
       await capture(page, 'team-hours-pay-periods', viewport.width);
 
       const note = page.getByTestId('team-hours-rounding-note');
-      await expect(note).toHaveText(ROUNDING_NOTE);
+      await expect(note).toHaveText('Hours are rounded to two decimals per shift and per total.');
       await note.scrollIntoViewIfNeeded();
       await capture(page, 'team-hours-total-rounding', viewport.width);
     });

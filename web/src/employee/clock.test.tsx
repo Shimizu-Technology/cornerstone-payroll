@@ -8,6 +8,7 @@ vi.hoisted(() => {
 });
 
 import EmployeeApp from '../EmployeeApp';
+import { formatSecondsAsHours } from '@/services/timekeeping-reviews';
 
 interface RouteContext {
   method: string;
@@ -268,7 +269,7 @@ describe('employee phone clock UI', () => {
     // UI-07: the banner mounts below the primary action, so Clock in never moves (audit SF-3).
     expect(clockInButton.compareDocumentPosition(lostBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The landing shows the live Guam date and time next to the zone label (audit SF-5).
-    expect(screen.getByTestId('clock-live-time').textContent).toBe('Now Sat, Dec 5, 9:00 AM ChST');
+    expect(screen.getByTestId('clock-live-time').textContent).toBe('Now Sat, Dec 5, 9:00 AM Guam time');
     const retryButton = screen.getByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -1956,6 +1957,34 @@ describe('employee phone clock UI', () => {
     expect((screen.getByLabelText(/Clock-out time/i) as HTMLInputElement).value).toBe('');
     expect((screen.getByLabelText(/What happened/i) as HTMLTextAreaElement).value).toBe('');
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the same finished overnight shift as 8 hours on the clock and in review', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const workedSeconds = 28_799;
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 19, company_name: 'Test Company', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Test Worker', status: 'active', features: { phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out', can_clock: true, timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T06:00:00+10:00', local_date: '2026-12-06',
+        practice_choices: { clients: [] },
+        recent_shifts: [{
+          id: '1040', status: 'completed', timezone: 'Pacific/Guam',
+          clocked_in_at: '2026-12-05T22:00:00+10:00', clocked_out_at: '2026-12-06T05:59:59+10:00',
+          clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-06',
+          workweek_started_on: '2026-11-29', crosses_midnight: true, worked_seconds: workedSeconds,
+          punches: [], breaks: [], exceptions: [],
+        }],
+      }),
+    }));
+
+    render(<EmployeeApp />);
+    const shifts = await screen.findByRole('list', { name: 'Recent shifts' });
+    expect(within(shifts).getByTestId('shift-times').textContent).toMatch(/ · 8h$/);
+    expect(formatSecondsAsHours(workedSeconds)).toBe('8.00 h');
+    expect(screen.queryByRole('link', { name: /Log my day/ })).toBeNull();
   });
 
   it('lets a worker select the Guam workday for a waiver before an overnight shift ends', async () => {

@@ -1,4 +1,5 @@
 import { STRINGS, type StringKey } from './strings.en';
+import { workDurationParts } from '@/lib/work-duration';
 
 export type StringParams = Record<string, string | number>;
 
@@ -61,10 +62,8 @@ export function secondsWords(seconds: number): string {
 }
 
 /** "3 h 12 min" or "34 min". Durations past an hour are never written in minutes alone. */
-export function durationShort(totalSeconds: number): string {
-  const sec = Math.max(0, Math.floor(totalSeconds));
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
+export function durationShort(totalSeconds: number, roundDown = false): string {
+  const { hours: h, minutes: m } = workDurationParts(Math.max(0, totalSeconds), roundDown);
   return h ? t('dur.hm', { h, m }) : t('dur.m', { m });
 }
 

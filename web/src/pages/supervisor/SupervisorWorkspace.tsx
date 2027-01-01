@@ -229,7 +229,7 @@ export default function SupervisorWorkspace(): ReactElement {
           </div>
           {hasCompanies && (
             <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-              <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
+              <nav aria-label="Supervisor" className="grid min-w-0 grid-cols-2 gap-1 sm:flex sm:flex-wrap">
                 {todayOpen && <NavLink to={TODAY_PATH} className={navLinkClass}>Today</NavLink>}
                 <NavLink to={REVIEW_PATH} className={navLinkClass}>Review shifts</NavLink>
                 {leaveOpen && <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>}

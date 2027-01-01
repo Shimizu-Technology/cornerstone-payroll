@@ -552,7 +552,7 @@ function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkS
 }
 
 function SessionRow({ session, open, onOpen, ctx, onSaved }: {
-  session: WorkSession; open: boolean; onOpen: (shiftId: string | null) => void; ctx: FormContext; onSaved: (log: SavedWorkLog) => void;
+  session: WorkSession; open: boolean; onOpen: (shiftId: string | null) => void; ctx: FormContext | null; onSaved: (log: SavedWorkLog) => void;
 }): ReactElement {
   const range = `${timeLabel(session.clockedInAt)} – ${timeLabel(session.clockedOutAt)}`;
   return (
@@ -565,7 +565,7 @@ function SessionRow({ session, open, onOpen, ctx, onSaved }: {
             {session.startedUnder && ` · started under ${session.startedUnder.clientName}`}
           </p>
         </div>
-        {session.workLog ? <Chip tone="good">Split</Chip> : session.splittable && !open && (
+        {session.workLog ? <Chip tone="good">Split</Chip> : ctx && session.splittable && !open && (
           <EmpButton variant="secondary" className="emp-btn-small" onClick={() => onOpen(session.shiftId)} disabled={ctx.disabled}>
             <Scissors aria-hidden="true" className="size-4" />
             Split
@@ -573,7 +573,7 @@ function SessionRow({ session, open, onOpen, ctx, onSaved }: {
         )}
       </div>
       {session.workLog && <div className="mt-2"><SavedLines log={session.workLog} /></div>}
-      {open && !session.workLog && (
+      {ctx && open && !session.workLog && (
         <div className="mt-3">
           <SplitForm ctx={ctx} session={session} onSaved={onSaved} />
           <EmpButton variant="quiet" className="emp-btn-small mt-2" onClick={() => onOpen(null)}>Close without saving</EmpButton>
@@ -594,7 +594,6 @@ export function WorkLinesScreen(): ReactElement {
     { refreshOnEntry: true },
   );
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'split' ? 'split' : 'day';
   const openShift = params.get('shift');
   const [drafts, setDrafts] = useState<WorkLineDrafts>(() => readWorkLineDrafts(linkId));
   const [splitSaved, setSplitSaved] = useState<string | null>(null);
@@ -636,14 +635,16 @@ export function WorkLinesScreen(): ReactElement {
 
   if (!enabled) {
     return (
-      <Page title="Log my day" before={back}>
+      <Page title="Work details" before={back}>
         <Card><Placeholder icon={ClipboardList} title="Work lines are not available"><p>Time clock is not turned on for this {contractor ? 'company' : 'employer'}.</p></Placeholder></Card>
       </Page>
     );
   }
 
   const catalog = data?.catalog ?? null;
-  const ctx: FormContext | null = data && catalog ? { linkId, data, catalog, drafts, updateDrafts, reload, disabled: readOnly } : null;
+  const hasClients = Boolean(catalog?.clients.length);
+  const tab = !hasClients || params.get('tab') === 'split' ? 'split' : 'day';
+  const ctx: FormContext | null = hasClients && data && catalog ? { linkId, data, catalog, drafts, updateDrafts, reload, disabled: readOnly } : null;
 
   const onDaySaved = (log: SavedWorkLog): void => {
     const latest = dataRef.current;
@@ -657,8 +658,8 @@ export function WorkLinesScreen(): ReactElement {
   };
 
   return (
-    <Page title="Log my day" before={back}>
-      <div role="tablist" aria-label="Work lines" className="emp-work-tabs" data-scroll-row>
+    <Page title="Work details" before={back}>
+      {hasClients && <div role="tablist" aria-label="Work lines" className="emp-work-tabs" data-scroll-row>
         <button type="button" role="tab" aria-selected={tab === 'day'} className={cn('emp-work-tab', tab === 'day' && 'emp-work-tab-active')}
           onClick={() => select({ tab: 'day' })}>
           <CalendarDays aria-hidden="true" className="size-4" />
@@ -667,13 +668,13 @@ export function WorkLinesScreen(): ReactElement {
         <button type="button" role="tab" aria-selected={tab === 'split'} className={cn('emp-work-tab', tab === 'split' && 'emp-work-tab-active')}
           onClick={() => select({ tab: 'split' })}>
           <Scissors aria-hidden="true" className="size-4" />
-          Split a session
+          Split a shift
         </button>
-      </div>
+      </div>}
 
       {state.status === 'loading' && <Card><SkeletonRows rows={4} label="Loading your work lines" /></Card>}
       {state.status === 'error' && <Card><LoadProblem kind={state.kind} onRetry={reload} what="your work lines" /></Card>}
-      {data && !ctx && (
+      {data && !hasClients && (
         <Card>
           <Placeholder icon={ClipboardList} title="Client choices aren't set up yet">
             <p>{contractor
@@ -683,36 +684,36 @@ export function WorkLinesScreen(): ReactElement {
         </Card>
       )}
 
-      {ctx && data && tab === 'day' && (
-        <>
-          <Card title="Log my day">
-            <p className="mb-4 text-neutral-600">Add a line for each client and task you worked on. Lines are saved on this device until you submit them.</p>
-            <DayLogForm key={linkId} ctx={ctx} onSaved={onDaySaved} />
-          </Card>
-          <Card title="Submitted days">
-            {data.dayLogs.length === 0 ? <p className="text-neutral-600">Nothing submitted in the last 31 days.</p> : (
-              <ul className="emp-time-list" aria-label="Submitted days">
-                {data.dayLogs.map((log) => (
-                  <li key={log.id} className="emp-time-row flex-col">
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <p className="font-semibold">{dateLabel(log.workDate)} · {durationLabel(log.totalMinutes)}</p>
-                      {reviewChip(log, contractor)}
-                    </div>
-                    <div className="w-full"><SavedLines log={log} /></div>
-                  </li>
-                ))}
-              </ul>
+      {ctx && tab === 'day' && (
+        <Card title="Log my day">
+          <p className="mb-4 text-neutral-600">Add a line for each client and task you worked on. Lines are saved on this device until you submit them.</p>
+          <DayLogForm key={linkId} ctx={ctx} onSaved={onDaySaved} />
+        </Card>
+      )}
+      {data && (tab === 'day' || (!hasClients && data.dayLogs.length > 0)) && (
+        <Card title="Submitted days">
+          {data.dayLogs.length === 0 ? <p className="text-neutral-600">Nothing submitted in the last 31 days.</p> : (
+            <ul className="emp-time-list" aria-label="Submitted days">
+              {data.dayLogs.map((log) => (
+                <li key={log.id} className="emp-time-row flex-col">
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <p className="font-semibold">{dateLabel(log.workDate)} · {durationLabel(log.totalMinutes)}</p>
+                    {reviewChip(log, contractor)}
+                  </div>
+                  <div className="w-full"><SavedLines log={log} /></div>
+                </li>
+              ))}
+            </ul>
             )}
           </Card>
-        </>
       )}
 
-      {ctx && data && tab === 'split' && (
-        <Card title="Recent sessions">
-          <p className="mb-4 text-neutral-600">Split a finished session across clients and tasks. Your worked time stays the same.</p>
+      {data && tab === 'split' && (hasClients || data.sessions.length > 0) && (
+        <Card title="Recent shifts">
+          {ctx && <p className="mb-4 text-neutral-600">Split a finished shift across clients and tasks. Your worked time stays the same.</p>}
           <div className="emp-work-message-slot">{splitSaved && <FormMessage tone="good">{splitSaved}</FormMessage>}</div>
-          {data.sessions.length === 0 ? <p className="text-neutral-600">No finished sessions in the last 31 days.</p> : (
-            <ul className="space-y-3" aria-label="Recent sessions">
+          {data.sessions.length === 0 ? <p className="text-neutral-600">No finished shifts in the last 31 days.</p> : (
+            <ul className="space-y-3" aria-label="Recent shifts">
               {data.sessions.map((row) => (
                 <SessionRow key={row.shiftId} session={row} open={openShift === row.shiftId} ctx={ctx}
                   onOpen={(shiftId) => { setSplitSaved(null); select({ shift: shiftId }); }} onSaved={onSplitSaved} />

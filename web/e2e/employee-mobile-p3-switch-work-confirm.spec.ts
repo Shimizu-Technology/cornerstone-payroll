@@ -78,7 +78,7 @@ for (const size of SIZES) {
 
       await open.click();
       await expect(switcher.getByRole('heading', { name: 'Switch to Front counter?' })).toBeFocused();
-      await expect(switcher).toContainText(/Prep line ends at 3:4\d PM ChST and Front counter starts now\./);
+      await expect(switcher).toContainText(/Prep line ends at 3:4\d PM Guam time and Front counter starts now\./);
       for (const name of ['Switch', 'Cancel']) {
         const box = (await switcher.getByRole('button', { name, exact: true }).boundingBox())!;
         expect(box.height, `${name} height`).toBeGreaterThanOrEqual(44);

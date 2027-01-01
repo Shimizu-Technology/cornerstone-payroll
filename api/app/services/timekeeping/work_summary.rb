@@ -30,7 +30,7 @@ module Timekeeping
       "submitted" => "Submitted"
     }.freeze
     SOURCE_LABELS = {
-      "clock" => "Clock sessions",
+      "clock" => "Time clock shifts",
       "day_log" => "Log my day",
       "time_only" => "Time for costing"
     }.freeze
@@ -457,17 +457,16 @@ module Timekeeping
       end
 
       rows = [
-        "Includes your finished clock sessions and your Log my day submissions in this period.",
-        "Only approved time has been reviewed. Pending, needs-correction and denied time is not approved.",
-        "This is a work summary, not a pay statement."
+        "Includes finished shifts and time you sent through Log my day.",
+        "Time marked Approved has been reviewed. See Pay for your pay stubs."
       ]
       if open_sessions.positive?
-        rows << "#{open_sessions} #{open_sessions == 1 ? 'session is' : 'sessions are'} still open and not included until you clock out."
+        rows << "#{open_sessions} #{open_sessions == 1 ? 'shift is' : 'shifts are'} still open. The hours will show here when you clock out."
       end
       if adjusted
-        rows << "A manager changed a session's worked time after it was split. The difference is listed under Unassigned until the split is corrected."
+        rows << "A manager changed the worked time after a shift was split. The difference stays under Unassigned until the split is fixed."
       end
-      rows << "Lines saved on your device but not submitted are not included."
+      rows << "Send any drafts saved on this device to include them here."
       rows
     end
   end

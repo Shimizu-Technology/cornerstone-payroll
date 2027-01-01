@@ -95,7 +95,8 @@ describe('ClientRaises', () => {
     fireEvent.click(save);
     await waitFor(() => expect(item('Avery Sample').textContent).toContain('Declined · Sam Staff: Check the amount'));
     expect(api.declineRaise).toHaveBeenLastCalledWith('4', { employee_id: 1, key: 'raise-1', reason: 'Check the amount' });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+    // React reports this from an effect, which can run just after the row's text changes.
+    await waitFor(() => expect(onUnsavedChange).toHaveBeenLastCalledWith(false));
     expect(screen.getByText('All decided')).toBeTruthy();
   });
 

@@ -181,7 +181,7 @@ describe('phone clock UX pack (AP-3)', () => {
     const recovery = (await screen.findByRole('heading', { name: 'Fix a missed punch' })).closest('section')!;
     const kind = within(recovery).getByRole('combobox', { name: 'What to fix' }) as HTMLSelectElement;
     expect(kind.value).toBe('missed_clock_out');
-    const endTime = within(recovery).getByLabelText('Clock-out time (ChST)') as HTMLInputElement;
+    const endTime = within(recovery).getByLabelText('Clock-out time (Guam time)') as HTMLInputElement;
     await waitFor(() => expect(document.activeElement).toBe(endTime));
     expect(endTime.value).toBe('');
   });
@@ -294,7 +294,7 @@ describe('phone clock UX pack (AP-3)', () => {
     await user.click(within(card).getByRole('button', { name: 'Log completed work' }));
     const form = within(card).getByTestId('completed-work-form');
     expect(within(form).queryByRole('combobox', { name: 'Why it was missed' })).toBeNull();
-    const date = within(form).getByLabelText('Date (ChST)') as HTMLInputElement;
+    const date = within(form).getByLabelText('Date (Guam time)') as HTMLInputElement;
     await user.clear(date);
     await user.type(date, '2026-12-06');
     await user.type(within(form).getByLabelText('Start time'), '22:00');
@@ -390,7 +390,7 @@ describe('phone clock UX pack (AP-3)', () => {
     const recovery = (await screen.findByRole('heading', { name: 'Fix a missed punch' })).closest('section')!;
     const kind = await within(recovery).findByRole('combobox', { name: 'What to fix' }) as HTMLSelectElement;
     expect(kind.value).toBe('missed_clock_out');
-    const endTime = within(recovery).getByLabelText('Clock-out time (ChST)') as HTMLInputElement;
+    const endTime = within(recovery).getByLabelText('Clock-out time (Guam time)') as HTMLInputElement;
     await waitFor(() => expect(document.activeElement).toBe(endTime));
     expect(endTime.value).toBe('');
   });

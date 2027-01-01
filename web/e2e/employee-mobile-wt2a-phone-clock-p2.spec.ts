@@ -206,7 +206,7 @@ for (const width of [390, 1280]) {
       const form = page.getByTestId('completed-work-form');
       await form.getByLabel('Completed work site').selectOption('102');
       await form.getByLabel('Completed work category').selectOption('201');
-      await form.getByLabel('Date (ChST)').fill('2026-12-06');
+      await form.getByLabel('Date (Guam time)').fill('2026-12-06');
       await form.getByLabel('Start time').fill('09:00');
       await form.getByLabel('End time').fill('12:00');
       await form.getByLabel('Note (optional)').fill('Prep for the lunch rush');

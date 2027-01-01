@@ -93,7 +93,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/companies/1/timekeeping-review');
       await expect(page.getByRole('heading', { level: 1, name: 'Review shifts' })).toBeVisible();
       const bar = page.getByTestId('bulk-review-bar');
-      await expect(bar.getByText('Up to 100 at a time · all or nothing')).toBeVisible();
+      await expect(bar.getByText('Up to 100 shifts at a time')).toBeVisible();
       await bar.getByLabel('Select every eligible shift on this page').check();
       await bar.getByRole('button', { name: 'Approve selected' }).click();
 

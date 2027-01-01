@@ -268,7 +268,8 @@ RSpec.describe "Timekeeping pay-period work summary and downloads", type: :reque
         "approved" => 120, "pending" => 365, "needs_correction" => 0, "denied" => 0
       )
       expect(totals["by_source"].transform_values { |value| value["minutes"] }).to eq("clock" => 410, "day_log" => 75)
-      expect(body["notes"]).to include("Only approved time has been reviewed. Pending, needs-correction and denied time is not approved.")
+      expect(body["notes"]).to include("Includes finished shifts and time you sent through Log my day.",
+        "Time marked Approved has been reviewed. See Pay for your pay stubs.")
       expect(all_keys(body).select { |key| key.split("_").intersect?(%w[rate wage wages gross salary pay ssn tax]) }).to be_empty
     end
 
@@ -335,7 +336,7 @@ RSpec.describe "Timekeeping pay-period work summary and downloads", type: :reque
       expect(body.dig("totals", "minutes")).to eq(505)
       expect(body.dig("totals", "by_status", "approved", "minutes")).to eq(0)
       expect(body.dig("totals", "by_status", "pending", "minutes")).to eq(505)
-      expect(body["notes"]).to include(a_string_including("changed a session's worked time after it was split"))
+      expect(body["notes"]).to include(a_string_including("changed the worked time after a shift was split"))
     end
 
     it "never shows an approval as approved once a neighboring session changes the evidence it was made on" do
@@ -404,7 +405,7 @@ RSpec.describe "Timekeeping pay-period work summary and downloads", type: :reque
         expect(response).to have_http_status(:created), response.body
       end
       summary_get
-      expect(response.parsed_body["notes"]).to include("1 session is still open and not included until you clock out.")
+      expect(response.parsed_body["notes"]).to include("1 shift is still open. The hours will show here when you clock out.")
       expect(response.parsed_body.dig("totals", "minutes")).to eq(485)
     end
 

@@ -345,156 +345,142 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
           )}
         </div>
       ) : (
-        <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="devices-table-scroll">
-          <table className="w-full min-w-[820px] border-separate border-spacing-0 text-sm">
-            <caption className="sr-only">Time clocks</caption>
-            <thead>
-              <tr>
-                {/* Sticky header and first column (UI-03). */}
-                <th scope="col" className="sticky left-0 top-0 z-20 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Time clock</th>
-                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Site</th>
-                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Status</th>
-                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Setup ends</th>
-                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {liveDevices.map((device) => {
-                const timeZone = timeZoneBySite.get(device.site_id);
-                const pause = devicePause(device, companyLock, now);
-                const ownPause = pause?.scope === 'device';
-                const delay = device.lock?.state === 'delay';
-                const endsIn = setupEndsInDays(device, now);
-                const renewReason = renewBlockedReason(device, now, timeZone);
-                const rowBusy = busy?.deviceId === device.id ? busy.action : null;
-                const countText = pauseCountText(device.pause_count_24h);
-                return (
-                  <tr key={device.id} data-testid={`device-row-${device.id}`} className="align-top">
-                    <th scope="row" className="sticky left-0 z-10 border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">
-                      {device.name}
-                    </th>
-                    <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">{device.site_name ?? 'Unknown'}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
-                      <p data-testid={`device-status-${device.id}`}>{deviceStatusLabel(device)}</p>
-                      <div className="mt-1 flex flex-col items-start gap-1">
-                        {pause && (
-                          <>
-                            <Badge variant="danger" className="bg-red-600 text-white">
-                              {isManagerLock(pause)
-                                ? <><Lock aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Locked</>
-                                : <><ShieldAlert aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Paused</>}
-                            </Badge>
-                            <p className="text-xs text-red-800">
-                              {pause.scope === 'company' && !isManagerLock(pause) ? 'All time clocks paused. ' : ''}{pauseDetail(pause, timeZone)}
-                            </p>
-                            {countText && <p className="text-xs text-red-800">{countText}</p>}
-                            {ownPause && pauseAlerted(pause) && <p className="max-w-xs text-xs text-red-800">{ALERT_NOTE}</p>}
-                          </>
-                        )}
-                        {!pause && countText && <p className="text-xs text-neutral-600">{countText}</p>}
-                        {endsIn !== null && (
-                          <Badge variant="warning">
-                            <CalendarClock aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{setupEndsText(endsIn)}
-                          </Badge>
-                        )}
-                      </div>
-                      {device.re_pair_required && (
-                        <p className="mt-1 max-w-xs text-xs text-amber-800">
-                          This pairing was made before the phone clock was paused and no longer works. Remove it, then create a new pairing code for the tablet.
+        <ul aria-label="Time clocks" className="mt-4 grid gap-3 md:grid-cols-2">
+          {liveDevices.map((device) => {
+            const timeZone = timeZoneBySite.get(device.site_id);
+            const pause = devicePause(device, companyLock, now);
+            const ownPause = pause?.scope === 'device';
+            const delay = device.lock?.state === 'delay';
+            const endsIn = setupEndsInDays(device, now);
+            const renewReason = renewBlockedReason(device, now, timeZone);
+            const rowBusy = busy?.deviceId === device.id ? busy.action : null;
+            const countText = pauseCountText(device.pause_count_24h);
+            return (
+              <li key={device.id} data-testid={`device-row-${device.id}`} className="min-w-0 space-y-3 rounded-lg border border-neutral-200 bg-white p-4 text-sm">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="break-words font-semibold text-neutral-900">{device.name}</h3>
+                    <p className="break-words text-neutral-600">{device.site_name ?? 'Unknown site'}</p>
+                  </div>
+                  {device.status === 'paired' && device.expires_at && (
+                    <p className="text-xs text-neutral-600">Setup ends {formatDate(device.expires_at, timeZone)}</p>
+                  )}
+                </div>
+                <div className="text-neutral-700">
+                  <p data-testid={`device-status-${device.id}`}>{deviceStatusLabel(device)}</p>
+                  <div className="mt-1 flex flex-col items-start gap-1">
+                    {pause && (
+                      <>
+                        <Badge variant="danger" className="bg-red-600 text-white">
+                          {isManagerLock(pause)
+                            ? <><Lock aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Locked</>
+                            : <><ShieldAlert aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Paused</>}
+                        </Badge>
+                        <p className="text-xs text-red-800">
+                          {pause.scope === 'company' && !isManagerLock(pause) ? 'All time clocks paused. ' : ''}{pauseDetail(pause, timeZone)}
                         </p>
-                      )}
-                    </td>
-                    <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
-                      {device.status === 'paired' && device.expires_at ? formatDate(device.expires_at, timeZone) : '—'}
-                    </td>
-                    <td className="border-b border-neutral-100 px-3 py-3">
-                      {/* sm:min-h-11 replaces the small Button's sm:min-h-0, so these stay 44px on desktop too. */}
-                      <div data-scroll-row className="flex flex-nowrap items-start gap-2 overflow-x-auto">
-                        {!supportSession && (ownPause || delay) && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="danger"
-                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
-                            disabled={busy !== null}
-                            loading={rowBusy === 'unlock'}
-                            loadingLabel="Unlocking…"
-                            onClick={() => { void unlockDevice(device); }}
-                          >
-                            <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
-                          </Button>
-                        )}
-                        {workspace.module_open && !supportSession && showRenew(device) && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={endsIn !== null && renewReason === null ? 'primary' : 'outline'}
-                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
-                            disabled={busy !== null || renewReason !== null}
-                            loading={rowBusy === 'renew'}
-                            loadingLabel="Renewing…"
-                            onClick={() => { void renewDevice(device); }}
-                          >
-                            Renew
-                          </Button>
-                        )}
-                        {workspace.module_open
-                          && !supportSession
-                          && !device.re_pair_required
-                          && !device.expired
-                          && !device.pairing_expired
-                          && activeSites.some((site) => site.id !== device.site_id) && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
-                            disabled={busy !== null || revokingId !== null || moving}
-                            onClick={() => openMoveDialog(device)}
-                          >
-                            Change site
-                          </Button>
-                        )}
-                        {!supportSession && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11 border-red-300 text-red-700"
-                            disabled={revokingId !== null}
-                            loading={revokingId === device.id}
-                            loadingLabel="Revoking…"
-                            onClick={() => onRevoke(device)}
-                          >
-                            {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
-                          </Button>
-                        )}
-                        {workspace.module_open && !supportSession && device.status === 'pending_pairing' && (
-                          <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
-                        )}
-                      </div>
-                      {/* Reserved under the buttons so a refusal never moves them (UI-07). */}
-                      <p role="status" aria-live="polite" data-testid={`device-feedback-${device.id}`} className="mt-1 min-h-5 max-w-sm text-xs text-red-700">
-                        {rowErrors[device.id] ?? ''}
-                      </p>
-                      {workspace.module_open && device.status === 'pending_pairing' && (
-                        <p className="mt-1 max-w-sm text-xs text-amber-800">
-                          Pairing is waiting for the tablet{device.pairing_expired ? ' and its code has expired' : ''}. Generate a fresh code here if needed.
-                        </p>
-                      )}
-                      {pause?.scope === 'company' && (
-                        <p className="max-w-sm text-xs text-neutral-600">Use Unlock all time clocks to reopen it.</p>
-                      )}
-                      {showRenew(device) && renewReason && (
-                        <p className="max-w-sm text-xs text-neutral-600">{renewReason}</p>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                        {countText && <p className="text-xs text-red-800">{countText}</p>}
+                        {ownPause && pauseAlerted(pause) && <p className="max-w-xs text-xs text-red-800">{ALERT_NOTE}</p>}
+                      </>
+                    )}
+                    {!pause && countText && <p className="text-xs text-neutral-600">{countText}</p>}
+                    {endsIn !== null && (
+                      <Badge variant="warning">
+                        <CalendarClock aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{setupEndsText(endsIn)}
+                      </Badge>
+                    )}
+                  </div>
+                  {device.re_pair_required && (
+                    <p className="mt-1 max-w-xs text-xs text-amber-800">
+                      This pairing was made before the phone clock was paused and no longer works. Remove it, then create a new pairing code for the tablet.
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-start gap-2">
+                    {!supportSession && (ownPause || delay) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="danger"
+                        className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
+                        disabled={busy !== null}
+                        loading={rowBusy === 'unlock'}
+                        loadingLabel="Unlocking…"
+                        onClick={() => { void unlockDevice(device); }}
+                      >
+                        <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
+                      </Button>
+                    )}
+                    {workspace.module_open && !supportSession && showRenew(device) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={endsIn !== null && renewReason === null ? 'primary' : 'outline'}
+                        className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
+                        disabled={busy !== null || renewReason !== null}
+                        loading={rowBusy === 'renew'}
+                        loadingLabel="Renewing…"
+                        onClick={() => { void renewDevice(device); }}
+                      >
+                        Renew
+                      </Button>
+                    )}
+                    {workspace.module_open
+                      && !supportSession
+                      && !device.re_pair_required
+                      && !device.expired
+                      && !device.pairing_expired
+                      && activeSites.some((site) => site.id !== device.site_id) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
+                        disabled={busy !== null || revokingId !== null || moving}
+                        onClick={() => openMoveDialog(device)}
+                      >
+                        Change site
+                      </Button>
+                    )}
+                    {workspace.module_open && !supportSession && device.status === 'pending_pairing' && (
+                      <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
+                    )}
+                    {!supportSession && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11 border-red-300 text-red-700"
+                        disabled={revokingId !== null}
+                        loading={revokingId === device.id}
+                        loadingLabel="Revoking…"
+                        onClick={() => onRevoke(device)}
+                      >
+                        {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
+                      </Button>
+                    )}
+                  </div>
+                  {/* Reserved under the buttons so a refusal never moves them (UI-07). */}
+                  <p role="status" aria-live="polite" data-testid={`device-feedback-${device.id}`} className="mt-1 min-h-5 max-w-sm text-xs text-red-700">
+                    {rowErrors[device.id] ?? ''}
+                  </p>
+                  {workspace.module_open && device.status === 'pending_pairing' && (
+                    <p className="mt-1 max-w-sm text-xs text-amber-800">
+                      Pairing is waiting for the tablet{device.pairing_expired ? ' and its code has expired' : ''}. Generate a fresh code here if needed.
+                    </p>
+                  )}
+                  {pause?.scope === 'company' && (
+                    <p className="max-w-sm text-xs text-neutral-600">Use Unlock all time clocks to reopen it.</p>
+                  )}
+                  {showRenew(device) && renewReason && (
+                    <p className="max-w-sm text-xs text-neutral-600">{renewReason}</p>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       )}
 
       <ArchivedListSection

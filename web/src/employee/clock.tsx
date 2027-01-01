@@ -59,6 +59,7 @@ import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
 import { useLiveSeconds } from '@/lib/live-elapsed';
 import { resolveWorkChoicesAt, singleChoiceDefaults } from '@/lib/timekeeping-work-choices';
+import { workDurationParts } from '@/lib/work-duration';
 
 interface PendingClockAttempt {
   action: 'clock_in' | 'clock_out' | 'break_start' | 'break_end';
@@ -273,7 +274,7 @@ function createActionKey(): string {
 }
 
 function timezoneLabel(timezone: string): string {
-  return timezone === 'Pacific/Guam' ? 'ChST' : timezone;
+  return timezone === 'Pacific/Guam' ? 'Guam time' : timezone;
 }
 
 function formatClockTime(iso: string, timezone = 'Pacific/Guam'): string {
@@ -342,12 +343,10 @@ function LiveClockTime({ timezone, serverNow, observedAtMs }: { timezone: string
   );
 }
 
-function formatDuration(seconds: number | null): string | null {
+function formatDuration(seconds: number | null, roundDown = false): string | null {
   if (seconds === null || seconds < 0) return null;
-  if (seconds < 60) return '< 1m';
-  const totalMinutes = Math.floor(seconds / 60);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
+  const { hours, minutes } = workDurationParts(seconds, roundDown);
+  if (hours === 0 && minutes === 0) return '< 1m';
   if (hours === 0) return `${minutes}m`;
   if (minutes === 0) return `${hours}h`;
   return `${hours}h ${minutes}m`;
@@ -373,9 +372,7 @@ function useServerNowMs(clock: ServerClock, intervalMs = 15_000): number {
 
 /** "2h 14m", "14m" or "0m": a calm minute-level timer label. */
 function formatTimer(seconds: number): string {
-  const totalMinutes = Math.max(0, Math.floor(seconds / 60));
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
+  const { hours, minutes } = workDurationParts(Math.max(0, seconds), true);
   return hours === 0 ? `${minutes}m` : `${hours}h ${minutes}m`;
 }
 
@@ -552,7 +549,7 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'meal_waiver_ineligible_duration':
       return 'You can only note a skipped lunch on a workday of 6 hours or less.';
     case 'work_date_required':
-      return 'Choose which workday (ChST) this skipped lunch is for.';
+      return 'Choose which workday (Guam time) this skipped lunch is for.';
     case 'work_date_not_covered_by_shift':
       return 'That workday (Guam time) has no worked time on this shift.';
     case 'invalid_work_date':
@@ -661,7 +658,7 @@ function confirmationText(result: PhoneClockActionResult): string {
   }
   if (result.action === 'break_end' && result.breakEntry) {
     const label = breakName(result.breakEntry);
-    const dur = formatDuration(result.breakEntry.durationSeconds);
+    const dur = formatDuration(result.breakEntry.durationSeconds, true);
     const durPart = dur ? ` (${dur})` : '';
     const sentToManager = result.reviewExceptions.some((ref) => ref.exceptionType === 'long_break_review');
     const paidNote = sentToManager
@@ -1463,16 +1460,16 @@ function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null 
 
   // A changed paid total no longer has a reliable breakdown by kind.
   if (correction && correction.paidBreakSeconds !== paidRestSeconds + onDutyMealSeconds) {
-    if (correction.paidBreakSeconds > 0) breakParts.push(`Paid breaks ${formatDuration(correction.paidBreakSeconds)}`);
+    if (correction.paidBreakSeconds > 0) breakParts.push(`Paid breaks ${formatDuration(correction.paidBreakSeconds, true)}`);
   } else {
-    if (paidRestSeconds > 0) breakParts.push(`${summaryName('paid_rest')} ${formatDuration(paidRestSeconds)} (paid)`);
-    if (onDutyMealSeconds > 0) breakParts.push(`${summaryName('on_duty_meal')} ${formatDuration(onDutyMealSeconds)} (paid)`);
+    if (paidRestSeconds > 0) breakParts.push(`${summaryName('paid_rest')} ${formatDuration(paidRestSeconds, true)} (paid)`);
+    if (onDutyMealSeconds > 0) breakParts.push(`${summaryName('on_duty_meal')} ${formatDuration(onDutyMealSeconds, true)} (paid)`);
   }
   const unpaid = correction?.unpaidBreakSeconds ?? breakTotals.unpaidBreakSeconds;
   if (unpaid > 0) {
     const name = summaryName('unpaid_meal');
     const label = name === 'Lunch' ? 'Unpaid lunch' : `${name} (unpaid)`;
-    breakParts.push(`${label} ${formatDuration(unpaid)}`);
+    breakParts.push(`${label} ${formatDuration(unpaid, true)}`);
   }
   if (breakParts.length === 0) return null;
   return <p className="mt-1 text-sm font-medium text-neutral-800" data-testid="shift-break-totals">{breakParts.join(' · ')}</p>;
@@ -2579,7 +2576,7 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
       <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Breaks</p>
       <ul className="mt-1 space-y-1 text-sm text-neutral-700" aria-label="Recorded breaks">
         {breaks.map((brk) => {
-          const dur = formatDuration(brk.durationSeconds);
+          const dur = formatDuration(brk.durationSeconds, true);
           const tag = breakPayTag(brk);
           return (
             <li key={brk.id} className="flex flex-wrap items-center justify-between gap-2">
@@ -2782,7 +2779,7 @@ function ShiftExceptionForm({
         <div className="space-y-1.5 text-sm text-neutral-800">
           {affectedWorkDates.length > 1 && (
             <label className="block text-xs font-medium text-neutral-700">
-              Guam workday (ChST)
+              Guam workday
               <select
                 className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
                 value={selectedWorkDate}
@@ -3659,7 +3656,7 @@ function ManualRecoveryCard({
                   <div className="grid gap-2 sm:grid-cols-2">
                     {(['start', 'end'] as const).map((endpoint) => (
                       <div key={endpoint} className="space-y-1.5">
-                        <p className="text-xs font-medium text-neutral-700">{endpoint === 'start' ? 'Start' : 'End'} (ChST)</p>
+                        <p className="text-xs font-medium text-neutral-700">{endpoint === 'start' ? 'Start' : 'End'} (Guam time)</p>
                         <input
                           type="date"
                           required
@@ -3750,7 +3747,7 @@ function ManualRecoveryCard({
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4" aria-label="Log completed work" data-testid="completed-work-form">
               <label className="block text-xs font-medium text-neutral-700">
-                Date (ChST)
+                Date (Guam time)
                 <input
                   type="date"
                   required
@@ -3834,7 +3831,7 @@ function ManualRecoveryCard({
       {!open ? (
         <div className="space-y-3">
           <p className="text-sm text-neutral-700">
-            Forgot to clock in or out, or the time clock was down? Add the time you worked and what happened. Use Guam time (ChST).
+            Forgot to clock in or out, or the time clock was down? Add the time you worked and what happened. Use Guam time.
           </p>
           <EmpButton variant="secondary" size="sm" onClick={openForm}>
             <Wrench aria-hidden="true" className="size-4" />
@@ -3909,7 +3906,7 @@ function ManualRecoveryCard({
               </p>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <label className="block text-xs font-medium text-neutral-700">
-                  Active break end date (ChST)
+                  Active break end date (Guam time)
                   <input
                     type="date"
                     required
@@ -3922,7 +3919,7 @@ function ManualRecoveryCard({
                   />
                 </label>
                 <label className="block text-xs font-medium text-neutral-700">
-                  Active break end time (ChST)
+                  Active break end time (Guam time)
                   <input
                     type="time"
                     required
@@ -3954,7 +3951,7 @@ function ManualRecoveryCard({
           {recoveryKind === 'outage_shift' && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-xs font-medium text-neutral-700">
-                Clock-in date (ChST)
+                Clock-in date (Guam time)
                 <input
                   type="date"
                   required
@@ -3967,7 +3964,7 @@ function ManualRecoveryCard({
                 />
               </label>
               <label className="block text-xs font-medium text-neutral-700">
-                Clock-in time (ChST)
+                Clock-in time (Guam time)
                 <input
                   type="time"
                   required
@@ -3984,7 +3981,7 @@ function ManualRecoveryCard({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block text-xs font-medium text-neutral-700">
-              Clock-out date (ChST)
+              Clock-out date (Guam time)
               <input
                 type="date"
                 required
@@ -3997,7 +3994,7 @@ function ManualRecoveryCard({
               />
             </label>
             <label className="block text-xs font-medium text-neutral-700">
-              Clock-out time (ChST)
+              Clock-out time (Guam time)
               <input
                 ref={endTimeRef}
                 type="time"
@@ -4244,14 +4241,14 @@ export function ClockScreen(): ReactElement {
         </Card>
       )}
 
-      {clock.state.status === 'ready' && clock.state.data.practiceChoices && (
+      {clock.state.status === 'ready' && Boolean(clock.state.data.practiceChoices?.clients.length) && (
         <Card title="Work details">
           <p className="text-sm text-neutral-700">
-            Log your day by client and task, or split a finished session across clients. This describes time you already clocked; to add paid time you didn&apos;t clock, use Log completed work.
+            Log your day by client and task, or split a finished shift across clients. This describes time you already clocked. To add paid time you didn&apos;t clock, use Log completed work.
           </p>
           <Link to={WORK_LINES_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
             <ClipboardList aria-hidden="true" className="size-4" />
-            Log my day or split a session
+            Log my day or split a shift
           </Link>
         </Card>
       )}

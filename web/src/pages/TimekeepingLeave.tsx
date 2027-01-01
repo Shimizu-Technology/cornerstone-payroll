@@ -6,6 +6,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
+import { guamBusinessDate, guamBusinessDateFromTimestamp } from '@/lib/payrollBusinessDate';
 import {
   formatLeaveDay,
   formatLeaveStamp,
@@ -249,6 +250,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
   }
 
   const dialogRequest = dialog?.request ?? null;
+  const today = guamBusinessDateFromTimestamp(workspace.server_time) || guamBusinessDate();
   const conflictBlocked = dialogConflicts.some((shift) => shift.worked) || (dialogConflicts.length > 0 && !canResolve);
   const reasonRequired = dialog?.kind === 'decline' || dialog?.kind === 'change';
   const needsConflictResolution = dialog?.kind === 'approve' || (dialog?.kind === 'change' && changeTo === 'approved');
@@ -269,7 +271,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
         <h1 className="text-2xl font-semibold">Leave requests</h1>
         <p className="mt-1 text-sm text-neutral-600">
           {workspace.supervisor_view
-            ? 'Time off requested by workers in your review groups. Another reviewer decides your own requests.'
+            ? 'Time off requested by teams you review. Another reviewer decides your own requests.'
             : 'Time off requested by workers. Requests record availability only; no leave balance is added or used.'}
         </p>
       </div>
@@ -298,6 +300,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
       <ul className="space-y-4" aria-busy={loading}>
         {workspace.requests.map((request) => {
           const busy = busyId === request.id;
+          const hasPassed = request.end_date < today;
           return (
             <li key={request.id}>
               <Card>
@@ -313,6 +316,11 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
                     </div>
                     <Badge variant={STATUS_BADGE[request.status]}>{request.status_label}</Badge>
                   </div>
+                  {hasPassed && (
+                    <p className="text-sm font-medium text-neutral-700">
+                      {request.start_date === request.end_date ? 'This day has passed' : 'These days have passed'}
+                    </p>
+                  )}
                   {request.note && <p className="text-sm text-neutral-700">Worker note: {request.note}</p>}
                   {request.decision_reason && (
                     <p className="text-sm text-neutral-700">
