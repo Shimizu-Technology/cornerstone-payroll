@@ -1,5 +1,6 @@
 import api from '@/services/api';
 import type { TaxClientPortalSummary, TaxPortalStatus } from '@/services/tax-portal-invites';
+import type { DailyTask } from '@/services/tax-practice-work';
 
 // Tax Practice staff APIs (/api/v1/tax_practice). Every request is checked on
 // the server for an active Tax staff grant, a verified second factor and the
@@ -47,6 +48,9 @@ export interface TaxClientSummary {
   latest_return?: TaxClientLatestReturn | null;
   /** Portal status (portal invites at scale); absent on older responses. */
   portal?: TaxClientPortalSummary | null;
+  /** Only when asked for (with_open_return): the open return due first, with what it needs next. */
+  open_return?: TaxReturnSummary | null;
+  open_return_count?: number;
 }
 
 export interface TaxClientLatestReturn {
@@ -705,6 +709,8 @@ export interface TaxReturnFilters {
   per_page?: number;
   /** Also count what each chip above the list would open. */
   counts?: boolean;
+  /** The page read its list again by itself; the audit log says so. */
+  refresh?: boolean;
 }
 
 /** How many returns each chip above the Returns list opens. */
@@ -722,25 +728,39 @@ export interface TaxReturnChipCounts {
 
 export interface TaxReturnPage extends Paged<TaxReturnSummary> { counts?: TaxReturnChipCounts }
 
-export interface TaxReturnsSummaryCounts {
-  total: number;
-  open: number;
-  finished: number;
-  late: number;
-  due_soon: number;
-  in_review: number;
-  ready_for_pickup: number;
-  unpaid: number;
-  mine: number;
-  waiting_for_my_review: number;
+/** Why a return or letter is someone's next one (TaxReturns::NextUp). */
+export type TaxNextUpReason = 'letter' | 'new_paper' | 'late' | 'review' | 'own';
+
+export interface TaxNextUpItem {
+  reason: TaxNextUpReason;
+  /** The client just sent a paper and nobody has touched the return since. */
+  new_paper: boolean;
+  return: TaxReturnSummary;
 }
 
-export interface TaxReturnsSummary {
-  counts: TaxReturnsSummaryCounts;
-  by_stage: { stage_id: number | null; count: number }[];
+export interface TaxHomeCounts {
+  total: number;
+  open: number;
+  late: number;
+  mine: number;
+  waiting_for_my_review: number;
+  due_soon: number;
+  /** Open, with nobody assigned. */
+  nobody: number;
+  unpaid: number;
+}
+
+/** One of the firm's own active stages for signing, filing or pickup, and how many open returns are in it. */
+export interface TaxHomeStage { stage_id: number; name: string; kind: 'sign' | 'file' | 'pickup'; count: number }
+
+export interface TaxHomeData {
+  /** Today in Guam (YYYY-MM-DD). */
   today: string;
-  late_returns: TaxReturnSummary[];
-  waiting_for_my_review: TaxReturnSummary[];
+  counts: TaxHomeCounts;
+  stages: TaxHomeStage[];
+  /** total: everything that waits on this person. skipped: how many of those were put off in this visit. */
+  next_up: { total: number; skipped: number; items: TaxNextUpItem[] };
+  tasks: DailyTask[];
 }
 
 export type TaxBulkAction = 'assign_preparer' | 'assign_reviewer' | 'move_stage' | 'set_due_date' | 'set_priority' | 'request_signature';
@@ -989,11 +1009,12 @@ export const taxPracticeApi = {
     (await api.get<{ staff_members: TaxStaffMember[] }>(`${base}/staff_members`, undefined, { signal })).staff_members,
 
   listClients: async (
-    params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number; portal_status?: TaxPortalStatus },
+    params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number; portal_status?: TaxPortalStatus; with_open_return?: boolean },
     signal?: AbortSignal,
   ): Promise<Paged<TaxClientSummary>> => {
     const response = await api.get<{ clients: TaxClientSummary[]; meta: { page: number; per_page: number; total: number } }>(
-      `${base}/clients`, { q: params.q || undefined, client_type: params.client_type, archived: params.archived, page: params.page, per_page: params.per_page, portal_status: params.portal_status },
+      `${base}/clients`, { q: params.q || undefined, client_type: params.client_type, archived: params.archived, page: params.page, per_page: params.per_page, portal_status: params.portal_status,
+        with_open_return: params.with_open_return },
       { signal });
     return { items: response.clients, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
   },
@@ -1085,9 +1106,9 @@ export const taxPracticeApi = {
       `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
     return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total, counts: response.meta.counts };
   },
-  /** Tax Home's counts for the whole practice, with the first late returns and the first waiting for my review. */
-  getReturnsSummary: (signal?: AbortSignal) =>
-    api.get<TaxReturnsSummary>(`${base}/returns/summary`, undefined, { signal }),
+  /** Tax Home in one read. skip: returns put off for now. refresh: the page read itself again. */
+  getHome: ({ skip = [], refresh = false }: { skip?: number[]; refresh?: boolean } = {}, signal?: AbortSignal) =>
+    api.get<TaxHomeData>(`${base}/home`, { skip: skip.length > 0 ? skip.join(',') : undefined, refresh: refresh || undefined }, { signal }),
   /** One change to many returns. Up to 100 finish now; more come back queued with a token to check. */
   bulkUpdateReturns: (action: TaxBulkAction, value: string | number | null, selection: TaxBulkSelection) =>
     api.post<{ run: TaxBulkRun }>(`${base}/returns/bulk`, { bulk_action: action, value, ...selection })

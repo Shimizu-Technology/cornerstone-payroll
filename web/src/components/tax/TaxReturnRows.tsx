@@ -1,21 +1,11 @@
-import type { CSSProperties, ReactElement } from 'react';
+import type { ReactElement } from 'react';
 import { Link } from 'react-router';
 import { formatDate } from '@/lib/display-date';
-import { returnTitle, shortReturnTitle, stageColor, taxReturnPath } from '@/lib/tax-practice';
+import { returnTitle, shortReturnTitle, stageStyle, taxReturnPath } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import type { TaxPersonReference, TaxReturnSummary, TaxWorkflowStage } from '@/services/tax-practice';
 
 const ARROW = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23334155' stroke-width='2'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E\")";
-
-/** A light wash of the stage's own color with text dark enough to read on it, whatever color the firm picked. */
-function stageStyle(color?: string | null): CSSProperties {
-  const own = stageColor(color);
-  return {
-    backgroundColor: `color-mix(in srgb, ${own} 14%, #fff)`,
-    borderColor: `color-mix(in srgb, ${own} 35%, #fff)`,
-    color: `color-mix(in srgb, ${own} 40%, #020617)`,
-  };
-}
 
 export function SelectBox({ checked, indeterminate = false, label, onChange, disabled = false }: {
   checked: boolean;
@@ -126,7 +116,7 @@ export function TaxReturnRows(props: TaxReturnRowsProps): ReactElement {
         <div className="-mt-1 flex items-center pl-1 text-sm text-neutral-700">{selectPage}<span aria-hidden="true">Select this page</span></div>
         <ul className="space-y-2" aria-label="Returns">
           {items.map((item) => (
-            <li key={item.id} className={cn('rounded-2xl border pb-2.5 pl-1 pr-3 pt-1', isSelected(item.id) ? 'border-primary-400 bg-primary-50' : 'border-neutral-200 bg-white')}>
+            <li key={item.id} data-return-row={item.id} className={cn('rounded-2xl border pb-2.5 pl-1 pr-3 pt-1', isSelected(item.id) ? 'border-primary-400 bg-primary-50' : 'border-neutral-200 bg-white')}>
               <div className="flex items-center gap-1">
                 <SelectBox checked={isSelected(item.id)} label={`Select ${nameOf(item)} ${returnTitle(item)}`} disabled={selectionLocked} onChange={() => onToggle(item.id)} />
                 <Link to={taxReturnPath(item.id)} className="flex min-h-11 min-w-0 flex-1 items-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
@@ -161,7 +151,7 @@ export function TaxReturnRows(props: TaxReturnRowsProps): ReactElement {
           </thead>
           <tbody className="[&>tr:last-child>td]:border-b-0">
             {items.map((item) => (
-              <tr key={item.id} className={cn('[&>td]:h-[2.6875rem] [&>td]:border-b [&>td]:border-neutral-200 [&>td]:px-1.5 [&>td]:py-0.5', isSelected(item.id) ? 'bg-primary-50' : 'hover:bg-neutral-50')}>
+              <tr key={item.id} data-return-row={item.id} className={cn('[&>td]:h-[2.6875rem] [&>td]:border-b [&>td]:border-neutral-200 [&>td]:px-1.5 [&>td]:py-0.5', isSelected(item.id) ? 'bg-primary-50' : 'hover:bg-neutral-50')}>
                 <td className="!px-0 text-center">
                   <SelectBox checked={isSelected(item.id)} label={`Select ${nameOf(item)} ${returnTitle(item)}`} disabled={selectionLocked} onChange={() => onToggle(item.id)} />
                 </td>

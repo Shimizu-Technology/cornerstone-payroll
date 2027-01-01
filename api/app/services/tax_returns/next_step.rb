@@ -277,6 +277,8 @@ module TaxReturns
     end
 
     def holder(tax_return)
+      return "You have it." if tax_return.assigned_to_id == actor.id
+
       tax_return.assigned_to ? "#{tax_return.assigned_to.name} has it." : "Nobody has it yet."
     end
 

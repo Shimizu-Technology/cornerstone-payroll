@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { Mail, Plus } from 'lucide-react';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
@@ -6,12 +6,14 @@ import { CheckboxRow, TaxDialog } from '@/components/tax/TaxFormParts';
 import { TaxLogLetterDialog } from '@/components/tax/TaxLogLetterDialog';
 import type { NewReturnClient } from '@/components/tax/TaxNewReturnDialog';
 import { PersonSelect } from '@/components/tax/TaxPickers';
+import { SearchNote } from '@/components/tax/SearchNote';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useListSearch } from '@/hooks/useListSearch';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { LETTER_AGENCIES, PAYROLL_LETTERS_PATH, TAX_DATE_ERROR, taxReturnPath, validTaxDate, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
@@ -79,9 +81,10 @@ export function TaxLetters(): ReactElement {
   const tab = TABS.find(({ id }) => id === params.get('tab'))?.id ?? 'to_answer';
   const client = params.get('client') ?? '';
   const [preselected, setPreselected] = useState<NewReturnClient>();
-  const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<string[]>([]);
+  const searchFor = useCallback((next: string) => { setCursors([]); setQuery(next); }, []);
+  const search = useListSearch(query, searchFor, 250);
   const cursorScope = useRef({ tab, client });
   const currentScope = cursorScope.current.tab === tab && cursorScope.current.client === client;
   const after = currentScope ? cursors.at(-1) : undefined;
@@ -116,16 +119,6 @@ export function TaxLetters(): ReactElement {
     cursorScope.current = { tab, client };
     setCursors([]);
   }, [client, currentScope, tab]);
-
-  useEffect(() => {
-    const nextQuery = search.trim();
-    if (nextQuery === query) return;
-    const timer = window.setTimeout(() => {
-      setCursors([]);
-      setQuery(nextQuery);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [query, search]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -205,7 +198,8 @@ export function TaxLetters(): ReactElement {
         </FilterChipRow>
         <div className="min-w-0 flex-1 lg:max-w-sm">
           <Input aria-label="Search letters" type="search" placeholder="Client name, letter number or subject"
-            value={search} onChange={(event) => setSearch(event.target.value)} />
+            value={search.text} onChange={(event) => search.setText(event.target.value)} />
+          <SearchNote show={search.taxNumber} className="mt-1" />
         </div>
       </div>
       <div className="sr-only" role="status">{feedback}</div>

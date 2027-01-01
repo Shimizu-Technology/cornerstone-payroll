@@ -29,7 +29,8 @@ interface Props {
   clientId?: number | null;
   client?: NewReturnClient;
   onClose: (saved: boolean) => void;
-  onSaved: (saved: TaxReturnSummary, withFile: boolean) => void;
+  /** open: they chose Open letter, after its file didn't upload or it turned out to be saved already. */
+  onSaved: (saved: TaxReturnSummary, withFile: boolean, open?: boolean) => void;
   payroll?: { canOpen: boolean; canLog: boolean };
 }
 
@@ -226,7 +227,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
       title="Log a letter"
       footer={<>
         <Button type="button" variant="ghost" onClick={close} disabled={busy}>{saved ? 'Close' : 'Cancel'}</Button>
-        {saved && <Button type="button" variant="outline" onClick={() => onSaved(saved, false)} disabled={busy}>Open letter</Button>}
+        {saved && <Button type="button" variant="outline" onClick={() => onSaved(saved, false, true)} disabled={busy}>Open letter</Button>}
         {route === 'tax' && (!saved || file) && <Button type="submit" form={FORM_ID} loading={busy}>{saved ? 'Try again' : 'Log the letter'}</Button>}
       </>}
     >

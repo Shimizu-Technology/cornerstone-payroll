@@ -140,7 +140,8 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
       tax_return = return!("in_preparation", assigned_to: preparer, reviewed_by: reviewer)
       ask!(tax_return, "W-2")
       expect(words(tax_return)).to eq([ "prepare", "us", "Prepare the return" ])
-      expect(step(tax_return).fetch("detail")).to eq("Joel Ada has it. Still waiting for W-2. It needs a review when it’s done.")
+      expect(step(tax_return).fetch("detail")).to eq("You have it. Still waiting for W-2. It needs a review when it’s done.")
+      expect(step(tax_return, reviewer).fetch("detail")).to start_with("Joel Ada has it.")
 
       change!(tax_return, stage: stages.fetch("in_review"))
       send_back!(tax_return, "Check the year on the form")

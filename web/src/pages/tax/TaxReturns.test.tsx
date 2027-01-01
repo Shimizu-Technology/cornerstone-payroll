@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -88,6 +88,7 @@ describe('Returns pipeline', () => {
       assigned_to_id: 3, tax_client_id: 5, state: 'all', counts: true, page: 2, per_page: 50,
     }, expect.any(AbortSignal));
     expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=individual&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
+    expect(sessionStorage.getItem('tax-practice:3:1:return-origin')).toBe('/tax/returns?year=2026&stage=1&type=individual&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
   });
 
   it('shows one line per return: client, return, next step, status, person and due date', async () => {
@@ -258,6 +259,29 @@ describe('Returns pipeline', () => {
     const links = await screen.findAllByRole('link', { name: /Sample Taxpayer/ });
     expect(links.some((link) => link.getAttribute('href') === '/tax/returns/71')).toBe(true);
     expect(links.some((link) => link.getAttribute('href') === '/tax/clients/5/returns')).toBe(true);
+  });
+
+  it('never searches for a tax number or keeps one in the address, and says why', async () => {
+    renderList('/tax/returns?q=Mina+123-45-6789');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns'));
+    const box = screen.getByRole('searchbox', { name: 'Search returns' }) as HTMLInputElement;
+    expect(box.value).toBe('Mina 123-45-6789');
+    expect(JSON.stringify(sessionStorage)).not.toContain('6789');
+    expect(await screen.findByText('You can’t search by tax number. Use a name, phone or letter number.')).toBeTruthy();
+    await userEvent.clear(box);
+    await userEvent.type(box, 'Mina');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?q=Mina'));
+    expect(screen.queryByText(/search by tax number/)).toBeNull();
+    await userEvent.type(box, ' 12-34567');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns'));
+    expect(box.value).toBe('Mina 12-34567');
+    expect(new Set(mocks.api.listReturns.mock.calls.map(([filters]) => filters.q))).toEqual(new Set([undefined, 'Mina']));
+  });
+
+  it('takes a tax number out of a shared link at once, with no pause to leave it behind', () => {
+    renderList('/tax/returns?q=Mina+123-45-6789&year=2026');
+    expect(screen.getByTestId('where').textContent).toBe('/tax/returns?year=2026');
+    expect(JSON.stringify(sessionStorage)).not.toContain('6789');
   });
 
   it('redirects old letter list and creation links, keeping the client filter', async () => {
@@ -828,5 +852,162 @@ describe('Returns pipeline', () => {
 
     expect(await screen.findByText('Sample Taxpayer moved to In Review.')).toBeTruthy();
     expect(mocks.api.transitionReturn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('staying current', () => {
+  const ben = summary({ id: 72, tax_client_id: 6, client_display_name: 'Cruz, Ben' });
+  const ana = summary({ id: 73, tax_client_id: 7, client_display_name: 'Ada, Ana' });
+  const page = (...items: TaxReturnSummary[]) => ({ items, page: 1, perPage: 50, total: items.length, counts: counts() });
+  const names = () => within(screen.getByRole('table', { name: 'Returns' })).getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('link')[0].textContent);
+  const status = (name: string) => within(screen.getByRole('table', { name: 'Returns' })).getByLabelText(`Status for ${name}, 2026 1040`);
+  const reviewed = { id: 2, name: 'In Review', color: null, is_terminal: false };
+  async function aMinute(ms = 60_000) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  }
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.api.listReturns.mockResolvedValue(page(summary(), ben));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('shows somebody else’s change within a minute, in one request marked as a refresh', async () => {
+    renderList('/tax/returns?due=late');
+    await screen.findByRole('table', { name: 'Returns' });
+    mocks.api.listReturns.mockClear();
+    mocks.api.listReturns.mockResolvedValue(page(ana, summary({ stage: reviewed })));
+    await aMinute();
+    expect(mocks.api.listReturns).toHaveBeenCalledTimes(1);
+    expect(mocks.api.listReturns).toHaveBeenCalledWith({ ...emptyFilters, due: 'late', state: 'open', refresh: true }, expect.any(AbortSignal));
+    expect(names()).toEqual(['Ada, Ana', 'Sample Taxpayer']);
+    expect((status('Sample Taxpayer') as HTMLInputElement).value).toBe('2');
+  });
+
+  it('changes rows where they stand while a picker is in use, and keeps the picker and the order', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    const picker = status('Sample Taxpayer');
+    act(() => picker.focus());
+    mocks.api.listReturns.mockResolvedValue(page(ana, { ...ben, stage: reviewed }, summary({ stage: reviewed })));
+    await aMinute();
+    expect(names()).toEqual(['Sample Taxpayer', 'Cruz, Ben']);
+    expect(document.activeElement).toBe(picker);
+    expect((picker as HTMLInputElement).value).toBe('1');
+    expect((status('Cruz, Ben') as HTMLInputElement).value).toBe('2');
+    expect(screen.getByText('The list changed while you were using it.')).toBeTruthy();
+
+    // Done with it: the newest order shows by itself.
+    act(() => picker.blur());
+    await aMinute(0);
+    expect(names()).toEqual(['Ada, Ana', 'Cruz, Ben', 'Sample Taxpayer']);
+    expect(screen.queryByText('The list changed while you were using it.')).toBeNull();
+  });
+
+  it('leaves chosen returns where they are until asked', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    fireEvent.click(within(screen.getByRole('table', { name: 'Returns' })).getByLabelText('Select Cruz, Ben 2026 Individual · Form 1040'));
+    mocks.api.listReturns.mockResolvedValue(page(ben, ana));
+    await aMinute(75_000);
+    expect(names()).toEqual(['Sample Taxpayer', 'Cruz, Ben']);
+    fireEvent.click(screen.getByRole('button', { name: 'Show the latest' }));
+    expect(names()).toEqual(['Cruz, Ben', 'Ada, Ana']);
+    expect((within(screen.getByRole('table', { name: 'Returns' })).getByLabelText('Select Cruz, Ben 2026 Individual · Form 1040') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('keeps the old total until the new list shows, then unticks returns that left it', async () => {
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    const tick = (name: string) => fireEvent.click(within(table).getByLabelText(`Select ${name} 2026 Individual · Form 1040`));
+    tick('Sample Taxpayer');
+    tick('Cruz, Ben');
+    mocks.api.listReturns.mockResolvedValue(page(ben));
+    await aMinute(75_000);
+    expect(names()).toEqual(['Sample Taxpayer', 'Cruz, Ben']);
+    expect(screen.getByText(/1–2 of 2/)).toBeTruthy();
+    expect(screen.getByText('Selected 2 of 2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the latest' }));
+    expect(names()).toEqual(['Cruz, Ben']);
+    expect(screen.getByText(/1–1 of 1/)).toBeTruthy();
+    expect(screen.getByText('A return you’d selected left this page, so it isn’t selected now.')).toBeTruthy();
+    expect(screen.getByText('Selected 1 of 1')).toBeTruthy();
+  });
+
+  it('unticks a return that left while the list couldn’t load', async () => {
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    fireEvent.click(within(table).getByLabelText('Select Cruz, Ben 2026 Individual · Form 1040'));
+    mocks.api.updateReturn.mockResolvedValue({ ...summary(), assigned_to: null });
+    mocks.api.listReturns.mockRejectedValueOnce(new ApiError('Down', 503));
+    await act(async () => { fireEvent.change(within(table).getByLabelText('Person assigned to Sample Taxpayer, 2026 1040'), { target: { value: '' } }); });
+    mocks.api.listReturns.mockResolvedValue(page(summary({ assigned_to: null }), ana));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await screen.findByRole('table', { name: 'Returns' });
+    expect(names()).toEqual(['Sample Taxpayer', 'Ada, Ana']);
+    expect(screen.queryByText(/^Selected/)).toBeNull();
+    expect(screen.getByText('A return you’d selected left this page, so it isn’t selected now.')).toBeTruthy();
+  });
+
+  it('never undoes a change that is being saved', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    let finish: (value: unknown) => void = () => undefined;
+    mocks.api.transitionReturn.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    mocks.api.listReturns.mockClear();
+    fireEvent.change(status('Cruz, Ben'), { target: { value: '4' } });
+    await aMinute(150_000);
+    expect(mocks.api.listReturns).not.toHaveBeenCalled();
+    await act(async () => { finish({ ...ben, stage: { id: 4, name: 'Complete', color: null, is_terminal: true } }); });
+    expect(mocks.api.listReturns).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops an answer that was asked for before a change was saved', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    let late: (value: unknown) => void = () => undefined;
+    mocks.api.listReturns.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+    await aMinute();
+    mocks.api.updateReturn.mockResolvedValue({ ...ben, assigned_to: null });
+    mocks.api.listReturns.mockResolvedValue(page(summary(), { ...ben, assigned_to: null }));
+    const person = within(screen.getByRole('table', { name: 'Returns' })).getByLabelText('Person assigned to Cruz, Ben, 2026 1040');
+    await act(async () => { fireEvent.change(person, { target: { value: '' } }); });
+    await act(async () => { late(page(summary(), ben)); });
+    expect((within(screen.getByRole('table', { name: 'Returns' })).getByLabelText('Person assigned to Cruz, Ben, 2026 1040') as HTMLInputElement).value).toBe('');
+  });
+
+  it('keeps the list and says it may be out of date when a refresh fails', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    mocks.api.listReturns.mockRejectedValue(new ApiError('Down', 503));
+    await aMinute();
+    expect(screen.getByText('We couldn’t check for changes, so this list may be out of date. We’ll keep trying.')).toBeTruthy();
+    expect(names()).toEqual(['Sample Taxpayer', 'Cruz, Ben']);
+    mocks.api.listReturns.mockResolvedValue(page(ben));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check now' })); });
+    await aMinute(0);
+    expect(names()).toEqual(['Cruz, Ben']);
+    expect(screen.queryByText(/may be out of date/)).toBeNull();
+  });
+
+  it('takes the list off the screen when access has ended', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    mocks.api.listReturns.mockRejectedValue(new ApiError('Forbidden', 403));
+    await aMinute();
+    expect(await screen.findByText('Returns couldn’t be loaded. Check your connection and try again.')).toBeTruthy();
+    expect(screen.queryByText('Cruz, Ben')).toBeNull();
+  });
+
+  it('doesn’t ask while the tab is hidden', async () => {
+    renderList();
+    await screen.findByRole('table', { name: 'Returns' });
+    mocks.api.listReturns.mockClear();
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await aMinute(300_000);
+    expect(mocks.api.listReturns).not.toHaveBeenCalled();
+    hidden.mockReturnValue('visible');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(mocks.api.listReturns).toHaveBeenCalledTimes(1);
+    hidden.mockRestore();
   });
 });

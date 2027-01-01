@@ -85,11 +85,8 @@ class Firm {
     if (path === '/tax_practice/workflow_stages') {
       return json({ workflow_stages: [stage(1, 'Intake Received'), stage(2, 'Documents Pending', { portal_action_kind: 'documents_needed' }), stage(3, 'Complete', { is_terminal: true })] });
     }
-    if (path === '/tax_practice/returns/summary') {
-      return json({
-        counts: { total: 12, open: 12, finished: 0, late: 0, due_soon: 0, in_review: 0, ready_for_pickup: 0, unpaid: 0, mine: 4, waiting_for_my_review: 0 },
-        by_stage: [], today: '2027-01-12', late_returns: [], waiting_for_my_review: [],
-      });
+    if (path === '/tax_practice/home') {
+      return json({ today: '2027-01-12', counts: { total: 12, open: 12, late: 0, mine: 4, waiting_for_my_review: 0, due_soon: 0, nobody: 0, unpaid: 0 }, stages: [], next_up: { total: 0, skipped: 0, items: [] }, tasks: [] });
     }
     if (path === '/tax_practice/clients') {
       const wanted = (url.searchParams.get('q') ?? '').toLowerCase();
@@ -140,7 +137,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const tap = async (target: Locator) => { await target.click(); did.taps += 1; };
       const type = async (label: string, text: string) => { await form(page).getByLabel(label).fill(text); did.boxes += 1; };
       await firm.open(page, '/tax');
-      await tap(page.getByRole('button', { name: /New return/ }));
+      await tap(page.getByRole('button', { name: 'Someone new' }));
       await expect(form(page)).toBeVisible();
       await check(page, 'new-return');
       await expect(form(page).getByText('Social Security numbers stay in your tax software, not here.')).toBeVisible();

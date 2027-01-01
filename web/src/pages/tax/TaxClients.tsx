@@ -11,13 +11,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
+import { SearchNote } from '@/components/tax/SearchNote';
 import { PortalInviteDialog } from '@/components/tax/portal-invites/PortalInviteDialog';
 import { PortalInviteProgress } from '@/components/tax/portal-invites/PortalInviteProgress';
 import { PortalStatusBadge } from '@/components/tax/portal-invites/PortalStatusBadge';
+import { useListSearch } from '@/hooks/useListSearch';
 import { PORTAL_STATUS_CHOICES, readPortalStatus } from '@/lib/tax-portal-invites';
 import type { PortalInviteBatch } from '@/services/tax-portal-invites';
 import {
-  CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, taxClientPath, taxReturnPath,
+  CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, keptListSearch, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -69,13 +71,11 @@ export function TaxClients(): ReactElement {
   const navigate = useNavigate();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
-  const query = params.get('q') ?? '';
   const type = readType(params.get('type'));
   const status = readStatus(params.get('status'));
   const page = readPage(params.get('page'));
   const portalStatus = readPortalStatus(params.get('portal'));
   const creating = params.get('new') === '1';
-  const [searchText, setSearchText] = useState(query);
   const [result, setResult] = useState<Paged<TaxClientSummary>>();
   const [loadError, setLoadError] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -99,21 +99,13 @@ export function TaxClients(): ReactElement {
     }, { replace });
   }, [setParams]);
 
-  useEffect(() => { setSearchText(query); }, [query]);
-
   // Typing searches after a short pause, without a history entry per letter.
-  useEffect(() => {
-    if (searchText.trim() === query) return;
-    const timer = globalThis.setTimeout(() => setParam({ q: searchText.trim() || null, page: null }), 300);
-    return () => globalThis.clearTimeout(timer);
-  }, [searchText, query, setParam]);
+  const searchFor = useCallback((next: string) => setParam({ q: next || null, page: null }), [setParam]);
+  const { text: searchText, setText: setSearchText, query, taxNumber } = useListSearch(params.get('q') ?? '', searchFor);
 
   useEffect(() => {
     try {
-      const search = new URLSearchParams(location.search);
-      search.delete('new');
-      const value = search.toString();
-      globalThis.sessionStorage?.setItem(clientListReturnKey(context), value ? `?${value}` : '');
+      globalThis.sessionStorage?.setItem(clientListReturnKey(context), keptListSearch(location.search));
     } catch {
       // Without storage, "Back to clients" opens the default list.
     }
@@ -206,6 +198,7 @@ export function TaxClients(): ReactElement {
             onChange={(event) => setSearchText(event.target.value)}
           />
         </div>
+        <SearchNote show={taxNumber} />
         <FilterChipRow
           ariaLabel="Which clients"
           activeMoreCount={(type === 'all' ? 0 : 1) + (portalStatus ? 1 : 0)}
