@@ -20,6 +20,8 @@ import { changeKinds, clientPayrollSubmissionsApi, type ChangeKind, type ChangeR
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { changeSummary, DEDUCTION_ACTIONS, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { WhoToCall } from '@/components/client-portal/WhoToCall';
+import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { useCompany } from '@/contexts/CompanyContext';
 import { employeesPath } from '@/lib/routes';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
@@ -266,6 +268,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
   onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
   const firm = useFirmName();
+  const messageBlocked = useMessageFirmBlock();
   const { activeCompany } = useCompany();
   const clientManagesStaff = activeCompany?.employee_lifecycle_mode === 'client_managed';
   const Firm = sentenceStart(firm);
@@ -1179,8 +1182,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
               ? <>and choose <strong>Terminate</strong> to enter their last day. Unused vacation to pay out goes in that form too.</>
               : <>and choose <strong>Someone left</strong> to give {firm} their last day.</>}{' '}
             {/* A waiting raise request, or the manager's own record, has no such button. */}
-            If you don’t see that button, <a className="font-semibold text-primary-700 underline" href="/messages" target="_blank" rel="noopener noreferrer">send {firm} a message (opens in a new tab)</a>.
+            {!messageBlocked && <>If you don’t see that button, <a className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline" href="/messages" target="_blank" rel="noopener noreferrer">send {firm} a message (opens in a new tab)</a>.</>}
           </p>
+          {messageBlocked && <WhoToCall question="Don’t see that button?" />}
           <ClientLoansList {...loans} />
         </>}
       </fieldset>

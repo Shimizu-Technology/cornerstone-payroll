@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -100,8 +100,12 @@ describe('Client access level', () => {
     const access = editor.getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement;
     expect(access.value).toBe('viewer');
     await user.selectOptions(access, 'manager');
-    await user.click(editor.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledWith(21, expect.objectContaining({
+    const save = editor.getByRole('button', { name: 'Save' });
+    act(() => {
+      save.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      save.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledExactlyOnceWith(21, expect.objectContaining({
       role: 'client', client_access_level: 'manager', expected_client_access_level: 'viewer',
     })));
   });

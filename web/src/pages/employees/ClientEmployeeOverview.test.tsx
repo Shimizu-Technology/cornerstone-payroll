@@ -76,6 +76,13 @@ describe('ClientEmployeeOverview', () => {
     return renderOverview();
   }
 
+  it('offers a call or email to report a last day in a practice copy', async () => {
+    apiMocks.get.mockResolvedValue({ data: dina });
+    renderOverview();
+    expect(await screen.findByText(/Need to report someone’s last day\?/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /with their last day/ })).toBeNull();
+  });
+
   it.each([['2026-12-31', 'Last paid Dec 31, 2026'], ['2999-01-04', 'Payday Jan 4, 2999'], [null, 'Not paid yet']])('shows when they were last paid, view-only logins included (%s)', async (lastPaidOn, words) => {
     clientManaged({ ...dina, last_paid_on: lastPaidOn }, true);
     expect(await screen.findByText(words)).toBeTruthy();

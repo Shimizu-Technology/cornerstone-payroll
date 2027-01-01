@@ -23,7 +23,15 @@ describe('PhoneNumberLookupCard', () => {
   beforeEach(() => {
     vi.resetAllMocks();
   });
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
+
+  it.each([ true, false ])('opens and takes focus only when someone came for sign-in help (%s)', (asked) => {
+    window.history.replaceState(null, '', asked ? '/settings/users#sign-in-help' : '/settings/users');
+    render(<PhoneNumberLookupCard users={[sampleUser]} onResetTwoStep={vi.fn()} />);
+    const summary = screen.getByText('Find which login holds a phone number').closest('summary')!;
+    expect(summary.closest('details')?.open).toBe(asked);
+    expect(document.activeElement === summary).toBe(asked);
+  });
 
   it('finds the login holding a phone number and opens Reset two-step sign-in directly', async () => {
     const user = userEvent.setup();
