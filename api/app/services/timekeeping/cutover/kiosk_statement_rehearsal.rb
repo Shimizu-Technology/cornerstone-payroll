@@ -24,7 +24,8 @@ module Timekeeping
         [ "api/v1/admin/timekeeping_kiosks", "create", "POST" ]
       ].freeze
       KIOSK_RESPONSE_KEYS = %w[status message].freeze
-      STAFF_REQUEST_KEYS = %i[id employee_id full_name source status requested_at resolved_at].freeze
+      # asked_for is WorkerStatementRequest#scope, which can only be "latest": it names no stub, date or amount.
+      STAFF_REQUEST_KEYS = %i[id employee_id full_name source asked_for status requested_at resolved_at].freeze
       STAFF_WORKER_KEYS = %i[employee_id full_name email_on_file open_request_id].freeze
       STAFF_STATEMENT_KEYS = %i[id pay_date period_start period_end sent_today sent_total can_send].freeze
       LEGACY_READ_PATTERN = /\b(?:FROM|JOIN)\s+"?((?:time_tracking|aire)_\w+)"?/i

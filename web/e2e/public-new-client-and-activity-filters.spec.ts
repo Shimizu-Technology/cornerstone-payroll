@@ -146,7 +146,7 @@ for (const width of [1280, 390]) {
       });
       expect(String(fixture.creates[0].request_key)).toMatch(/^[A-Za-z0-9_-]{8,100}$/);
       expect(fixture.previews.at(-1)).toEqual({ pay_schedule: { frequency: 'biweekly', first_pay_date: '2027-01-15', pay_date_offset_days: 6 } });
-      await expect(page.getByRole('button', { name: 'Open Lagoon Café' })).toBeVisible();
+      await expect(page.getByRole('status').getByRole('button', { name: 'Open Lagoon Café' })).toBeVisible();
       await expectNoSidewaysScroll(page);
     });
 

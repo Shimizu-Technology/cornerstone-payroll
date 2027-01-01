@@ -8,7 +8,7 @@ import { useState, useEffect, useCallback, useId, useRef, type Dispatch, type Se
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
-import { Plus, Check, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown, MoreHorizontal } from 'lucide-react';
+import { Plus, Check, AlertCircle, UserX, Mail, MailX, RefreshCw, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown, MoreHorizontal } from 'lucide-react';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -981,6 +981,42 @@ export function Users() {
     );
   };
 
+  // Edit and Resend stay out; the rarer actions, and anything that takes a login away, sit under
+  // More: a <details> that opens in place, so keyboards and screen readers reach every button by name.
+  const userActions = (user: User) => (
+    <>
+      {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={event => handleStartEdit(user, event.currentTarget)}>Edit</Button>}
+      {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
+        <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
+          <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
+          Resend
+        </Button>
+      )}
+      <details data-user-more className="group col-span-2 open:basis-full" onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
+        <summary aria-label={`More actions for ${user.name}`} className="inline-flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 sm:min-h-9 sm:w-auto [&::-webkit-details-marker]:hidden">
+          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />More
+        </summary>
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+          <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
+          {managementAction(user)}
+          {recoveryAction(user)}
+          {twoStepAction(user)}
+          {moveAction(user, 'compact')}
+          {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
+            <>
+              <Button size="sm" variant="outline" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
+                {togglingId === user.id ? (user.active === false ? 'Activating...' : 'Deactivating...') : user.active === false ? 'Activate' : 'Deactivate'}
+              </Button>
+              <Button size="sm" variant="ghost" className="text-danger-700" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
+                {deletingId === user.id ? 'Deleting...' : 'Delete'}
+              </Button>
+            </>
+          )}
+        </div>
+      </details>
+    </>
+  );
+
   return (
     <div>
       <Header
@@ -1162,42 +1198,10 @@ export function Users() {
                       </div>
                       <div className="mt-4 grid grid-cols-2 gap-3">
                         <MobileField label="Role" value={userRoleLabel(user)} />
-                        <MobileField label="Last active" value={user.last_active_at ? formatGuamDateTime(user.last_active_at, { second: undefined }) : '—'} />
+                        <MobileField label="Last active" value={user.last_active_at ? formatGuamDateTime(user.last_active_at, { second: undefined }) : 'Not signed in yet'} />
                       </div>
                       <div className="mt-3">{renderAssignedCompanies(user)}</div>
-                      {/* On a phone, Edit and Resend stay out; the rarer actions sit under More, a
-                          <details> that opens in place so keyboards and screen readers reach every button by name. */}
-                      <div role="group" aria-label={`Actions for ${user.name}`} className="mt-4 grid grid-cols-2 gap-2">
-                        {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={event => handleStartEdit(user, event.currentTarget)}>Edit</Button>}
-                        {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
-                          <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
-                            <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
-                            Resend
-                          </Button>
-                        )}
-                        <details data-user-more className="group col-span-2" onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
-                          <summary aria-label={`More actions for ${user.name}`} className="inline-flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-lg border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 [&::-webkit-details-marker]:hidden">
-                            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />More
-                          </summary>
-                          <div className="mt-2 grid grid-cols-1 gap-2">
-                            <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
-                            {managementAction(user)}
-                            {recoveryAction(user)}
-                            {twoStepAction(user)}
-                            {moveAction(user, 'compact')}
-                            {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
-                              <>
-                                <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
-                                  {user.active === false ? 'Activate' : 'Deactivate'}
-                                </Button>
-                                <Button size="sm" variant="ghost" className="text-danger-700" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
-                                  Delete
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        </details>
-                      </div>
+                      <div role="group" aria-label={`Actions for ${user.name}`} className="mt-4 grid grid-cols-2 gap-2">{userActions(user)}</div>
                     </div>
                   </div>
                 </MobileRecordCard>
@@ -1241,51 +1245,13 @@ export function Users() {
                           <time dateTime={user.last_active_at} title={formatGuamDateTime(user.last_active_at)}>
                             {formatGuamDateTime(user.last_active_at, { second: undefined })}
                           </time>
-                        ) : '\u2014'}
+                        ) : 'Not signed in yet'}
                       </TableCell>
                     </TableRow>
-                    {/* Row actions get the row's full width, so none is cut off at 1280 (Dec 29 blind test). */}
+                    {/* Actions get the row's full width, so an opened More isn't cut off at 1280. */}
                     <TableRow className={personInView === user.id ? 'bg-primary-50' : 'hover:bg-transparent'}>
                       <TableCell colSpan={4} className="whitespace-normal pt-0">
-                        <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap gap-1.5 [&_button]:text-xs">
-                          <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
-                          {managementAction(user)}
-                          {recoveryAction(user)}
-                          {twoStepAction(user)}
-                          {moveAction(user, 'compact')}
-                          {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={event => handleStartEdit(user, event.currentTarget)}>Edit</Button>}
-                          {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleResendInvitation(user)}
-                              disabled={resendingId === user.id}
-                            >
-                              <RefreshCw className={`w-4 h-4 mr-1 ${resendingId === user.id ? 'animate-spin' : ''}`} />
-                              Resend
-                            </Button>
-                          )}
-                          {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
-                            <>
-                              <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
-                                {togglingId === user.id ? (
-                                  <span className="flex items-center"><div className="w-4 h-4 mr-1 animate-spin rounded-full border-2 border-neutral-300 border-t-neutral-600" />{user.active === false ? 'Activating...' : 'Deactivating...'}</span>
-                                ) : user.active === false ? (
-                                  <span className="flex items-center"><UserCheck className="w-4 h-4 mr-1" />Activate</span>
-                                ) : (
-                                  <span className="flex items-center text-danger-700"><UserX className="w-4 h-4 mr-1" />Deactivate</span>
-                                )}
-                              </Button>
-                              <Button size="sm" variant="ghost" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
-                                {deletingId === user.id ? (
-                                  <div className="w-4 h-4 animate-spin rounded-full border-2 border-red-300 border-t-red-600" />
-                                ) : (
-                                  <span className="flex items-center text-danger-700"><Trash2 className="w-4 h-4 mr-1" />Delete</span>
-                                )}
-                              </Button>
-                            </>
-                          )}
-                        </div>
+                        <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap items-start gap-2">{userActions(user)}</div>
                       </TableCell>
                     </TableRow>
 

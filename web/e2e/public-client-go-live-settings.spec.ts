@@ -113,6 +113,7 @@ for (const width of [390, 1280]) {
     await page.goto(`/companies/${companyId}/employee-app/switch`);
 
     await expect(page.getByRole('heading', { name: 'Ready to turn on' })).toBeVisible();
+    await page.getByText('Everything Payroll checks').click();
     const w4 = page.getByRole('listitem').filter({ has: page.getByText('Digital W-4', { exact: true }) });
     await expect(w4.getByText('Not needed', { exact: true })).toBeVisible();
     await expect(w4.getByText('Not needed while Self-service Form W-4 is off.')).toBeVisible();

@@ -120,6 +120,8 @@ export interface YearEndPerson {
   w9_on_file?: boolean | null;
   needs_attention?: boolean;
   missing_fields: Array<'ssn' | 'address'>;
+  /** False for someone outside the usual list, whose number and address were not checked. */
+  details_checked?: boolean;
   address_line1: string | null;
   address_line2: string | null;
   city: string | null;

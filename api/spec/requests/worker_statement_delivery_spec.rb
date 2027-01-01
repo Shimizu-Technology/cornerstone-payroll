@@ -446,7 +446,7 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(response).to have_http_status(:ok), response.body
       body = response.parsed_body
       expect(body).to include("scope" => "company", "open_request_count" => 1)
-      expect(body.fetch("requests").sole).to include("id" => request_row.id.to_s, "full_name" => "Kai Reyes", "source" => "kiosk")
+      expect(body.fetch("requests").sole).to include("id" => request_row.id.to_s, "full_name" => "Kai Reyes", "source" => "kiosk", "asked_for" => "latest")
       kai = body.fetch("workers").find { |row| row["employee_id"] == employee_k.id.to_s }
       expect(kai).to include("email_on_file" => true, "open_request_id" => request_row.id.to_s)
       expect_blind!(response.body)

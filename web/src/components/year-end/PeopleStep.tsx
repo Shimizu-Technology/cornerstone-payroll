@@ -114,6 +114,7 @@ function PersonRow({ person, companyId, canEditInline, returnTo, onSaved }: {
           </p>
           {address.length > 0 && <p className="mt-1 whitespace-pre-line text-sm text-neutral-700 [overflow-wrap:anywhere]">{address.join('\n')}</p>}
           {person.missing_fields.length > 0 && <Badge variant="warning" className="mt-1">Missing {missingLabel(person)}</Badge>}
+          {person.details_checked === false && <p className="mt-1 text-sm text-warning-900">We didn&rsquo;t check this person&rsquo;s number and address. Please check them yourself.</p>}
           {contractor && person.w9_on_file !== null && person.w9_on_file !== undefined && (
             <p className="mt-1 text-sm text-neutral-700">{person.w9_on_file ? 'W-9 on file' : 'W-9 not on file'}</p>
           )}
@@ -276,6 +277,7 @@ function PeopleList({ people, companyId, canEditInline, returnTo, onSaved }: {
 }): ReactElement | null {
   const [showAll, setShowAll] = useState(false);
   if (people.length === 0) return null;
+  const checked = people.filter((person) => person.details_checked !== false);
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -286,6 +288,10 @@ function PeopleList({ people, companyId, canEditInline, returnTo, onSaved }: {
           </Button>
         )}
       </div>
+      <p className="mt-1 text-sm text-neutral-700">
+        {checked.length > 0 && <>We checked for a valid SSN or tax ID and a full address{checked.some((person) => person.kind === 'contractor') ? ', and a W-9 for contractors' : ''}. </>}
+        Compare the name, the last four digits and the address with their paperwork.
+      </p>
       <ul id="year-end-people-list" className="divide-y divide-neutral-200">
         {(showAll ? people : people.slice(0, PAGE_SIZE)).map((person) => (
           <PersonRow key={`${person.kind}-${person.employee_id}`} person={person} companyId={companyId} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />

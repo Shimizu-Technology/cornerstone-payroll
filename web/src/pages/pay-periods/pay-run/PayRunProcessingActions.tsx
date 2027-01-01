@@ -4,7 +4,7 @@ import { anyCorrectablePaycheck } from '@/lib/correctablePaycheck';
 import { PayrollPreviewCard } from '@/components/payroll/PayrollPreviewCard';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
 
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { MoreHorizontal } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
@@ -174,6 +174,8 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
 
 export function PayRunStepAction({ step, header = false, secondary = false, ...props }: ProcessingProps & { step: 'hours' | 'results' | 'commit'; header?: boolean; secondary?: boolean }) {
   const { payPeriod, isDraft, isCalculated, isApproved, isCommitted, processing, processingAction, financialActionsHeld, savedImportReloadRequired, calculationFailures, payrollItems, hasPendingCalculationChanges, standaloneLoanConflicts, handleApprove, setCommitPeriodId, canImportTimeTracking, setTimeTrackingAutoPreview, setTimeTrackingImportOpen } = props;
+  // On the Paychecks tab, a button to the Paychecks tab is one more thing to read.
+  const onChecksTab = useLocation().pathname.endsWith('/checks');
   const approving = processing && processingAction === 'approve';
   const committing = processing && processingAction === 'commit';
   const needsHours = isDraft && canImportTimeTracking && needsSourceCoverageAcknowledgement(payPeriod);
@@ -224,7 +226,7 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
     {payPeriod.time_tracking?.connected_payroll?.enabled === false && <p role="status" className="text-sm">Connected payroll is paused. You can enter manual hours and calculate payroll.</p>}
     {(!header || !reviewConnection || (primarySource && primarySource !== 'connected_app')) && (isDraft || isCalculated) && <PayrollCalculateAction props={props} primary={header && !primaryFile && !reviewPrimaryConnection && (!needsHours || Boolean(primarySource && primarySource !== 'connected_app'))} describedBy={header ? undefined : 'hours-required-reason'} />}
   </div>;
-  if (step === 'results') return isCalculated ? <div className={header ? 'contents' : undefined}><Button variant={variant} loading={approving} loadingLabel={sendsToClient ? 'Approving and sending…' : 'Approving…'} onClick={handleApprove} disabled={processing || financialActionsHeld || !!standaloneLoanConflicts.length || !!approvalReason} title={approvalReason} aria-describedby={approvalReason ? `${header ? 'header-' : ''}approval-required-reason` : undefined}>{sendsToClient ? 'Approve and send to client' : 'Approve'}</Button><BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={approving}>{sendsToClient ? 'Approving payroll and sending it to the client…' : 'Approving payroll…'}</BusyStatus>{approvalReason && visibleReason(approvalReason, 'approval')}</div> : isCommitted ? <Link className={`inline-flex min-h-11 items-center justify-center rounded-full px-4 text-sm font-semibold ${header ? 'bg-primary-700 text-white' : 'border border-neutral-300 text-neutral-700 hover:bg-neutral-50'}`} to={payRunPath(props.companyId, payPeriod.id, 'checks', { returnTo: props.returnTo })}>Paychecks</Link> : isDraft ? <Button disabled variant="outline" title="Calculate payroll before reviewing employee results">Review results</Button> : null;
+  if (step === 'results') return isCalculated ? <div className={header ? 'contents' : undefined}><Button variant={variant} loading={approving} loadingLabel={sendsToClient ? 'Approving and sending…' : 'Approving…'} onClick={handleApprove} disabled={processing || financialActionsHeld || !!standaloneLoanConflicts.length || !!approvalReason} title={approvalReason} aria-describedby={approvalReason ? `${header ? 'header-' : ''}approval-required-reason` : undefined}>{sendsToClient ? 'Approve and send to client' : 'Approve'}</Button><BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={approving}>{sendsToClient ? 'Approving payroll and sending it to the client…' : 'Approving payroll…'}</BusyStatus>{approvalReason && visibleReason(approvalReason, 'approval')}</div> : isCommitted ? header && onChecksTab ? null : <Link className={`inline-flex min-h-11 items-center justify-center rounded-full px-4 text-sm font-semibold ${header ? 'bg-primary-700 text-white' : 'border border-neutral-300 text-neutral-700 hover:bg-neutral-50'}`} to={payRunPath(props.companyId, payPeriod.id, 'checks', { returnTo: props.returnTo })}>Paychecks</Link> : isDraft ? <Button disabled variant="outline" title="Calculate payroll before reviewing employee results">Review results</Button> : null;
   const commitUnavailable = !!props.sourceHold || !!clientCommitReason || !!expectedReason || !isApproved
     || financialActionsHeld || payPeriod.parallel_run || props.isVoided || staleCalculation;
   const showCommitHelp = header && !isCommitted && !commitUnavailable && !commitReason;

@@ -41,11 +41,14 @@ const companyContext = vi.hoisted(() => ({
   companies: [] as Array<{ id: number; name: string; organization_id: number; organization_name?: string }>,
   billingCompanyIds: null as number[] | null,
 }));
-const finance = vi.hoisted(() => ({ switchBook: vi.fn() }));
+const finance = vi.hoisted(() => ({ switchBook: vi.fn(), canAdd: true, books: [{ id: 1 }, { id: 9 }] }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyContext }));
 vi.mock('@/contexts/FinanceBookContext', () => ({
-  useFinanceBook: () => ({ activeBook: { id: 1, name: 'Cornerstone' }, books: [{ id: 1 }, { id: 9 }], switchBook: finance.switchBook }),
-  FinanceBookSelector: () => null,
+  useFinanceBook: () => ({ activeBook: { id: 1, name: 'Cornerstone' }, books: finance.books, switchBook: finance.switchBook }),
+  FinanceBookSelector: ({ compactLabel }: { compactLabel?: string }) => <p>{compactLabel}</p>,
+  useCanAddFinanceBook: () => finance.canAdd,
+  AddFinanceBookForm: () => <form aria-label="Add financial book" />,
+  ADD_FINANCE_BOOK_HELP: 'Choose whose finances this book will hold.',
 }));
 
 const SUBJECT = "Invoice 07052 - MoSa's Hot Box, Inc. - November 2026";
@@ -193,7 +196,7 @@ describe('InvoiceCenter', () => {
     it('asks for no tax bills without Tax access', async () => {
       auth.user = PLAIN;
       render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
-      await screen.findByText('No invoices in this view');
+      await screen.findByText('No invoices yet');
       expect(screen.queryByRole('heading', { name: 'Tax bills' })).toBeNull();
       expect(tax.listBills).not.toHaveBeenCalled();
     });
@@ -303,8 +306,41 @@ describe('InvoiceCenter', () => {
     render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
     await screen.findByRole('button', { name: /07052/ });
     expect(screen.getByRole('link', { name: 'New invoice' }).getAttribute('href')).toBe('/tools/invoices/new');
-    expect(screen.getByRole('link', { name: 'Write one with the AI assistant' }).getAttribute('href')).toBe('/tools/invoices/assistant');
+    await userEvent.click(screen.getByRole('button', { name: 'More for invoices' }));
+    expect(screen.getByRole('menuitem', { name: 'Write one with the AI assistant' }).getAttribute('href')).toBe('/tools/invoices/assistant');
     expect(screen.queryByRole('button', { name: 'New invoice' })).toBeNull();
+  });
+
+  it.each([['one book', [{ id: 1 }]], ['several books', [{ id: 1 }, { id: 9 }]]])('adds a financial book from More with %s, only for people who may', async (_label, books) => {
+    finance.books = books;
+    try {
+      const view = render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      await screen.findByRole('button', { name: /07052/ });
+      expect(screen.getByText('Whose invoices')).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: 'More for invoices' }));
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Add financial book' }));
+      expect(within(screen.getByRole('dialog', { name: 'Add financial book' })).getByRole('form', { name: 'Add financial book' })).toBeTruthy();
+      view.unmount();
+
+      finance.canAdd = false;
+      render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+      await screen.findByRole('button', { name: /07052/ });
+      await userEvent.click(screen.getByRole('button', { name: 'More for invoices' }));
+      expect(screen.queryByRole('menuitem', { name: 'Add financial book' })).toBeNull();
+    } finally {
+      finance.books = [{ id: 1 }, { id: 9 }];
+      finance.canAdd = true;
+    }
+  });
+
+  it('leads with the list: totals in one block, recurring after the invoices, plain words', async () => {
+    render(<MemoryRouter><InvoiceCenter /></MemoryRouter>);
+    await screen.findByRole('button', { name: /07052/ });
+    const list = screen.getByRole('heading', { name: 'Invoices', level: 2 });
+    const recurring = screen.getByRole('heading', { name: 'Recurring invoices' });
+    expect(list.compareDocumentPosition(recurring) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Not paid yet').closest('dl')!.querySelectorAll('dt')).toHaveLength(5);
+    expect(document.body.textContent).not.toMatch(/native invoice|Receivables aging|Payroll client:|non-reversed/);
   });
 
   it('prefills the send panel with the default email and sends the edited subject', async () => {

@@ -452,6 +452,10 @@ async function mockFirmAdmin(page: Page, saved: Record<string, unknown>[]): Prom
   await page.route('**/api/v1/admin/organizations/4/module_switches**', (route) => json(route, {
     organization_id: 4, organization_name: FIRM, enforcement_mode: 'advisory', module_switches: [],
   }));
+  await page.route('**/api/v1/admin/organizations/4/config_defaults', (route) => json(route, {
+    organization_id: 4, organization_name: FIRM, as_of: '2026-12-31', current_version: null, effective: null,
+    scheduled: [], history: [], catalog: { version: 1, options: [], provenance_labels: [] }, inheriting_company_count: 0,
+  }));
   await page.route('**/api/v1/admin/organizations/4/support_contact', async (route) => {
     if (route.request().method() === 'PATCH') {
       const input = route.request().postDataJSON() as Contact;

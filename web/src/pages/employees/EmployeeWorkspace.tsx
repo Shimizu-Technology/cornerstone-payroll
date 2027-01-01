@@ -573,7 +573,7 @@ function EmployeeOverview({
                   {latestPay.record_type === 'native' && latestPay.pay_period_id && latestPay.payroll_item_id && <Link className="inline-flex min-h-11 items-center gap-1 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800" to={payrollItemPath(companyId, latestPay.pay_period_id, latestPay.payroll_item_id, { returnTo })}>Payroll item <ArrowRight className="h-4 w-4" /></Link>}
                 </div>
               </div>
-            ) : <p className="px-6 py-8 text-sm text-neutral-500">No committed payroll records are available for this employee.</p>}
+            ) : <p className="px-6 py-8 text-sm text-neutral-500">No paychecks yet. They show here after this person’s first payroll is finished.</p>}
           </CardContent>
         </Card>
 
@@ -847,6 +847,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
   const [stubError, setStubError] = useState<string | null>(null);
   const [stubArtifact, setStubArtifact] = useState<PdfArtifact | null>(null);
   const years = useMemo(() => Array.from(new Set((report?.history || []).map((item) => item.pay_date.slice(0, 4)))).sort().reverse(), [report]);
+  const hasImported = (report?.history || []).some((item) => item.record_type !== 'native');
   const visibleHistory = useMemo(() => (report?.history || []).filter((item) => {
     if (yearFilter !== 'all' && !item.pay_date.startsWith(yearFilter)) return false;
     if (sourceFilter === 'cornerstone' && item.record_type !== 'native') return false;
@@ -876,22 +877,22 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
   return (
     <><Card>
       <CardHeader className="gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div><CardTitle>Pay history</CardTitle><p className="mt-2 text-sm text-neutral-500">Every linked QuickBooks record and committed Cornerstone paycheck appears here. Imported records are locked and cannot be edited or recalculated.</p></div>
+        <div><CardTitle>Pay history</CardTitle><p className="mt-2 text-sm text-neutral-500">Every paycheck, newest first.{hasImported ? ' Payroll brought in from QuickBooks can be viewed but not changed.' : ''}</p></div>
         {report && report.history.length > 0 && (
-          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="min-w-0 text-xs font-semibold text-neutral-600">Year
               <select value={yearFilter} onChange={(event) => setHistoryFilter('history_year', event.target.value)} className="mt-1 block h-11 w-full min-w-0 max-w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-900 sm:h-10">
                 <option value="all">All years</option>
                 {years.map((year) => <option key={year} value={year}>{year}</option>)}
               </select>
             </label>
-            <label className="min-w-0 text-xs font-semibold text-neutral-600">Source
+            {(hasImported || sourceFilter !== 'all') && <label className="min-w-0 text-xs font-semibold text-neutral-600">Source
               <select value={sourceFilter} onChange={(event) => setHistoryFilter('history_source', event.target.value)} className="mt-1 block h-11 w-full min-w-0 max-w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-900 sm:h-10">
                 <option value="all">All sources</option>
                 <option value="cornerstone">Cornerstone</option>
                 <option value="quickbooks">QuickBooks / adjustments</option>
               </select>
-            </label>
+            </label>}
           </div>
         )}
       </CardHeader>
@@ -900,7 +901,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
         {!report ? (
           <p className="px-6 py-10 text-center text-sm text-amber-800">Pay history could not be loaded. Use Try again above without leaving this employee.</p>
         ) : report.history.length === 0 ? (
-          <p className="px-6 py-10 text-center text-sm text-neutral-500">No committed payroll records are available for this employee.</p>
+          <p className="px-6 py-10 text-center text-sm text-neutral-500">No paychecks yet. They show here after this person’s first payroll is finished.</p>
         ) : visibleHistory.length === 0 ? (
           <p className="px-6 py-10 text-center text-sm text-neutral-500">No payroll records match these filters.</p>
         ) : (

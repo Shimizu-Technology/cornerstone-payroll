@@ -72,7 +72,7 @@ export default function OverridesReport() {
         <div>
           <Link className="text-sm font-medium text-primary-700 underline" to="/reports">Reports</Link>
           <h1 className="mt-1 text-2xl font-bold text-neutral-950">Rules skipped, and who allowed it</h1>
-          <p className="text-sm text-neutral-600">Exceptions and approvals across the clients you can access.</p>
+          <p className="text-sm text-neutral-600">Each time someone allowed something Payroll normally stops or warns about: what it was, who allowed it and why.</p>
         </div>
         <Button variant="outline" disabled={!data || exporting} onClick={() => void exportCsv()}>
           {exporting ? 'Exporting…' : 'Export CSV'}
@@ -97,10 +97,10 @@ export default function OverridesReport() {
             {Object.entries(options?.statuses ?? {}).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
-        <label className="min-w-0 text-sm font-medium">From (ChST)
+        <label className="min-w-0 text-sm font-medium">From
           <input type="date" className={control} value={search.get('from') ?? options?.from ?? ''} onChange={(event) => filter('from', event.target.value)} />
         </label>
-        <label className="min-w-0 text-sm font-medium">Through (ChST)
+        <label className="min-w-0 text-sm font-medium">Through
           <input type="date" className={control} value={search.get('through') ?? options?.through ?? ''} onChange={(event) => filter('through', event.target.value)} />
         </label>
         <label className="flex min-h-10 items-center gap-2 text-sm font-medium sm:col-span-2">
@@ -114,18 +114,27 @@ export default function OverridesReport() {
               setExportError('');
               setSearch(next);
             }} />
-          Include test workspaces
+          Include practice clients
         </label>
       </section>
       {exportError && <p role="alert" className="text-sm text-red-800">{exportError}</p>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
-      {!data && !error && <p role="status" className="text-sm text-neutral-600">Loading overrides…</p>}
+      {!data && !error && <p role="status" className="text-sm text-neutral-600">Loading…</p>}
       {data && (
         <section aria-label="Override results" className="space-y-3">
           <p role="status" className="text-sm text-neutral-600">{data.total === 1 ? '1 record' : `${data.total} records`}</p>
-          {data.rows.length === 0 && <p className="rounded-xl border bg-white p-4">No overrides match these filters.</p>}
+          {data.rows.length === 0 && (
+            <div className="rounded-xl border bg-white p-4 text-sm text-neutral-700">
+              <p className="font-semibold text-neutral-950">Nothing was skipped in these dates.</p>
+              <p className="mt-1">To see more, pick earlier dates, or choose All clients and All types.</p>
+            </div>
+          )}
           {data.rows.length > 0 && (
-            <ul className="divide-y rounded-xl border bg-white">
+            <div className="rounded-xl border bg-white">
+            <div aria-hidden="true" className="hidden gap-3 border-b bg-neutral-50 px-4 py-2 text-xs font-semibold text-neutral-700 lg:grid lg:grid-cols-[1.2fr_1.3fr_2fr_1fr]">
+              <span>Client and rule</span><span>What was allowed, and by who</span><span>Why</span><span>Status</span>
+            </div>
+            <ul className="divide-y">
               {data.rows.map((row) => (
                 <li key={row.id} className="grid min-w-0 gap-3 p-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[1.2fr_1.3fr_2fr_1fr]">
                   <div>
@@ -136,12 +145,12 @@ export default function OverridesReport() {
                   </div>
                   <div>
                     <p className="font-medium">{row.description}</p>
-                    <p className="mt-1 text-neutral-600">{row.actor || 'Name unavailable'}</p>
+                    <p className="mt-1 text-neutral-600">{row.actor ? `Allowed by ${row.actor}` : 'Who allowed it wasn’t recorded'}</p>
                     <time className="text-neutral-600" dateTime={row.occurred_at}>{dateTime.format(new Date(row.occurred_at))} ChST</time>
                   </div>
                   <div>
-                    <p className="font-medium">Reason</p>
-                    <p className="whitespace-pre-wrap text-neutral-700">{row.reason || 'No reason recorded'}</p>
+                    <p className="font-medium lg:hidden">Why</p>
+                    <p className="whitespace-pre-wrap text-neutral-700">{row.reason || 'No reason was written down'}</p>
                   </div>
                   <div>
                     <p className={row.status === 'needs_review' ? 'font-semibold text-amber-900' : 'font-semibold'}>{data.statuses[row.status]}</p>
@@ -153,6 +162,7 @@ export default function OverridesReport() {
                 </li>
               ))}
             </ul>
+            </div>
           )}
           {(pageCount > 1 || data.page > 1) && (
             <nav aria-label="Override pages" className="flex flex-wrap items-center gap-3 text-sm">

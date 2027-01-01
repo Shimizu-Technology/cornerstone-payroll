@@ -34,9 +34,14 @@ const board: WhosWorking = {
       employee_id: 4, full_name: 'Demo Worker 04', shift_id: '504', status: 'on_break',
       clocked_in_at: '2026-12-28T09:00:00Z', elapsed_seconds: 19200, work_category_name: null, view_only: true,
     },
+    {
+      employee_id: 5, full_name: 'Demo Worker 05', shift_id: '505', status: 'working',
+      clocked_in_at: '2026-12-27T21:00:00Z', elapsed_seconds: 62400, work_category_name: null, view_only: true,
+      stale: true, stale_reason: 'overdue_auto_close', ask_names: ['Demo Supervisor'],
+    },
   ],
   scheduled_not_clocked_in: [],
-  summary: { working_count: 2, on_break_count: 2, starting_count: 0, late_count: 0, missed_count: 0, upcoming_count: 0 },
+  summary: { working_count: 3, on_break_count: 2, starting_count: 0, late_count: 0, missed_count: 0, upcoming_count: 0 },
 };
 const teamPath = '/companies/1/timekeeping-team';
 
@@ -96,16 +101,20 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
 
     expect(overflow).toBe(0);
     await expect(page.getByText(/people whose time you approve/i).first()).toBeVisible();
-    await expect(liveList.getByRole('listitem')).toHaveCount(4);
-    await expect(liveList.getByRole('listitem')).toContainText(['Demo Worker 02', 'Demo Worker 03', 'Demo Worker 01', 'Demo Worker 04']);
-    await expect(page.getByText(/2 working · 2 on break/)).toBeVisible();
+    await expect(liveList.getByRole('listitem')).toHaveCount(5);
+    await expect(liveList.getByRole('listitem')).toContainText(['Demo Worker 02', 'Demo Worker 03', 'Demo Worker 05', 'Demo Worker 01', 'Demo Worker 04']);
+    await expect(page.getByText(/3 working · 2 on break/)).toBeVisible();
     await expect(normal).toContainText('since 12:05 AM');
     await expect(warned).toContainText('since yesterday 1:00 PM · 11h 20m worked');
     await expect(warned.getByText('Automatic clock-out due soon')).toBeVisible();
     await expect(warned.getByText('No set schedule')).toBeVisible();
     await expect(onBreak).toContainText('since Sat, Dec 26, 1:00 PM · 2h worked');
     await expect(onBreak).toContainText('(since yesterday 11:50 PM)');
-    await expect(onBreak.getByText('May have forgotten to clock out')).toBeVisible();
+    await expect(onBreak.getByTestId('forgotten-clock-out')).toContainText('Started Sat, Dec 26 at 1:00 PM. May have forgotten to clock out.');
+    await expect(onBreak.getByRole('button', { name: 'Fix clock-out for Demo Worker 03' })).toBeVisible();
+    const askFor = row('Demo Worker 05');
+    await expect(askFor.getByTestId('forgotten-clock-out')).toContainText(/Started yesterday at 7:00 AM\. May have forgotten to clock out\.\s*Ask Demo Supervisor to fix it\./);
+    await expect(askFor.getByRole('button')).toHaveCount(0);
     await expect(viewOnly).toContainText('since yesterday 7:00 PM');
     await expect(viewOnly.getByRole('button')).toHaveCount(0);
     await expect(viewOnly).not.toContainText(/worked|forgotten|\(since/i);
@@ -138,5 +147,7 @@ test('Today uses the same Guam days and clock-out warning wording', async ({ pag
   await expect(today.getByText('No set schedule')).toBeVisible();
   await expect(today.getByText('Lunch since yesterday 11:50 PM')).toBeVisible();
   await expect(today.getByText('In since Sat, Dec 26, 1:00 PM')).toBeVisible();
-  await expect(today.getByText('May have forgotten to clock out')).toBeVisible();
+  await expect(today.getByText('May have forgotten to clock out.')).toHaveCount(2);
+  await expect(today.getByRole('button', { name: 'Fix clock-out for Demo Worker 03' })).toBeVisible();
+  await expect(today.getByText('Ask Demo Supervisor to fix it.')).toBeVisible();
 });

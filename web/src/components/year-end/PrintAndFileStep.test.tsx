@@ -102,6 +102,15 @@ describe('PrintAndFileStep', () => {
     expect(record.getByRole('button', { name: 'Download 1096 totals (PDF)' })).toHaveProperty('disabled', true);
   });
 
+  it('says on the closed records section that firm details are missing, and nothing once they are in', () => {
+    const totals = document('form_1096_totals', { title: '1096 totals', missing_firm_fields: ['contact_phone'] });
+    const page = (entry: YearEndDocument) => <MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [entry])} /></MemoryRouter>;
+    const { rerender } = render(page(totals));
+    expect(screen.getByText('Keep for your records').closest('summary')?.textContent).toContain('1 needs firm details');
+    rerender(page({ ...totals, missing_firm_fields: [] }));
+    expect(screen.getByText('Keep for your records').closest('summary')?.textContent).not.toContain('firm details');
+  });
+
   it('marks the 1099 payer record as holding full TINs and downloads the recipient copies from their endpoint', async () => {
     const recipient = document('form_1099_recipient_copies', {
       title: '1099-NEC for each contractor (Copy B)', description: 'Print and give or mail to each contractor by Feb 1, 2027.',

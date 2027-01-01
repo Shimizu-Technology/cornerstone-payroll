@@ -127,7 +127,7 @@ export function InboxPayrollWork({ firmOpsClients, otherClients, selectedClientI
         <div className="space-y-2">
           {selectedDemo && (
             <p className="flex flex-wrap items-center gap-1.5 text-sm text-neutral-700" data-testid="inbox-demo-note">
-              <DemoBadge /><span className="[overflow-wrap:anywhere]">{selectedDemo.name} is a demo client, so these counts are sample data, not a real client’s.</span>
+              <DemoBadge /><span className="[overflow-wrap:anywhere]">{selectedDemo.name} is a demo client, so these numbers are made up.</span>
             </p>
           )}
           {failed && <p role="alert" className="text-sm text-danger-800">Payroll runs didn’t load. Open Payroll runs to see them.</p>}
@@ -166,7 +166,7 @@ export function InboxPayrollWork({ firmOpsClients, otherClients, selectedClientI
       )}
       {uncovered.length > 0 && (
         <p className="text-sm leading-6 text-neutral-700" data-testid="inbox-coverage-note">
-          {named ? `For ${nameList(uncovered)}, this` : 'This'} page shows messages, uploads, change requests, pay period files, file requests and payroll reviews. It can’t see {named ? 'their' : 'your clients’'} paydays or missing files, so check each client’s Pay periods. Those show here for clients with firm payroll tools on, which an admin turns on under How this client runs.
+          Paydays and missing files don’t show here {named ? `for ${nameList(uncovered)}` : 'for your clients'} yet. Check each client’s Pay periods, or ask an admin to turn on “Run deadlines &amp; cycle reminders” under How this client runs.
         </p>
       )}
     </CardContent>

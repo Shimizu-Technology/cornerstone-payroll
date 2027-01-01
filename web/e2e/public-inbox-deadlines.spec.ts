@@ -177,7 +177,7 @@ for (const viewport of VIEWPORTS) {
       await expect(card.getByText('1 client still to send files for later paydays.')).toBeVisible();
       await expect(card.getByText('1 W-4 form waits for staff review')).toBeVisible();
       await expect(card.getByRole('button', { name: 'Reef Lantern Cafe: 1' })).toBeVisible();
-      await expect(page.getByTestId('inbox-coverage-note')).toContainText('For Reef Lantern Cafe, this page shows messages');
+      await expect(page.getByTestId('inbox-coverage-note')).toContainText('Paydays and missing files don’t show here for Reef Lantern Cafe yet');
       await expect(page.getByText('All caught up')).toHaveCount(0);
       await fitsViewport(page, width);
     } else {

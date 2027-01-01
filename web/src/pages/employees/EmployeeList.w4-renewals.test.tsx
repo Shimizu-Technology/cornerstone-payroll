@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeList } from './EmployeeList';
@@ -60,7 +61,8 @@ describe('EmployeeList Exempt W-4 Renewals button gating', () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(mocks.employeesList).toHaveBeenCalled());
-    expect(screen.getByRole('button', { name: /Exempt W-4 Renewals/i })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'More for employees' }));
+    expect(screen.getByRole('menuitem', { name: /Exempt W-4 Renewals/i })).toBeTruthy();
 
     cleanup();
     mocks.hasCapability.mockReturnValue(false);
@@ -70,6 +72,28 @@ describe('EmployeeList Exempt W-4 Renewals button gating', () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(mocks.employeesList).toHaveBeenCalledTimes(2));
-    expect(screen.queryByRole('button', { name: /Exempt W-4 Renewals/i })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'More for employees' }));
+    expect(screen.queryByRole('menuitem', { name: /Exempt W-4 Renewals/i })).toBeNull();
+  });
+
+  it('keeps Add Employee out, the rest under More, and folds the filters on a phone', async () => {
+    mocks.hasCapability.mockReturnValue(true);
+    mocks.employeesList.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, needs_contact_details_count: 2 } });
+    render(<MemoryRouter><EmployeeList /></MemoryRouter>);
+    await waitFor(() => expect(mocks.employeesList).toHaveBeenCalled());
+
+    for (const name of [/^Contact details/i, 'W-4 and W-9 tracker', 'Work profiles', 'W-4s to review', 'Bulk Import', 'Roles and departments']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+    const more = screen.getByRole('button', { name: 'More for employees' });
+    await userEvent.click(more);
+    expect(await screen.findByRole('menuitem', { name: 'Contact details (2 to finish)' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'W-4s to review' })).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+
+    const filters = screen.getByRole('button', { name: 'Filters' });
+    expect(filters.getAttribute('aria-expanded')).toBe('false');
+    await userEvent.click(filters);
+    expect(screen.getByRole('button', { name: 'Hide filters' }).getAttribute('aria-expanded')).toBe('true');
   });
 });

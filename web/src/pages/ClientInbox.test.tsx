@@ -99,7 +99,7 @@ it('shows server-wide counts and only switches company when opening a row', asyn
   render(<MemoryRouter initialEntries={['/app/client-inbox?kind=message']}><ClientInbox /><Destination /></MemoryRouter>);
   await screen.findByText('message item 1');
   expect(screen.getByText('310')).toBeTruthy();
-  expect(screen.getByText(/unread \(live clients\)/)).toBeTruthy();
+  expect(screen.getByText('310').closest('p')!.textContent!.startsWith('310 unread')).toBeTruthy();
   expect(mocks.switchCompany).not.toHaveBeenCalled();
   expect(screen.queryByText('Demo')).toBeNull();
   fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'unread' } });
@@ -122,7 +122,7 @@ it('refreshes live work without duplicate rows and drops newly inaccessible comp
   expect(screen.getAllByText('message item 1')).toHaveLength(1);
   mocks.list.mockResolvedValueOnce({ data: [], meta: { next_cursor: null } });
   await act(async () => { window.dispatchEvent(new Event('portal-work-changed')); });
-  await screen.findByText('No messages, files or requests are waiting on staff.');
+  await screen.findByText('You’re caught up. No messages, files or requests are waiting on staff.');
   expect(screen.queryByText('message item 1')).toBeNull();
 });
 
@@ -270,7 +270,7 @@ it.each([
   mocks.list.mockResolvedValue({ data: [row(kind, 45)], meta: { next_cursor: null } });
   mocks.counts.mockResolvedValue({ data: { waiting_count: 1, pending_verifications: 1 } });
   render(<MemoryRouter initialEntries={['/app/client-inbox?status=waiting']}><ClientInbox /><Destination /></MemoryRouter>);
-  expect(await screen.findByText(/1 to verify/)).toBeTruthy();
+  expect(await screen.findByText(/1 employee update to check/)).toBeTruthy();
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`${kind} item 45`) }));
   expect(mocks.switchCompany).toHaveBeenCalledWith(2);
   const [destination, query] = screen.getByTestId('destination').textContent!.split('?');
@@ -424,7 +424,7 @@ it('shows HR counts and opens hr_task rows from the mixed All inbox view', async
   });
   render(<MemoryRouter initialEntries={['/app/client-inbox?status=all']}><ClientInbox /><Destination /></MemoryRouter>);
   const button = await screen.findByRole('button', { name: /Record paper I-9 Section 2 — Elena Santos/ });
-  expect.soft(screen.queryByText(/1 HR overdue · 2 due in the next 7 days · 3 waiting on client/)).not.toBeNull();
+  expect.soft(screen.queryByText(/1 HR task overdue · 2 HR tasks due in the next 7 days · 3 HR tasks waiting on a client/)).not.toBeNull();
   expect(button.textContent).toContain('Alpha Pacific Foods · HR task');
   expect(button.textContent).toContain('Overdue · Waiting on client · Section 2 internal target Dec 2, 2026');
   fireEvent.click(button);
@@ -594,10 +594,10 @@ describe('Payroll runs tab (C-03)', () => {
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
     expect(await screen.findByRole('button', { name: '1 payroll run is late' })).toBeTruthy();
     expect(screen.getByText('1 client still to send files for later paydays.')).toBeTruthy();
-    expect(await screen.findByText('No messages, files or requests are waiting on staff.')).toBeTruthy();
+    expect(await screen.findByText('You’re caught up. No messages, files or requests are waiting on staff.')).toBeTruthy();
     expect(screen.queryByText(/All caught up/)).toBeNull();
     expect(screen.getByText('1 W-4 form waits for staff review')).toBeTruthy();
-    expect(screen.getByText('Inbox item waiting on staff (live clients)').textContent).toMatch(/^1 Inbox item.*1 W-4 to review/);
+    expect(screen.getByText('Inbox item waiting on staff').textContent).toMatch(/^1 Inbox item.*1 W-4 to review/);
     expect(screen.queryByTestId('inbox-coverage-note')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '1 client hasn’t sent files for this payday' }));
@@ -620,7 +620,7 @@ describe('Payroll runs tab (C-03)', () => {
     mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: named ? 2 : 0, pending_changes: 0,
       w4_forms_waiting: 2 }, w4_forms_waiting_by_company: [{ company_id: 2, company_name: 'Second client', count: 2 }] });
     render(<MemoryRouter initialEntries={[`/app/client-inbox${search}`]}><ClientInbox /></MemoryRouter>);
-    const total = await screen.findByText('Inbox items waiting on staff (live clients)');
+    const total = await screen.findByText('Inbox items waiting on staff');
     await waitFor(() => expect(total.textContent).toMatch(named ? /^2 Inbox items/ : /^0 Inbox items/));
     expect(total.textContent?.includes('2 W-4s to review')).toBe(named);
   });
@@ -630,15 +630,14 @@ describe('Payroll runs tab (C-03)', () => {
     mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
     const note = await screen.findByTestId('inbox-coverage-note');
-    expect(note.textContent).toContain('For Switch Off Client, this page shows messages, uploads, change requests, pay period files, file requests and payroll reviews.');
-    expect(note.textContent).toContain('It can’t see their paydays or missing files');
+    expect(note.textContent).toContain('Paydays and missing files don’t show here for Switch Off Client yet. Check each client’s Pay periods');
     expect(note.textContent).not.toContain('Second client');
   });
 
   it('says what it covers when no client has the firm payroll tools, without loading the run board', async () => {
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
     const note = await screen.findByTestId('inbox-coverage-note');
-    expect(note.textContent).toMatch(/^This page shows messages/);
+    expect(note.textContent).toMatch(/^Paydays and missing files don’t show here for your clients yet\./);
     expect(mocks.runBoard).not.toHaveBeenCalled();
   });
 
@@ -657,15 +656,14 @@ describe('Payroll runs tab (C-03)', () => {
     });
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
     const note = await screen.findByTestId('inbox-coverage-note');
-    expect(note.textContent).toMatch(/^This page shows messages/);
-    expect(note.textContent).toContain('It can’t see your clients’ paydays or missing files');
+    expect(note.textContent).toMatch(/^Paydays and missing files don’t show here for your clients yet\./);
     expect(screen.queryByText(/No regular payroll is late or due/)).toBeNull();
     expect(screen.queryByRole('button', { name: /payroll run is late/ })).toBeNull();
 
     fireEvent.change(screen.getByLabelText('Client'), { target: { value: '5' } });
     expect(await screen.findByRole('button', { name: 'Demo: 1 payroll run is late' })).toBeTruthy();
     expect(screen.getByText('Demo: 1 client still to send files for later paydays.')).toBeTruthy();
-    expect(screen.getByTestId('inbox-demo-note').textContent).toContain('Demo Bistro is a demo client, so these counts are sample data');
+    expect(screen.getByTestId('inbox-demo-note').textContent).toContain('Demo Bistro is a demo client, so these numbers are made up');
     expect(screen.queryByTestId('inbox-coverage-note')).toBeNull();
   });
 
@@ -841,7 +839,7 @@ describe('Dec 29 blind test: counts and the list agree', () => {
       state: 'changes_requested', state_label: 'Changes requested · Handled: the payroll was sent to the client again', handled_at: '2026-12-28T05:00:00Z' }], meta: { next_cursor: null } });
     mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_not_waiting: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0 } });
     render(<MemoryRouter initialEntries={['/app/client-inbox?status=handled']}><ClientInbox /></MemoryRouter>);
-    expect(await screen.findByText(/Changes requested · Handled: the payroll was sent to the client again · Dec 28, 2026/)).toBeTruthy();
+    expect(await screen.findByText(/Changes requested · Handled: the payroll was sent to the client again · Dec 28, 3:00 PM ChST/)).toBeTruthy();
   });
 
   it('an empty "Waiting on staff" view shows what is waiting on a client', async () => {
@@ -852,7 +850,7 @@ describe('Dec 29 blind test: counts and the list agree', () => {
         { id: 'file_request:4', kind: 'file_request', company_id: 3, company_name: 'Sample Demo', demo: true, title: 'File request: Timesheets', detail: 'Asked the client for a file', since: '2026-12-27T05:00:00Z', thread_id: 30 },
       ] });
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
-    expect(await screen.findByText('No messages, files or requests are waiting on staff.')).toBeTruthy();
+    expect(await screen.findByText('You’re caught up. No messages, files or requests are waiting on staff.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Waiting on a client' })).toBeTruthy();
     expect(screen.queryByText(/W-4 to review/)).toBeNull();
     expect(mocks.counts).toHaveBeenCalledWith(expect.objectContaining({ include_waiting_on_client: true }));
@@ -862,5 +860,37 @@ describe('Dec 29 blind test: counts and the list agree', () => {
     fireEvent.click(screen.getByRole('button', { name: /Payroll Dec 14 – Dec 27, 2026/ }));
     expect(mocks.switchCompany).toHaveBeenCalledWith(2);
     expect(screen.getByTestId('destination').textContent).toMatch(/^\/companies\/2\/pay-runs\/8\/work\?return_to=/);
+  });
+});
+
+describe('the counts above the list', () => {
+  const counts = (data: object) => mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0, pending_changes: 0, ...data } });
+
+  it('names only what there is, one or many, and the unread parts add up', async () => {
+    counts({ unread_count: 6, unread_messages: 1, unread_documents: 3, waiting_count: 3, waiting_payroll: 1, waiting_file_requests: 2 });
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByText('1 conversation · 3 files · 2 other updates')).toBeTruthy();
+    expect(screen.getByText('1 pay period · 2 requested files')).toBeTruthy();
+    expect(screen.queryByText(/\b0 (conversation|file|pay|requested|employee|HR)/)).toBeNull();
+  });
+
+  it('shows each row’s time without seconds, and says Open', async () => {
+    counts({});
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    const button = await screen.findByRole('button', { name: /message item 1/ });
+    expect(within(button).getByText('Nov 12, 10:00 AM ChST')).toBeTruthy();
+    expect(within(button).getByText('Open')).toBeTruthy();
+  });
+
+  it('folds the filters behind one button on a phone, open when one is already set', async () => {
+    counts({});
+    const view = render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
+    const toggle = await screen.findByRole('button', { name: 'Filter by client, kind or status' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'Hide filters' }).getAttribute('aria-expanded')).toBe('true');
+    view.unmount();
+    render(<MemoryRouter initialEntries={['/app/client-inbox?status=all']}><ClientInbox /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: 'Hide filters' })).toBeTruthy();
   });
 });

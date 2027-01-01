@@ -21,7 +21,8 @@ export function PaydayCalendarCard({ companyId, rule }: {
   rule?: { rule_label: string; calendar: string } | null;
 }) {
   const thisYear = new Date().getFullYear();
-  const [year, setYear] = useState(thisYear + 1);
+  // This year, until its last months, when next year's paydays are what people plan.
+  const [year, setYear] = useState(new Date().getMonth() >= 9 ? thisYear + 1 : thisYear);
   const [calendar, setCalendar] = useState<PaydayYearCalendar | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 

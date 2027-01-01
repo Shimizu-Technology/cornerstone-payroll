@@ -24,6 +24,8 @@ module Timekeeping
     STATUS_FILTERS = %w[all pending needs_review approved denied needs_correction].freeze
     SORT_ORDERS = %w[newest oldest].freeze
     BULK_STATUSES = %w[approved needs_correction].freeze
+    # Roles can_review_company? can ever let review a company's time.
+    REVIEWER_ROLES = %w[super_admin org_admin admin manager accountant time_supervisor].freeze
     # Up to 100 shifts per bulk review. Where review batches are available
     # (Timekeeping::ClockRules.opted_in?), a new batch is all or nothing: one
     # refused shift saves none of them.
@@ -220,6 +222,32 @@ module Timekeeping
         user.organization_id == company.organization_id &&
           company.organization&.active? == true &&
           user.supervisor_company_ids.include?(company.id)
+      end
+
+      # Which of these people can_review_company? lets review this company, read
+      # in bulk: the same number of queries however many people are asked about.
+      # Only for naming people on a read-only screen; every action still asks
+      # can_review_company? itself. reviewer_access_in_bulk_spec holds the two to the
+      # same answer. (A demo company's time supervisors whose address isn't on
+      # the server's list each cost the demo-list lookup.)
+      def user_ids_able_to_review(company:, user_ids:)
+        return Set.new if user_ids.empty? || Current.view_as_grant.present?
+        return Set.new unless company.active? && company.operating? && !company.practice_copy?
+
+        grants = CompanyAssignment.active_access.where(company_id: company.id, user_id: user_ids).index_by(&:user_id)
+        User.where(id: user_ids, active: true, role: REVIEWER_ROLES).includes(:company, :organization).select do |user|
+          next false unless user.payroll_access_allowed?(deactivate_closed_practice: false)
+          next true if user.super_admin?
+          next false unless user.organization_id == company.organization_id
+          next true if user.organization_admin?
+
+          grant = grants[user.id]
+          next false if grant.nil? || company.test_workspace_archived_at.present?
+          next grant.client_management? if user.accountant?
+          next true if user.manager?
+
+          company.demo? == user.demo_time_supervisor? && (!company.demo? || DemoOutbound.listed?(company, user.email))
+        end.to_set(&:id)
       end
 
       # A stable signed 64-bit advisory lock key for one (company, action key),

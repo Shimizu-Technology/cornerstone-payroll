@@ -511,8 +511,10 @@ for (const viewport of VIEWPORTS) {
     test('a first-timer bills a payroll client $450 and sends it without leaving the page', async ({ page }) => {
       const state = await fixture(page);
       await page.goto('/tools/invoices');
-      await expect(page.getByRole('link', { name: 'Write one with the AI assistant' })).toBeVisible();
-      await expect(page.getByText('Billed service fees')).toBeVisible();
+      await expect(page.getByText('Billed for services')).toBeVisible();
+      await page.getByRole('button', { name: 'More for invoices' }).click();
+      await expect(page.getByRole('menuitem', { name: 'Write one with the AI assistant' })).toBeVisible();
+      await page.keyboard.press('Escape');
       await shot(page, 'invoices', width);
       await page.getByRole('link', { name: 'New invoice' }).click();
       await expect(page).toHaveURL(/\/tools\/invoices\/new$/);

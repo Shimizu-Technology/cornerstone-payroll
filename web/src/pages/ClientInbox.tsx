@@ -1,4 +1,4 @@
-import { formatGuamDateTime } from '@/lib/utils';
+import { formatGuamDateTimeShort } from '@/lib/utils';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
@@ -30,6 +30,33 @@ const labels = {
 };
 const scrollPositions = new Map<string, number>();
 
+const some = (count: number | undefined, one: string, many: string): string => count ? `${count} ${count === 1 ? one : many}` : '';
+
+/** What the unread number is made of. The parts always add up to it. */
+function unreadParts(counts: InboxCounts): string {
+  const other = counts.unread_count - counts.unread_messages - counts.unread_documents;
+  const parts = [
+    some(counts.unread_messages, 'conversation', 'conversations'),
+    some(counts.unread_documents, 'file', 'files'),
+    some(Math.max(0, other), 'other update', 'other updates'),
+  ].filter(Boolean);
+  return parts.join(' · ') || 'Nothing new from your clients';
+}
+
+/** What's waiting, naming only the kinds that have something in them. */
+function waitingParts(counts: InboxCounts, countsEveryKind: boolean): string {
+  return [
+    some(counts.waiting_payroll, 'pay period', 'pay periods'),
+    some(counts.waiting_file_requests, 'requested file', 'requested files'),
+    some(counts.pending_changes, 'employee change', 'employee changes'),
+    countsEveryKind ? some(counts.w4_forms_waiting, 'W-4 to review', 'W-4s to review') : '',
+    some(counts.pending_verifications, 'employee update to check', 'employee updates to check'),
+    some(counts.hr_tasks_overdue, 'HR task overdue', 'HR tasks overdue'),
+    some(counts.hr_tasks_due_this_week, `HR task ${HR_DUE_WINDOW_LABEL.toLowerCase()}`, `HR tasks ${HR_DUE_WINDOW_LABEL.toLowerCase()}`),
+    some(counts.hr_tasks_waiting_on_client, 'HR task waiting on a client', 'HR tasks waiting on a client'),
+  ].filter(Boolean).join(' · ');
+}
+
 export function ClientInbox(): ReactElement {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -45,6 +72,8 @@ export function ClientInbox(): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [refreshToken, setRefreshToken] = useState(0);
+  // Phones only: the filters stay folded until asked for, so the list is near the top.
+  const [filtersOpen, setFiltersOpen] = useState(() => ['client', 'kind', 'status'].some(key => params.has(key)));
   const version = useRef(0);
   const loadedPages = useRef(1);
   const invalidateRequests = useCallback(() => { ++version.current; }, []);
@@ -328,7 +357,7 @@ export function ClientInbox(): ReactElement {
   const waitingOnClient = defaultWaitingView ? shownCounts?.waiting_on_client ?? [] : [];
 
   return <div ref={container}>
-    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
+    <Header contextLabel="Showing" contextValue="All your clients" title="Inbox" description="What clients sent you, and what’s waiting for your answer. Choose an item to open it." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
       <NextPayPeriodReadiness showCompany onNavigate={openReadiness} />
       {(hrTasksAvailable || runBoardAvailable) && (
@@ -399,50 +428,49 @@ export function ClientInbox(): ReactElement {
             onOpenW4Reviews={openW4Reviews}
           />
           <Card>
-            <CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6">
+            <CardContent className="flex flex-wrap gap-x-8 gap-y-3 py-4">
               <p>
-                <strong className="tabular-nums">{shownCounts?.unread_count ?? '—'}</strong> unread (live clients)
+                <strong className="tabular-nums">{shownCounts?.unread_count ?? '—'}</strong> unread
                 <span className="block text-xs text-neutral-600">
-                  {shownCounts ? `${shownCounts.unread_messages} conversations · ${shownCounts.unread_documents} files` : error ? 'Counts didn’t load' : 'Loading counts'}
+                  {shownCounts ? unreadParts(shownCounts) : error ? 'Counts didn’t load' : 'Loading counts'}
                 </span>
               </p>
               <p>
-                <strong className="tabular-nums">{shownCounts?.waiting_count ?? '—'}</strong> Inbox {shownCounts?.waiting_count === 1 ? 'item' : 'items'} waiting on staff (live clients)
+                <strong className="tabular-nums">{shownCounts?.waiting_count ?? '—'}</strong> Inbox {shownCounts?.waiting_count === 1 ? 'item' : 'items'} waiting on staff
                 <span className="block text-xs text-neutral-600">
-                  {shownCounts ? `${shownCounts.waiting_payroll ?? 0} pay periods · ${shownCounts.waiting_file_requests ?? 0} requested files · ${shownCounts.pending_changes} pending employee changes · ` : ''}
-                  {!rawKind && !!shownCounts?.w4_forms_waiting && `${shownCounts.w4_forms_waiting} ${shownCounts.w4_forms_waiting === 1 ? 'W-4' : 'W-4s'} to review · `}
-                  {shownCounts?.pending_verifications !== undefined ? `${shownCounts.pending_verifications} to verify · ` : ''}
-                  {shownCounts?.hr_tasks_overdue !== undefined ? `${shownCounts.hr_tasks_overdue} HR overdue · ${shownCounts.hr_tasks_due_this_week ?? 0} ${HR_DUE_WINDOW_LABEL.toLowerCase()} · ${shownCounts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}
-                  Reading does not complete the work
+                  {shownCounts ? waitingParts(shownCounts, !rawKind) : ''}
                 </span>
               </p>
             </CardContent>
           </Card>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <Button variant="outline" className="w-full sm:hidden" aria-expanded={filtersOpen} aria-controls="inbox-filters" onClick={() => setFiltersOpen(open => !open)}>
+            {filtersOpen ? 'Hide filters' : 'Filter by client, kind or status'}
+          </Button>
+          <div id="inbox-filters" className={`gap-3 sm:grid sm:grid-cols-3 ${filtersOpen ? 'grid' : 'hidden'}`}>
             <label className="text-sm font-medium">Client<Select value={params.get('client') || ''} onChange={e => filter({ client: e.target.value })}><option value="">All clients</option>{companies.filter(c => c.organization_id === user?.organization_id && c.active && !c.test_workspace_archived_at && !c.test_workspace_sealed_at && !c.test_workspace_expired && (c.payroll_environment === 'live' || c.demo || (c.test_workspace_purpose === 'sandbox' && c.migration_rehearsal_status === 'ready'))).map(c => <option key={c.id} value={c.id}>{c.name}{c.demo ? ' · Demo' : c.test_workspace ? ' · Practice copy' : ''}</option>)}</Select></label>
             <label className="text-sm font-medium">Kind<Select value={unavailableKind ? '' : rawKind} onChange={e => filter({ kind: e.target.value })}><option value="">All kinds</option><option value="message">Messages</option><option value="document">Client uploads</option><option value="employee_change">Change requests</option>{lifecycleAvailable && <option value="employee_verification">Employee updates to verify</option>}{blockedActivationVisible && <option value="lifecycle_activation_blocked">Blocked mode switches</option>}<option value="payroll_submission">Pay period files</option><option value="payroll_review">Payroll reviews</option><option value="file_request">File requests</option>{hrTasksAvailable && <option value="hr_task">HR tasks</option>}</Select></label>
             <label className="text-sm font-medium">Status<Select value={params.get('status') || 'waiting'} onChange={e => filter({ status: e.target.value })}><option value="waiting">Waiting on staff</option><option value="unread">Unread</option><option value="all">All activity</option><option value="handled">Handled</option></Select></label>
           </div>
-          <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Most recent client activity first</p><Button variant="outline" disabled={busy} onClick={() => { setRefreshToken(token => token + 1); void load(undefined, true); }}>Refresh</Button></div>
+          <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Newest first</p><Button variant="outline" disabled={busy} onClick={() => { setRefreshToken(token => token + 1); void load(undefined, true); }}>Refresh</Button></div>
           {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" onClick={() => void load(cursor || undefined)}>Retry</Button></div>}
           {!busy && !error && hiddenUnread > 0 && <div role="status" className="flex flex-col gap-3 rounded-lg border border-primary-200 bg-primary-50 p-4 text-sm text-neutral-900 sm:flex-row sm:items-center sm:justify-between">
             <p>{hiddenUnread === 1 ? '1 unread item is' : `${hiddenUnread} unread items are`} {statusView === 'waiting' ? 'already handled, so “Waiting on staff” doesn’t list' : 'still waiting on staff, so “Handled” doesn’t list'} {hiddenUnread === 1 ? 'it' : 'them'}.</p>
             <Button variant="outline" className="shrink-0 bg-white" onClick={() => filter({ status: 'unread' })}>Show unread</Button>
           </div>}
           {!busy && !error && !rows.length && <div className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">
-            <p>{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'No messages, files or requests are waiting on staff.' : defaultWaitingView ? 'No Inbox items for this client are waiting on staff.' : 'No portal work matches these filters.'}</p>
+            <p>{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'You’re caught up. No messages, files or requests are waiting on staff.' : defaultWaitingView ? 'No Inbox items for this client are waiting on staff.' : 'Nothing matches these filters. Choose All clients, All kinds or All activity to see more.'}</p>
             {waitingOnClient.length > 0 && <div className="mt-4">
               <h2 className="text-sm font-semibold text-neutral-950">Waiting on a client</h2>
               <ul className="mt-2 divide-y divide-neutral-200">{waitingOnClient.map(item => <li key={item.id}>
                 <button type="button" onClick={() => openWaitingOnClient(item)} className="flex min-h-11 w-full flex-col gap-1 py-2 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between">
                   <span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{item.demo ? <><span>{item.company_name}</span><DemoBadge /></> : `${item.company_name}${item.practice_copy ? ' · Practice copy' : ''}`}</span><span className="block break-words font-medium text-neutral-950">{item.title}</span><span className="block text-sm text-neutral-600">{item.detail}</span></span>
-                  <time className="shrink-0 text-xs text-neutral-600" dateTime={item.since}>Since {formatGuamDateTime(item.since)}</time>
+                  <time className="shrink-0 text-xs text-neutral-600" dateTime={item.since}>Since {formatGuamDateTimeShort(item.since)}</time>
                 </button>
               </li>)}</ul>
             </div>}
           </div>}
-          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.handled_at ? ` · ${formatGuamDateTime(row.handled_at)}` : ''}{row.kind === 'hr_task' && row.due_on ? ` · ${formatHrTaskDueDate(row.due_on, row.due_date_label)}` : ''}{row.kind === 'hr_task' && row.due_basis && row.task_key !== 'i9_section_2' ? ` · ${row.due_basis}` : ''}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
-          {busy && <p role="status">Loading portal work…</p>}
+          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.handled_at ? ` · ${formatGuamDateTimeShort(row.handled_at)}` : ''}{row.kind === 'hr_task' && row.due_on ? ` · ${formatHrTaskDueDate(row.due_on, row.due_date_label)}` : ''}{row.kind === 'hr_task' && row.due_basis && row.task_key !== 'i9_section_2' ? ` · ${row.due_basis}` : ''}</span></span><span className="flex shrink-0 items-center justify-between gap-4"><time className="text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTimeShort(row.activity_at)}</time><span aria-hidden="true" className="text-sm font-semibold text-primary-800 underline underline-offset-4">Open</span></span></button></li>)}</ul>
+          {busy && <p role="status">Loading your inbox…</p>}
           {cursor && <Button variant="outline" className="w-full sm:w-auto" disabled={busy} onClick={() => void load(cursor)}>Load more</Button>}
         </>
       )}

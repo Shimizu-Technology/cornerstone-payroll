@@ -5,7 +5,7 @@ import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedbac
  */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ArrowLeft, Copy, Eye, LockKeyhole } from 'lucide-react';
+import { ArrowLeft, Eye, LockKeyhole } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
+import { ActionMenu } from '@/components/ui/action-menu';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select } from '@/components/ui/select';
@@ -43,6 +44,33 @@ function checkSettingsSnapshot(values: {
   autoCreateFitCheck: boolean;
 }) {
   return JSON.stringify(values);
+}
+
+const MEMO_DETAILS = [
+  { label: 'Employee name', code: '{employee_name}' },
+  { label: 'First name', code: '{employee_first_name}' },
+  { label: 'Last name', code: '{employee_last_name}' },
+  { label: 'Pay period start', code: '{period_start}' },
+  { label: 'Pay period end', code: '{period_end}' },
+  { label: 'Payday', code: '{pay_date}' },
+  { label: 'Check number', code: '{check_number}' },
+  { label: 'Company name', code: '{company_name}' },
+];
+
+function stockTypeLabel(type: CheckStockType): string {
+  if (type === 'first_hawaiian_4up') return 'First Hawaiian 4-Up';
+  return type === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check';
+}
+
+/** The saved alignment, as where the print moves and by how much. */
+function alignmentInWords(x: number | string, y: number | string): string {
+  const across = Number(x);
+  const upDown = Number(y);
+  const moves = [
+    across ? `${Math.abs(across).toFixed(3)} in. ${across > 0 ? 'right' : 'left'}` : '',
+    upDown ? `${Math.abs(upDown).toFixed(3)} in. ${upDown > 0 ? 'up' : 'down'}` : '',
+  ].filter(Boolean);
+  return moves.length ? `Print moved ${moves.join(' and ')}.` : 'Standard alignment.';
 }
 
 function parseOffsetInput(value: string): number {
@@ -158,6 +186,7 @@ function withFhbSlotPitchAdjustment(config: Record<string, unknown>, adjustmentP
 export function CheckSettingsPage() {
   const { activeCompany, activeCompanyId } = useCompany();
   const [scopeCompanyId] = useState(activeCompanyId);
+  const clientName = activeCompany?.name ?? 'This client';
   const [searchParams] = useSearchParams();
   const suggestion = searchParams.get('company_id') === String(scopeCompanyId) ? searchParams.get('suggested_next') ?? '' : '';
   // Set when Print checks opened this page; only a path inside this app (never setup itself).
@@ -474,8 +503,8 @@ export function CheckSettingsPage() {
       applySettingsToForm(data.check_settings, true);
       await loadCheckLayout(stockType);
       setSuccess(data.check_settings.active_printer_profile_id
-        ? `Saved calibration to “${data.check_settings.active_printer_profile_name || 'your selected profile'}” and client check settings.`
-        : 'Client check settings saved. Select a printer profile to keep calibration with your printer.');
+        ? `Saved this client’s check settings, and the alignment for “${data.check_settings.active_printer_profile_name || 'your printer'}”.`
+        : 'Saved this client’s check settings. Pick or add a printer to keep its alignment too.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
@@ -570,7 +599,7 @@ export function CheckSettingsPage() {
         blob,
         filename: filename || 'alignment_test.pdf',
         title: 'Alignment test preview',
-        note: 'This preview uses the calibration currently on screen. Print at Actual Size / 100%—never Fit or Shrink.',
+        note: 'This uses the alignment on this page now. Print it at Actual Size or 100%, never Fit or Shrink.',
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to prepare alignment test PDF');
@@ -618,7 +647,7 @@ export function CheckSettingsPage() {
 
   const handleSaveCurrentAsProfile = async () => {
     const name = newProfileName.trim();
-    if (!name) { setError('Profile name is required.'); return; }
+    if (!name) { setError('Give the printer a name.'); return; }
     setError(null);
 
     let layoutConfig: Record<string, unknown>;
@@ -678,9 +707,9 @@ export function CheckSettingsPage() {
             setNewProfileDescription('');
             setNewProfileNotes('');
             setShowAddProfile(false);
-            setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use This Profile on it to start using it.`);
+            setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use this printer on it to start using it.`);
           } else if (sameName) {
-            setError(`We didn't get an answer. A printer with this name already exists; check its settings. “${sameName.name}” in Your printers has a different calibration from the one you entered, so it may not be the one you just saved.`);
+            setError(`We didn't get an answer. A printer with this name already exists; check its settings. “${sameName.name}” in Your printers has a different alignment from the one you entered, so it may not be the one you just saved.`);
           } else if (saved) {
             setError(`We didn't get an answer, and “${name}” isn't in Your printers, so it wasn't saved. Check your connection, then save it again.`);
           } else {
@@ -727,7 +756,7 @@ export function CheckSettingsPage() {
         setNewProfileNotes('');
         setShowAddProfile(false);
         await loadProfiles();
-        setError(`Saved “${response.printer_profile.name}”, but couldn't select it for you${err instanceof Error && err.message ? ` (${err.message})` : ''}. Choose Use This Profile on it in Your printers.`);
+        setError(`Saved “${response.printer_profile.name}”, but couldn't select it for you${err instanceof Error && err.message ? ` (${err.message})` : ''}. Choose Use this printer on it in Your printers.`);
       }
     } finally {
       setProfileSaving(false);
@@ -736,14 +765,14 @@ export function CheckSettingsPage() {
 
   const handleApplyProfile = async (profile: PrinterProfile) => {
     if (profile.check_stock_type !== stockType) {
-      setError(`“${profile.name}” is for ${profile.check_stock_type.replaceAll('_', ' ')} stock. Change this client’s stock type before selecting it.`);
+      setError(`“${profile.name}” is set up for different check paper (${stockTypeLabel(profile.check_stock_type)}). Change this client’s check paper first.`);
       return;
     }
     if (settings?.check_stock_type !== stockType) {
-      setError('Save this client’s new stock type before selecting its printer profile.');
+      setError('Save this client’s new check paper before you pick a printer for it.');
       return;
     }
-    if (!confirmDiscardUnsavedChanges(`You have unsaved calibration changes. Selecting “${profile.name}” will replace the draft calibration on screen. Continue?`)) return;
+    if (!confirmDiscardUnsavedChanges(`You have changes that aren’t saved. Using “${profile.name}” replaces the alignment on this page. Continue?`)) return;
 
     setError(null);
     try {
@@ -754,7 +783,7 @@ export function CheckSettingsPage() {
       }
       applySettingsToForm(data.check_settings, true);
       await loadCheckLayout(data.check_settings.check_stock_type);
-      setSuccess(`“${profile.name}” is now your selected printer profile for ${stockType.replaceAll('_', ' ')} stock.`);
+      setSuccess(`“${profile.name}” is now the printer you use for this check paper.`);
       await loadProfiles();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to apply profile');
@@ -762,14 +791,14 @@ export function CheckSettingsPage() {
   };
 
   const handleClearActiveProfile = async () => {
-    if (!window.confirm(`Stop using a saved printer profile for yourself on ${stockType.replaceAll('_', ' ')} stock?`)) return;
+    if (!window.confirm(`Stop using “${activePrinterProfileName || 'this printer'}”? This changes only your own choice.`)) return;
     setError(null);
     setSuccess(null);
     try {
       await printerProfilesApi.clearSelection(stockType);
       setActivePrinterProfileId(null);
       setActivePrinterProfileName(null);
-      setSuccess('Your printer selection was cleared. Shared profiles are still available to everyone in the organization.');
+      setSuccess('You’re no longer using that printer. It’s still here for everyone at your firm.');
       await loadProfiles();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to clear active printer profile');
@@ -777,7 +806,7 @@ export function CheckSettingsPage() {
   };
 
   const handleUpdateProfile = async (id: number) => {
-    if (!editProfileName.trim()) { setError('Profile name is required.'); return; }
+    if (!editProfileName.trim()) { setError('Give the printer a name.'); return; }
     setProfileSaving(true);
     setError(null);
     try {
@@ -788,7 +817,7 @@ export function CheckSettingsPage() {
         lock_version: profiles.find((profile) => profile.id === id)?.lock_version,
       });
       setEditingProfileId(null);
-      setSuccess('Profile updated.');
+      setSuccess('Printer updated.');
       loadProfiles();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update profile');
@@ -798,10 +827,10 @@ export function CheckSettingsPage() {
   };
 
   const handleDeleteProfile = async (id: number, name: string) => {
-    if (!window.confirm(`Archive printer profile "${name}"? Anyone using it will need to choose another profile.`)) return;
+    if (!window.confirm(`Archive printer “${name}”? Anyone using it will need to pick another one.`)) return;
     try {
       await printerProfilesApi.delete(id);
-      setSuccess('Profile archived.');
+      setSuccess('Printer archived.');
       loadProfiles();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete profile');
@@ -818,7 +847,7 @@ export function CheckSettingsPage() {
 
   const handleCloneProfile = async (profile: PrinterProfile) => {
     const shouldLoadCalibration = profile.check_stock_type === stockType && confirmDiscardUnsavedChanges(
-      `You have unsaved calibration changes. Copying “${profile.name}” will keep the new profile but replace the draft on screen. Continue?`,
+      `You have changes that aren’t saved. Copying “${profile.name}” replaces the alignment on this page with the copy’s. Continue?`,
     );
     setProfileSaving(true);
     setError(null);
@@ -829,11 +858,11 @@ export function CheckSettingsPage() {
         setOffsetX(Number(copy.check_offset_x).toFixed(3));
         setOffsetY(Number(copy.check_offset_y).toFixed(3));
         setLayoutOverridesJson(JSON.stringify(copy.check_layout_config || {}, null, 2));
-        setSuccess(`Created “${copy.name}” as your editable copy and loaded its calibration into the draft. Preview your changes, then save the draft to that profile before selecting it.`);
+        setSuccess(`Made “${copy.name}”, your own copy, and put its alignment on this page. Choose Use this printer on it to start using it.`);
       } else if (copy.check_stock_type === stockType) {
-        setSuccess(`Created “${copy.name}” as your editable copy and kept your unsaved calibration draft unchanged.`);
+        setSuccess(`Made “${copy.name}”, your own copy. Your unsaved changes on this page are still here.`);
       } else {
-        setSuccess(`Created “${copy.name}” as your editable copy. Its calibration is for ${copy.check_stock_type.replaceAll('_', ' ')} stock, so it was not loaded into this client’s draft.`);
+        setSuccess(`Made “${copy.name}”, your own copy. It’s for different check paper (${stockTypeLabel(copy.check_stock_type)}), so this page didn’t change.`);
       }
       await loadProfiles();
     } catch (err) {
@@ -844,7 +873,7 @@ export function CheckSettingsPage() {
   };
 
   const handleOverwriteProfile = async (profile: PrinterProfile) => {
-    if (!window.confirm(`Overwrite "${profile.name}" with current settings?`)) return;
+    if (!window.confirm(`Save the alignment on this page to “${profile.name}”? Everyone who uses this printer gets it.`)) return;
     setError(null);
     let layoutConfig: Record<string, unknown>;
     try {
@@ -861,7 +890,7 @@ export function CheckSettingsPage() {
         check_layout_config: layoutConfig,
         lock_version: profile.lock_version,
       });
-      setSuccess(`Profile "${profile.name}" updated with current settings.`);
+      setSuccess(`Saved this page’s alignment to “${profile.name}”.`);
       loadProfiles();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update profile');
@@ -878,7 +907,7 @@ export function CheckSettingsPage() {
     setOffsetX('0.000');
     setOffsetY('0.000');
     setLayoutOverridesJson('{}');
-    setSuccess('Calibration draft reset to defaults. Save it as a new profile when it looks right.');
+    setSuccess('Back to standard alignment. Print a test page, then save when it looks right.');
     setError(null);
   };
 
@@ -899,9 +928,9 @@ export function CheckSettingsPage() {
     setError(null);
 
     if (nextProfile) {
-      setSuccess(`Stock type changed. Loaded your selected “${nextProfile.name}” calibration; save to apply this stock to the client.`);
+      setSuccess(`Check paper changed. Loaded your printer “${nextProfile.name}” alignment. Save to use this check paper for the client.`);
     } else if (hasFieldOverrides) {
-      setSuccess("Stock type changed. Calibration was reset because you have not selected a profile for this stock. Recalibrate and save when ready.");
+      setSuccess("Check paper changed. You haven’t picked a printer for this paper, so the alignment is back to standard. Print a test page, then save.");
     } else {
       setSuccess(null);
     }
@@ -921,8 +950,8 @@ export function CheckSettingsPage() {
       <Header
         title="Check printing setup"
         description={canManageClientCheckSettings
-          ? 'Choose your personal printer calibration and manage check controls for the active payroll client.'
-          : 'Choose and calibrate the printer profile you use. Client-wide check controls stay protected.'}
+          ? `Pick your printer, and set the check paper, bank details and check numbers for ${clientName}.`
+          : 'Pick the printer you use and line up checks with it.'}
       />
 
       <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
@@ -942,9 +971,9 @@ export function CheckSettingsPage() {
         )}
         {hasUnsavedCheckSettings && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            You have unsaved calibration changes. They are only in this browser until you {canManageClientCheckSettings
-              ? <><strong>save the client settings</strong> or <strong>save a new printer profile</strong></>
-              : <strong>save a new printer profile</strong>}.
+            You have changes that aren’t saved yet. To keep them, {canManageClientCheckSettings
+              ? <>choose <strong>Save this client’s check settings</strong>, or save them as a new printer</>
+              : <>choose <strong>Save as a new printer</strong></>}.
           </div>
         )}
 
@@ -953,38 +982,10 @@ export function CheckSettingsPage() {
             <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
             <div>
               <p className="font-semibold text-slate-900">Your printer choice is personal</p>
-              <p className="mt-1 leading-5">You can use, create, and copy profiles shared by your organization. Client check stock, bank text, automation, and numbering require client management access granted by an administrator.</p>
+              <p className="mt-1 leading-5">You can use, add and copy printers shared by your firm. To change this client’s check paper, bank details or check numbers, ask your firm’s admin.</p>
             </div>
           </div>
         )}
-
-        <Card className="overflow-hidden border-slate-200 bg-white">
-          <div className="border-b bg-gradient-to-r from-slate-900 to-slate-700 px-5 py-4 text-white">
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-300">Your printer for this stock</p>
-            <h2 className="mt-1 text-lg font-semibold">
-              {activeProfile ? activeProfile.name : 'No printer profile selected'}
-            </h2>
-            <p className="mt-1 max-w-3xl text-sm text-slate-200">
-              {activeProfile
-                ? 'You selected this shared organization profile. It follows you across clients that use the same check stock; it does not change anyone else’s selection.'
-                : 'Profiles are shared with the organization, but the profile you use is personal. Choose one below before getting your checks ready to print.'}
-            </p>
-          </div>
-          <CardContent className="grid gap-3 p-4 text-sm md:grid-cols-3">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Stock</p>
-              <p className="mt-1 font-semibold text-slate-900">{stockType === 'first_hawaiian_4up' ? 'First Hawaiian 4-Up' : stockType === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check'}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Alignment</p>
-              <p className="mt-1 font-mono font-semibold text-slate-900">X {offsetX || '0.000'} / Y {offsetY || '0.000'}</p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Who this affects</p>
-              <p className="mt-1 font-semibold text-slate-900">Only your account</p>
-            </div>
-          </CardContent>
-        </Card>
 
         <nav aria-label="Start here" className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-blue-950">
           <p className="font-semibold">Start here</p>
@@ -1002,43 +1003,41 @@ export function CheckSettingsPage() {
             <div>
               <h2 className="font-semibold text-gray-900">Your printers</h2>
               <p className="text-sm text-gray-500 mt-0.5">
-                Each printer profile saves how checks line up on one printer. Pick the one you print with.
+                Pick the printer you print checks with. Each one remembers how checks line up on it.
               </p>
-              <p className="text-xs text-blue-700 mt-1">
-                Everyone in your organization can reuse these profiles. Selecting one changes only
-                your printer choice, and your choice follows you across clients that use the same stock.
+              <p className="mt-1 text-sm text-gray-600">
+                Everyone at your firm can use these printers. Your choice is only for you, and it covers every client with the same check paper.
               </p>
               <p className="mt-2 text-sm">
                 {activePrinterProfileId ? (
                   <span className="inline-flex items-center rounded-md border border-green-200 bg-green-50 px-2 py-1 font-medium text-green-800">
-                    Selected for you: {activePrinterProfileName || activeProfile?.name || 'Selected profile'}
+                    You print with: {activePrinterProfileName || activeProfile?.name || 'your chosen printer'}
                   </span>
                 ) : (
                   <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-700">
-                    You have not selected a profile for this stock
+                    You haven’t picked a printer for this check paper yet
                   </span>
                 )}
               </p>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
-              <Button variant="outline" size="sm" onClick={handleClearActiveProfile} disabled={!activePrinterProfileId}>
-                Clear My Selection
-              </Button>
-              <Button variant="outline" size="sm" onClick={handleClearProfileCalibration}>
-                Reset Calibration Draft
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => showAddProfile ? setShowAddProfile(false) : handleOpenAddProfile()}>
-                {showAddProfile ? 'Cancel' : '+ Save Current as Profile'}
+              {activePrinterProfileId && (
+                <Button variant="outline" size="sm" onClick={handleClearActiveProfile}>
+                  Stop using this printer
+                </Button>
+              )}
+              <Button size="sm" variant={showAddProfile ? 'outline' : undefined} onClick={() => showAddProfile ? setShowAddProfile(false) : handleOpenAddProfile()}>
+                {showAddProfile ? 'Cancel' : 'Add my printer'}
               </Button>
             </div>
           </div>
           <CardContent className="p-4 space-y-3">
             {showAddProfile && (
               <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 space-y-2">
-                <p className="text-sm font-medium text-blue-900">Save current settings as a new printer profile</p>
+                <p className="text-sm font-medium text-blue-900">Name your printer. It’s saved with the alignment on this page, and you can change that later.</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <Label className="text-xs">Profile Name *</Label>
+                    <Label className="text-xs">Printer name *</Label>
                     <Input
                       ref={newProfileNameInputRef}
                       value={newProfileName}
@@ -1056,7 +1055,7 @@ export function CheckSettingsPage() {
                   </div>
                 </div>
                 <div>
-                  <Label className="text-xs">Notes / Print Instructions</Label>
+                  <Label className="text-xs">Notes for printing</Label>
                   <Textarea
                     value={newProfileNotes}
                     onChange={(e) => setNewProfileNotes(e.target.value)}
@@ -1066,14 +1065,14 @@ export function CheckSettingsPage() {
                 </div>
                 <div className="flex justify-end">
                   <Button size="sm" onClick={handleSaveCurrentAsProfile} disabled={profileSaving}>
-                    {profileSaving ? 'Saving...' : 'Save Profile'}
+                    {profileSaving ? 'Saving...' : 'Save printer'}
                   </Button>
                 </div>
               </div>
             )}
 
             {profiles.length === 0 && !showAddProfile && (
-              <p className="text-sm text-gray-400 italic">No printer profiles saved yet. Save your current settings as a profile to get started.</p>
+              <p className="text-sm text-gray-700">No printers yet. Choose <strong>Add my printer</strong> and give it a name.</p>
             )}
 
             {profiles.map((profile) => {
@@ -1120,20 +1119,17 @@ export function CheckSettingsPage() {
                           <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">Default</span>
                         )}
                         {profileMatchesCurrent && (
-                          <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">Selected for you</span>
+                          <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">You use this one</span>
                         )}
                         {!profileMatchesCurrent && profileValuesMatchCurrent && (
-                          <span className="text-xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">Matches current settings</span>
+                          <span className="text-xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">Same alignment as this page</span>
                         )}
                       </div>
                       {profile.description && (
                         <p className="text-sm text-gray-600 mt-0.5"><span className="font-semibold text-gray-700">Note:</span> {profile.description}</p>
                       )}
-                      <p className="text-xs text-gray-600 mt-1 font-mono">
-                        X: {Number(profile.check_offset_x).toFixed(3)} &nbsp; Y: {Number(profile.check_offset_y).toFixed(3)} &nbsp; Stock: {profile.check_stock_type === 'first_hawaiian_4up' ? 'FHB 4-Up' : profile.check_stock_type === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check'}
-                      </p>
-                      <p className="text-xs text-gray-500 mt-1">
-                        Layout: {hasCustomLayout ? 'Customized check face' : 'Default check face'}
+                      <p className="text-xs text-gray-600 mt-1">
+                        {stockTypeLabel(profile.check_stock_type)}. {alignmentInWords(profile.check_offset_x, profile.check_offset_y)}{hasCustomLayout ? ' Some fields are moved too.' : ''}
                       </p>
                       {profile.notes && (
                         <div className="mt-2 rounded bg-amber-50 border border-amber-200 px-2 py-1.5">
@@ -1147,45 +1143,29 @@ export function CheckSettingsPage() {
                         size="sm"
                         onClick={() => handleApplyProfile(profile)}
                         disabled={profileMatchesCurrent || profile.check_stock_type !== stockType}
-                        title={profile.check_stock_type !== stockType ? 'This profile uses a different check stock' : undefined}
+                        title={profile.check_stock_type !== stockType ? 'This printer is set up for different check paper' : undefined}
                       >
-                        {profileMatchesCurrent ? 'Selected for Me' : profile.check_stock_type === stockType ? 'Use This Profile' : 'Different Stock'}
+                        {profileMatchesCurrent ? 'You use this one' : profile.check_stock_type === stockType ? 'Use this printer' : 'Different check paper'}
                       </Button>
-                      {profile.can_update_calibration && (
-                        <Button variant="outline" size="sm" onClick={() => handleOverwriteProfile(profile)}>
-                          Save Draft to Profile
-                        </Button>
-                      )}
-                      <Button variant="outline" size="sm" onClick={() => void handleCloneProfile(profile)} disabled={profileSaving}>
-                        <Copy className="mr-1.5 h-3.5 w-3.5" /> Copy to My Profiles
-                      </Button>
-                      <div className="grid grid-cols-2 gap-1 sm:flex">
-                        {profile.can_edit && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-xs"
-                            onClick={() => {
+                      <ActionMenu
+                        ariaLabel={`More for ${profile.name}`}
+                        menuLabel={`More for ${profile.name}`}
+                        items={[
+                          ...(profile.can_update_calibration ? [{ key: 'calibration', label: 'Save this page’s alignment to it', onSelect: () => void handleOverwriteProfile(profile) }] : []),
+                          { key: 'copy', label: 'Make my own copy', unavailable: profileSaving ? 'Wait for the last change to save' : undefined, onSelect: () => void handleCloneProfile(profile) },
+                          ...(profile.can_edit ? [{
+                            key: 'edit',
+                            label: 'Edit name and notes',
+                            onSelect: () => {
                               setEditingProfileId(profile.id);
                               setEditProfileName(profile.name);
                               setEditProfileDescription(profile.description || '');
                               setEditProfileNotes(profile.notes || '');
-                            }}
-                          >
-                            Edit details
-                          </Button>
-                        )}
-                        {profile.can_archive && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-xs text-red-600 hover:text-red-700"
-                            onClick={() => handleDeleteProfile(profile.id, profile.name)}
-                          >
-                            Archive
-                          </Button>
-                        )}
-                      </div>
+                            },
+                          }] : []),
+                          ...(profile.can_archive ? [{ key: 'archive', label: 'Archive', tone: 'danger' as const, onSelect: () => void handleDeleteProfile(profile.id, profile.name) }] : []),
+                        ]}
+                      />
                     </div>
                   </div>
                 )}
@@ -1198,28 +1178,17 @@ export function CheckSettingsPage() {
         {/* Check Stock Settings */}
         <Card id="line-up-checks" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">{canManageClientCheckSettings ? 'Check paper and alignment' : 'Line up checks with your printer'}</h2>
+            <h2 className="font-semibold text-gray-900">{canManageClientCheckSettings ? `${clientName}: check paper, alignment and bank details` : 'Line up checks with your printer'}</h2>
             <p className="text-sm text-gray-500 mt-0.5">
               {canManageClientCheckSettings
-                ? 'Use the simple controls below to line the PDF up with your check stock. Most people should not need the advanced section.'
-                : 'Tune the alignment for the active client’s stock, preview it, and save the result as your own printer profile.'}
+                ? 'Print a test page on plain paper first. Change the alignment only if the test page doesn’t match your checks.'
+                : 'Print a test page on plain paper first. If it doesn’t match your checks, move the print, then save it as a new printer.'}
             </p>
           </div>
           <CardContent className="p-4 space-y-4">
-            <div className="rounded-lg border bg-blue-50 px-4 py-3 text-sm text-blue-900">
-              <p className="font-medium">Recommended workflow</p>
-              <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs sm:text-sm">
-                <li>Preview the alignment test PDF.</li>
-                <li>Print it on plain paper or a photocopy of real check stock.</li>
-                <li>Hold it behind your real check stock and see what is off.</li>
-                <li>Use X and Y offset for small overall shifts.</li>
-                <li>Only open Advanced Calibration if one specific area still needs fine tuning.</li>
-              </ol>
-            </div>
-
             {/* Stock Type */}
             <div className="space-y-1">
-              <Label htmlFor="stock-type">Stock Type</Label>
+              <Label htmlFor="stock-type">Check paper</Label>
               <Select
                 id="stock-type"
                 value={stockType}
@@ -1232,141 +1201,18 @@ export function CheckSettingsPage() {
                 <option value="first_hawaiian_4up">First Hawaiian 4-Up</option>
               </Select>
               <p className="text-xs text-gray-500">
-                Top/bottom check: QuickBooks-style voucher stock with payroll stubs. First Hawaiian 4-Up: four checks per sheet with separate pay stubs.
+                Top or bottom: one check on each page, with the pay stub on the same page. First Hawaiian 4-Up: four checks on each page, with separate pay stubs.
               </p>
             </div>
-
-            {/* Offset calibration */}
-            <div className="space-y-3">
-              <div>
-                <h3 className="text-sm font-semibold text-gray-900">Visual Calibration</h3>
-                <p className="mt-0.5 text-xs text-gray-500">
-                  Drag a field or use the nudge buttons. Preview first, then save the result to a printer profile.
-                </p>
-              </div>
-              <CheckLayoutEditor
-                stockType={stockType}
-                offsetX={offsetX}
-                offsetY={offsetY}
-                layoutConfig={parsedLayoutOverrides ?? {}}
-                layout={checkLayout}
-                disabled={!parsedLayoutOverrides}
-                onLayoutConfigChange={handleVisualLayoutChange}
-                onOffsetChange={handleVisualOffsetChange}
-              />
-              {!parsedLayoutOverrides && (
-                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                  Fix the advanced JSON before using visual calibration.
-                </p>
-              )}
-            </div>
-
-            {stockType === 'first_hawaiian_4up' && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
-                <div className="grid gap-3 sm:grid-cols-[220px_minmax(0,1fr)] sm:items-start">
-                  <div className="space-y-1">
-                    <Label htmlFor="fhb-slot-drift">Lower-check drift correction</Label>
-                    <NumericInput
-                      id="fhb-slot-drift"
-                      value={fhbSlotPitchAdjustmentInches}
-                      onValueChange={handleFhbSlotPitchAdjustmentChange}
-                      min={-0.5}
-                      max={0.5}
-                      fixedDecimalsOnBlur={3}
-                      disabled={!parsedLayoutOverrides}
-                      className="w-32 bg-white font-mono"
-                    />
-                    <p className="text-xs text-amber-800">Inches per lower row</p>
-                  </div>
-                  <div className="text-sm text-amber-900">
-                    <p className="font-medium">Use this only when Check 1 is aligned but Checks 2-4 drift progressively.</p>
-                    <p className="mt-1 text-xs leading-relaxed">
-                      Positive values move each lower quadrant farther down than the one above it. If the amount/date fields climb higher on each lower check, enter a positive correction such as 0.030, print an alignment test, then adjust in small steps.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="offset-x">X Offset (inches)</Label>
-                <Input
-                  id="offset-x"
-                  type="text"
-                  inputMode="decimal"
-                  value={offsetX}
-                  onChange={(e) => setOffsetX(e.target.value)}
-                  className="w-full font-mono sm:w-32"
-                />
-                <p className="text-xs text-gray-500">Positive = shift right</p>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="offset-y">Y Offset (inches)</Label>
-                <Input
-                  id="offset-y"
-                  type="text"
-                  inputMode="decimal"
-                  value={offsetY}
-                  onChange={(e) => setOffsetY(e.target.value)}
-                  className="w-full font-mono sm:w-32"
-                />
-                <p className="text-xs text-gray-500">Positive = shift up</p>
-              </div>
-            </div>
-
-            {/* Client-level check text */}
-            {canManageClientCheckSettings && <><div className="space-y-1">
-              <Label htmlFor="bank-name">Bank Name (printed on check face)</Label>
-              <Input
-                id="bank-name"
-                value={bankName}
-                onChange={(e) => setBankName(e.target.value)}
-                placeholder="e.g., Bank of Guam"
-                className="max-w-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="bank-address">Bank Address</Label>
-              <Input
-                id="bank-address"
-                value={bankAddress}
-                onChange={(e) => setBankAddress(e.target.value)}
-                placeholder="e.g., 111 W Marine Corps Dr, Tamuning, GU 96913"
-                className="max-w-md"
-              />
-            </div>
-
-            {/* Memo template */}
-            <div className="space-y-1">
-              <Label htmlFor="memo-template">Check Memo Text</Label>
-              <Input
-                id="memo-template"
-                value={memoTemplate}
-                onChange={(e) => setMemoTemplate(e.target.value)}
-                placeholder="Leave blank for default: Payroll {period_start} - {period_end}"
-                className="max-w-lg"
-              />
-              <p className="text-xs text-gray-500">
-                Available placeholders: <span className="font-mono">{'{employee_name}'}</span>,{' '}
-                <span className="font-mono">{'{employee_first_name}'}</span>,{' '}
-                <span className="font-mono">{'{employee_last_name}'}</span>,{' '}
-                <span className="font-mono">{'{period_start}'}</span>,{' '}
-                <span className="font-mono">{'{period_end}'}</span>,{' '}
-                <span className="font-mono">{'{pay_date}'}</span>,{' '}
-                <span className="font-mono">{'{check_number}'}</span>,{' '}
-                <span className="font-mono">{'{company_name}'}</span>
-              </p>
-            </div></>}
 
             {/* Alignment test */}
-            <div className="pt-2 border-t space-y-3">
+            <div className="space-y-3 border-t pt-4">
               <div className="rounded-lg border border-blue-100 bg-blue-50 px-4 py-3">
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                   <div>
                     <Label htmlFor="test-check-type">Test print</Label>
                     <p className="mt-1 text-xs text-blue-900">
-                      Generate a preview from the current draft settings, then print from the browser just like a real check.
+                      See a made-up check with the settings on this page. Print it on plain paper.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-end gap-2">
@@ -1385,7 +1231,7 @@ export function CheckSettingsPage() {
                       {generatingTestCheck ? (
                         <><div className="w-4 h-4 mr-2 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600" /> Generating...</>
                       ) : (
-                        <><Eye className="w-4 h-4 mr-2" /> Preview Test Check</>
+                        <><Eye className="w-4 h-4 mr-2" /> Preview test check</>
                       )}
                     </Button>
                   </div>
@@ -1395,80 +1241,186 @@ export function CheckSettingsPage() {
                 {preparingAlignment ? (
                   <><div className="w-4 h-4 mr-2 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600" /> Preparing...</>
                 ) : (
-                  <><Eye className="w-4 h-4 mr-2" /> Preview Alignment Test PDF</>
+                  <><Eye className="w-4 h-4 mr-2" /> Preview test page</>
                 )}
               </Button>
               <p className="text-xs text-gray-500">
                 The alignment test page marks where each part of the check will print.
-                Print it on plain paper, hold it up against a real blank check, and adjust until they match. Then print on real check paper.
+                Print it on plain paper and hold it up against a real blank check. If they match, you’re done here.
               </p>
             </div>
 
-            {/* Advanced layout tuning */}
-            <details className="rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-3">
-              <summary className="cursor-pointer text-sm font-medium text-gray-900">
-                Advanced Calibration
-              </summary>
-              <div className="mt-3 space-y-2">
-                <div>
-                  <Label htmlFor="layout-overrides">Exact Layout Overrides (JSON)</Label>
-                  <p className="text-xs text-gray-500 mt-1">
-                    This is only for unusual printers or stock. Leave it as <span className="font-mono">{'{}'}</span> unless you know a specific field needs adjustment.
-                  </p>
+            {/* Folded: only needed when the test page doesn't match the checks. */}
+            <details className="rounded-lg border border-slate-200 bg-white px-4 py-3">
+              <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold text-gray-900">The test page doesn’t match? Move the print</summary>
+              <div className="mt-3 space-y-4">
+                {/* Offset calibration */}
+                <div className="space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-900">Move the print on the check</h3>
+                    <p className="mt-0.5 text-xs text-gray-500">
+                      Drag a field or use the arrow buttons, then print another test page. It’s easier on a computer than on a phone.
+                    </p>
+                  </div>
+                  <CheckLayoutEditor
+                    stockType={stockType}
+                    offsetX={offsetX}
+                    offsetY={offsetY}
+                    layoutConfig={parsedLayoutOverrides ?? {}}
+                    layout={checkLayout}
+                    disabled={!parsedLayoutOverrides}
+                    onLayoutConfigChange={handleVisualLayoutChange}
+                    onOffsetChange={handleVisualOffsetChange}
+                  />
+                  {!parsedLayoutOverrides && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                      Fix the exact layout settings under Advanced first.
+                    </p>
+                  )}
                 </div>
-                <Textarea
-                  id="layout-overrides"
-                  value={layoutOverridesJson}
-                  onChange={(e) => setLayoutOverridesJson(e.target.value)}
-                  className="min-h-[260px] font-mono text-xs"
-                  spellCheck={false}
-                />
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button variant="outline" type="button" onClick={handleResetAdvancedOverrides}>
-                    Reset Advanced Overrides
-                  </Button>
-                  <p className="text-xs text-gray-500">
-                    Example keys: <span className="font-mono">check_face.date.x</span>,
-                    <span className="font-mono"> check_face.payee.y</span>,
-                    <span className="font-mono"> stub.row1_y</span>,
-                    <span className="font-mono"> stub.summary_y_offset</span>,
-                    <span className="font-mono"> stub.table_padding_x</span>,
-                    <span className="font-mono"> calibration.slot_pitch_adjustment</span>.
-                  </p>
+
+                {stockType === 'first_hawaiian_4up' && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+                    <div className="grid gap-3 sm:grid-cols-[220px_minmax(0,1fr)] sm:items-start">
+                      <div className="space-y-1">
+                        <Label htmlFor="fhb-slot-drift">Lower-check drift correction</Label>
+                        <NumericInput
+                          id="fhb-slot-drift"
+                          value={fhbSlotPitchAdjustmentInches}
+                          onValueChange={handleFhbSlotPitchAdjustmentChange}
+                          min={-0.5}
+                          max={0.5}
+                          fixedDecimalsOnBlur={3}
+                          disabled={!parsedLayoutOverrides}
+                          className="w-32 bg-white font-mono"
+                        />
+                        <p className="text-xs text-amber-800">Inches per lower row</p>
+                      </div>
+                      <div className="text-sm text-amber-900">
+                        <p className="font-medium">Use this only when Check 1 is aligned but Checks 2-4 drift progressively.</p>
+                        <p className="mt-1 text-xs leading-relaxed">
+                          Positive values move each lower quadrant farther down than the one above it. If the amount/date fields climb higher on each lower check, enter a positive correction such as 0.030, print an alignment test, then adjust in small steps.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="offset-x">Move right or left (inches)</Label>
+                    <Input
+                      id="offset-x"
+                      type="text"
+                      inputMode="decimal"
+                      value={offsetX}
+                      onChange={(e) => setOffsetX(e.target.value)}
+                      className="w-full font-mono sm:w-32"
+                    />
+                    <p className="text-xs text-gray-500">0.1 moves the print right. -0.1 moves it left.</p>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="offset-y">Move up or down (inches)</Label>
+                    <Input
+                      id="offset-y"
+                      type="text"
+                      inputMode="decimal"
+                      value={offsetY}
+                      onChange={(e) => setOffsetY(e.target.value)}
+                      className="w-full font-mono sm:w-32"
+                    />
+                    <p className="text-xs text-gray-500">0.1 moves the print up. -0.1 moves it down.</p>
+                  </div>
                 </div>
+
+                {/* Advanced layout tuning */}
+                <details className="rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-3">
+                  <summary className="cursor-pointer text-sm font-medium text-gray-900">
+                    Advanced
+                  </summary>
+                  <div className="mt-3 space-y-2">
+                    <div>
+                      <Label htmlFor="layout-overrides">Exact layout settings (JSON)</Label>
+                      <p className="text-xs text-gray-500 mt-1">
+                        This is only for unusual printers or stock. Leave it as <span className="font-mono">{'{}'}</span> unless you know a specific field needs adjustment.
+                      </p>
+                    </div>
+                    <Textarea
+                      id="layout-overrides"
+                      value={layoutOverridesJson}
+                      onChange={(e) => setLayoutOverridesJson(e.target.value)}
+                      className="min-h-[260px] font-mono text-xs"
+                      spellCheck={false}
+                    />
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button variant="outline" type="button" onClick={handleResetAdvancedOverrides}>
+                        Clear these settings
+                      </Button>
+                      <p className="text-xs text-gray-500">
+                        Example keys: <span className="font-mono">check_face.date.x</span>,
+                        <span className="font-mono"> check_face.payee.y</span>,
+                        <span className="font-mono"> stub.row1_y</span>,
+                        <span className="font-mono"> stub.summary_y_offset</span>,
+                        <span className="font-mono"> stub.table_padding_x</span>,
+                        <span className="font-mono"> calibration.slot_pitch_adjustment</span>.
+                      </p>
+                    </div>
+                  </div>
+                </details>
+                <Button variant="outline" size="sm" type="button" onClick={handleClearProfileCalibration}>
+                  Start over with standard alignment
+                </Button>
               </div>
             </details>
 
-            <div className="flex justify-end pt-2">
-              {canManageClientCheckSettings ? (
-                <Button onClick={handleSaveSettings} disabled={saving}>
-                  {saving ? 'Saving…' : 'Save Client Check Settings'}
-                </Button>
-              ) : (
-                <Button variant="outline" onClick={handleOpenAddProfile}>
-                  Save Calibration as New Profile
-                </Button>
-              )}
+            {/* Client-level check text */}
+            {canManageClientCheckSettings && <><div className="space-y-1">
+              <Label htmlFor="bank-name">Bank name (printed on the check)</Label>
+              <Input
+                id="bank-name"
+                value={bankName}
+                onChange={(e) => setBankName(e.target.value)}
+                placeholder="e.g., Bank of Guam"
+                className="max-w-xs"
+              />
             </div>
-          </CardContent>
-        </Card>
+            <div className="space-y-1">
+              <Label htmlFor="bank-address">Bank address</Label>
+              <Input
+                id="bank-address"
+                value={bankAddress}
+                onChange={(e) => setBankAddress(e.target.value)}
+                placeholder="e.g., 111 W Marine Corps Dr, Tamuning, GU 96913"
+                className="max-w-md"
+              />
+            </div>
 
-        {/* Client-wide controls */}
-        {canManageClientCheckSettings && <><Card>
-          <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">Payroll Automation</h2>
-            <p className="text-sm text-gray-500 mt-0.5">
-              Configure automatic actions that happen when payroll is committed.
-            </p>
-          </div>
-          <CardContent className="p-4 space-y-4">
-            <div className="flex items-center justify-between">
+            {/* Memo template */}
+            <div className="space-y-1">
+              <Label htmlFor="memo-template">Memo printed on each check</Label>
+              <Input
+                id="memo-template"
+                value={memoTemplate}
+                onChange={(e) => setMemoTemplate(e.target.value)}
+                placeholder="Leave blank for “Payroll” and the pay period dates"
+                className="max-w-lg"
+              />
+              <p className="pt-1 text-xs text-gray-600" id="memo-details-help">Add a detail that Payroll fills in on each check:</p>
+              <div role="group" aria-labelledby="memo-details-help" className="flex flex-wrap gap-2">
+                {MEMO_DETAILS.map((detail) => (
+                  <Button key={detail.code} type="button" variant="outline" size="sm" onClick={() => setMemoTemplate((memo) => `${memo.trimEnd()}${memo.trim() ? ' ' : ''}${detail.code}`)}>
+                    {detail.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 border-t pt-4">
               <div>
-                <Label className="text-sm font-medium text-gray-900">Auto-Create FIT Tax Deposit Check</Label>
+                <Label className="text-sm font-medium text-gray-900">Make the income tax (FIT) deposit check automatically</Label>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  When enabled, committing payroll automatically creates a non-employee check
-                  for the total Federal Income Tax withheld, payable to &quot;Treasurer of Guam&quot;
-                  (remit via Guam DRT Form 500).
+                  When this is on, committing a payroll also makes a check to &quot;Treasurer of Guam&quot;
+                  for all the income tax taken out of that payroll. Send it with Guam DRT Form 500.
                 </p>
               </div>
               <button
@@ -1487,19 +1439,28 @@ export function CheckSettingsPage() {
                   }`}
                 />
               </button>
-            </div>
+            </div></>}
+
             <div className="flex justify-end pt-2">
-              <Button onClick={handleSaveSettings} disabled={saving}>
-                {saving ? 'Saving…' : 'Save Settings'}
-              </Button>
+              {canManageClientCheckSettings ? (
+                <Button onClick={handleSaveSettings} disabled={saving}>
+                  {saving ? 'Saving…' : 'Save this client’s check settings'}
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={handleOpenAddProfile}>
+                  Save as a new printer
+                </Button>
+              )}
             </div>
           </CardContent>
         </Card>
 
+        {/* Client-wide controls */}
+        {canManageClientCheckSettings && <>
         {/* Check Number Sequencing */}
         <Card id="check-numbers" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">Check numbers</h2>
+            <h2 className="font-semibold text-gray-900 [overflow-wrap:anywhere]">{clientName}: check numbers</h2>
             <p className="text-sm text-gray-600 mt-0.5">
               Each new check gets the next check number automatically when payroll is committed, counting up one at a time.
             </p>

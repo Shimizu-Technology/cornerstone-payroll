@@ -44,8 +44,8 @@ for (const width of [1280, 390]) {
       await expect(dialog.getByRole('button', { name: 'Open to print', exact: true })).toBeVisible();
       await expect(dialog.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
       if (surface === 'payroll') {
-        await expect(dialog.getByRole('button', { name: 'Print Stub', exact: true })).toBeVisible();
-        await expect(dialog.getByRole('button', { name: 'Download Stub', exact: true })).toBeVisible();
+        await expect(dialog.getByRole('button', { name: 'Print stub', exact: true })).toBeVisible();
+        await expect(dialog.getByRole('button', { name: 'Download stub', exact: true })).toBeVisible();
       }
       await dialog.getByRole('button', { name: 'Zoom in' }).click();
       await dialog.getByRole('button', { name: 'Fit page' }).click();

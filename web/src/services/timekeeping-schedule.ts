@@ -128,6 +128,10 @@ export interface WorkingRow {
   attendance?: AttendanceSummary | null;
   /** Outside this person's review groups: they see who is in and whether they're on a break, nothing more. */
   view_only?: boolean;
+  /** The viewer's own shift: nobody clocks themselves out from these pages. */
+  own_record?: boolean;
+  /** On a view-only row open too long: who can fix the clock-out. */
+  ask_names?: string[];
 }
 
 /** Scheduled and not clocked in. Only ever people in this person's own review groups. */

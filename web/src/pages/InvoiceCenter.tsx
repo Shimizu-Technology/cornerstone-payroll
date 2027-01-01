@@ -13,6 +13,7 @@ import { TaxBillNextSteps, TaxBillsCard } from '@/components/tax/TaxBills';
 import { useTaxBills } from '@/hooks/useTaxBills';
 import {
   Archive,
+  BookPlus,
   Bot,
   Building2,
   CalendarClock,
@@ -20,7 +21,6 @@ import {
   CircleDollarSign,
   Download,
   Eye,
-  FilePlus2,
   FileText,
   History,
   Import,
@@ -34,14 +34,14 @@ import {
   Send,
   Undo2,
   Upload,
-  WalletCards,
   X,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { FinanceBookSelector, useFinanceBook } from '@/contexts/FinanceBookContext';
+import { ADD_FINANCE_BOOK_HELP, AddFinanceBookForm, FinanceBookSelector, useCanAddFinanceBook, useFinanceBook } from '@/contexts/FinanceBookContext';
 import { Badge } from '@/components/ui/badge';
+import { ActionMenu } from '@/components/ui/action-menu';
 import { Button, ButtonLink } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -73,7 +73,7 @@ import {
   type InvoiceStatus,
 } from '@/services/api';
 
-type Modal = 'new' | 'import' | 'details' | null;
+type Modal = 'new' | 'import' | 'details' | 'book' | null;
 type DetailAction = 'voided' | 'uncollectible' | 'payment' | 'delivery' | 'credit' | 'recurrence' | 'schedule_email' | null;
 type Payment = NonNullable<Invoice['payments']>[number];
 type CreditNote = NonNullable<Invoice['credit_notes']>[number];
@@ -280,6 +280,7 @@ function ModalShell({ title, subtitle, onClose, children, wide = false }: {
 export function InvoiceCenter() {
   const { user } = useAuth();
   const { activeBook, books, switchBook } = useFinanceBook();
+  const canAddBook = useCanAddFinanceBook();
   const { activeCompany, activeOrganizationId, activeOrganizationName, companies, billingCompanyIds } = useCompany();
   const financeReadOnly = isTestWorkspaceCompany(activeCompany);
   const invoiceOrganizationId = activeOrganizationId || user?.organization_id;
@@ -1013,52 +1014,26 @@ export function InvoiceCenter() {
       {invoiceReasonAction && !financeReadOnly && <ActionReasonDialog action={invoiceReasonAction} onClose={() => setInvoiceReasonAction(null)} />}
       <Header
         title="Invoices"
-        description="Create invoices, preserve outside invoices, and track each book's receivables from issue through payment."
+        description="Bill your customers and see who still owes you."
         contextLabel="Organization"
         contextValue={invoiceOrganizationName || 'Organization-wide finance'}
         actions={(
           <div className="flex flex-wrap gap-2">
             {/* New invoice opens the one-page invoice; the assistant is a named second choice. */}
             <ButtonLink to="/tools/invoices/new" state={{ fresh: true }} disabled={financeReadOnly || loading || scopeLoading}><Plus className="mr-1.5 h-4 w-4" />New invoice</ButtonLink>
-            <Link to="/tools/invoices/assistant#billing-profiles" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white/80 px-4 py-2.5 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:bg-primary-50 hover:text-primary-800"><Building2 className="mr-1.5 h-4 w-4" />Senders & logos</Link>
-            <Link to="/tools/invoices/assistant" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white/80 px-4 py-2.5 text-sm font-semibold text-neutral-700 transition hover:border-primary-300 hover:bg-primary-50 hover:text-primary-800"><Bot className="mr-1.5 h-4 w-4" />Write one with the AI assistant</Link>
-            <Button variant="outline" disabled={financeReadOnly} onClick={() => setModal('import')}><Import className="mr-1.5 h-4 w-4" />Import invoice</Button>
+            <ActionMenu size="md" menuLabel="More for invoices" ariaLabel="More for invoices" items={[
+              { key: 'import', label: 'Add an invoice made somewhere else', icon: <Import className="h-4 w-4" />, unavailable: financeReadOnly ? financeWriteBlockedMessage : undefined, onSelect: () => setModal('import') },
+              { key: 'senders', label: 'Who invoices come from, and logos', icon: <Building2 className="h-4 w-4" />, to: '/tools/invoices/assistant#billing-profiles' },
+              { key: 'assistant', label: 'Write one with the AI assistant', icon: <Bot className="h-4 w-4" />, to: '/tools/invoices/assistant' },
+              ...(canAddBook ? [{ key: 'book', label: 'Add financial book', icon: <BookPlus className="h-4 w-4" />, unavailable: busy || scopeLoading ? 'Wait for this page to finish.' : undefined, onSelect: () => setModal('book') }] : []),
+            ]} />
           </div>
         )}
       />
 
       {/* Content gets the header's side gutter (px-4 / sm:px-6 / lg:px-8). */}
       <div className="space-y-6 px-4 pb-8 sm:px-6 lg:px-8">
-      <FinanceBookSelector disabled={busy || scopeLoading} />
-
-      <div className="flex flex-col gap-4 rounded-2xl border border-primary-100 bg-gradient-to-r from-primary-50/80 to-white p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-        <div className="flex items-start gap-3">
-          <div className="rounded-xl bg-white p-2.5 text-primary-700 shadow-sm"><Building2 className="h-5 w-5" /></div>
-          <div>
-            <p className="font-semibold text-neutral-950">Organization: {invoiceOrganizationName}</p>
-            <p className="mt-1 max-w-2xl text-sm leading-5 text-neutral-600">
-              {activeCompany ? `Payroll client: ${activeCompany.name}. ` : ''}New invoices and customers belong to the {activeBook.name} book. Changing the payroll client does not change this book. The From business sets the invoice sender.
-            </p>
-          </div>
-        </div>
-        <label className="min-w-64 text-sm font-medium text-neutral-700">
-          Invoice business
-          <div className="relative mt-1">
-            <select
-              value={businessFilter}
-              onChange={(event) => setBusinessFilter(event.target.value)}
-              disabled={scopeLoading}
-              className="h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 pr-9 text-sm font-semibold text-neutral-900 disabled:opacity-70"
-            >
-              <option value="all">All invoice businesses</option>
-              {profiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>{profile.name}{profile.active ? '' : ' (archived)'}</option>
-              ))}
-            </select>
-            {scopeLoading && <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary-600" />}
-          </div>
-        </label>
-      </div>
+      <FinanceBookSelector compactLabel="Whose invoices" disabled={busy || scopeLoading} />
 
       {(error || success) && (
         <ActionFeedback retryKey={errorFeedbackAttempt} tone={error ? "error" : "success"} message={error || success || ""} />
@@ -1066,64 +1041,50 @@ export function InvoiceCenter() {
 
       {mayBillTax && <TaxBillsCard state={taxBills} disabled={busy || scopeLoading} onOpen={openTaxBill} />}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[
-          { label: 'Billed service fees', value: money(summary?.totals.billed_service_fees), detail: 'Excludes pass-throughs; net of discounts', icon: ReceiptText, tone: 'text-green-700 bg-green-50' },
-          { label: 'Outstanding', value: money(summary?.totals.outstanding), detail: `${summary?.totals.open_count || 0} open invoices`, icon: WalletCards, tone: 'text-blue-700 bg-blue-50' },
-          { label: 'Overdue', value: money(summary?.totals.overdue), detail: `${summary?.totals.overdue_count || 0} need attention`, icon: CalendarClock, tone: 'text-amber-700 bg-amber-50' },
-          { label: 'Payments recorded', value: money(summary?.totals.paid), detail: 'All non-reversed payments', icon: CircleDollarSign, tone: 'text-green-700 bg-green-50' },
-          { label: 'Drafts', value: String(summary?.totals.draft_count || 0), detail: 'Not yet official', icon: FilePlus2, tone: 'text-violet-700 bg-violet-50' },
-        ].map(({ label, value, detail, icon: Icon, tone }) => (
-          <Card key={label}><CardContent className="flex items-start justify-between gap-4 p-5">
-            <div><p className="text-sm font-medium text-neutral-500">{label}</p><p className="mt-2 text-2xl font-semibold text-neutral-950">{value}</p><p className="mt-1 text-xs text-neutral-500">{detail}</p></div>
-            <div className={`rounded-xl p-2.5 ${tone}`}><Icon className="h-5 w-5" /></div>
-          </CardContent></Card>
-        ))}
-      </div>
-
       <Card>
-        <CardContent className="p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="flex items-center gap-2 font-semibold text-neutral-950"><CalendarClock className="h-4 w-4 text-primary-700" />Recurring invoices</h2>
-              <p className="mt-1 text-sm text-neutral-600">{activeRecurrences.length} active in this book. Each occurrence creates a draft for review; it is not sent automatically.</p>
-            </div>
-            <span className="rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold text-primary-800">Book schedules</span>
-          </div>
-          {recurrences.length ? <div className="mt-4 divide-y divide-neutral-100 rounded-xl border border-neutral-200">
-            {[...recurrences].sort((a, b) => Number(b.active) - Number(a.active) || a.next_on.localeCompare(b.next_on)).map((recurrence) => {
-              const source = invoices.find((invoice) => invoice.id === recurrence.source_invoice_id);
-              return <div key={recurrence.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-                <div>
-                  <button type="button" onClick={() => openDetails(recurrence.source_invoice_id)} className="font-semibold text-neutral-900 underline-offset-2 hover:text-primary-700 hover:underline">{source?.invoice_number || `Invoice #${recurrence.source_invoice_id}`}</button>
-                  <p className="mt-0.5 text-neutral-500">Every {recurrence.interval_count > 1 ? `${recurrence.interval_count} ` : ''}{recurrence.interval_unit}{recurrence.interval_count > 1 ? 's' : ''} · Next {formatDate(recurrence.next_on)} · {recurrence.due_terms ? `Due per customer terms (${recurrence.due_terms.payment_terms})` : `Due ${recurrence.due_after_days} days after invoice date`}{recurrence.ends_on ? ` · Ends ${formatDate(recurrence.ends_on)}` : ''}</p>
-                </div>
-                <div className="flex items-center gap-2"><Badge className={recurrence.active ? 'bg-emerald-50 text-emerald-800' : 'bg-neutral-100 text-neutral-600'}>{recurrence.active ? 'Active' : 'Paused'}</Badge><Button variant="outline" size="sm" onClick={() => updateRecurrence(recurrence)} disabled={busy || financeReadOnly}>{recurrence.active ? <Pause className="mr-1 h-3.5 w-3.5" /> : <RotateCcw className="mr-1 h-3.5 w-3.5" />}{recurrence.active ? 'Pause' : 'Resume'}</Button></div>
-              </div>;
-            })}
-          </div> : <p className="mt-4 rounded-xl border border-dashed border-neutral-200 p-4 text-sm text-neutral-500">No recurring schedules yet. Open an issued native invoice to create one.</p>}
+        <CardContent className="p-0">
+          <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+            {[
+              { label: 'Not paid yet', value: money(summary?.totals.outstanding), detail: `${summary?.totals.open_count || 0} open` },
+              { label: 'Overdue', value: money(summary?.totals.overdue), detail: `${summary?.totals.overdue_count || 0} past due` },
+              { label: 'Payments received', value: money(summary?.totals.paid), detail: 'So far' },
+              { label: 'Billed for services', value: money(summary?.totals.billed_service_fees), detail: 'After discounts' },
+              { label: 'Drafts', value: String(summary?.totals.draft_count || 0), detail: 'Not issued yet' },
+            ].map(({ label, value, detail }) => (
+              <div key={label} className="min-w-0 px-4 py-3">
+                <dt className="text-sm text-neutral-600">{label}</dt>
+                <dd className="mt-0.5 text-lg font-semibold tabular-nums text-neutral-950">{value}<span className="ml-2 text-xs font-normal text-neutral-600">{detail}</span></dd>
+              </div>
+            ))}
+          </dl>
         </CardContent>
       </Card>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-col gap-3 border-b border-neutral-200 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div><h2 className="font-semibold text-neutral-950">Invoices</h2><p className="text-sm text-neutral-500">{selectedBusiness ? `Issued by ${selectedBusiness.name}` : 'All senders in this book'}</p></div>
-              <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="flex flex-col gap-3 border-b border-neutral-200 p-4 xl:flex-col 2xl:flex-row 2xl:items-center 2xl:justify-between">
+              <div><h2 className="font-semibold text-neutral-950">Invoices</h2><p className="text-sm text-neutral-500">{selectedBusiness ? `From ${selectedBusiness.name}` : `${activeBook.name}`}</p></div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                 <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" /><Input aria-label="Search invoices" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search number or customer" className="pl-9 sm:w-64" /></div>
+                {profiles.length > 1 && (
+                  <select aria-label="Filter invoices by who they're from" value={businessFilter} onChange={(event) => setBusinessFilter(event.target.value)} disabled={scopeLoading} className={controlClassName('sm:w-auto')}>
+                    <option value="all">From anyone</option>
+                    {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}{profile.active ? '' : ' (archived)'}</option>)}
+                  </select>
+                )}
                 <select aria-label="Filter invoices by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} className={controlClassName('sm:w-auto')}>
                   <option value="active">Active</option><option value="draft">Draft</option><option value="open">Open</option><option value="overdue">Overdue</option><option value="partially_paid">Partially paid</option><option value="paid">Paid</option><option value="voided">Voided</option><option value="uncollectible">Uncollectible</option><option value="archived">Archived</option><option value="all">All</option>
                 </select>
                 <select aria-label="Filter invoices by email status" value={sendFilter} onChange={(event) => setSendFilter(event.target.value as typeof sendFilter)} className={controlClassName('sm:w-auto')}>
-                  <option value="all">All email statuses</option><option value="not_sent">Needs sending</option><option value="scheduled">Email pending</option><option value="failed">Send failed</option><option value="provider_accepted">Provider accepted</option><option value="recorded_delivery">Delivery recorded</option>
+                  <option value="all">All email statuses</option><option value="not_sent">Needs sending</option><option value="scheduled">Email pending</option><option value="failed">Send failed</option><option value="provider_accepted">Email sent</option><option value="recorded_delivery">Delivery recorded</option>
                 </select>
               </div>
             </div>
             {loading ? (
               <div className="flex min-h-64 items-center justify-center text-neutral-500"><Loader2 className="mr-2 h-5 w-5 animate-spin" />Loading invoices</div>
             ) : filteredInvoices.length === 0 ? (
-              <div className="flex min-h-64 flex-col items-center justify-center p-8 text-center"><ReceiptText className="h-10 w-10 text-neutral-300" /><h3 className="mt-3 font-semibold text-neutral-900">No invoices in this view</h3><p className="mt-1 max-w-sm text-sm text-neutral-500">Create a new invoice here or import one that was made outside Cornerstone.</p>{(taxBills.bills?.length ?? 0) > 0 && <p className="mt-2 max-w-sm text-sm font-medium text-neutral-700"><a href="#tax-bills-title" className="text-primary-800 underline underline-offset-4">Tax bills are in their own list above.</a></p>}</div>
+              <div className="flex min-h-64 flex-col items-center justify-center p-8 text-center"><ReceiptText className="h-10 w-10 text-neutral-300" /><h3 className="mt-3 font-semibold text-neutral-900">{invoices.length === 0 ? 'No invoices yet' : 'No invoices match'}</h3><p className="mt-1 max-w-sm text-sm text-neutral-600">{invoices.length === 0 ? 'Choose New invoice to make your first one.' : 'Clear the search or change the filters to see more.'}</p>{(taxBills.bills?.length ?? 0) > 0 && <p className="mt-2 max-w-sm text-sm font-medium text-neutral-700"><a href="#tax-bills-title" className="text-primary-800 underline underline-offset-4">Tax bills are in their own list above.</a></p>}</div>
             ) : (
               <div className="divide-y divide-neutral-100">
                 {filteredInvoices.map((invoice) => (
@@ -1140,17 +1101,40 @@ export function InvoiceCenter() {
         </Card>
 
         <div className="space-y-6">
-          <Card><CardContent className="p-5"><h2 className="font-semibold text-neutral-950">Receivables aging</h2><p className="mt-1 text-sm text-neutral-500">What remains unpaid as of today</p><div className="mt-5 space-y-3">
+          <Card><CardContent className="p-5"><h2 className="font-semibold text-neutral-950">Unpaid by age</h2><p className="mt-1 text-sm text-neutral-500">How long past the due date, as of today</p><div className="mt-5 space-y-3">
             {[
               ['Current', summary?.aging.current], ['1–30 days', summary?.aging.days_1_30], ['31–60 days', summary?.aging.days_31_60], ['61–90 days', summary?.aging.days_61_90], ['91+ days', summary?.aging.days_91_plus],
             ].map(([label, value]) => <div key={String(label)} className="flex items-center justify-between border-b border-neutral-100 pb-2 text-sm last:border-0"><span className="text-neutral-600">{label}</span><span className="font-semibold text-neutral-900">{money(Number(value || 0))}</span></div>)}
           </div></CardContent></Card>
-          <Card><CardContent className="p-5"><h2 className="font-semibold text-neutral-950">Customer balances</h2><p className="mt-1 text-sm text-neutral-500">Open receivables by customer</p><div className="mt-4 space-y-2">
+          <Card><CardContent className="p-5"><h2 className="font-semibold text-neutral-950">Who owes you</h2><p className="mt-1 text-sm text-neutral-500">Unpaid invoices by customer</p><div className="mt-4 space-y-2">
             {(summary?.by_recipient || []).slice(0, 8).map((row) => <div key={row.recipient_id} className="rounded-xl border border-neutral-200 p-3"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-medium text-neutral-900">{row.recipient_name}</p><p className="text-xs text-neutral-500">{row.invoice_count} invoice{row.invoice_count === 1 ? '' : 's'} · oldest due {formatDate(row.oldest_due_date)}</p></div><span className="shrink-0 text-sm font-semibold">{money(row.outstanding)}</span></div></div>)}
-            {!summary?.by_recipient.length && <p className="py-4 text-sm text-neutral-500">No outstanding customer balances.</p>}
+            {!summary?.by_recipient.length && <p className="py-4 text-sm text-neutral-500">No one owes you right now.</p>}
           </div></CardContent></Card>
         </div>
       </div>
+
+      <Card>
+        <CardContent className="p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 font-semibold text-neutral-950"><CalendarClock className="h-4 w-4 text-primary-700" />Recurring invoices</h2>
+              <p className="mt-1 text-sm text-neutral-600">{activeRecurrences.length} active. Each one makes a draft for you to check. Nothing is sent by itself.</p>
+            </div>
+          </div>
+          {recurrences.length ? <div className="mt-4 divide-y divide-neutral-100 rounded-xl border border-neutral-200">
+            {[...recurrences].sort((a, b) => Number(b.active) - Number(a.active) || a.next_on.localeCompare(b.next_on)).map((recurrence) => {
+              const source = invoices.find((invoice) => invoice.id === recurrence.source_invoice_id);
+              return <div key={recurrence.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+                <div>
+                  <button type="button" onClick={() => openDetails(recurrence.source_invoice_id)} className="font-semibold text-neutral-900 underline-offset-2 hover:text-primary-700 hover:underline">{source?.invoice_number || `Invoice #${recurrence.source_invoice_id}`}</button>
+                  <p className="mt-0.5 text-neutral-500">Every {recurrence.interval_count > 1 ? `${recurrence.interval_count} ` : ''}{recurrence.interval_unit}{recurrence.interval_count > 1 ? 's' : ''} · Next {formatDate(recurrence.next_on)} · {recurrence.due_terms ? `Due per customer terms (${recurrence.due_terms.payment_terms})` : `Due ${recurrence.due_after_days} days after invoice date`}{recurrence.ends_on ? ` · Ends ${formatDate(recurrence.ends_on)}` : ''}</p>
+                </div>
+                <div className="flex items-center gap-2"><Badge className={recurrence.active ? 'bg-emerald-50 text-emerald-800' : 'bg-neutral-100 text-neutral-600'}>{recurrence.active ? 'Active' : 'Paused'}</Badge><Button variant="outline" size="sm" onClick={() => updateRecurrence(recurrence)} disabled={busy || financeReadOnly}>{recurrence.active ? <Pause className="mr-1 h-3.5 w-3.5" /> : <RotateCcw className="mr-1 h-3.5 w-3.5" />}{recurrence.active ? 'Pause' : 'Resume'}</Button></div>
+              </div>;
+            })}
+          </div> : <p className="mt-4 rounded-xl border border-dashed border-neutral-200 p-4 text-sm text-neutral-500">None yet. To repeat an invoice, open one you’ve issued here and choose Make recurring.</p>}
+        </CardContent>
+      </Card>
 
       </div>
 
@@ -1213,6 +1197,10 @@ export function InvoiceCenter() {
             <div className="mt-6 space-y-2"><Button className="w-full" onClick={submitDraft} disabled={busy || financeReadOnly}>{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{editingDraftId ? 'Save changes' : 'Save draft'}</Button><Button className="w-full" variant="outline" onClick={closeDraftModal}>Cancel</Button></div>
           </div>
         </div>
+      </ModalShell>}
+
+      {modal === 'book' && canAddBook && <ModalShell title="Add financial book" subtitle={ADD_FINANCE_BOOK_HELP} onClose={() => setModal(null)}>
+        <AddFinanceBookForm className="space-y-4" disabled={scopeLoading} onAdded={() => setModal(null)} />
       </ModalShell>}
 
       {modal === 'import' && <ModalShell title="Import an outside invoice" subtitle="For outgoing invoices created somewhere else. Vendor bills and expenses do not belong here." onClose={() => setModal(null)}>

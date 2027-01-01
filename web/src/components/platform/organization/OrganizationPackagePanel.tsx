@@ -8,9 +8,10 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatDate } from '@/lib/display-date';
+import { SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
 import { ApiError } from '@/services/api';
 import {
-  ENFORCEMENT_LABELS, moduleLabel, platformEntitlementsApi,
+  moduleLabel, platformEntitlementsApi,
   type OrganizationEntitlement, type PlatformCatalog,
 } from '@/services/platform-entitlements';
 import type { OrganizationPanelProps } from './access';
@@ -63,10 +64,10 @@ export function OrganizationPackagePanel({ access }: OrganizationPanelProps) {
 
   if (!readable) {
     return <Alert tone="info">{access.lock?.kind === 'view_as'
-      ? 'The organization package isn’t available in a support view. End the support view to review it.'
-      : 'The organization package is for organization admins, admins and platform administrators. Ask one of them if you need to know what the firm includes.'}</Alert>;
+      ? 'Your plan isn’t shown in a support view. End the support view to see it.'
+      : 'Only your firm’s admins can see the plan. Ask one of them what it includes.'}</Alert>;
   }
-  if (!state) return <WorkspaceLoader label="Loading organization package" />;
+  if (!state) return <WorkspaceLoader label="Loading your plan" />;
   if ('error' in state) {
     return <div className="space-y-3">
       <Alert tone={state.retry ? 'error' : 'info'} role="alert">{state.error}</Alert>
@@ -139,33 +140,33 @@ function PackageOverview({ access, entitlement, catalog, onChange }: Organizatio
     <>
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <CardTitle>Organization package</CardTitle>
+          <CardTitle>Your plan</CardTitle>
           {access.canEditPackage && <Button variant="outline" onClick={onChange}>Change package</Button>}
         </CardHeader>
         <CardContent className="space-y-4">
           <dl className="grid gap-4 sm:grid-cols-2">
-            <Fact label="Package enforcement">
+            <Fact label="What the plan limits">
               <Badge variant={enforced ? 'default' : 'outline'}>
                 {enforced && <LockKeyhole aria-hidden="true" className="mr-1 h-3 w-3" />}
-                {ENFORCEMENT_LABELS[entitlement.enforcement_mode]}
+                {enforced ? 'Only what’s in the plan works' : 'Nothing is blocked'}
               </Badge>
             </Fact>
-            <Fact label="In effect since · Guam (ChST)">
-              <span className="text-sm text-neutral-800">{entitlement.effective_on ? formatDate(entitlement.effective_on) : 'No package assigned yet'}</span>
+            <Fact label="Started">
+              <span className="text-sm text-neutral-800">{entitlement.effective_on ? formatDate(entitlement.effective_on) : 'No plan set yet'}</span>
             </Fact>
           </dl>
           {entitlement.legacy
             ? <Alert tone="info">
-              This organization doesn’t have a package yet, so it’s advisory: firm modules and staff seats aren’t blocked. A client limit set for the organization still applies.
-              {access.canEditPackage ? ' Choose Change package to assign one.' : ' A platform administrator can assign one.'}
+              Your firm’s plan isn’t set up yet, so everything below works. If a client limit is set, it still applies.
+              {access.canEditPackage ? ' Choose Change package to set one.' : ''}
             </Alert>
             : <p className="text-sm leading-6 text-neutral-700">
               {enforced
-                ? 'Enforced: firm modules outside the package can’t be turned on, and the limits below block new clients and new billable staff.'
-                : 'Advisory: firm modules outside the package still work, and staff seat limits are shown but don’t block anyone. The client limit still applies: once it’s reached, no more live payroll clients can be added or reactivated.'}
+                ? 'Features outside your plan can’t be turned on. Once you reach a limit below, you can’t add more clients or staff.'
+                : 'Features outside your plan still work, and staff limits don’t stop anyone. Only the client limit does: once you reach it, no more clients can be added or turned back on.'}
             </p>}
-          <section aria-label="Firm modules">
-            <h3 className="text-sm font-semibold text-neutral-950">Firm modules</h3>
+          <section aria-label="Firm features">
+            <h3 className="text-sm font-semibold text-neutral-950">Firm features</h3>
             <ul className="mt-2 divide-y divide-neutral-200 rounded-xl border border-neutral-200">
               {addons.map((key) => {
                 const enabled = entitlement.enabled_module_keys.includes(key);
@@ -180,7 +181,7 @@ function PackageOverview({ access, entitlement, catalog, onChange }: Organizatio
                     <span className="flex-none">
                       {enabled ? <Badge variant="success">Included</Badge>
                         : included ? <Badge variant="info">{includedBy.length ? `Included with ${includedBy.map((item) => moduleLabel(item, catalog)).join(' and ')}` : 'Included'}</Badge>
-                          : <Badge variant="outline">Not included</Badge>}
+                          : <Badge variant="outline">{enforced ? 'Not in your plan' : 'Not in your plan, still works'}</Badge>}
                     </span>
                   </li>
                 );
@@ -191,8 +192,8 @@ function PackageOverview({ access, entitlement, catalog, onChange }: Organizatio
             <p className="flex gap-2 text-sm leading-6 text-neutral-600">
               <Info aria-hidden="true" className="mt-1 h-4 w-4 flex-none" />
               {access.lock
-                ? 'Organization changes are turned off right now; the notice at the top of the page says why.'
-                : 'Only a platform administrator can change the organization’s package. Ask one if the firm needs a different add-on or limit.'}
+                ? 'Changes are turned off right now. The notice at the top of the page says why.'
+                : <>To change your plan, email <a className="font-medium text-primary-800 underline underline-offset-4" href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`}>{SHIMIZU_SUPPORT_EMAIL}</a>.</>}
             </p>
           )}
         </CardContent>

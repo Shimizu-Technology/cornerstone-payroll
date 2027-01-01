@@ -206,7 +206,7 @@ for (const width of [390, 1280]) {
     await expect(trigger).toContainText('Your companies (2)');
     await expect(trigger.getByText('Switch', { exact: true })).toBeVisible();
     const list = nav.getByRole('group', { name: 'Your companies' });
-    await expect(list.getByText('Production clients')).toHaveCount(0);
+    await expect(list.getByText('Your clients', { exact: true })).toHaveCount(0);
     await expect(list.getByRole('searchbox')).toHaveCount(0);
     await expect(list.getByRole('button', { name: 'Harbor Finch Kitchen', exact: true })).toBeFocused();
     await expect(list.getByRole('button', { name: 'Coral Path Bakery', exact: true })).toBeInViewport({ ratio: 1 });

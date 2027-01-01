@@ -141,19 +141,20 @@ test('the check window says view, print and save, and the line updates', async (
 test('stubs go to a window opened on the click, and printing works when recording fails', async ({ page }) => {
   const viewed = row(7, 'view', '2026-11-13T21:10:00Z', { group: 'stubs', file: 'Pay stub for Casey Example' });
   const seen = await openPaychecks(page, { ...none, entries: [viewed], stubs: latest({ opened: viewed }) }, { failRecord: true });
-  const stubsList = page.getByRole('listitem', { name: 'Earnings statement for Casey Example' });
+  const stubsList = page.getByRole('listitem', { name: 'Pay stub for Casey Example' });
 
   // This browser saves a PDF instead of showing it, so the file reaching the new window arrives as a download.
   // Listened for as soon as the window opens: it can arrive before the click finishes.
   const opened = page.waitForEvent('popup').then(async (target) => ({ target, file: await target.waitForEvent('download') }));
-  await stubsList.getByRole('button', { name: 'Print', exact: true }).click();
+  await stubsList.getByRole('button', { name: 'More for Casey Example' }).click();
+  await page.getByRole('menuitem', { name: 'Print stub' }).click();
   const { target: printWindow, file } = await opened;
   expect(await file.createReadStream()).toBeTruthy();
   await expect(printWindow.getByText('Open it from your downloads to print it')).toBeVisible();
   await printWindow.close();
 
-  await stubsList.getByRole('button', { name: 'View', exact: true }).click();
-  const preview = page.getByRole('dialog', { name: /Earnings statement/ });
+  await stubsList.getByRole('button', { name: 'View stub', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: /Pay stub/ });
   await expect(preview.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');
   const popup = page.waitForEvent('popup');
   await preview.getByRole('button', { name: 'Open to print' }).click();
@@ -170,8 +171,8 @@ test('stubs go to a window opened on the click, and printing works when recordin
 test('says when the browser blocks the print window, and records no print', async ({ page }) => {
   await page.addInitScript(() => { window.open = () => null; });
   const seen = await openPaychecks(page, none);
-  await page.getByRole('listitem', { name: 'Earnings statement for Casey Example' }).getByRole('button', { name: 'View', exact: true }).click();
-  const preview = page.getByRole('dialog', { name: /Earnings statement/ });
+  await page.getByRole('listitem', { name: 'Pay stub for Casey Example' }).getByRole('button', { name: 'View stub', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: /Pay stub/ });
   await expect(preview.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');
   await preview.getByRole('button', { name: 'Open to print' }).click();
 
