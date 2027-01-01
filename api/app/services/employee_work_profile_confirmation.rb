@@ -7,7 +7,7 @@
 #
 # Only the overtime decision and the fields it needs change: overtime
 # status, the exemption category and basis, or a nonexempt salary's covered
-# hours and their basis. Pay type, hours, schedule and timekeeping method
+# hours and their basis, or how overtime uses two hourly rates. Pay type, hours, schedule and timekeeping method
 # stay as they are; changing those takes a replacement profile.
 #
 # Why in place rather than a same-date replacement: a worker can have only
@@ -30,10 +30,10 @@ class EmployeeWorkProfileConfirmation
   StaleProfile = EmployeeWorkProfileChangeService::StaleProfile
 
   PERMITTED_ATTRIBUTES = %i[
-    overtime_status exemption_category exemption_reason salary_covers_weekly_hours salary_coverage_reason notes
+    overtime_status mixed_rate_pay_basis exemption_category exemption_reason salary_covers_weekly_hours salary_coverage_reason notes
   ].freeze
   AUDITED_FIELDS = %w[
-    confirmation_status confirmed_by_id confirmed_at overtime_status exemption_category exemption_reason
+    confirmation_status confirmed_by_id confirmed_at overtime_status mixed_rate_pay_basis exemption_category exemption_reason
     salary_covers_weekly_hours salary_coverage_reason
   ].freeze
 
@@ -89,6 +89,9 @@ class EmployeeWorkProfileConfirmation
         raise Error, WorkProfileUsage.refusal(use)
       end
 
+      EmployeeWorkProfileChangeService.check_mixed_rate_pay_basis!(@attributes[:mixed_rate_pay_basis], pay_basis: profile.pay_basis,
+        overtime_status: @attributes[:overtime_status])
+
       before = profile.attributes.slice(*AUDITED_FIELDS)
       notes_before = profile.notes
       apply!(profile)
@@ -104,6 +107,7 @@ class EmployeeWorkProfileConfirmation
     status = @attributes[:overtime_status].to_s
     salary = profile.pay_basis == "salary"
     profile.overtime_status = status
+    profile.mixed_rate_pay_basis = @attributes[:mixed_rate_pay_basis] if @attributes.key?(:mixed_rate_pay_basis)
     profile.exemption_category = (@attributes[:exemption_category].presence if status == "exempt")
     profile.exemption_reason = (@attributes[:exemption_reason].presence if status == "exempt")
     profile.salary_covers_weekly_hours = (@attributes[:salary_covers_weekly_hours].presence if salary && status == "nonexempt")

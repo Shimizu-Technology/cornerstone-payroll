@@ -26,7 +26,7 @@ const staff = (overrides: Record<string, unknown> = {}) => ({
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Searches the open menu (by today's name or the old one) and reports whether the command with that label is offered. */
 async function offers(query: string, label = query): Promise<boolean> {
-  const input = screen.getByRole('textbox', { name: 'Find a page or client' });
+  const input = screen.getByRole('textbox', { name: actor.role === 'client' ? 'Find a page' : 'Find a page or client' });
   const user = userEvent.setup();
   await user.clear(input);
   await user.type(input, query);

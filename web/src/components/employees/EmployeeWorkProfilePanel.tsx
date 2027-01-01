@@ -23,7 +23,8 @@ import { EmployeeTimeRecordsDialog } from '@/components/employees/EmployeeTimeRe
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
-import { EXEMPT_REASON_PLACEHOLDER, NEEDS_REVIEW_NOTE, NONEXEMPT_SALARY_NOTE } from '@/components/employees/work-profile-notes';
+import { EXEMPT_REASON_PLACEHOLDER, NEEDS_REVIEW_NOTE, NONEXEMPT_SALARY_NOTE, TWO_RATE_OVERTIME_CHOICE, TWO_RATE_OVERTIME_HELP, WEIGHTED_AVERAGE_PAY_BASIS } from '@/components/employees/work-profile-notes';
+import { EMPLOYEE_WORK_PROFILE_ID } from '@/lib/routes';
 
 const WEEKDAYS = [
   ['sunday', 'Sun'], ['monday', 'Mon'], ['tuesday', 'Tue'], ['wednesday', 'Wed'],
@@ -66,6 +67,7 @@ function inPlaceInput(employee: Employee): EmployeeWorkProfileInput {
     effective_on: current.effective_on,
     pay_basis: current.pay_basis,
     overtime_status: overtime,
+    mixed_rate_pay_basis: current.pay_basis === 'hourly' ? WEIGHTED_AVERAGE_PAY_BASIS : undefined,
     exemption_category: trusted && overtime === 'exempt' ? (current.exemption_category || '') : '',
     exemption_reason: trusted && overtime === 'exempt' ? (current.exemption_reason || '') : '',
     standard_weekly_hours: current.standard_weekly_hours ? Number(current.standard_weekly_hours) : undefined,
@@ -87,6 +89,7 @@ function initialInput(employee: Employee): EmployeeWorkProfileInput {
     pay_basis: employee.employment_type,
     // Hourly workers and contractors are never exempt.
     overtime_status: salary ? (current?.overtime_status || 'needs_review') : 'nonexempt',
+    mixed_rate_pay_basis: employee.employment_type === 'hourly' ? WEIGHTED_AVERAGE_PAY_BASIS : undefined,
     exemption_category: salary ? (current?.exemption_category || '') : '',
     exemption_reason: salary ? (current?.exemption_reason || '') : '',
     standard_weekly_hours: salary ? Number(current?.standard_weekly_hours || 40)
@@ -170,6 +173,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
         const salaryNonexempt = salary && form.overtime_status === 'nonexempt';
         const response = await employeesApi.confirmWorkProfile(employee.id, current.id, {
           overtime_status: form.overtime_status,
+          mixed_rate_pay_basis: form.mixed_rate_pay_basis,
           exemption_category: exempt ? form.exemption_category : undefined,
           exemption_reason: exempt ? form.exemption_reason?.trim() : undefined,
           salary_covers_weekly_hours: salaryNonexempt ? Number(form.salary_covers_weekly_hours) : undefined,
@@ -186,6 +190,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
         effective_on: form.effective_on,
         pay_basis: form.pay_basis,
         overtime_status: 'nonexempt',
+        mixed_rate_pay_basis: form.mixed_rate_pay_basis,
         standard_weekly_hours: Number(form.standard_weekly_hours) > 0 ? Number(form.standard_weekly_hours) : undefined,
         daily_schedule: form.timekeeping_mode === 'schedule_with_exceptions' ? form.daily_schedule : {},
         timekeeping_mode: form.timekeeping_mode,
@@ -204,7 +209,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
 
   return (
     <>
-      <Card className="mb-6 border-primary-100 bg-primary-50/30">
+      <Card id={EMPLOYEE_WORK_PROFILE_ID} tabIndex={-1} className="mb-6 scroll-mt-28 border-primary-100 bg-primary-50/30">
         <CardHeader>
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex gap-3">
@@ -234,6 +239,9 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
                 <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Classification</p>
                 <p className="mt-2 text-sm font-semibold text-neutral-900">{statusLabel(current)}</p>
                 <p className="mt-1 text-xs text-neutral-600">Effective {formatDate(current.effective_on)}</p>
+                {current.confirmation_status === 'confirmed' && current.pay_basis === 'hourly' && current.overtime_status === 'nonexempt' && (
+                  <p className="mt-1 text-xs text-neutral-600">{current.mixed_rate_pay_basis ? 'Two-rate overtime uses the average' : 'Two-rate overtime not set'}</p>
+                )}
               </div>
               <div className="rounded-2xl border border-neutral-200 bg-white p-4">
                 <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Standard time</p>
@@ -296,11 +304,11 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
             {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-sm font-medium text-neutral-800">Effective date {inPlace ? null : <span className="text-danger-600">*</span>}</label>
+                <label htmlFor="work-profile-date" className="mb-1 block text-sm font-medium text-neutral-800">Effective date {inPlace ? null : <span className="text-danger-600">*</span>}</label>
                 {inPlace ? (
-                  <p className="flex min-h-11 items-center text-sm text-neutral-800" data-testid="in-place-effective-date">{formatDate(form.effective_on)} <span className="ml-1 text-xs text-neutral-500">(kept)</span></p>
+                  <p id="work-profile-date" className="flex min-h-11 items-center text-sm text-neutral-800" data-testid="in-place-effective-date">{formatDate(form.effective_on)} <span className="ml-1 text-xs text-neutral-500">(kept)</span></p>
                 ) : (
-                  <Input type="date" min={current ? nextDate(current.effective_on) : (employee.hire_date || undefined)} value={form.effective_on} onChange={(event) => setForm({ ...form, effective_on: event.target.value })} />
+                  <Input id="work-profile-date" type="date" min={current ? nextDate(current.effective_on) : (employee.hire_date || undefined)} value={form.effective_on} onChange={(event) => setForm({ ...form, effective_on: event.target.value })} />
                 )}
               </div>
               <div>
@@ -317,6 +325,18 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
                 </>)}
               </div>
             </div>
+
+            {form.pay_basis === 'hourly' && form.overtime_status === 'nonexempt' && (
+              <div>
+                <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-neutral-800">
+                  <input type="checkbox" className="h-5 w-5 shrink-0 rounded border-neutral-300" aria-describedby="work-profile-rate-average-help"
+                    checked={form.mixed_rate_pay_basis === WEIGHTED_AVERAGE_PAY_BASIS}
+                    onChange={(event) => setForm({ ...form, mixed_rate_pay_basis: event.target.checked ? WEIGHTED_AVERAGE_PAY_BASIS : null })} />
+                  {TWO_RATE_OVERTIME_CHOICE}
+                </label>
+                <p id="work-profile-rate-average-help" className="ml-7 text-xs text-neutral-600">{TWO_RATE_OVERTIME_HELP} {current && !inPlace && 'Start the new profile on the first day of the workweek it applies to.'}</p>
+              </div>
+            )}
 
             {salary && form.overtime_status === 'exempt' && (
               <div className="grid gap-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:grid-cols-2">

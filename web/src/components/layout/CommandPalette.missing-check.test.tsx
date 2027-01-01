@@ -32,7 +32,7 @@ function renderPalette() {
 it.each(['check', 'lost paycheck', 'deposit'])('finds "A check didn\'t arrive?" for a client searching %s, and opens it', async (query) => {
   const user = userEvent.setup();
   renderPalette();
-  await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), query);
   await user.click(screen.getByRole('button', { name: /A check didn't arrive\?/ }));
   expect(screen.getByText('Missing check page')).toBeTruthy();
 });

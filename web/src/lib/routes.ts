@@ -94,6 +94,11 @@ export function employeeStatusPath(companyId: number, employeeId: number, contex
   return `${employeeEditPath(companyId, employeeId, context)}#${EMPLOYMENT_STATUS_ID}`;
 }
 
+export const EMPLOYEE_WORK_PROFILE_ID = 'employee-work-profile';
+export function employeeWorkProfilePath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
+  return `${employeeEditPath(companyId, employeeId, context)}#${EMPLOYEE_WORK_PROFILE_ID}`;
+}
+
 export const PAY_ITEMS_ID = 'employee-pay-items';
 /** Opens a person's additions and deductions. */
 export function employeePayItemsPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {

@@ -64,11 +64,12 @@ describe('work profile workspace permissions', () => {
     expect(screen.getByText('Eligible for overtime')).toBeTruthy();
     expect(screen.queryByRole('option', { name: 'Exempt from overtime' })).toBeNull();
     expect(screen.queryByText(/Weekly hours covered by salary/)).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /overtime uses the average/ }).checked).toBe(true);
 
     await user.click(screen.getByRole('button', { name: 'Confirm new profile' }));
     await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
     const [, payload] = mocks.create.mock.calls[0];
-    expect(payload).toMatchObject({ pay_basis: 'hourly', overtime_status: 'nonexempt', timekeeping_mode: 'manual', daily_schedule: {} });
+    expect(payload).toMatchObject({ pay_basis: 'hourly', overtime_status: 'nonexempt', timekeeping_mode: 'manual', daily_schedule: {}, mixed_rate_pay_basis: 'weighted_average_778_115' });
     expect(payload).not.toHaveProperty('salary_covers_weekly_hours');
     expect(payload).not.toHaveProperty('exemption_category');
     expect(onUpdated).toHaveBeenCalled();
@@ -120,7 +121,7 @@ describe('work profile workspace permissions', () => {
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
     const [employeeId, profileId, payload, expected] = mocks.confirm.mock.calls[0];
     expect([employeeId, profileId, expected]).toEqual([6, 9, 9]);
-    expect(payload).toMatchObject({ overtime_status: 'nonexempt' });
+    expect(payload).toMatchObject({ overtime_status: 'nonexempt', mixed_rate_pay_basis: 'weighted_average_778_115' });
     expect(payload).not.toHaveProperty('effective_on');
     expect(payload).not.toHaveProperty('timekeeping_mode');
     expect(mocks.create).not.toHaveBeenCalled();

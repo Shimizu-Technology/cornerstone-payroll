@@ -346,6 +346,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isClient = user?.role === 'client';
+  const findLabel = isClient ? 'Find a page' : 'Find a page or client';
   const showWhatsNew = canViewReleaseNotes(user?.role);
   const { hasUnread: hasUnreadReleaseNotes } = useReleaseNotesUnread();
   const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
@@ -526,19 +527,19 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 'group flex min-h-11 w-full items-center rounded-xl border border-neutral-300 bg-neutral-50 text-[15px] font-medium text-neutral-900 shadow-xs transition-colors hover:border-neutral-400 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
                 collapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
               )}
-              aria-label={collapsed ? 'Find a page or client' : undefined}
+              aria-label={collapsed ? findLabel : undefined}
             >
               <Search className="h-[18px] w-[18px] shrink-0 text-neutral-700" aria-hidden="true" />
               {!collapsed && (
                 <>
-                  <span>Find a page or client…</span>
+                  <span>{findLabel}…</span>
                   <span className="ml-auto hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex" aria-hidden="true">
                     {platformShortcut('K')}
                   </span>
                 </>
               )}
             </button>
-            {collapsed && <FloatingTooltip anchorRef={commandButtonRef} label={`Find a page or client ${platformShortcut('K')}`} visible={commandTooltipVisible} />}
+            {collapsed && <FloatingTooltip anchorRef={commandButtonRef} label={`${findLabel} ${platformShortcut('K')}`} visible={commandTooltipVisible} />}
           </>
         )}
       </div>
@@ -558,7 +559,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 : 'mt-3 rounded-2xl border-2 border-amber-200 bg-amber-50/70 px-1.5 pb-2'
             )}
           >
-            {!collapsed && <CompanySwitcher onNavigate={onNavigate} canAddClient={isAdmin && !isClient} label={isClient ? 'Your company' : 'Working on'} />}
+            {!collapsed && <CompanySwitcher isClient={isClient} onNavigate={onNavigate} canAddClient={isAdmin && !isClient} />}
             {!collapsed && !isClient && !activeCompany && (
               <p className="px-3 pb-1 pt-2 text-sm text-neutral-700">Choose a client to see its payroll and people.</p>
             )}
