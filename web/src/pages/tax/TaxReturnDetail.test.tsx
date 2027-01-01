@@ -1079,11 +1079,14 @@ describe('What our fee says', () => {
 });
 
 describe('What is read only when it is seen', () => {
+  type Tell = (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void;
   // Watches what is asked for. `belowBy` is how far under the screen it is: 0 and less is on it.
   function watch(belowBy: number): void {
     vi.stubGlobal('IntersectionObserver', class {
       private readonly margin: number;
-      constructor(private readonly tell: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void, options?: IntersectionObserverInit) {
+      private readonly tell: Tell;
+      constructor(tell: Tell, options?: IntersectionObserverInit) {
+        this.tell = tell;
         const sides = (options?.rootMargin ?? '0px').split(' ');
         this.margin = Number.parseFloat(sides[2] ?? sides[0]);
       }
