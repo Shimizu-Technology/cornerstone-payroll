@@ -101,8 +101,8 @@ describe('WorkProfilesPage', () => {
       expect.objectContaining({ employee_id: 4, work_profile: expect.objectContaining({ mixed_rate_pay_basis: null }) }),
     ]);
 
-    await user.click(screen.getByRole('button', { name: 'Setting missing (1)' }));
-    expect(screen.getByText('Two-rate overtime setting missing')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Not set (1)' }));
+    expect(screen.getByText('Two-rate overtime not set')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Set two-rate overtime' }).getAttribute('href')).toMatch(/\/employees\/3\/edit\?.*#employee-work-profile$/);
   });
   afterEach(cleanup);
@@ -215,8 +215,8 @@ describe('WorkProfilesPage', () => {
     expect(screen.getByText(/Confirming them needs client configuration access/)).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('button', { name: /Confirm selected/ })).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: 'Setting missing (1)' }));
-    expect(screen.getByText('Two-rate overtime setting missing')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Not set (1)' }));
+    expect(screen.getByText('Two-rate overtime not set')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Set two-rate overtime' })).toBeNull();
   });
 

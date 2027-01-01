@@ -69,7 +69,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
 
     await expect(page.getByText(/If they work at two pay rates in a week/)).toHaveCount(1);
     await expect(page.getByText('Multiple pay rates')).toHaveCount(2);
-    await page.getByRole('button', { name: 'Setting missing (1)' }).click();
+    await page.getByRole('button', { name: 'Not set (1)' }).click();
     await expect(page.getByRole('link', { name: 'Set two-rate overtime' })).toHaveAttribute('href', /\/employees\/4\/edit\?.*#employee-work-profile$/);
     if (process.env.EVIDENCE_DIR && viewport.width === 1280) {
       await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/after-1280-missing.png`, animations: 'disabled' });
@@ -100,7 +100,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await page.getByRole('button', { name: 'Confirm 2', exact: true }).press('Enter');
     await expect(page.getByText('Confirmed 2 work profiles.')).toBeVisible();
 
-    await page.getByRole('button', { name: 'Setting missing (2)' }).click();
+    await page.getByRole('button', { name: 'Not set (2)' }).click();
     await page.getByRole('listitem', { name: 'Casey Sample' }).getByRole('link', { name: 'Set two-rate overtime' }).press('Enter');
     const profile = page.locator('#employee-work-profile');
     await expect(profile).toBeFocused();

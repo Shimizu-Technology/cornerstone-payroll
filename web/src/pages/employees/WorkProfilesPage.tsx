@@ -434,7 +434,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
                   {missingAverageCount > 0 && (
                     <Button variant="outline" aria-pressed={filter === 'missing_rate_average'}
                       onClick={() => setFilter(filter === 'missing_rate_average' ? 'all' : 'missing_rate_average')}>
-                      Setting missing ({missingAverageCount})
+                      Not set ({missingAverageCount})
                     </Button>
                   )}
                 </div>
@@ -670,7 +670,7 @@ function ProfileSummary({ row, companyId, canConfirm }: { row: WorkProfileReview
       <SummaryField label="Timekeeping" value={TIMEKEEPING_LABELS[profile.timekeeping_mode]} />
       <SummaryField label="Hours / week" value={profile.standard_weekly_hours ? Number(profile.standard_weekly_hours) : '—'} />
       <div className="col-span-2 lg:col-span-4">
-        {missingAverage && <p className="mb-1 text-xs font-medium text-warning-800">Two-rate overtime setting missing</p>}
+        {missingAverage && <p className={`mb-1 text-xs font-medium ${row.multiple_hourly_rates ? 'text-warning-800' : 'text-neutral-600'}`}>Two-rate overtime not set</p>}
         {editLink}
         {row.status === 'confirmed' && canConfirm && !fixAverage && <span className="ml-1 text-xs text-neutral-600">to change a confirmed profile.</span>}
       </div>

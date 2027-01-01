@@ -240,7 +240,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
                 <p className="mt-2 text-sm font-semibold text-neutral-900">{statusLabel(current)}</p>
                 <p className="mt-1 text-xs text-neutral-600">Effective {formatDate(current.effective_on)}</p>
                 {current.confirmation_status === 'confirmed' && current.pay_basis === 'hourly' && current.overtime_status === 'nonexempt' && (
-                  <p className="mt-1 text-xs text-neutral-600">{current.mixed_rate_pay_basis ? 'Two-rate overtime uses the average' : 'Two-rate overtime setting missing'}</p>
+                  <p className="mt-1 text-xs text-neutral-600">{current.mixed_rate_pay_basis ? 'Two-rate overtime uses the average' : 'Two-rate overtime not set'}</p>
                 )}
               </div>
               <div className="rounded-2xl border border-neutral-200 bg-white p-4">
