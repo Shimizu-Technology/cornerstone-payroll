@@ -33,6 +33,7 @@ test('keyboard focus stays on the same client through delayed grant and revoke c
   });
   try {
     await page.goto('/settings/users');
+    await page.getByLabel('More actions for Assigned Accountant').filter({ visible: true }).click();
     await page.getByRole('button', { name: 'Client management', exact: true }).click();
     const action = page.getByRole('region', { name: 'Harbor QA' }).getByRole('button');
     await action.focus();

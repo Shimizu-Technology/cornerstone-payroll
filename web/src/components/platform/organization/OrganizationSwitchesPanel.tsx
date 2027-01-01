@@ -92,12 +92,12 @@ function switchesLoadFailure(problem: unknown): { message: string; retry: boolea
   if (problem instanceof ApiError) {
     if (problem.status === 401) return { message: 'Your sign-in has ended. Sign in again to see the organization switches.', retry: false };
     if (problem.status === 403 || problem.status === 404) {
-      return { message: 'Organization switches aren’t available to your login. An organization admin or platform administrator can review them.', retry: false };
+      return { message: 'Firm features aren’t available to your login. An organization admin or platform administrator can review them.', retry: false };
     }
     if (problem.status === 409 && problem.message) return { message: problem.message, retry: true };
     if (problem.status === 429) return { message: 'Too many tries in a short time. Wait a minute, then try again.', retry: true };
   }
-  return { message: 'Organization switches could not be loaded. Check your connection and try again.', retry: true };
+  return { message: 'Firm features could not be loaded. Check your connection and try again.', retry: true };
 }
 
 function StatusBadge({ item }: { item: OrganizationModuleSwitch }) {
@@ -109,7 +109,7 @@ function StatusBadge({ item }: { item: OrganizationModuleSwitch }) {
 
 function roleExplanation(role: OrganizationPanelProps['access']['role']): string {
   return role === 'admin'
-    ? 'Organization switches affect every client in the firm, so only organization admins and platform administrators can see and change them. Ask an organization admin if one needs to change.'
+    ? 'Firm features affect every client, so only organization admins and platform administrators can see and change them. Ask an organization admin if one needs to change.'
     : 'Only organization admins and platform administrators can see and change organization switches.';
 }
 
@@ -196,7 +196,7 @@ export function OrganizationSwitchesPanel({ access }: OrganizationPanelProps) {
       <Alert tone="info" className="flex gap-3">
         <Info aria-hidden="true" className="mt-1 h-4 w-4 flex-none" />
         <span>{access.lock?.kind === 'view_as'
-          ? 'Organization switches aren’t available in a support view. End the support view to review them.'
+          ? 'Firm features aren’t available in a support view. End the support view to review them.'
           : roleExplanation(access.role)}</span>
       </Alert>
     );

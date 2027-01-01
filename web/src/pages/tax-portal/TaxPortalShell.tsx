@@ -10,16 +10,17 @@ import { TaxPortalSignIn, TaxPortalTwoStep } from '@/components/tax-portal/TaxPo
 import { useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { cn } from '@/lib/utils';
 import {
-  PORTAL_CONSENTS_PATH, PORTAL_RETURNS_PATH, PORTAL_SETTINGS_PATH, portalPath, profileLabels,
+  ALL_RETURNS, PORTAL_CONSENTS_PATH, PORTAL_RETURNS_PATH, PORTAL_SETTINGS_PATH, portalPath, profileLabels,
 } from '@/lib/tax-portal';
 
 // The portal's own frame: its header, one main landmark, and the screens for
 // every session state. It sits outside Payroll's Layout, so it supplies <main>.
 
 const NAV = [
-  { href: PORTAL_RETURNS_PATH, label: 'Returns', icon: FileText },
-  { href: PORTAL_CONSENTS_PATH, label: 'Consents & sharing', icon: FileSignature },
-  { href: PORTAL_SETTINGS_PATH, label: 'Settings', icon: Settings },
+  // The whole list, even when /returns alone would open the one return still open.
+  { href: PORTAL_RETURNS_PATH, label: 'Returns', icon: FileText, extra: ALL_RETURNS },
+  { href: PORTAL_CONSENTS_PATH, label: 'Consents & sharing', icon: FileSignature, extra: {} },
+  { href: PORTAL_SETTINGS_PATH, label: 'Settings', icon: Settings, extra: {} },
 ] as const;
 
 const navLinkClass = ({ isActive }: { isActive: boolean }) => cn(
@@ -42,8 +43,8 @@ export function TaxPortalFrame({ firmName, children, actions, navigation, busy =
       <header className="border-b border-neutral-200 bg-white">
         <div className="mx-auto flex min-h-16 w-full max-w-5xl items-center justify-between gap-3 px-4 py-2 sm:px-6">
           <div className="min-w-0">
-            <p className="truncate font-display text-lg font-extrabold text-neutral-950">{firmName ?? 'Tax portal'}</p>
-            {firmName && <p className="text-xs text-neutral-600">Tax portal</p>}
+            <p className="truncate font-display text-lg font-extrabold text-neutral-950">{firmName ?? 'Your taxes'}</p>
+            {firmName && <p className="text-xs text-neutral-600">Your taxes</p>}
           </div>
           {actions}
         </div>
@@ -51,7 +52,7 @@ export function TaxPortalFrame({ firmName, children, actions, navigation, busy =
       </header>
       <main id="portal-main" tabIndex={-1} className="mx-auto w-full min-w-0 max-w-5xl flex-1 px-4 py-6 focus:outline-none sm:px-6 sm:py-8">
         {busy ? (
-          <LoadingRegion label="Loading your tax portal" className="space-y-4">
+          <LoadingRegion label="Loading your taxes" className="space-y-4">
             <Skeleton className="h-8 w-1/2" />
             <Skeleton className="h-24 w-full" />
             <Skeleton className="h-24 w-full" />
@@ -72,7 +73,7 @@ export function TaxPortalUnavailable({ firmName, reason, onRetry, action }: { fi
   return (
     <TaxPortalFrame firmName={firmName}>
       <div className="mx-auto max-w-xl space-y-4">
-        <h1 className="font-display text-2xl font-extrabold text-neutral-950">Your tax portal</h1>
+        <h1 className="font-display text-2xl font-extrabold text-neutral-950">Your taxes</h1>
         <Alert tone="warning">{reason}</Alert>
         <div className="flex flex-col gap-2 sm:flex-row">
           {onRetry && <Button type="button" onClick={onRetry}>Try again</Button>}
@@ -125,7 +126,7 @@ function WorkspaceLinks({ onNavigate }: { onNavigate?: () => void }): ReactEleme
           <li key={workspace.organizationId}>
             <a href={workspace.url} onClick={onNavigate} className="flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-semibold text-neutral-800 hover:bg-neutral-100">
               <ArrowLeftRight aria-hidden="true" className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 truncate" title={`${workspace.organizationName} tax portal`}>{workspace.organizationName} tax portal</span>
+              <span className="min-w-0 truncate" title={`Taxes with ${workspace.organizationName}`}>Taxes with {workspace.organizationName}</span>
             </a>
           </li>
         ))}
@@ -151,9 +152,9 @@ function SignedInShell(): ReactElement {
 
   const navLinks = (vertical: boolean) => (
     <ul className={vertical ? 'space-y-1' : 'flex items-center gap-1'}>
-      {NAV.map(({ href, label, icon: Icon }) => (
+      {NAV.map(({ href, label, icon: Icon, extra }) => (
         <li key={href}>
-          <NavLink to={portalPath(href, profileId)} className={(state) => cn(navLinkClass(state), vertical && 'flex w-full rounded-xl')}>
+          <NavLink to={portalPath(href, profileId, extra)} className={(state) => cn(navLinkClass(state), vertical && 'flex w-full rounded-xl')}>
             <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}
           </NavLink>
         </li>
@@ -185,13 +186,13 @@ function SignedInShell(): ReactElement {
 
   const navigation = (
     <>
-      <nav aria-label="Portal" className="mx-auto hidden w-full max-w-5xl items-center justify-between gap-4 px-4 pb-2 sm:px-6 md:flex">
+      <nav aria-label="Your taxes" className="mx-auto hidden w-full max-w-5xl items-center justify-between gap-4 px-4 pb-2 sm:px-6 md:flex">
         {navLinks(false)}
         <div className="w-56 shrink-0"><WorkspaceLinksInline /></div>
       </nav>
       {menuOpen && (
         <div id={menuId} className="space-y-4 border-t border-neutral-200 px-4 py-4 md:hidden">
-          <nav aria-label="Portal">{navLinks(true)}</nav>
+          <nav aria-label="Your taxes">{navLinks(true)}</nav>
           <ProfileSwitcher />
           <WorkspaceLinks onNavigate={() => setMenuOpen(false)} />
           <Button type="button" variant="outline" className="w-full" loading={signingOut} onClick={signOut}>
@@ -255,7 +256,7 @@ export function TaxPortalShell(): ReactElement {
     case 'mfa_enrollment_required':
       return <TaxPortalFrame firmName={firmName}><TaxPortalTwoStep enrollment={status === 'mfa_enrollment_required'} /></TaxPortalFrame>;
     case 'support_view':
-      return <TaxPortalUnavailable firmName={firmName} reason="Support views can’t open a tax portal. Taxpayer information is only shown to the taxpayer and the people they allow." />;
+      return <TaxPortalUnavailable firmName={firmName} reason="Support views can’t open a client’s tax pages. Taxpayer information is only shown to the taxpayer and the people they allow." />;
     case 'no_profile':
       return (
         <TaxPortalUnavailable
@@ -267,6 +268,6 @@ export function TaxPortalShell(): ReactElement {
     case 'session_ended':
       return <TaxPortalUnavailable firmName={firmName} reason={problem ?? 'Your sign-in ended. Sign in again to continue.'} action={signOutAction} />;
     default:
-      return <TaxPortalUnavailable firmName={firmName} reason={problem ?? 'The portal couldn’t be loaded.'} onRetry={() => { void reload(); }} action={signOutAction} />;
+      return <TaxPortalUnavailable firmName={firmName} reason={problem ?? 'This page couldn’t be loaded.'} onRetry={() => { void reload(); }} action={signOutAction} />;
   }
 }

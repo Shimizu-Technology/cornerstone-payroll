@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import type { CapacitySummary } from '@/services/platform-entitlements';
 
 /** The roles PlatformEntitlements::Capacity counts as billable staff seats. */
-const BILLABLE_STAFF_NOTE = 'Counts active organization admins, admins, managers, accountants and tax staff.';
+const BILLABLE_STAFF_NOTE = 'Counts your firm’s admins, managers, accountants and tax staff.';
 
 /** The seasonal boost ended and today's active staff are above the regular seats. */
 function seasonalBoostLapsed(seats: CapacitySummary['staff_seats']): boolean {
@@ -60,40 +60,40 @@ export function CapacityMeters({ capacity, enforced }: { capacity: CapacitySumma
   const seats = capacity.staff_seats;
   const seasonalUntil = seats.seasonal_seats_active_until;
   const lapsed = seasonalBoostLapsed(seats);
-  const blocked = enforced ? 'no one new can be added or promoted to a billable role' : 'the package is advisory, so nothing is blocked';
+  const blocked = enforced ? 'no one new can be added' : 'nothing is blocked';
 
   return (
     <Card>
-      <CardHeader><CardTitle>Capacity</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Clients and staff</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         {lapsed && (
           <Alert tone="warning" role="status" className="flex gap-3">
             <AlertTriangle aria-hidden="true" className="mt-1 h-4 w-4 flex-none" />
             <div className="min-w-0">
-              <p className="font-semibold text-neutral-950">The seasonal seat boost ended on {formatDate(seasonalUntil)} (Guam, ChST).</p>
+              <p className="font-semibold text-neutral-950">The extra seats for your busy season ended on {formatDate(seasonalUntil)}.</p>
               <p>
-                {seats.count} active billable staff are above the regular limit of {seats.regular_limit}. Everyone keeps their
+                {seats.count} staff are above the regular limit of {seats.regular_limit}. Everyone keeps their
                 access, but {blocked} until staff are deactivated or the limit is raised.
               </p>
             </div>
           </Alert>
         )}
         <div className="grid gap-4 md:grid-cols-2">
-          <CapacityCard icon={<Building2 className="h-4 w-4" />} title="Active live payroll clients" unit={clients.count === 1 && clients.limit === null ? 'client' : 'clients'}
+          <CapacityCard icon={<Building2 className="h-4 w-4" />} title="Clients" unit={clients.count === 1 && clients.limit === null ? 'client' : 'clients'}
             count={clients.count} limit={clients.limit} over={clients.over_limit}>
-            <p>Demo, practice and inactive companies aren’t counted.</p>
+            <p>Demo, practice and inactive clients aren’t counted.</p>
             {clients.over_limit && <p className="font-medium text-danger-700">Existing clients stay as they are; no more can be added or reactivated.</p>}
           </CapacityCard>
-          <CapacityCard icon={<Users className="h-4 w-4" />} title="Active billable staff" unit="seats"
+          <CapacityCard icon={<Users className="h-4 w-4" />} title="Staff" unit="seats"
             count={seats.count} limit={seats.capacity} over={seats.over_limit}>
             <p>{BILLABLE_STAFF_NOTE}</p>
             <p>Regular seats: {seats.regular_limit === null ? 'no limit' : seats.regular_limit}</p>
             <div className="flex min-h-7 flex-wrap items-center gap-2">
               <CalendarClock aria-hidden="true" className="h-4 w-4 flex-none text-neutral-500" />
-              <span>Seasonal boost: {seats.seasonal_limit ? `+${seats.seasonal_limit} seats` : 'none'}</span>
+              <span>Extra seats for a busy season: {seats.seasonal_limit ? `+${seats.seasonal_limit}` : 'none'}</span>
               {seats.seasonal_limit && seasonalUntil
                 ? <Badge variant={seats.seasonal_boost_active ? 'success' : 'outline'}>
-                  {seats.seasonal_boost_active ? `Through ${formatDate(seasonalUntil)} · Guam (ChST)` : `Ended ${formatDate(seasonalUntil)} · Guam (ChST)`}
+                  {seats.seasonal_boost_active ? `Through ${formatDate(seasonalUntil)}` : `Ended ${formatDate(seasonalUntil)}`}
                 </Badge>
                 : null}
             </div>

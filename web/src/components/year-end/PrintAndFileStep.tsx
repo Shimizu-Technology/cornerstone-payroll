@@ -38,6 +38,7 @@ export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
   const handouts = step.data.documents.filter((document) => Object.hasOwn(handoutLabels, document.key));
   const agency = step.data.documents.filter((document) => Object.hasOwn(agencyLabels, document.key));
   const records = step.data.documents.filter((document) => !Object.hasOwn(handoutLabels, document.key) && !Object.hasOwn(agencyLabels, document.key));
+  const missingDetails = records.filter((document) => document.missing_transmitter_code || (document.missing_firm_fields ?? []).length > 0).length;
   const rows = (documents: YearEndDocument[], forRecords = false) => (
     <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
       {documents.map((document) => (
@@ -64,7 +65,10 @@ export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
       {records.length > 0 && (
         <details className="group">
           <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-4 font-semibold text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 [&::-webkit-details-marker]:hidden">
-            Keep for your records
+            <span className="flex flex-wrap items-center gap-2 py-2">
+              Keep for your records
+              {missingDetails > 0 && <Badge variant="warning">{missingDetails === 1 ? '1 needs firm details' : `${missingDetails} need firm details`}</Badge>}
+            </span>
             <ChevronDown className="h-4 w-4 group-open:rotate-180" aria-hidden="true" />
           </summary>
           <div className="mt-2">{rows(records, true)}</div>

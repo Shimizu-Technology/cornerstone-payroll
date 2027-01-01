@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { ForgottenClockOut } from '@/components/timekeeping/ForgottenClockOut';
 import { LiveDuration } from '@/components/timekeeping/LiveDuration';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,6 +13,7 @@ import {
   formatBreakLabel,
   formatStaleReason,
   formatWorkingSince,
+  isForgottenClockOut,
   notInYetCount,
   type WhosWorkingBoardData,
   type WhosWorkingScheduledRow,
@@ -75,11 +77,15 @@ interface ClockedInRowProps {
   asOf: string;
   receivedAtMs: number;
   onClockOut?: (row: WhosWorkingShiftRow) => void;
+  onFixClockOut?: (row: WhosWorkingShiftRow) => void;
+  reviewersPath?: string;
 }
 
 /** One row; `receivedAtMs` is when the answer (made at `asOf`) arrived, so its times count on from there. */
-function ClockedInRow({ row, asOf, receivedAtMs, onClockOut: clockOut }: ClockedInRowProps) {
-  const onClockOut = row.view_only ? undefined : clockOut;
+function ClockedInRow({ row, asOf, receivedAtMs, onClockOut: clockOut, onFixClockOut, reviewersPath }: ClockedInRowProps) {
+  const onClockOut = row.view_only || row.own_record ? undefined : clockOut;
+  const fix = onFixClockOut ?? clockOut;
+  const forgotten = isForgottenClockOut(row);
   const place = [row.site_name, row.work_category_name].filter(Boolean).join(' · ');
   // A view-only row says "On break" (its group's name) and nothing about the break.
   const onBreak = row.status === 'on_break' && !row.view_only;
@@ -115,13 +121,18 @@ function ClockedInRow({ row, asOf, receivedAtMs, onClockOut: clockOut }: Clocked
         In since {formatWorkingSince(row.clocked_in_at, asOf)}
         {place && ` · ${place}`}
       </p>
-      {(row.stale || row.attendance) && (
+      {((row.stale && !forgotten) || row.attendance) && (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {row.stale && <Badge variant="danger" wrap>{formatStaleReason(row.stale_reason ?? null)}</Badge>}
+          {row.stale && !forgotten && <Badge variant="danger" wrap>{formatStaleReason(row.stale_reason ?? null)}</Badge>}
           <AttendanceBadge attendance={row.attendance} />
         </div>
       )}
-      {onClockOut && (
+      {forgotten && (
+        <div className="pt-1">
+          <ForgottenClockOut row={row} asOf={asOf} onFix={fix && (() => fix(row))} reviewersPath={reviewersPath} />
+        </div>
+      )}
+      {onClockOut && !forgotten && (
         <div className="pt-1">
           <Button type="button" variant="outline" size="sm" onClick={() => onClockOut(row)}>
             Clock out
@@ -154,12 +165,21 @@ interface WhosWorkingBoardProps {
   id?: string;
   /** Offered to a reviewer who may clock people out here (a time supervisor): the name and a button open it. */
   onClockOut?: (row: WhosWorkingShiftRow) => void;
+  /** Fixes a forgotten clock-out only, where the page leaves everyday clock-outs to Who's working. */
+  onFixClockOut?: (row: WhosWorkingShiftRow) => void;
+  /** Where an owner adds reviewers, offered when nobody can fix someone's clock-out yet. */
+  reviewersPath?: string;
+}
+
+/** Possible forgotten clock-outs first, so "Show all" never hides one. */
+function forgottenFirst(rows: WhosWorkingShiftRow[]): WhosWorkingShiftRow[] {
+  return [...rows].sort((a, b) => Number(isForgottenClockOut(b)) - Number(isForgottenClockOut(a)));
 }
 
 /** Who's clocked in right now: three counts that read at a glance, then the names behind each one. */
-export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id = 'whos-working', onClockOut }: WhosWorkingBoardProps) {
-  const working = data.working.filter((row) => row.status !== 'on_break');
-  const onBreak = data.working.filter((row) => row.status === 'on_break');
+export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id = 'whos-working', onClockOut, onFixClockOut, reviewersPath }: WhosWorkingBoardProps) {
+  const working = forgottenFirst(data.working.filter((row) => row.status !== 'on_break'));
+  const onBreak = forgottenFirst(data.working.filter((row) => row.status === 'on_break'));
   const notInYet = data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming');
   const later = data.scheduled_not_clocked_in.filter((row) => row.state === 'upcoming');
   const notIn = notInYetCount(data);
@@ -210,12 +230,12 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
               <BoardGroup
                 label="Working now"
                 emptyText="Nobody is working right now."
-                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} onClockOut={onClockOut} />)}
+                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} onClockOut={onClockOut} onFixClockOut={onFixClockOut} reviewersPath={reviewersPath} />)}
               />
               <BoardGroup
                 label="On break"
                 emptyText="Nobody is on break."
-                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} onClockOut={onClockOut} />)}
+                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} onClockOut={onClockOut} onFixClockOut={onFixClockOut} reviewersPath={reviewersPath} />)}
               />
               {showsNotIn && <BoardGroup
                 label="Late or not in"

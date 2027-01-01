@@ -193,9 +193,8 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       expect(item.fetch("document_requests").pluck("label", "status")).to eq([ [ "1099-INT", "needed" ], [ "Photo ID", "needed" ] ])
       expect(item.fetch("document_requests").first).to include("id" => first.id, "category" => "1099_int", "note" => "From Sample Bank",
         "needed_by" => "2027-01-31", "ask_round" => 1, "file_problem" => nil)
-      expect(item).to include("documents_waiting_count" => 2, "action_items" => [ { "kind" => "document_requests", "count" => 2,
-        "upload_allowed" => true, "message" => "2 things are waiting for you to send." } ])
-      expect(item.fetch("current_stage")).to include("name" => "Documents Pending")
+      expect(item).to include("headline" => "We need 2 papers from you", "line" => "We can start once they’re here.",
+        "action_needed" => true, "papers_needed" => "named")
       expect(response.body).not_to include(admin.name, "asked_by")
 
       body = send_file(first)
@@ -211,34 +210,30 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       expect([ upload.metadata, received.metadata ].to_json).not_to match(/1099-INT|Sample Bank/)
 
       get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)
-      expect(response.parsed_body.fetch("returns").first).to include("documents_waiting_count" => 1,
-        "action_items" => [ a_hash_including("message" => "1 thing is waiting for you to send.") ])
+      expect(response.parsed_body.fetch("returns").first).to include("headline" => "We need one paper from you")
 
       send_file(second)
       done = portal_return
-      expect(done).to include("documents_waiting_count" => 0, "action_items" => [ { "kind" => "all_documents_received",
-        "message" => "You’ve sent everything we asked for. Nothing else is needed from you right now." } ])
+      expect(done).to include("headline" => "We have your papers", "action_needed" => false, "papers_needed" => nil,
+        "line" => "We’re looking them over. Nothing for you to do right now.")
+      # Each paper names the file that came in for it, so the page lists it once.
+      expect(done.fetch("document_requests").pluck("document_id")).to all(be_present)
       # The stage's own words (written for staff) never contradict that.
-      expect(done.fetch("current_stage")).to include("name" => "Documents received", "description" => "We’re looking over what you sent.",
-        "portal_action_kind" => "documents_needed")
-      expect(done.fetch("progress").find { |step| step["state"] == "current" }).to include("name" => "Documents received")
       expect(done.to_json).not_to include("Documents Pending", "Waiting for the client")
 
       # A new ask shows as needed whatever came in before.
       request!(label: "Property tax bill", category: "other")
-      expect(portal_return).to include("documents_waiting_count" => 1, "current_stage" => a_hash_including("name" => "Documents Pending"))
+      expect(portal_return).to include("headline" => "We need one paper from you", "action_needed" => true)
     end
 
-    it "keeps the heading in step with the box when nothing was asked for by name" do
+    it "says it got what was sent when nothing was asked for by name" do
       enforce_as_runtime_role!
-      expect(portal_return.fetch("current_stage")).to include("name" => "Documents Pending")
+      expect(portal_return).to include("headline" => "We need papers from you", "papers_needed" => "any")
       post "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(taxpayer), params: { file: upload_file, category: "w2" }
       expect(response).to have_http_status(:created)
       expect(response.parsed_body).not_to have_key("document_request")
       item = portal_return
-      expect(item.dig("action_items", 0, "kind")).to eq("documents_received")
-      expect(item.fetch("current_stage")).to include("name" => "Documents received")
-      expect(item.to_json).not_to include("Documents Pending")
+      expect(item).to include("headline" => "We got what you sent", "papers_needed" => nil, "action_needed" => false)
     end
 
     it "doesn't say nothing else is needed when the return is waiting for a signature" do
@@ -250,9 +245,8 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       end
       enforce_as_runtime_role!
       item = portal_return
-      expect(item.fetch("action_items").pluck("kind")).to eq(%w[ready_to_sign all_documents_received])
-      expect(item.to_json).not_to include("Nothing else is needed")
-      expect(item.fetch("current_stage")).to include("name" => "Ready to Sign")
+      expect(item).to include("headline" => "Your return is ready to sign", "action_needed" => true)
+      expect(item.to_json).not_to match(/Nothing (else )?for you to do/)
       expect(item.dig("document_requests", 0)).to include("status" => "received", "on_paper" => true)
     end
 
@@ -265,7 +259,7 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         expect(reload(request).status).to eq("received")
         perform_enqueued_jobs
         expect(portal_return.fetch("document_requests").sole).to include("status" => "needed", "file_problem" => verdict, "ask_round" => 1)
-        expect(portal_return.dig("action_items", 0, "kind")).to eq("document_requests")
+        expect(portal_return).to include("headline" => "We need one paper from you", "action_needed" => true)
       end
       refused = audit_entries.select { |entry| entry.action == "tax_document_requests#file_refused" }
       expect(refused.size).to eq(2)
@@ -314,8 +308,7 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         item = portal_return
         listed = item.fetch("document_requests").select { |entry| entry["label"].casecmp?(label) }
         expect(listed.pluck("id", "status")).to eq([ [ second.id, "needed" ] ])
-        expect(item.fetch("action_items").pluck("kind")).to eq(%w[document_requests])
-        expect(item.to_json).not_to include("all_documents_received")
+        expect(item).to include("headline" => "We need #{index.zero? ? "one paper" : "2 papers"} from you", "papers_needed" => "named")
       end
       entries = audit_entries.select { |entry| entry.action == "tax_document_requests#file_refused" }
       expect(entries.size).to eq(2)
@@ -328,37 +321,32 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       staff { published.update!(stage: stages.fetch("in_review"), signature_status: "requested") }
       enforce_as_runtime_role!
       item = portal_return
-      expect(item.to_json).not_to include("Nothing else is needed")
-      expect(item.fetch("action_items")).to eq([
-        { "kind" => "signature_needed", "message" => "We still need your signature. Contact your tax preparer to sign." },
-        { "kind" => "all_documents_received", "message" => "You’ve sent everything we asked for." }
-      ])
+      expect(item).to include("headline" => "We need your signature", "action_needed" => true,
+        "line" => "Come by our office to sign, or call us to set a time.")
 
       staff { published.update!(signature_status: "signed") }
-      expect(portal_return.fetch("action_items").sole).to include("kind" => "all_documents_received",
-        "message" => "You’ve sent everything we asked for. Nothing else is needed from you right now.")
+      expect(portal_return).to include("headline" => "We’re preparing your return", "line" => "Nothing for you to do right now.", "action_needed" => false)
     end
 
     it "says more is needed when staff move the return back to documents needed after everything came in" do
       request!(status: "received", received_at: 1.hour.ago, received_via: "paper")
       staff { published.update!(stage: stages.fetch("in_review")) }
       enforce_as_runtime_role!
-      expect(portal_return.dig("action_items", 0, "kind")).to eq("all_documents_received")
+      expect(portal_return).to include("headline" => "We’re preparing your return", "action_needed" => false)
 
       staff { TaxReturn.find(published.id).update!(stage: stages.fetch("documents_pending")) }
       item = portal_return
-      expect(item.to_json).not_to match(/Nothing else is needed|sent everything|Documents received/)
-      expect(item.fetch("action_items")).to eq([ { "kind" => "documents_needed", "upload_allowed" => true,
-        "message" => "We need something more from you. Contact your tax preparer if you’re not sure what." } ])
-      expect(item.fetch("current_stage")).to include("name" => "Documents Pending")
+      expect(item.to_json).not_to match(/Nothing (else )?for you to do|have your papers/)
+      expect(item).to include("headline" => "We need something more from you", "line" => "Not sure what we need? Call our office.",
+        "action_needed" => true, "papers_needed" => "any")
       expect(item.fetch("document_requests").sole).to include("status" => "received")
 
       # What comes in after the move counts again, named or not.
       post "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(taxpayer), params: { file: upload_file, category: "w2" }
       expect(response).to have_http_status(:created)
-      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[documents_received])
+      expect(portal_return.fetch("headline")).to eq("We got what you sent")
       send_file(request!(label: "Page 2"))
-      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[all_documents_received])
+      expect(portal_return.fetch("headline")).to eq("We have your papers")
     end
 
     it "asks for nothing once staff have taken everything off the list, without claiming the client sent it" do
@@ -366,34 +354,30 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       enforce_as_runtime_role!
       staff { TaxDocumentRequest.find(request.id).update!(status: "cancelled", cancelled_at: Time.current) }
       item = portal_return
-      expect(item).to include("document_requests" => [], "documents_waiting_count" => 0,
-        "action_items" => [ { "kind" => "nothing_needed", "message" => "Nothing is needed from you right now." } ])
-      expect(item.fetch("current_stage")).to include("name" => "With your tax preparer",
-        "description" => "If we need anything from you, it will be listed here.")
-      expect(item.fetch("progress").find { |step| step["state"] == "current" }).to include("name" => "With your tax preparer")
-      expect(item.to_json).not_to match(/sent everything|Documents received|Documents Pending|waiting for your documents/)
+      expect(item).to include("document_requests" => [], "headline" => "We don’t need any papers right now", "action_needed" => false,
+        "line" => "If that changes, it will show here. Nothing for you to do right now.")
+      expect(item.to_json).not_to match(/have your papers|got what you sent|Documents Pending/)
 
       staff { TaxReturn.find(published.id).update!(signature_status: "requested") }
-      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[signature_needed])
+      expect(portal_return.fetch("headline")).to eq("We need your signature")
 
       # Moving it to "documents needed" again asks again.
       staff do
         TaxReturn.find(published.id).update!(stage: stages.fetch("in_review"), signature_status: "not_needed")
         TaxReturn.find(published.id).update!(stage: stages.fetch("documents_pending"))
       end
-      expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[documents_needed])
-      expect(portal_return.dig("current_stage", "name")).to eq("Documents Pending")
+      expect(portal_return).to include("headline" => "We need papers from you", "papers_needed" => "any")
     end
 
-    it "says the seeded documents stage to the client, and leaves a firm's own words alone" do
+    it "never shows the seeded description, which is written for staff, and leaves a firm's own words alone" do
       enforce_as_runtime_role!
-      expect(portal_return.dig("current_stage", "description")).to eq("We’re waiting for your documents.")
+      expect(portal_return.fetch("office_words")).to be_nil
       stage = stages.fetch("documents_pending")
       expect(staff { stage.reload.description }).to eq("Waiting for the client's documents.")
       staff { stage.update!(description: "Drop off or send your papers any weekday.") }
-      expect(portal_return.dig("current_stage", "description")).to eq("Drop off or send your papers any weekday.")
+      expect(portal_return.fetch("office_words")).to eq("Drop off or send your papers any weekday.")
       staff { stage.update!(description: "Waiting for the client's documents.", portal_action_kind: "none") }
-      expect(portal_return.dig("current_stage", "description")).to eq("Waiting for the client's documents.")
+      expect(portal_return.fetch("office_words")).to be_nil
     end
 
     it "keeps the file and says what happened when the request changed while it was being sent" do
@@ -448,7 +432,7 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       enforce_as_runtime_role!
       item = portal_return(user: representative)
       expect(item.fetch("document_requests").sole).to include("label" => "1099-INT", "status" => "needed")
-      expect(item.fetch("action_items").sole).to include("upload_allowed" => false, "message" => "1 thing is still needed from the taxpayer.")
+      expect(item).to include("headline" => "We’re waiting for one paper", "line" => "We can start once it’s here.")
       send_file(request, user: representative)
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body).to include("code" => "portal_view_only_link")
@@ -473,12 +457,10 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
           letter_subject: "Benefit statement question", letter_agency: "ssa", letter_printed_on: Date.new(2026, 12, 1))
       end
       enforce_as_runtime_role!
-      expect(portal_return).to include("form_type" => "Benefit statement question", "agency_name" => "Social Security",
-        "letter_printed_on" => "2026-12-01")
+      expect(portal_return).to include("title" => "2026 tax letter", "letter" => true,
+        "letter_about" => "Benefit statement question · Social Security · dated Dec 1, 2026")
       get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)
-      expect(response.parsed_body.fetch("returns")).to include(
-        include("id" => published.id, "form_type" => "Benefit statement question", "agency_name" => "Social Security")
-      )
+      expect(response.parsed_body.fetch("returns")).to include(include("id" => published.id, "title" => "2026 tax letter"))
       expect(response.parsed_body.fetch("returns").pluck("id")).not_to include(other_return.id)
     end
 
@@ -498,16 +480,14 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         enforce_as_runtime_role!
         item = portal_return
         expect(item.fetch("bill")).to include("balance_cents" => 15_000)
-        expect(item.fetch("action_items")).to eq([
-          { "kind" => "bill_due", "message" => "You still owe your tax preparer $150.00 for this return." },
-          { "kind" => "all_documents_received", "message" => "You’ve sent everything we asked for." }
-        ])
+        expect(item).to include("headline" => "We have your papers", "action_needed" => true,
+          "line" => "We’re looking them over. Your bill is below. Nothing else for you to do right now.")
         get "/api/v1/tax_portal/returns", headers: headers_for(taxpayer)
-        expect(response.parsed_body.fetch("returns").find { |entry| entry["id"] == published.id }).to include("action_items" => item.fetch("action_items"))
-        expect(response.body).not_to include("Nothing else is needed")
+        expect(response.parsed_body.fetch("returns").find { |entry| entry["id"] == published.id })
+          .to include(item.slice("headline", "line", "action_needed", "bill"))
 
         paid!
-        expect(portal_return.fetch("action_items").sole).to include("message" => "You’ve sent everything we asked for. Nothing else is needed from you right now.")
+        expect(portal_return).to include("line" => "We’re looking them over. Nothing for you to do right now.", "action_needed" => false)
       end
 
       it "never says nothing is needed once the list is empty, until it is paid" do
@@ -515,16 +495,18 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         staff { TaxDocumentRequest.find(request.id).update!(status: "cancelled", cancelled_at: Time.current) }
         bill!
         enforce_as_runtime_role!
-        expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[bill_due])
+        expect(portal_return).to include("line" => "If that changes, it will show here. Your bill is below. Nothing else for you to do right now.",
+          "action_needed" => true)
         paid!
-        expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[nothing_needed])
+        expect(portal_return).to include("line" => "If that changes, it will show here. Nothing for you to do right now.", "action_needed" => false)
       end
 
-      it "puts a waiting document first, then the signature, then the bill" do
+      it "puts a waiting paper first and says the signature is needed too, with the bill on the page" do
         request!
         bill!(signature_status: "requested")
         enforce_as_runtime_role!
-        expect(portal_return.fetch("action_items").pluck("kind")).to eq(%w[document_requests signature_needed bill_due])
+        expect(portal_return).to include("headline" => "We need one paper from you",
+          "line" => "We can start once it’s here. We also need your signature.", "bill" => a_hash_including("balance_cents" => 15_000))
       end
 
       it "gives away nothing about a bill the person can't see" do
@@ -534,10 +516,10 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         enforce_as_runtime_role!
         item = portal_return(user: representative)
         expect(item).to include("bill" => nil)
-        expect(item.to_json).not_to match(/owe|bill_due|\$150\.00/)
+        expect(item.to_json).not_to match(/owe|Your bill|\$150\.00/)
 
         bill!(shared: false)
-        expect(portal_return.to_json).not_to match(/owe|bill_due|\$150\.00/)
+        expect(portal_return.to_json).not_to match(/owe|Your bill|\$150\.00/)
       end
     end
 
@@ -562,7 +544,7 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
         get "/api/v1/tax_portal/returns", headers: headers_for(user)
         expect(response).to have_http_status(:ok), response.body
         response.parsed_body.fetch("returns").to_h do |entry|
-          [ entry.fetch("id"), [ entry.fetch("documents_waiting_count"), entry.fetch("document_requests").pluck("label") ] ]
+          [ entry.fetch("id"), [ entry.fetch("headline"), entry.fetch("document_requests").pluck("label") ] ]
         end
       end
 
@@ -571,9 +553,9 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
           shared!(**instance_exec(&scope))
           enforce_as_runtime_role!
 
-          expect(listed(representative)).to eq(published.id => [ 1, [ "Rental income letter" ] ])
+          expect(listed(representative)).to eq(published.id => [ "We’re waiting for one paper", [ "Rental income letter" ] ])
           expect(response.body).not_to include("Property tax bill")
-          expect(listed(taxpayer)).to include(published.id => [ 1, [ "Rental income letter" ] ], last_year.id => [ 1, [ "Property tax bill" ] ])
+          expect(listed(taxpayer)).to include(published.id => [ "We need one paper from you", [ "Rental income letter" ] ], last_year.id => [ "We need one paper from you", [ "Property tax bill" ] ])
 
           get "/api/v1/tax_portal/returns/#{last_year.id}", headers: headers_for(representative)
           expect(response).to have_http_status(:not_found)
@@ -592,7 +574,7 @@ RSpec.describe "Tax Client Portal document requests", type: :request do
       it "shows every request when the consent covers every return, and none once it is over" do
         consent = shared!
         enforce_as_runtime_role!
-        expect(listed(representative)).to include(published.id => [ 1, [ "Rental income letter" ] ], last_year.id => [ 1, [ "Property tax bill" ] ])
+        expect(listed(representative)).to include(published.id => [ "We’re waiting for one paper", [ "Rental income letter" ] ], last_year.id => [ "We’re waiting for one paper", [ "Property tax bill" ] ])
 
         staff { TaxReturnConsent.find(consent.id).revoke!(actor: admin, reason: "Asked to stop") }
         get "/api/v1/tax_portal/returns", headers: headers_for(representative)

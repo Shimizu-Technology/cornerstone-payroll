@@ -95,9 +95,11 @@ describe('Users accessible account controls', () => {
     await user.keyboard('{Escape}');
     expect(menu.open).toBe(false);
     expect(document.activeElement).toBe(more);
-    // The desktop row keeps every action in view.
-    const row = inPresentation(screen.getAllByRole('button', { name: 'Reset two-step sign-in', hidden: true }), 'desktop');
-    expect(row.closest('details')).toBeNull();
+    // The desktop row works the same way: nothing that takes a login away is one stray click from Edit.
+    const row = inPresentation(screen.getAllByRole('button', { name: 'Edit' }), 'desktop').parentElement as HTMLElement;
+    expect(Array.from(row.children).filter(child => child.tagName !== 'DETAILS').map(child => child.textContent?.trim())).toEqual(['Edit', 'Resend']);
+    const remove = inPresentation(screen.getAllByRole('button', { name: /^Delete user Ari Ledger/, hidden: true }), 'desktop');
+    expect(remove.closest('details')).toBeTruthy();
   });
 
   it('closes Activity before More, one Escape at a time, with focus in and back out', async () => {

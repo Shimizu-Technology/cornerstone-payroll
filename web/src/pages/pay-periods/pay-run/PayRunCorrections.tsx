@@ -54,11 +54,10 @@ export function PayRunCorrections({
                 <div className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-950">
                   <p className="font-semibold">Fix one person’s pay</p>
                   <p className="mt-1">
-                    If someone was paid wrong, for example 10 hours short, go to Results and choose <strong>Correct</strong> for that person. It’s
-                    a button on their row when tax detail is shown, or in the <span aria-hidden="true">⋯</span> menu on their row (“More actions”)
-                    when it isn’t. The preview shows what changes and how it’s paid.
+                    If someone was paid wrong, for example 10 hours short, go to Results and choose <strong>Correct</strong> on their row. The preview
+                    shows what changes and how it’s paid.
                   </p>
-                  {replacesCheck && <p className="mt-1">For an uncashed paper check with the wrong amount, choose <strong>Replace check</strong> the same way. A lost, stolen or damaged check with the right amount goes to <Link className="font-semibold text-primary-800 underline" to={payRunPath(companyId, payRunId, 'checks', { returnTo })}>Lost check on the Paychecks tab</Link>.</p>}
+                  {replacesCheck && <p className="mt-1">For an uncashed paper check with the wrong amount, choose <strong>Replace check</strong> in the <span aria-hidden="true">⋯</span> menu on their row (“More actions”). A lost, stolen or damaged check with the right amount goes to <Link className="font-semibold text-primary-800 underline" to={payRunPath(companyId, payRunId, 'checks', { returnTo })}>Lost check on the Paychecks tab</Link>.</p>}
                   <Link className="mt-2 inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={resultsPath}>Go to Results</Link>
                 </div>
               )}

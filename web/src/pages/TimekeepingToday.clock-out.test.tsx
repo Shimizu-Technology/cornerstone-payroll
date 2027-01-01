@@ -57,7 +57,7 @@ function renderToday(clockOut: ClockOutApi, audience: 'staff' | 'supervisor' = '
   };
   render(
     <MemoryRouter>
-      <TimekeepingToday audience={audience} todayApi={todayApi} clockOut={audience === 'supervisor' ? clockOut : undefined} />
+      <TimekeepingToday audience={audience} todayApi={todayApi} clockOut={clockOut} />
     </MemoryRouter>,
   );
   return todayApi;
@@ -142,7 +142,7 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
   it('refuses a time before the clock-in without asking the server', async () => {
     const clockOut = vi.fn<ClockOutApi>();
     renderToday(clockOut);
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Clock out' }))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix clock-out for Riley Tan' }));
     const dialog = await fillAndSubmit('2026-12-16T12:00', 'Left early');
     expect(await within(dialog).findByText('Enter a time after they clocked in at Dec 16, 1:00 PM.')).toBeTruthy();
     expect(clockOut).not.toHaveBeenCalled();
@@ -164,10 +164,46 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
     expect(clockOut.mock.calls[0][0].action_key).not.toBe(clockOut.mock.calls[1][0].action_key);
   });
 
-  it('offers nothing on the staff Today page, which keeps its Team page buttons', async () => {
-    renderToday(vi.fn<ClockOutApi>(), 'staff');
-    expect(await screen.findByText('Riley Tan')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Riley Tan: clock out' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Clock out' })).toBeNull();
+  it('says when a forgotten shift started and lets the office fix it from Today, with no everyday Clock out', async () => {
+    const clockOut = vi.fn<ClockOutApi>().mockResolvedValue({
+      action: 'staff_assisted_clock_out', saved: true, employee_id: 101, reason: 'Forgot', corrected: true,
+      shift: { id: '501', status: 'completed', clocked_in_at: '2026-12-16T13:00:00+10:00', clocked_out_at: '2026-12-16T17:00:00+10:00', worked_seconds: 14400 },
+    });
+    const data = payload();
+    data.whos_working.working.push({
+      ...data.whos_working.working[0], employee_id: 102, full_name: 'Ana Cruz', shift_id: '502',
+      clocked_in_at: '2026-12-17T08:00:00+10:00', elapsed_seconds: 7200, worked_seconds_so_far: 7200, stale: false, stale_reason: null,
+    });
+    renderToday(clockOut, 'staff', data);
+    expect((await screen.findByTestId('forgotten-clock-out')).textContent)
+      .toContain('Started yesterday at 1:00 PM. May have forgotten to clock out.');
+    expect(screen.queryByRole('button', { name: /^Clock out$|: clock out$/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fix clock-out for Riley Tan' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
+    expect((within(dialog).getByLabelText('Stopped working (Guam time)') as HTMLInputElement).value).toBe('');
+    await fillAndSubmit('2026-12-16T17:00', 'Forgot');
+    await waitFor(() => expect(clockOut).toHaveBeenCalledTimes(1));
+    expect(clockOut.mock.calls[0][0]).toMatchObject({ employee_id: 101, shift_id: '501', clocked_out_at: '2026-12-16T17:00:00+10:00' });
+  });
+
+  it('names the day for a shift open more than a day', async () => {
+    const data = payload();
+    data.whos_working.working[0].clocked_in_at = '2026-12-14T13:00:00+10:00';
+    renderToday(vi.fn<ClockOutApi>(), 'supervisor', data);
+    expect((await screen.findByTestId('forgotten-clock-out')).textContent)
+      .toContain('Started Mon, Dec 14 at 1:00 PM. May have forgotten to clock out.');
+  });
+
+  it.each([
+    ['their own shift', { own_record: true }, 'This is your own shift. Ask another manager to fix it.'],
+    ['someone outside their team', { view_only: true, ask_names: ['Rosa Admin', 'Carl Config'] }, 'Ask Rosa Admin or Carl Config to fix it.'],
+    ['someone nobody approves yet', { view_only: true, ask_names: [] }, 'Nobody approves their time yet, so nobody can fix this here.'],
+  ])('says who to ask, with no button, for %s', async (_who, over, answer) => {
+    const data = payload();
+    Object.assign(data.whos_working.working[0], over);
+    renderToday(vi.fn<ClockOutApi>(), 'staff', data);
+    expect((await screen.findByTestId('forgotten-clock-out')).textContent).toContain(answer);
+    expect(screen.queryByRole('button', { name: /clock.out/i })).toBeNull();
   });
 });

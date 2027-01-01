@@ -1,4 +1,6 @@
 import type { Page, Route } from '@playwright/test';
+import type { TaxPortalDocumentRequest, TaxPortalReturn } from '../../src/services/tax-portal';
+import { askedReturn, BILL_BELOW, NOTHING_TO_DO, paperRequest } from '../../src/test-support/tax-client-return';
 
 // One fictional firm, client and return, seen by the staff app and by the
 // client's portal through the same mocked server, so what one side does shows
@@ -15,9 +17,6 @@ const RETURN_BASE: Json = {
   signature_status: 'not_needed', documents_enabled: true, received_at: '2027-01-05T00:00:00Z', completed_at: null,
 };
 const STAFF = { id: 3, name: 'Example Preparer' };
-const NEEDED_STAGE = { name: 'Documents Pending', description: 'We’re waiting for your documents.' };
-const NONE_LEFT_STAGE = { name: 'With your tax preparer', description: 'If we need anything from you, it will be listed here.' };
-const LOOKING_STAGE = { name: 'Documents received', description: 'We’re looking over what you sent.' };
 
 export interface AskedDocument {
   id: number; label: string; category: string; note: string | null; needed_by: string | null; status: 'needed' | 'received' | 'cancelled';
@@ -57,7 +56,7 @@ export class SampleFirm {
   addFile(filename: string, category: string): number {
     const id = 801 + this.documents.length;
     this.documents = [{
-      id, tax_return_id: 71, category, filename, content_type: 'application/pdf', byte_size: 24_576, description: null, scan_status: 'clean',
+      id, tax_return_id: 71, category, filename, content_type: 'application/pdf', byte_size: 24_576, scan_status: 'clean',
       downloadable: true, upload_source: 'portal', uploaded_by_you: true, created_at: '2027-01-12T01:30:00Z',
     }, ...this.documents];
     return id;
@@ -102,54 +101,43 @@ export class SampleFirm {
     return this.paid >= this.fee ? 'paid' : this.paid > 0 ? 'partially_paid' : 'unpaid';
   }
 
-  private portalRequest(item: AskedDocument): Json {
-    return {
-      id: item.id, label: item.label, category: item.category, note: item.note, needed_by: item.needed_by, status: item.status, ask_round: item.ask_round,
-      asked_at: '2027-01-12T01:00:00Z', ask_again_reason: item.ask_again_reason, file_problem: item.problem,
+  private portalRequest(item: AskedDocument): TaxPortalDocumentRequest {
+    return paperRequest({
+      id: item.id, label: item.label, category: item.category, note: item.note, needed_by: item.needed_by, status: item.status === 'received' ? 'received' : 'needed',
+      ask_round: item.ask_round, ask_again_reason: item.ask_again_reason, file_problem: item.problem, document_id: item.via === 'portal' ? item.file_id ?? null : null,
       received_at: item.status === 'received' ? '2027-01-12T01:30:00Z' : null, on_paper: item.via === 'paper',
-    };
+    });
   }
 
-  /** TaxPortal::ReturnPresenter's answer for this return. */
-  portalReturn(): Json {
+  /** TaxPortal::ReturnPresenter's answer for this return, which waits for papers. */
+  portalReturn(): TaxPortalReturn {
     const listed = this.asked.filter((item) => item.status !== 'cancelled').sort((a, b) => Number(a.status !== 'needed') - Number(b.status !== 'needed') || a.id - b.id);
     const waiting = this.open().length;
-    const cameIn = listed.length > 0 ? waiting === 0 : this.documents.length > 0;
-    const noneLeft = !cameIn && listed.length === 0 && this.asked.length > 0;
-    const stage = cameIn ? LOOKING_STAGE : noneLeft ? NONE_LEFT_STAGE : NEEDED_STAGE;
-    const things = waiting === 1 ? '1 thing is' : `${waiting} things are`;
-    let action: Json = { kind: 'documents_needed', message: 'Upload the documents your tax preparer asked for.', upload_allowed: !this.viewOnly };
-    if (waiting > 0) {
-      action = { kind: 'document_requests', count: waiting, upload_allowed: !this.viewOnly, message: this.viewOnly ? `${things} still needed from the taxpayer.` : `${things} waiting for you to send.` };
-    } else if (listed.length > 0) {
-      action = { kind: 'all_documents_received', message: 'You’ve sent everything we asked for. Nothing else is needed from you right now.' };
-    } else if (noneLeft) {
-      action = { kind: 'nothing_needed', message: 'Nothing is needed from you right now.' };
-    } else if (this.documents.length > 0) {
-      action = { kind: 'documents_received', upload_allowed: true, message: 'We received an upload for this return. Your tax preparer can tell you if anything else is needed.' };
-    }
-    // Besides documents: a signature, then the bill. With either left, nothing says the client is finished.
     const owed = this.billShown ? this.fee - this.paid : 0;
-    const other: Json[] = [
-      ...(this.signature === 'requested' ? [{ kind: 'signature_needed', message: 'We still need your signature. Contact your tax preparer to sign.' }] : []),
-      ...(owed > 0 ? [{ kind: 'bill_due', message: `You still owe your tax preparer $${(owed / 100).toFixed(2)} for this return.` }] : []),
-    ];
-    if (other.length > 0 && action.kind === 'all_documents_received') action.message = 'You’ve sent everything we asked for.';
-    const actions = waiting > 0 || action.kind === 'documents_needed' ? [action, ...other]
-      : action.kind === 'nothing_needed' && other.length > 0 ? other : [...other, action];
-    return {
-      ...RETURN_BASE, signature_status: this.signature,
+    const rest = owed > 0 ? BILL_BELOW : NOTHING_TO_DO;
+    const toSign = this.signature === 'requested';
+    const words = (): Partial<TaxPortalReturn> => {
+      if (waiting > 0) {
+        const papers = waiting === 1 ? 'one paper' : `${waiting} papers`;
+        const also = this.viewOnly ? ' We’re also waiting for a signature.' : ' We also need your signature.';
+        return { headline: this.viewOnly ? `We’re waiting for ${papers}` : `We need ${papers} from you`, line: `We can start once ${waiting === 1 ? 'it’s' : 'they’re'} here.${toSign ? also : ''}` };
+      }
+      if (this.asked.length === 0 && this.documents.length === 0) {
+        return this.viewOnly ? { headline: 'We’re waiting for papers', line: NOTHING_TO_DO, papers_needed: 'any' }
+          : { headline: 'We need papers from you', line: 'Send them here, or bring them to our office.', papers_needed: 'any' };
+      }
+      if (toSign) return { headline: 'We need your signature', line: 'Come by our office to sign, or call us to set a time.' };
+      if (listed.length > 0) return { headline: 'We have your papers', line: `We’re looking them over. ${rest}` };
+      if (this.asked.length > 0) return { headline: 'We don’t need any papers right now', line: `If that changes, it will show here. ${rest}` };
+      return { headline: 'We got what you sent', line: `We’re looking it over. If we need anything else, it will show here. ${rest}` };
+    };
+    const said = words();
+    return askedReturn(listed.map((item) => this.portalRequest(item)), {
+      ...said, action_needed: waiting > 0 || said.papers_needed === 'any' || toSign || owed > 0,
       bill: this.billShown && this.fee > 0
         ? { ...this.billAmounts(), status: owed <= 0 ? 'paid' : this.paid > 0 ? 'partially_paid' : 'due', due_on: owed > 0 ? '2027-02-05' : null, how_to_pay: owed > 0 ? HOW_TO_PAY : null }
         : null,
-      current_stage: { id: 2, ...stage, color: null, portal_action_kind: 'documents_needed', is_terminal: false },
-      progress: [
-        { id: 1, name: 'Received', color: null, state: 'complete' }, { id: 2, name: stage.name, color: null, state: 'current' },
-        { id: 3, name: 'In review', color: null, state: 'upcoming' }, { id: 4, name: 'Ready to sign', color: null, state: 'upcoming' },
-      ],
-      action_items: actions, document_requests: listed.map((item) => this.portalRequest(item)), documents_waiting_count: waiting,
-      documents: { available_count: 0, processing_count: 0, blocked_count: 0 },
-    };
+    });
   }
 
   private portalLink(): Json {
@@ -206,7 +194,7 @@ export class SampleFirm {
     const filename = /filename="([^"]+)"/.exec(form)?.[1] ?? 'file.pdf';
     const document: Json = {
       id: 801 + this.documents.length, tax_return_id: 71, category: field('category'), filename, content_type: 'application/pdf', byte_size: 24_576,
-      description: null, scan_status: 'pending', downloadable: false, upload_source: 'portal', uploaded_by_you: true, created_at: '2027-01-12T01:30:00Z',
+      scan_status: 'pending', downloadable: false, upload_source: 'portal', uploaded_by_you: true, created_at: '2027-01-12T01:30:00Z',
     };
     this.documents = [document, ...this.documents];
     const item = this.asked.find((entry) => entry.id === Number(field('document_request_id')));

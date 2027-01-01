@@ -167,7 +167,7 @@ describe('Clients migration promotion', () => {
     render(<Clients />);
     expect(await screen.findByRole('button', { name: /Add New Client/ })).toBeTruthy();
     expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: 'Create test workspace' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Make a practice copy' })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Archive$|^Restore$|Extend 90 days/ })).toBeNull();
   });
 
@@ -194,12 +194,12 @@ describe('Clients migration promotion', () => {
     const user = userEvent.setup();
     render(<Clients />);
 
-    const createWorkspace = await screen.findByRole('button', { name: 'Create test workspace' });
+    const createWorkspace = await screen.findByRole('button', { name: 'Make a practice copy' });
     expect(screen.queryByRole('button', { name: 'Migration test' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Training replay' })).toBeNull();
 
     await user.click(createWorkspace);
-    await user.selectOptions(screen.getByLabelText('Production client'), String(target.id));
+    await user.selectOptions(screen.getByLabelText('Client to copy'), String(target.id));
 
     await waitFor(() => expect(apiMocks.testWorkspacePreview).toHaveBeenCalledWith(target.id, expect.objectContaining({ copy_mode: 'all_committed' })));
     expect(await screen.findByText('Setup + committed payroll history')).toBeTruthy();
@@ -215,13 +215,13 @@ describe('Clients migration promotion', () => {
     apiMocks.createTestWorkspace.mockResolvedValue({ company: { id: 20 } });
     render(<Clients />);
 
-    await user.click(await screen.findByRole('button', { name: 'Create test workspace' }));
-    await user.selectOptions(screen.getByLabelText('Production client'), String(target.id));
+    await user.click(await screen.findByRole('button', { name: 'Make a practice copy' }));
+    await user.selectOptions(screen.getByLabelText('Client to copy'), String(target.id));
     await screen.findByText('Setup + committed payroll history');
     await user.click(screen.getByRole('radio', { name: /Leave out the latest payrolls/i }));
     await user.click(screen.getByRole('checkbox', { name: /Training Accountant/i }));
     await user.click(screen.getByRole('checkbox', { name: /I understand this copy contains protected/i }));
-    await user.click(screen.getAllByRole('button', { name: 'Create test workspace' }).at(-1)!);
+    await user.click(screen.getAllByRole('button', { name: 'Make practice copy' }).at(-1)!);
 
     await waitFor(() => expect(apiMocks.createTestWorkspace).toHaveBeenCalledWith(target.id, expect.objectContaining({
       copy_mode: 'exclude_recent',
@@ -236,8 +236,8 @@ describe('Clients migration promotion', () => {
     const user = userEvent.setup();
     render(<Clients />);
 
-    await user.click(await screen.findByRole('button', { name: 'Create test workspace' }));
-    await user.selectOptions(screen.getByLabelText('Production client'), String(target.id));
+    await user.click(await screen.findByRole('button', { name: 'Make a practice copy' }));
+    await user.selectOptions(screen.getByLabelText('Client to copy'), String(target.id));
     await screen.findByText('Setup + committed payroll history');
     await user.click(screen.getByRole('radio', { name: /Leave out the latest payrolls/i }));
 
@@ -250,17 +250,17 @@ describe('Clients migration promotion', () => {
     const user = userEvent.setup();
     render(<Clients />);
 
-    await user.click(await screen.findByRole('button', { name: 'Create test workspace' }));
-    await user.selectOptions(screen.getByLabelText('Production client'), String(target.id));
+    await user.click(await screen.findByRole('button', { name: 'Make a practice copy' }));
+    await user.selectOptions(screen.getByLabelText('Client to copy'), String(target.id));
     await screen.findByText('Setup + committed payroll history');
     await user.click(screen.getByRole('checkbox', { name: /I understand this copy contains protected/i }));
-    expect((screen.getAllByRole('button', { name: 'Create test workspace' }).at(-1) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getAllByRole('button', { name: 'Make practice copy' }).at(-1) as HTMLButtonElement).disabled).toBe(false);
 
     apiMocks.testWorkspacePreview.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(screen.getByRole('radio', { name: /Leave out the latest payrolls/i }));
 
     expect(await screen.findByText('Checking what will be copied…')).toBeTruthy();
-    expect((screen.getAllByRole('button', { name: 'Create test workspace' }).at(-1) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getAllByRole('button', { name: 'Make practice copy' }).at(-1) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('routes the guided migration choice into the rehearsal preview', async () => {
@@ -286,22 +286,22 @@ describe('Clients migration promotion', () => {
 
     render(<Clients />);
 
-    await user.click(await screen.findByRole('button', { name: 'Create test workspace' }));
-    await user.selectOptions(screen.getByLabelText('Production client'), String(target.id));
+    await user.click(await screen.findByRole('button', { name: 'Make a practice copy' }));
+    await user.selectOptions(screen.getByLabelText('Client to copy'), String(target.id));
     await screen.findByText('Setup + committed payroll history');
     await user.click(screen.getByRole('button', { name: /Need an exact migration rehearsal/i }));
 
     await waitFor(() => expect(apiMocks.migrationRehearsalPreview).toHaveBeenCalledWith(target.id));
     expect(await screen.findByRole('heading', { name: 'Create a migration rehearsal' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Create a test workspace' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Make a practice copy' })).toBeNull();
   });
 
   it('explains workspace types and statuses in the expandable guide', async () => {
     const user = userEvent.setup();
     render(<Clients />);
 
-    await user.click(await screen.findByText('Test workspace guide'));
-    expect(screen.getByText('Production client')).toBeTruthy();
+    await user.click(await screen.findByText('About practice copies'));
+    expect(screen.getByText('Your client')).toBeTruthy();
     expect(screen.getByText('Read-only backup')).toBeTruthy();
     expect(screen.getByText('Preparing')).toBeTruthy();
     expect(screen.getByText('Needs attention')).toBeTruthy();
@@ -314,8 +314,8 @@ describe('Clients migration promotion', () => {
     render(<Clients />);
 
     expect((await screen.findAllByRole('button', { name: 'Edit' })).length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: 'Create test workspace' })).toBeNull();
-    expect(screen.queryByText('Test workspace guide')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Make a practice copy' })).toBeNull();
+    expect(screen.queryByText('About practice copies')).toBeNull();
   });
 
   it('explains why test-workspace creation is unavailable without a production client', async () => {
@@ -323,9 +323,9 @@ describe('Clients migration promotion', () => {
 
     render(<Clients />);
 
-    const createWorkspace = await screen.findByRole('button', { name: 'Create test workspace' });
+    const createWorkspace = await screen.findByRole('button', { name: 'Make a practice copy' });
     expect((createWorkspace as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText('Add a production client before creating a test workspace.')).toBeTruthy();
+    expect(screen.getByText('Add a client first. A practice copy is made from one.')).toBeTruthy();
   });
 
   it('closes the workspace builder before opening client editing', async () => {
@@ -333,12 +333,12 @@ describe('Clients migration promotion', () => {
     apiMocks.get.mockResolvedValue({ company: target });
     render(<Clients />);
 
-    await user.click(await screen.findByRole('button', { name: 'Create test workspace' }));
-    expect(screen.getByRole('heading', { name: 'Create a test workspace' })).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: 'Make a practice copy' }));
+    expect(screen.getByRole('heading', { name: 'Make a practice copy' })).toBeTruthy();
     await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
 
     expect(await screen.findByRole('heading', { name: 'Edit Client' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Create a test workspace' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Make a practice copy' })).toBeNull();
   });
 
   it('lists a demo company like any client and names its type only in the admin edit form', async () => {
@@ -386,8 +386,8 @@ describe('Clients migration promotion', () => {
     });
     render(<Clients />);
 
-    await user.click(await screen.findByRole('button', { name: 'Create test workspace' }));
-    await user.selectOptions(screen.getByLabelText('Production client'), String(target.id));
+    await user.click(await screen.findByRole('button', { name: 'Make a practice copy' }));
+    await user.selectOptions(screen.getByLabelText('Client to copy'), String(target.id));
     await screen.findByText('Setup + committed payroll history');
     await user.click(screen.getByRole('button', { name: /Need an exact migration rehearsal/i }));
     expect(await screen.findByRole('heading', { name: 'Create a migration rehearsal' })).toBeTruthy();
@@ -405,12 +405,13 @@ describe('Clients migration promotion', () => {
     apiMocks.createMigrationPromotionBackup.mockResolvedValue({ company: { id: 8 } });
 
     render(<Clients />);
-    await user.click(await screen.findByRole('button', { name: 'Create test workspace' }));
-    expect(screen.getByRole('heading', { name: 'Create a test workspace' })).toBeTruthy();
-    await user.click((await screen.findAllByRole('button', { name: /promote rehearsal/i }))[0]);
+    await user.click(await screen.findByRole('button', { name: 'Make a practice copy' }));
+    expect(screen.getByRole('heading', { name: 'Make a practice copy' })).toBeTruthy();
+    await user.click((await screen.findAllByRole('button', { name: `More for ${rehearsal.name}` }))[0]);
+    await user.click(screen.getByRole('menuitem', { name: /promote rehearsal/i }));
 
     expect(await screen.findByText('Move rehearsal results to the clean client')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Create a test workspace' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Make a practice copy' })).toBeNull();
     expect(screen.getAllByText('57').length).toBeGreaterThan(0);
     const newEmployeeSummary = screen.getByText('New employees to add').parentElement;
     expect(newEmployeeSummary).not.toBeNull();
@@ -441,7 +442,8 @@ describe('Clients migration promotion', () => {
     });
 
     render(<Clients />);
-    await user.click((await screen.findAllByRole('button', { name: /promote rehearsal/i }))[0]);
+    await user.click((await screen.findAllByRole('button', { name: `More for ${rehearsal.name}` }))[0]);
+    await user.click(screen.getByRole('menuitem', { name: /promote rehearsal/i }));
     await screen.findByText(/is verified and read only/i);
     expect(screen.getByText(/Choose a payment status for every payroll/)).toBeTruthy();
     expect((screen.getByRole('button', { name: /apply to clean client/i }) as HTMLButtonElement).disabled).toBe(true);
@@ -475,7 +477,12 @@ describe('Clients migration promotion', () => {
     render(<Clients />);
 
     expect((await screen.findAllByRole('button', { name: /open read-only/i })).length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: /promote rehearsal/i })).toBeNull();
+    // Renaming, archiving and promoting all sit under More; a locked copy offers none of them.
+    for (const more of screen.queryAllByRole('button', { name: `More for ${rehearsal.name}` })) {
+      await userEvent.click(more);
+      expect(screen.queryByRole('menuitem', { name: /promote rehearsal/i })).toBeNull();
+      await userEvent.click(more);
+    }
   });
 });
 
@@ -493,9 +500,10 @@ describe('Clients name-only rename', () => {
   });
   const renderClients = () => render(<FeedbackProvider scopeKey="rename-test"><Clients /></FeedbackProvider>);
   const openRename = async (user: ReturnType<typeof userEvent.setup>) => {
-    const actions = await screen.findAllByRole('button', { name: `Rename ${target.name}` });
+    const actions = await screen.findAllByRole('button', { name: `More for ${target.name}` });
     expect(actions).toHaveLength(2); // Mobile card and desktop table.
     await user.click(actions[0]);
+    await user.click(screen.getByRole('menuitem', { name: `Rename ${target.name}` }));
     return screen.getByRole('dialog', { name: 'Rename client' });
   };
   const changeName = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name = 'Updated employer') => {
@@ -617,17 +625,26 @@ describe('Clients name-only rename', () => {
     expect(apiMocks.list).toHaveBeenCalledTimes(1);
   });
 
+  const moreItems = async (name: string): Promise<string[]> => {
+    const button = screen.queryAllByRole('button', { name: `More for ${name}` })[0];
+    if (!button) return [];
+    await userEvent.click(button);
+    const labels = within(screen.getByRole('menu', { name: `More for ${name}` })).getAllByRole('menuitem').map((item) => item.textContent ?? '');
+    await userEvent.click(button);
+    return labels;
+  };
+
   it('hides rename from non-admin staff and read-only workspaces', async () => {
     apiMocks.auth = { isAdmin: false, isAccountant: true, isManager: false, hasCapability: (capability: string) => capability === 'staff_workspace' };
     const rendered = renderClients();
     await screen.findAllByText(target.name);
-    expect(screen.queryByRole('button', { name: `Rename ${target.name}` })).toBeNull();
+    expect(await moreItems(target.name)).toEqual(['Payroll from the previous provider']);
     rendered.unmount();
     apiMocks.auth = { isAdmin: true, isAccountant: false, isManager: false, hasCapability: (capability: string) => capability === 'staff_workspace' };
     apiMocks.list.mockResolvedValue({ companies: [{ ...rehearsal, test_workspace_sealed_at: '2026-10-07T00:00:00Z' }] });
     renderClients();
     await screen.findAllByText(rehearsal.name);
-    expect(screen.queryByRole('button', { name: `Rename ${rehearsal.name}` })).toBeNull();
+    expect(await moreItems(rehearsal.name)).not.toContain('Rename');
   });
 
   it('offers rename to a manager on a live client they administer, but not on a test workspace', async () => {
@@ -638,8 +655,21 @@ describe('Clients name-only rename', () => {
     ] });
     renderClients();
     await screen.findAllByText(target.name);
-    expect(screen.getAllByRole('button', { name: `Rename ${target.name}` }).length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: `Rename ${rehearsal.name}` })).toBeNull();
+    expect(await moreItems(target.name)).toContain('Rename');
+    expect(await moreItems(rehearsal.name)).not.toContain('Rename');
+  });
+
+  it('gives each client Open, Edit and one More menu, and keeps rare actions in the menu', async () => {
+    apiMocks.auth = { isAdmin: true, isAccountant: false, isManager: false, hasCapability: (capability: string) => capability === 'staff_workspace' };
+    apiMocks.list.mockResolvedValue({ companies: [target, rehearsal] });
+    renderClients();
+    const row = (await screen.findAllByText(target.name)).map((name) => name.closest('tr')).find(Boolean) as HTMLElement;
+    expect(within(row).getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent))
+      .toEqual([`Open ${target.name}`, 'Edit', `More for ${target.name}`]);
+    expect(await moreItems(target.name)).toEqual(['Rename', 'Payroll from the previous provider', 'Time tracking']);
+    expect(screen.queryByText('Creator not recorded')).toBeNull();
+    expect(screen.getAllByText('Your clients').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Practice clients').length).toBeGreaterThan(0);
   });
 });
 
@@ -711,7 +741,7 @@ describe('Client create/edit field labels', () => {
     await user.clear(number);
     await user.type(number, '5001');
     expect(screen.getByRole('switch', { name: 'Simple payroll register Excel format' })).toBeTruthy();
-    expect(screen.getByRole('switch', { name: 'Historical payroll workspace' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Payroll from the previous provider' })).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Require client approval before payroll commit' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Create Client' }));
     await waitFor(() => expect(newClientMocks.create).toHaveBeenCalledTimes(1));
@@ -930,7 +960,7 @@ describe('Client create/edit field labels', () => {
     await waitFor(() => expect(apiMocks.update).toHaveBeenCalledWith(target.id, {
       name: 'Delegated client name', ein: '', phone: '',
     }));
-    expect(screen.queryByRole('button', { name: 'Create test workspace' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Make a practice copy' })).toBeNull();
   });
   it('lets a manager require client approval and asks for a client name before saving', async () => {
     // The server sends managers the full client edit (ADMIN_EDITABLE_COMPANY_FIELDS).

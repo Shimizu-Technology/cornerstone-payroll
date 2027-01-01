@@ -37,7 +37,7 @@ describe('EmployeeList payment delivery', () => {
     apiMocks.listDepartments.mockResolvedValue({ data: [] });
     apiMocks.listEmployees.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 500 } });
     render(<MemoryRouter initialEntries={['/companies/1/employees']}><Routes><Route path="/companies/:companyId/employees" element={<EmployeeList />} /></Routes></MemoryRouter>);
-    expect(await screen.findByText('No employees are available in this workspace.')).toBeTruthy();
+    expect(await screen.findByText('There are no employees here yet.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Add Employee' })).toBeNull();
   });
 

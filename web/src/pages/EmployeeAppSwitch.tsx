@@ -1,15 +1,18 @@
 import { SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
 import { formatGuamDateTime } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
+import { companyModulesPath } from '@/lib/routes';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
 import { isReverificationCancelledError } from '@clerk/react/errors';
-import { CheckCircle2, ChevronDown, CircleAlert, CircleMinus, Lock, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, CircleAlert, CircleMinus, Lock, Mail, ShieldAlert, XCircle } from 'lucide-react';
 import { HelpContactNudge } from '@/components/employee-app/HelpContactNudge';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { buttonClassName } from '@/components/ui/button-styles';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -136,13 +139,15 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   const names = Object.fromEntries(checks.map((check) => [check.key, checkTitle(check, isNotNeeded(check, offFeature(check)))]));
   const featureByCheck = Object.fromEntries(checks.map((check) => [check.key, featureOf(check)]));
   const inUse = checks.filter((check) => !offFeature(check));
+  const failing = inUse.filter((check) => check.status === 'failed').length;
+  const passedCount = checks.filter((check) => check.status === 'passed').length;
 
   return (
     <>
-      <Header title="Turn employee app on or off" description="Turn the employee app on for this company one part at a time." />
+      <Header title="Turn employee app on or off" description="Choose what this company's employees can use on their phones." />
       <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
         <p className="max-w-3xl text-sm leading-6 text-neutral-700">
-          Each part turns on only when every check it needs passes. Turning anything off always works, and every change needs a reason and is recorded in the activity history.
+          You can turn anything off at any time. Every change asks for a reason and is kept in the activity history.
         </p>
         {notice && <Alert tone="success">{notice}</Alert>}
         {state.company.demo && (
@@ -151,30 +156,15 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           </Alert>
         )}
 
-        {master && <ReadinessSummary master={master} checks={inUse} names={names} />}
-
-        <Card>
-          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <CardTitle>Readiness checklist</CardTitle>
-              <CardDescription>Checked {formatDateTime(state.readiness.checked_at)}</CardDescription>
-            </div>
-            <Button variant="outline" size="sm" loading={checking} onClick={() => { setNotice(''); void load(); }}>Check again</Button>
-          </CardHeader>
-          <CardContent>
-            <ul className="divide-y divide-neutral-100">
-              {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)}
-                offFeature={offFeature(check)} showDiagnostics={isSuperAdmin} />)}
-            </ul>
-          </CardContent>
-        </Card>
-
-        {isSuperAdmin && <ObservedState state={state} />}
+        {master && (
+          <ReadinessSummary master={master} checks={inUse} names={names} company={state.company}
+            checking={checking} onCheckAgain={() => { setNotice(''); void load(); }} />
+        )}
 
         <Card>
           <CardHeader>
             <CardTitle>Switches</CardTitle>
-            <CardDescription>Features work only while the employee app is on.</CardDescription>
+            <CardDescription>{master?.on ? 'Each part can be turned on or off by itself.' : 'Turn on the employee app first. Then choose the parts employees can use.'}</CardDescription>
           </CardHeader>
           <CardContent>
             <ul className="divide-y divide-neutral-100">
@@ -190,12 +180,36 @@ function CompanySwitch({ companyId }: { companyId: number }) {
                     <p className="font-semibold text-neutral-900">{row.label}</p>
                     <p className="text-sm text-neutral-600">{row.description}</p>
                   </div>
-                  <Badge variant="outline"><Lock className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Locked off</Badge>
+                  <Badge variant="outline" className="self-start sm:self-auto"><Lock className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Locked off</Badge>
                 </li>
               ))}
             </ul>
           </CardContent>
         </Card>
+
+        <Card>
+          <details className="group" open={(master?.on ?? false) && failing > 0}>
+            <summary className="cursor-pointer list-none px-4 py-4 sm:px-6 sm:py-5 [&::-webkit-details-marker]:hidden">
+              <span className="flex items-center justify-between gap-3">
+                <span>
+                  <CardTitle>Everything Payroll checks</CardTitle>
+                  <CardDescription className="mt-1">
+                    {passedCount} of {checks.length} passed{failing > 0 ? `, ${failing} to fix` : ''}. Checked {formatDateTime(state.readiness.checked_at)}.
+                  </CardDescription>
+                </span>
+                <ChevronDown className="h-5 w-5 shrink-0 text-neutral-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+              </span>
+            </summary>
+            <CardContent>
+              <ul className="divide-y divide-neutral-100">
+                {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)}
+                  offFeature={offFeature(check)} showDiagnostics={isSuperAdmin} company={state.company} />)}
+              </ul>
+            </CardContent>
+          </details>
+        </Card>
+
+        {isSuperAdmin && <ObservedState state={state} />}
 
         {state.company.demo && <EarlyAccessCard state={state} mutate={mutate} onSaved={setNotice} />}
         {state.company.demo && (
@@ -234,35 +248,32 @@ function CompanySwitch({ companyId }: { companyId: number }) {
 
 type Owner = 'firm' | 'platform';
 
-// Plain names for the server's checks. The server's own wording, with its
-// setting names, stays under Technical details for whoever fixes it.
-const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean; offLabel?: string; laterNote?: string; turnOnFirst?: string }> = {
-  company: { label: 'This is an active client or a demo company', owner: 'firm' },
-  mfa: { label: 'Two-step sign-in is turned on', owner: 'platform' },
-  rls_guard: { label: "The employee app reads only this company's records", owner: 'platform' },
-  rls_database: { label: "The database keeps each company's records apart", owner: 'platform' },
-  authorized_parties: { label: 'Sign-in works only from our own web addresses', owner: 'platform' },
-  subdomain: { label: "The company's web address is set", owner: 'firm' },
-  employee_service: { label: "The employee app's server is running", owner: 'platform' },
-  terms: { label: 'The employee app terms and privacy notice are ready', owner: 'firm' },
-  consent: { label: 'The electronic delivery consent wording is ready', owner: 'firm', offLabel: 'Electronic delivery consent wording',
-    laterNote: 'To use it later, your firm loads the approved consent wording first.' },
+// Plain names for the server's checks: `label` when it passes, `failLabel`
+// when it doesn't. The server's own wording, with its setting names, stays
+// under Technical details for whoever fixes it. 'firm' owns only what the firm
+// can decide; the web address and the wording have no page a firm can set them on.
+const CHECK_COPY: Record<string, { label: string; failLabel: string; owner: Owner; showDetail?: boolean; offLabel?: string; laterNote?: string; turnOnFirst?: string }> = {
+  company: { label: 'This is an active client or a demo company', failLabel: "This isn't an active client or a demo company", owner: 'firm' },
+  mfa: { label: 'Two-step sign-in is turned on', failLabel: 'Two-step sign-in is off', owner: 'platform' },
+  rls_guard: { label: "The employee app reads only this company's records", failLabel: "The employee app's privacy protection isn't on yet", owner: 'platform' },
+  rls_database: { label: "The database keeps each company's records apart", failLabel: "The database's privacy protection isn't on yet", owner: 'platform' },
+  authorized_parties: { label: 'Sign-in works only from our own web addresses', failLabel: "Sign-in isn't limited to our own web addresses yet", owner: 'platform' },
+  subdomain: { label: "The company's web address is set", failLabel: "The company's web address isn't set yet", owner: 'platform' },
+  employee_service: { label: "The employee app's server is running", failLabel: "The employee app's server isn't ready", owner: 'platform' },
+  terms: { label: 'The employee app terms and privacy notice are ready', failLabel: "The employee app terms and privacy notice aren't ready yet", owner: 'platform', showDetail: true },
+  consent: { label: 'The electronic delivery consent wording is ready', failLabel: "The electronic delivery consent wording isn't ready yet", owner: 'platform', showDetail: true, offLabel: 'Electronic delivery consent wording',
+    laterNote: 'To use it later, Shimizu Technology adds the approved consent wording first.' },
   // counsel_text has no laterNote: the server's detail also covers a year with no final W-4 edition.
-  // offLabel, laterNote and turnOnFirst: "Digital W-4 is on" reads as already done while it's off,
-  // and the server's details are a mix of instructions and statements.
-  w4_digital: { label: 'Digital W-4 is on', owner: 'firm', offLabel: 'Digital W-4',
+  // offLabel, laterNote and turnOnFirst: the server's details are a mix of instructions and statements.
+  w4_digital: { label: 'Digital W-4 is on', failLabel: 'Digital W-4 is off', owner: 'firm', offLabel: 'Digital W-4',
     laterNote: 'To use it later, turn on Digital W-4 for this company in Modules first.', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
-  counsel_text: { label: 'Self-service signing text is ready', owner: 'firm', offLabel: 'Self-service signing text' },
+  counsel_text: { label: 'Self-service signing text is ready', failLabel: "The self-service signing text isn't ready yet", owner: 'firm', offLabel: 'Self-service signing text' },
   // The position may be ours and not Guam DRT's, so the server's detail always shows which one it is.
-  drt_answer: { label: 'Guam DRT answer or in-house position is recorded', owner: 'firm', offLabel: 'Guam DRT answer or in-house position',
+  drt_answer: { label: 'Guam DRT answer or in-house position is recorded', failLabel: "The Guam DRT answer or in-house position isn't recorded yet", owner: 'firm', offLabel: 'Guam DRT answer or in-house position',
     laterNote: 'To use it later, your firm records the Guam DRT answer or the in-house position first.' },
-  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'platform', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
+  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', failLabel: 'Two-step sign-in for self-service W-4 is off', owner: 'platform', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
     laterNote: 'To use it later, Shimizu Technology turns on two-step sign-in first.' },
 };
-
-function plainName(check: ReadinessCheck): string {
-  return CHECK_COPY[check.key]?.label ?? check.name;
-}
 
 // Unfinished, but only needed to turn on a feature that's off: not a problem today.
 function isNotNeeded(check: ReadinessCheck, offFeature: string | null): boolean {
@@ -271,7 +282,10 @@ function isNotNeeded(check: ReadinessCheck, offFeature: string | null): boolean 
 
 // The checklist and the switches name a check the same way.
 function checkTitle(check: ReadinessCheck, notNeeded: boolean): string {
-  return (notNeeded && CHECK_COPY[check.key]?.offLabel) || plainName(check);
+  const copy = CHECK_COPY[check.key];
+  if (!copy) return check.name;
+  if (notNeeded && copy.offLabel) return copy.offLabel;
+  return check.status === 'failed' ? copy.failLabel : copy.label;
 }
 
 function OwnerName({ owner }: { owner: Owner }) {
@@ -279,16 +293,41 @@ function OwnerName({ owner }: { owner: Owner }) {
   return <>{owner === 'firm' ? sentenceStart(firm) : 'Shimizu Technology'}</>;
 }
 
-function FixContact({ owner }: { owner: Owner }) {
-  return owner === 'firm'
-    ? <>Ask the firm admin who handles employee app setup for this company.</>
-    : <>Email <a className="inline-block max-w-full break-all underline" href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`}>{SHIMIZU_SUPPORT_EMAIL}</a>.</>;
+function supportLink(company: string, titles: string[]): string {
+  const subject = `Employee app setup for ${company}`;
+  const body = `Please finish the employee app setup for ${company}:\n\n${titles.map((title) => `- ${title}`).join('\n')}\n`;
+  return `mailto:${SHIMIZU_SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
-function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks: ReadinessCheck[]; names: Record<string, string> }) {
-  const failing = checks.filter((check) => check.status === 'failed').length;
+/** Opens an email to Shimizu Technology about the setup only they can finish. */
+function AskShimizu({ company, titles, children }: { company: string; titles: string[]; children: string }) {
+  return <a className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" href={supportLink(company, titles)}>{children}</a>;
+}
+
+/** What the firm does about its own item: a page when there is one. */
+function FirmNextStep({ checkKey, companyId }: { checkKey: string; companyId: number }) {
+  if (checkKey === 'w4_digital') {
+    return <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={companyModulesPath(companyId)}>Turn on Digital W-4 in Modules</Link>;
+  }
+  if (checkKey === 'company') return <>Only an active client or a demo company can use the employee app.</>;
+  return <>Email what your firm decided to <a className="inline-block max-w-full break-all underline" href={`mailto:${SHIMIZU_SUPPORT_EMAIL}`}>{SHIMIZU_SUPPORT_EMAIL}</a>.</>;
+}
+
+function ReadinessSummary({ master, checks, names, company, checking, onCheckAgain }: {
+  master: SwitchRow; checks: ReadinessCheck[]; names: Record<string, string>; company: EmployeeAppSwitchState['company'];
+  checking: boolean; onCheckAgain: () => void;
+}) {
+  const failingKeys = checks.filter((check) => check.status === 'failed').map((check) => check.key);
+  const failing = failingKeys.length;
   const blocking = master.blocked_by;
   const ready = master.on || blocking.length === 0;
+  // Once the app is on, nothing blocks it, but a failing check still stops the parts that need it.
+  const toFinish = master.on ? failingKeys : blocking;
+  const titleOf = (key: string) => checks.some((check) => check.key === key && check.status === 'failed')
+    ? names[key] : CHECK_COPY[key]?.failLabel ?? names[key] ?? key;
+  const ownerOf = (key: string): Owner => CHECK_COPY[key]?.owner ?? 'platform';
+  const firmItems = toFinish.filter((key) => ownerOf(key) === 'firm');
+  const platformItems = toFinish.filter((key) => ownerOf(key) === 'platform');
   const title = master.on ? 'The employee app is on'
     : ready ? 'Ready to turn on'
       : `Not ready yet: ${blocking.length} ${blocking.length === 1 ? 'thing' : 'things'} to fix`;
@@ -301,12 +340,12 @@ function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks
     .map((check) => check.key === 'mfa' ? "Two-step sign-in isn't required yet." : `${names[check.key] ?? check.key} is waived.`).join(' ');
   const noteText = notes ? ` ${notes}` : '';
   const summary = master.on
-    ? failing ? `${failing} ${failing === 1 ? 'check needs' : 'checks need'} attention. Parts that depend on ${failing === 1 ? 'it' : 'them'} can't turn on.`
+    ? failing ? `${failing} ${failing === 1 ? 'check needs' : 'checks need'} attention. Parts that depend on ${failing === 1 ? 'it' : 'them'} can't turn on. See Everything Payroll checks below.`
       : earlyAccess ? `On${earlyAccess}.${noteText}` : notes ? `Every other check passes.${noteText}` : 'Every check passes.'
     // Scoped to the app's own checks: a feature's failing check (consent, say)
-    // doesn't block the app and stays listed in the checklist below.
+    // doesn't block the app and stays listed under Everything Payroll checks.
     : ready ? `${earlyAccess ? `Ready to turn on${earlyAccess}.` : notes ? 'Every other check the employee app needs passes.' : 'Every check the employee app needs passes.'}${noteText} Turn it on under Switches below.`
-      : 'These checks must pass before the employee app can turn on:';
+      : 'Finish these, then come back and turn on the employee app.';
   return (
     <section aria-labelledby="readiness-summary" className={`rounded-xl border p-4 ${ready ? 'border-success-200 bg-success-50' : 'border-warning-200 bg-warning-50'}`}>
       <div className="flex gap-3">
@@ -316,16 +355,33 @@ function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks
         <div className="min-w-0">
           <h2 id="readiness-summary" className="font-semibold text-neutral-950">{title}</h2>
           <p className="mt-1 text-sm text-neutral-700">{summary}</p>
-          {!ready && (
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-neutral-800">
-              {blocking.map((key) => (
-                <li key={key} className="[overflow-wrap:anywhere]">
-                  {names[key] ?? key}
-                  <span className="text-neutral-600"> · <OwnerName owner={CHECK_COPY[key]?.owner ?? 'platform'} /> fixes this. <FixContact owner={CHECK_COPY[key]?.owner ?? 'platform'} /></span>
-                </li>
-              ))}
-            </ul>
+          {firmItems.length > 0 && (
+            <div className="mt-3">
+              <h3 className="text-sm font-semibold text-neutral-950"><OwnerName owner="firm" /> does this</h3>
+              <ul className="mt-1 space-y-1 text-sm text-neutral-800">
+                {firmItems.map((key) => (
+                  <li key={key} className="[overflow-wrap:anywhere]">{titleOf(key)}. <FirmNextStep checkKey={key} companyId={company.id} /></li>
+                ))}
+              </ul>
+            </div>
           )}
+          {platformItems.length > 0 && (
+            <div className="mt-3">
+              <h3 className="text-sm font-semibold text-neutral-950">Shimizu Technology does this</h3>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-800">
+                {platformItems.map((key) => <li key={key} className="[overflow-wrap:anywhere]">{titleOf(key)}</li>)}
+              </ul>
+            </div>
+          )}
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+            {platformItems.length > 0 && (
+              <a className={buttonClassName({}, 'w-full sm:w-auto')} href={supportLink(company.name, platformItems.map(titleOf))}>
+                <Mail className="mr-2 h-4 w-4" aria-hidden="true" />Ask Shimizu Technology to finish this
+              </a>
+            )}
+            <Button variant="outline" className="w-full bg-white sm:w-auto" loading={checking} onClick={onCheckAgain}>Check again</Button>
+          </div>
+          {platformItems.length > 0 && <p className="mt-2 text-xs text-neutral-600 [overflow-wrap:anywhere]">This opens an email to {SHIMIZU_SUPPORT_EMAIL} with the list filled in.</p>}
         </div>
       </div>
     </section>
@@ -349,8 +405,8 @@ function hasPlainCheckDetail(check: ReadinessCheck): boolean {
   return copy?.owner === 'firm' || copy?.showDetail === true || check.status === 'waived';
 }
 
-function CheckRow({ check, scope, offFeature, showDiagnostics }: {
-  check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean;
+function CheckRow({ check, scope, offFeature, showDiagnostics, company }: {
+  check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean; company: EmployeeAppSwitchState['company'];
 }) {
   const owner = CHECK_COPY[check.key]?.owner ?? 'platform';
   const notNeeded = isNotNeeded(check, offFeature);
@@ -376,9 +432,12 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
         {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
-        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs text-neutral-600"><strong><OwnerName owner={owner} /> fixes this</strong>. <FixContact owner={owner} /></p>}
+        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs text-neutral-600"><strong><OwnerName owner={owner} /> does this</strong>.{owner === 'firm' && <> <FirmNextStep checkKey={check.key} companyId={company.id} /></>}</p>}
         {laterNote && <p className="mt-1 text-sm text-neutral-700">{laterNote}</p>}
         {check.detail && plainDetail && !laterNote && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
+        {check.status === 'failed' && owner === 'platform' && (
+          <p className="text-sm"><AskShimizu company={company.name} titles={[checkTitle(check, notNeeded)]}>Email Shimizu Technology about this</AskShimizu></p>
+        )}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (
           <details className="mt-1 text-sm">
             <summary className="cursor-pointer text-neutral-600 hover:text-neutral-900">Technical details</summary>
@@ -479,7 +538,8 @@ function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, 
           <div role="status">
             {notLiveYet && (
               <p className="mt-1 text-sm text-neutral-700">
-                {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.
+                {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out.{' '}
+                <AskShimizu company={company.name} titles={["The company's web address doesn't open the employee app yet"]}>Email Shimizu Technology about this</AskShimizu>
               </p>
             )}
             {company.subdomain_ready === true && company.subdomain_host && (
@@ -488,22 +548,21 @@ function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, 
           </div>
         )}
         {!row.on && !needsMaster && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
-        {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
         {!needsMaster && notWanted && (
           <p className="mt-1 text-sm text-neutral-700">
-            Not needed for this client. To use it later, {turnOnFirst ?? `finish ${checkCount}${onlyCheck} in the readiness checklist above.`}
+            Not needed for this client. To use it later, {turnOnFirst ?? `finish ${checkCount}${onlyCheck} under Everything Payroll checks below.`}
           </p>
         )}
         {!row.on && !needsMaster && blocked && !notWanted && (
           <p className="mt-1 flex gap-1.5 text-sm text-danger-800">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Can't turn on yet: {checkCount} to finish{onlyCheck}. See the readiness checklist above.</span>
+            <span>Can't turn on yet: {checkCount} to finish{onlyCheck}.</span>
           </p>
         )}
       </div>
       {row.on
         ? <Button variant="outline" className="w-full sm:w-auto" onClick={() => onChange(false)}>Turn off</Button>
-        : <Button className="w-full sm:w-auto" disabled={needsMaster || needsTaxForms || blocked} onClick={() => onChange(true)}>Turn on</Button>}
+        : needsMaster ? null : <Button className="w-full sm:w-auto" disabled={needsTaxForms || blocked} onClick={() => onChange(true)}>Turn on</Button>}
     </li>
   );
 }

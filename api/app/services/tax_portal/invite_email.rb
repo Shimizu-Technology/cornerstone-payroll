@@ -76,12 +76,12 @@ module TaxPortal
         primary_color: nil, help_email: firm.email)
       paragraphs = if template == "carried_over"
         [
-          "#{brand.name} has moved to a new secure client portal. You can see your returns, sign forms and send documents there.",
+          "#{brand.name} has moved to a new secure client portal. You can follow your returns, see what we need from you and send papers there.",
           "Tap the button to set up your new sign-in. Your old portal password doesn't carry over."
         ]
       else
         [
-          "#{brand.name} has set up a secure client portal for you. You can see your returns, sign forms and send documents from your phone or computer.",
+          "#{brand.name} has set up a secure client portal for you. You can follow your returns, see what we need from you and send papers from your phone or computer.",
           "Tap the button to set up your sign-in."
         ]
       end

@@ -725,7 +725,7 @@ export function ShiftFixDrawer({
                     <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0 space-y-2">
                       <p>
-                        This employee is still clocked in since {formatGuamTime(shift.effective.clocked_in_at)}.
+                        This employee is still clocked in since {formatGuamInstant(shift.effective.clocked_in_at)}.
                         Shifts must be clocked out before they can be approved.
                       </p>
                       {onClockOut && !shift.self_review_blocked && (
@@ -740,7 +740,7 @@ export function ShiftFixDrawer({
 
               {shift.stuck && (
                 <Alert tone="warning">
-                  {onClockOut
+                  {onClockOut && !shift.self_review_blocked
                     ? 'Open more than 12 hours without a clock-out. Clock the worker out above at the time they stopped, or the system closes it into review at the 12-hour mark.'
                     : <>Open more than 12 hours without a clock-out. The system closes it into review at the 12-hour mark, or a reviewer can clock the worker out on Who&apos;s working.</>}
                 </Alert>

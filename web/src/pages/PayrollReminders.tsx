@@ -2,7 +2,7 @@ import { formatGuamDateTime } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useCallback } from 'react';
-import { Bell, Plus, X, Send, History, Mail, Clock, AlertTriangle } from 'lucide-react';
+import { Bell, Plus, X, Send, History, Mail, Clock, AlertTriangle, ChevronDown } from 'lucide-react';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, isTestWorkspaceCompany } from '@/lib/company-write-access';
 import { Header } from '@/components/layout/Header';
@@ -24,14 +24,16 @@ import { payrollReminderApi } from '@/services/api';
 import type { PayrollReminderConfig, PayrollReminderLog } from '@/services/api';
 
 const REMINDER_TYPES: Record<string, { label: string; variant: 'danger' | 'info' | 'warning' | 'default' }> = {
-  overdue: { label: 'Overdue', variant: 'danger' },
-  create_payroll: { label: 'Create Payroll', variant: 'info' },
-  upcoming: { label: 'Upcoming', variant: 'warning' },
+  overdue: { label: 'Payroll is late', variant: 'danger' },
+  create_payroll: { label: 'Start payroll', variant: 'info' },
+  upcoming: { label: 'Payday coming up', variant: 'warning' },
   files_due: { label: 'Files due', variant: 'info' },
   approval_due: { label: 'Approve by', variant: 'warning' },
   client_approval_due: { label: 'Approve by', variant: 'warning' },
   pay_period_not_ready: { label: 'Next pay period not ready', variant: 'warning' },
 };
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function reminderType(type: string) {
   return REMINDER_TYPES[type] ?? { label: 'Reminder', variant: 'default' as const };
@@ -68,6 +70,8 @@ export default function PayrollReminders() {
   const [recipients, setRecipients] = useState<string[]>([]);
   const [newEmail, setNewEmail] = useState('');
   const [daysBefore, setDaysBefore] = useState(3);
+  // The days box is empty while someone types a new number. It goes back to daysBefore when they leave it.
+  const [daysBlank, setDaysBlank] = useState(false);
   const [sendOverdue, setSendOverdue] = useState(true);
 
   // Logs
@@ -76,6 +80,8 @@ export default function PayrollReminders() {
   const [showLogs, setShowLogs] = useState(false);
 
   const loadConfig = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
       const data = await payrollReminderApi.getConfig();
       const c = data.payroll_reminder_config;
@@ -85,7 +91,7 @@ export default function PayrollReminders() {
       setDaysBefore(c.days_before_due);
       setSendOverdue(c.send_overdue_alerts);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load config');
+      setError(err instanceof Error ? err.message : 'Something went wrong on our side.');
     } finally {
       setLoading(false);
     }
@@ -113,8 +119,16 @@ export default function PayrollReminders() {
     setError(null);
     setSuccess(null);
 
-    if (enabled && recipients.length === 0) {
-      setError('At least one recipient email is required when reminders are enabled.');
+    // An address still in the box is saved with the rest: Add isn't needed first.
+    const typed = newEmail.trim().toLowerCase();
+    if (typed && !EMAIL_PATTERN.test(typed)) {
+      setError(`Check the email address you typed: ${newEmail.trim()}. Fix it or clear the box, then save.`);
+      setSaving(false);
+      return;
+    }
+    const nextRecipients = typed && !recipients.includes(typed) ? [...recipients, typed] : recipients;
+    if (enabled && nextRecipients.length === 0) {
+      setError('Add at least one email address, or turn reminders off.');
       setSaving(false);
       return;
     }
@@ -122,12 +136,14 @@ export default function PayrollReminders() {
     try {
       const data = await payrollReminderApi.updateConfig({
         enabled,
-        recipients,
+        recipients: nextRecipients,
         days_before_due: daysBefore,
         send_overdue_alerts: sendOverdue,
       });
       setConfig(data.payroll_reminder_config);
-      setSuccess('Reminder settings saved successfully.');
+      setRecipients(data.payroll_reminder_config.recipients || []);
+      setNewEmail('');
+      setSuccess('Reminders saved.');
       setTimeout(() => setSuccess(null), 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
@@ -156,7 +172,7 @@ export default function PayrollReminders() {
   const addRecipient = () => {
     const email = newEmail.trim().toLowerCase();
     if (!email) return;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!EMAIL_PATTERN.test(email)) {
       setError('Please enter a valid email address.');
       return;
     }
@@ -188,22 +204,40 @@ export default function PayrollReminders() {
     );
   }
 
-  // Notes describe the saved list; an address added since has none until saved.
-  const notesByEmail = new Map((config?.recipient_notes ?? []).map((row) => [row.email, row]));
-
-  const hasChanges =
-    config != null && (
-      enabled !== config.enabled ||
-      daysBefore !== config.days_before_due ||
-      sendOverdue !== config.send_overdue_alerts ||
-      JSON.stringify(recipients) !== JSON.stringify(config.recipients || [])
+  // Nothing to show or save without the real settings: the form would hold made-up starting values.
+  if (!config) {
+    return (
+      <div className="min-h-screen bg-neutral-50/60">
+        <Header title="Payroll reminders" description="Emails that go out by themselves before a payroll deadline, and when payroll is late." />
+        <div className="mx-auto max-w-3xl space-y-4 px-4 py-8 sm:px-6 lg:px-8">
+          <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={`These settings didn’t load. ${error ?? ''}`.trim()} />
+          <Button variant="outline" onClick={() => void loadConfig()}>Try again</Button>
+        </div>
+      </div>
     );
+  }
+
+  // Notes describe the saved list; an address added since has none until saved.
+  const notesByEmail = new Map((config.recipient_notes ?? []).map((row) => [row.email, row]));
+
+  const typedEmail = newEmail.trim();
+  const hasChanges =
+    typedEmail !== '' ||
+    enabled !== config.enabled ||
+    daysBefore !== config.days_before_due ||
+    sendOverdue !== config.send_overdue_alerts ||
+    JSON.stringify(recipients) !== JSON.stringify(config.recipients || []);
+  const saveStatus = !canConfigure ? 'You can see these settings, but your login can’t change them.'
+    : typedEmail ? 'The email address you typed isn’t saved yet. Save reminders adds it.'
+      : hasChanges ? 'Your changes aren’t saved yet.'
+        : daysBlank ? `Type how many days before, or leave it at ${daysBefore}.`
+          : 'Everything is saved.';
 
   return (
     <div className="min-h-screen bg-neutral-50/60">
       <Header
         title="Payroll reminders"
-        description="Configure automatic email reminders for upcoming and overdue payroll processing."
+        description="Emails that go out by themselves before a payroll deadline, and when payroll is late."
       />
 
       <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
@@ -234,7 +268,7 @@ export default function PayrollReminders() {
                 <div className="min-w-0">
                   <h3 className="text-base font-semibold text-neutral-900">Email Reminders</h3>
                   <p className="text-sm text-neutral-500">
-                    {enabled ? 'Active — reminders will be sent automatically' : 'Disabled — no reminders will be sent'}
+                    {enabled ? 'On. Reminders are emailed automatically.' : 'Off. Nothing is emailed, but you can still set this up.'}
                   </p>
                 </div>
               </div>
@@ -265,8 +299,12 @@ export default function PayrollReminders() {
               <Label className="text-base font-semibold text-neutral-900">Recipients</Label>
             </div>
             <p className="text-sm text-neutral-500">
-              Add email addresses that should receive payroll reminders for this company.
+              Who gets the reminders for this company.
             </p>
+
+            {recipients.length === 0 && (
+              <p className="rounded-lg bg-neutral-50 p-3 text-sm text-neutral-700">No one gets reminders yet. Add an email address below.</p>
+            )}
 
             {/* Recipients, each with why it gets less than the full reminder (or nothing) */}
             {recipients.length > 0 && (
@@ -333,7 +371,7 @@ export default function PayrollReminders() {
           <CardContent className="space-y-5 p-6">
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4 text-neutral-500" />
-              <Label className="text-base font-semibold text-neutral-900">Schedule</Label>
+              <Label className="text-base font-semibold text-neutral-900">When to send them</Label>
             </div>
 
             {/* Days before due */}
@@ -349,15 +387,18 @@ export default function PayrollReminders() {
                   min={1}
                   max={14}
                   fixedDecimalsOnBlur={0}
+                  restoreOnEmpty
+                  onInput={(event) => setDaysBlank(event.currentTarget.value.trim() === '')}
+                  onBlur={() => setDaysBlank(false)}
                   className="w-20"
                   inputMode="numeric"
                 />
                 <span className="text-sm text-neutral-600">{config?.firm_ops_enabled ? 'day(s) before Files due and Approve by' : 'day(s) before the pay date'}</span>
               </div>
-              <p className="text-xs text-neutral-400">
+              <p className="text-sm text-neutral-600">
                 {config?.firm_ops_enabled
-                  ? 'One Files due reminder per pay period while its files are still needed, and one Approve by reminder per pay run and Approve by date while it waits on the client, when the deadline is within this window.'
-                  : "A single reminder is sent when the pay date is within this window and payroll hasn't been committed."}
+                  ? 'We email once before files are due, and once before approval is due, if they’re still waiting.'
+                  : 'We email once before payday if payroll isn’t finished.'}
               </p>
             </div>
 
@@ -374,46 +415,43 @@ export default function PayrollReminders() {
               </div>
               <div>
                 <label htmlFor="send-overdue" className="text-sm font-medium text-neutral-900 cursor-pointer">
-                  Send overdue alerts
+                  Also email when payroll is late
                 </label>
                 <p className="mt-0.5 text-xs text-neutral-500">
-                  If payroll is still not committed after the pay date, send an additional overdue alert.
+                  One more email if payroll still isn’t finished after payday.
                 </p>
               </div>
             </div>
 
-            {/* How it works info */}
-            <div className="rounded-lg bg-amber-50 border border-amber-200 p-4">
-              <div className="flex gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
-                <div className="text-xs text-amber-800 space-y-1">
-                  <p className="font-medium">How reminders work</p>
-                  <ul className="list-disc pl-4 space-y-0.5">
-                    <li>Reminders check daily at 7 AM based on your company's pay schedule.</li>
-                    <li><strong>Create Payroll</strong> — sent when it's time to start the next pay period but one hasn't been created yet.</li>
-                    <li><strong>Upcoming</strong> — sent when a pay period exists but hasn't been committed, and the pay date is approaching.</li>
-                    <li><strong>Overdue</strong> — sent if payroll is still not committed after the pay date.</li>
-                    <li>Each reminder type is sent once per pay period — no duplicate emails.</li>
-                    <li>With firm run deadlines turned on for this company, <strong>Files due</strong> and <strong>Approve by</strong> replace Create Payroll and Upcoming, the set number of days before that deadline. Files due goes once per pay period while files are still needed, including a file you asked for again. Approve by goes once per pay run and date while the payroll waits on the client. Each person gets one try, and view-only client logins get neither.</li>
-                    <li>Reminders go only to people who can open this company. A login that is off, whose access ended, or that belongs elsewhere gets nothing. An address with no login gets a short version without company names or details. Two addresses for the same mailbox (like name@gmail.com and na.me+pay@gmail.com) get one email between them.</li>
-                    <li><strong>Next pay period not ready</strong> — for a client whose hours come from time tracking, sent once per pay period when its time cutoff is 5 days away (or has passed) and the pay run is missing or the cutoff still needs to be sent to or confirmed by the client's time clock. It doesn't use the number of days above. Each recipient gets one try: an email that fails shows here as not delivered (or delivery unknown) and isn't sent again. The warning in Payroll stays up either way.</li>
-                  </ul>
-                </div>
-              </div>
-            </div>
+            <details className="group rounded-lg border border-neutral-200">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-4 py-2 text-sm font-semibold text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 [&::-webkit-details-marker]:hidden">
+                How reminders work
+                <ChevronDown className="h-4 w-4 shrink-0 text-neutral-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+              </summary>
+              <ul className="list-disc space-y-2 border-t border-neutral-200 py-3 pl-8 pr-4 text-sm leading-6 text-neutral-700">
+                <li>Payroll checks every day at 7 AM, using this company’s pay schedule. Each reminder goes out once per pay period.</li>
+                {config?.firm_ops_enabled ? <>
+                  <li><strong>Files due</strong> goes out while files are still needed, including a file you asked for again.</li>
+                  <li><strong>Approve by</strong> goes out while a payroll waits for the client to approve it, once for each payroll and approval date.</li>
+                  <li>Clients who can only view don’t get these two. They can’t send files or approve payroll.</li>
+                </> : <>
+                  <li><strong>Start payroll</strong> goes out when it’s time for the next pay period and no one has started it.</li>
+                  <li><strong>Payday coming up</strong> goes out when payroll is started but not finished and payday is near.</li>
+                </>}
+                <li><strong>Payroll is late</strong> goes out if payroll still isn’t finished after payday.</li>
+                <li><strong>Next pay period not ready</strong> is for clients whose hours come from a time clock. It goes out 5 days before their time cutoff if the payroll is missing or the cutoff isn’t set on the time clock yet.</li>
+                <li>Only people who can open this company get the full email. An address with no login gets a short one without company names or details. Two spellings of the same Gmail address get one email.</li>
+                <li>If an email can’t be delivered, See sent reminders shows it. It isn’t sent again.</li>
+              </ul>
+            </details>
           </CardContent>
         </Card>
 
-        {/* Action buttons */}
-        <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={handleSave} disabled={saving || !hasChanges || !canConfigure}>
-            {saving ? 'Saving...' : 'Save Settings'}
-          </Button>
-
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
           {config?.enabled && recipients.length > 0 && (
             <Button variant="outline" onClick={handleSendTest} disabled={testing || !canSendTest}>
               <Send className="mr-1.5 h-4 w-4" />
-              {testing ? 'Sending...' : 'Send Test Email'}
+              {testing ? 'Sending...' : 'Send a test email'}
             </Button>
           )}
 
@@ -425,7 +463,7 @@ export default function PayrollReminders() {
             }}
           >
             <History className="mr-1.5 h-4 w-4" />
-            {showLogs ? 'Hide Log' : 'View Sent Log'}
+            {showLogs ? 'Hide sent reminders' : 'See sent reminders'}
           </Button>
         </div>
 
@@ -433,7 +471,7 @@ export default function PayrollReminders() {
         {showLogs && (
           <Card>
             <CardContent className="p-6">
-              <h3 className="mb-4 text-base font-semibold text-neutral-900">Reminder Log</h3>
+              <h3 className="mb-4 text-base font-semibold text-neutral-900">Sent reminders</h3>
 
               {logsLoading ? (
                 <div className="flex justify-center py-8">
@@ -527,6 +565,16 @@ export default function PayrollReminders() {
             </CardContent>
           </Card>
         )}
+
+        {/* Only Save stays in view, so the bar covers little of a phone. */}
+        <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 bg-white/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border">
+          <p role="status" className="text-sm text-neutral-700">
+            {saveStatus}
+          </p>
+          <Button onClick={handleSave} disabled={saving || !hasChanges || !canConfigure}>
+            {saving ? 'Saving...' : 'Save reminders'}
+          </Button>
+        </div>
       </div>
     </div>
   );

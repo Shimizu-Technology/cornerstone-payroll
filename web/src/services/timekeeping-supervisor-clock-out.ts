@@ -1,5 +1,6 @@
 import api from './api';
-import type { StaffAssistedPunchResult } from './timekeeping-schedule';
+import { clientTimekeepingScheduleApi, timekeepingScheduleApi, type StaffAssistedPunchResult } from './timekeeping-schedule';
+import { isForgottenClockOut, type WhosWorkingBoardData, type WhosWorkingShiftRow } from './timekeeping-today';
 import { formatGuamInstant } from '@/lib/guam-instant';
 
 export interface ClockOutRequest {
@@ -23,6 +24,16 @@ export type ClockOutApi = (payload: ClockOutRequest) => Promise<ClockOutResult>;
 export const supervisorClockOut: ClockOutApi = ({ shift_id, ...body }) =>
   api.post<ClockOutResult>(`/supervisor/timekeeping_reviews/shifts/${encodeURIComponent(shift_id)}/clock_out`, body);
 
+/**
+ * The clock-out each kind of reviewer already has: staff and client managers record it the way the
+ * Who's working page does. The server decides who may, and refuses their own record.
+ */
+export function clockOutFor(audience: 'staff' | 'supervisor' | 'client'): ClockOutApi {
+  if (audience === 'supervisor') return supervisorClockOut;
+  const scheduleApi = audience === 'client' ? clientTimekeepingScheduleApi : timekeepingScheduleApi;
+  return (payload) => scheduleApi.staffClockOut(payload);
+}
+
 /** The company's break rules the clock-out follows (from Who's working). */
 export interface ClockOutBreakRules {
   /** Seconds past which a break is "long" and stays paid until a reviewer checks it, by break type. */
@@ -39,8 +50,20 @@ export interface ClockOutTarget {
   clockedInAt: string;
   /** A break still open: it ends at the clock-out. */
   openBreak?: { type: string; label?: string | null; startedAt: string } | null;
+  /** Open too long, so "now" is surely not when they stopped: the time starts empty. */
+  forgotten?: boolean;
   /** Missing when the page couldn't load them: the note then gives the rule in general words. */
   breakRules?: ClockOutBreakRules | null;
+}
+
+/** The dialog's target for a row on Who's working. */
+export function clockOutTargetFrom(row: WhosWorkingShiftRow, board: WhosWorkingBoardData): ClockOutTarget {
+  return {
+    employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at,
+    openBreak: row.on_break_since && row.break_type ? { type: row.break_type, label: row.break_type_label, startedAt: row.on_break_since } : null,
+    breakRules: breakRulesFrom(board),
+    forgotten: isForgottenClockOut(row),
+  };
 }
 
 /** The rules as Who's working reports them, or null when it didn't. */

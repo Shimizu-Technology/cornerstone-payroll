@@ -50,13 +50,14 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
   const submittingRef = useRef(false);
 
   const targetKey = target?.shiftId ?? null;
+  const forgotten = target?.forgotten === true;
   useEffect(() => {
     if (targetKey === null) return;
     actionKeyRef.current = newActionKey();
-    setTime(isoToGuamLocal(new Date().toISOString()));
+    setTime(forgotten ? '' : isoToGuamLocal(new Date().toISOString()));
     setReason('');
     setError('');
-  }, [targetKey]);
+  }, [forgotten, targetKey]);
 
   const ready = time !== '' && reason.trim() !== '';
   const breakNote = target ? openBreakNote(target, guamLocalToIso(time)) : null;

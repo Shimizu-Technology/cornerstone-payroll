@@ -385,7 +385,23 @@ function renderStatements(statements = [paperStatement, depositStatement, statem
   return render(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} {...extraProps} /></FeedbackProvider>);
 }
 
-describe('ChecksPanel earnings statements', () => {
+async function chooseFrom(menu: string, name: string | RegExp): Promise<void> {
+  const trigger = await screen.findByRole('button', { name: menu });
+  await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole('menuitem', { name }));
+}
+const STUBS_MENU = 'More pay stub actions';
+
+it('offers no pay stub actions when there are no pay stubs, and never says everyone is paid by check', async () => {
+  apiMocks.list.mockResolvedValue({ checks: [], direct_deposit_items: [], earnings_statement_items: [], meta: { total: 0 } });
+  render(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} /></FeedbackProvider>);
+  expect(await screen.findByText('No pay stubs are needed for this payday: nobody was paid.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: STUBS_MENU })).toBeNull();
+  cleanup();
+});
+
+describe('ChecksPanel pay stubs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     const BrowserURL = URL;
@@ -404,13 +420,13 @@ describe('ChecksPanel earnings statements', () => {
     companyContext.activeCompany = { id: 7, payroll_environment: 'migration_rehearsal', workspace_can_write: false } as CompanyListItem;
     apiMocks.checkPdf.mockResolvedValue(new Blob(['%PDF']));
     renderStatements();
-    await screen.findByRole('listitem', { name: 'Earnings statement for Avery Example' });
+    await screen.findByRole('listitem', { name: 'Pay stub for Avery Example' });
     expect(screen.queryByRole('button', { name: /Record Issued|Reissue|Void|Confirm bank payment|Change payment method/ })).toBeNull();
     expect(screen.getAllByRole('textbox', { name: 'Check number for Avery Example' }).every(input => (input as HTMLInputElement).disabled)).toBe(true);
     fireEvent.click(screen.getAllByRole('button', { name: 'Preview' })[0]);
     expect(await screen.findByText('Shared PDF preview')).toBeTruthy();
     expect(apiMocks.checkPdf).toHaveBeenCalledWith(42, undefined);
-    expect(screen.getByRole('button', { name: 'Download non-check statements' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: STUBS_MENU })).toBeTruthy();
   });
 
   it('retains an issued-check draft after denied save and a capability refresh', async () => {
@@ -463,18 +479,18 @@ describe('ChecksPanel earnings statements', () => {
 
   it('shows a statement-only employee once with amounts and no physical-payment actions', async () => {
     renderStatements();
-    const statement = await screen.findByRole('listitem', { name: 'Earnings statement for Casey Zero' });
+    const statement = await screen.findByRole('listitem', { name: 'Pay stub for Casey Zero' });
     expect(within(statement).getByText(/Gross \$197.67 · Deductions \$197.67 · Net \$0.00/)).toBeTruthy();
     expect(within(statement).getByText(/No payment issued/)).toBeTruthy();
     expect(within(statement).queryByRole('button', { name: /Record Issued|Reissue|Void/ })).toBeNull();
     expect(screen.getAllByText('Casey Zero')).toHaveLength(1);
-    expect(screen.getByText('3 statements · 1 direct deposit · 1 statement only')).toBeTruthy();
-    expect(screen.getByText('Statement only · no payment issued (1)')).toBeTruthy();
+    expect(screen.getByText('3 pay stubs · 1 direct deposit · 1 with no payment')).toBeTruthy();
+    expect(screen.getByText('Pay stub only · no payment (1)')).toBeTruthy();
   });
 
   it('keeps all methods available as a secondary statement action', async () => {
     renderStatements();
-    fireEvent.click(await screen.findByRole('button', { name: 'Print all earnings statements' }));
+    await chooseFrom(STUBS_MENU, 'Print every pay stub');
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledWith(8, undefined));
     expect(apiMocks.directDepositStubsPdf).not.toHaveBeenCalled();
   });
@@ -484,16 +500,22 @@ describe('ChecksPanel earnings statements', () => {
     apiMocks.batchPdf.mockImplementation(async () => { purposes.push(currentFilePurpose()); return { blob: new Blob(['%PDF']) }; });
     apiMocks.checkPdf.mockImplementation(async () => { purposes.push(currentFilePurpose()); return new Blob(['%PDF']); });
     renderStatements();
-    const row = within(await screen.findByRole('listitem', { name: 'Earnings statement for Drew Deposit' }));
-    const buttons = [
-      screen.getByRole('button', { name: 'Print all earnings statements' }), screen.getByRole('button', { name: 'Print non-check statements' }),
-      screen.getByRole('button', { name: 'Download non-check statements' }),
-      row.getByRole('button', { name: 'Print' }), row.getByRole('button', { name: 'Download' }), row.getByRole('button', { name: 'View' }),
-      screen.getAllByRole('button', { name: 'Preview' })[0],
-    ];
-    for (const [index, button] of buttons.entries()) {
+    const row = within(await screen.findByRole('listitem', { name: 'Pay stub for Drew Deposit' }));
+    const press = async (button: HTMLElement) => {
       await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(button);
+    };
+    const actions = [
+      () => chooseFrom(STUBS_MENU, 'Print every pay stub'),
+      () => press(screen.getByRole('button', { name: 'Print stubs (no paper check)' })),
+      () => chooseFrom(STUBS_MENU, 'Download stubs (no paper check)'),
+      () => chooseFrom('More for Drew Deposit', 'Print stub'),
+      () => chooseFrom('More for Drew Deposit', 'Download stub'),
+      () => press(row.getByRole('button', { name: 'View stub' })),
+      () => press(screen.getAllByRole('button', { name: 'Preview' })[0]),
+    ];
+    for (const [index, act] of actions.entries()) {
+      await act();
       await waitFor(() => expect(purposes).toHaveLength(index + 1));
     }
     expect(purposes).toEqual(['print', 'print', 'save', 'print', 'save', 'view', 'view']);
@@ -503,7 +525,7 @@ describe('ChecksPanel earnings statements', () => {
     vi.mocked(window.open).mockReturnValue(null);
     renderStatements();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Print all earnings statements' }));
+    await chooseFrom(STUBS_MENU, 'Print every pay stub');
 
     expect(await screen.findByText(/Pop-up blocked/)).toBeTruthy();
     expect(apiMocks.batchPdf).not.toHaveBeenCalled();
@@ -515,7 +537,7 @@ describe('ChecksPanel earnings statements', () => {
     apiMocks.batchPdf.mockRejectedValue(new Error('Statement could not be generated. Try again.'));
     renderStatements();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Print all earnings statements' }));
+    await chooseFrom(STUBS_MENU, 'Print every pay stub');
 
     expect(await screen.findByText('Statement could not be generated. Try again.')).toBeTruthy();
     expect(target.close).toHaveBeenCalledOnce();
@@ -523,23 +545,23 @@ describe('ChecksPanel earnings statements', () => {
 
   it('defaults to non-check statements, including zero-net rows, for print and download', async () => {
     renderStatements();
-    fireEvent.click(await screen.findByRole('button', { name: 'Print non-check statements' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Print stubs (no paper check)' }));
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledWith(8, undefined, true));
-    fireEvent.click(screen.getByRole('button', { name: 'Download non-check statements' }));
+    await chooseFrom(STUBS_MENU, 'Download stubs (no paper check)');
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledTimes(2));
     expect(apiMocks.batchPdf).toHaveBeenLastCalledWith(8, undefined, true);
   });
 
   it('disables the default action for a paper-check-only run and keeps all statements available', async () => {
     renderStatements([paperStatement]);
-    expect((await screen.findByRole('button', { name: 'Print non-check statements' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Print all earnings statements' }));
+    expect((await screen.findByRole('button', { name: 'Print stubs (no paper check)' }) as HTMLButtonElement).disabled).toBe(true);
+    await chooseFrom(STUBS_MENU, 'Print every pay stub');
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledWith(8, undefined));
   });
 
   it.each([0, -10])('enables non-check statements for paper-check net pay %s even without the statement-only flag', async netPay => {
     renderStatements([{ ...paperStatement, net_pay: netPay, statement_only: false }]);
-    const print = await screen.findByRole('button', { name: 'Print non-check statements' });
+    const print = await screen.findByRole('button', { name: 'Print stubs (no paper check)' });
     expect((print as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(print);
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledWith(8, undefined, true));
@@ -547,76 +569,76 @@ describe('ChecksPanel earnings statements', () => {
 
   it('refreshes default eligibility after the run payment method changes in either direction', async () => {
     const view = renderStatements([paperStatement]);
-    expect((await screen.findByRole('button', { name: 'Print non-check statements' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((await screen.findByRole('button', { name: 'Print stubs (no paper check)' }) as HTMLButtonElement).disabled).toBe(true);
     apiMocks.list.mockResolvedValue({ checks: [], direct_deposit_items: [], earnings_statement_items: [{ ...paperStatement, payment_delivery_method: 'direct_deposit' }], meta });
     view.rerender(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} refreshToken={1} /></FeedbackProvider>);
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Print non-check statements' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Download non-check statements' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Print stubs (no paper check)' }) as HTMLButtonElement).disabled).toBe(false));
+    await chooseFrom(STUBS_MENU, 'Download stubs (no paper check)');
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledWith(8, undefined, true));
     apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], earnings_statement_items: [paperStatement], meta });
     view.rerender(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} refreshToken={2} /></FeedbackProvider>);
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Print non-check statements' }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Print stubs (no paper check)' }) as HTMLButtonElement).disabled).toBe(true));
   });
 
   it('keeps selections across searches and prints exactly the selected statement IDs', async () => {
     renderStatements();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select earnings statement for Casey Zero' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search earnings statements' }), { target: { value: 'Deposit' } });
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all visible earnings statements' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Print 2 selected statements' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select pay stub for Casey Zero' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search pay stubs' }), { target: { value: 'Deposit' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all visible pay stubs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Print 2 selected pay stubs' }));
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledWith(8, [43, 44]));
     fireEvent.click(screen.getByRole('button', { name: 'Clear selection (2)' }));
-    expect(screen.getByRole('button', { name: 'Print non-check statements' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Print stubs (no paper check)' })).toBeTruthy();
   });
 
   it('applies local statement search within the parent search results', async () => {
     renderStatements([paperStatement, depositStatement, { ...statementOnly, employee_name: 'Casey Example' }], { searchTerm: 'Example' });
-    const section = await screen.findByRole('region', { name: 'Earnings statements' });
+    const section = await screen.findByRole('region', { name: 'Pay stubs' });
     await within(section).findByText('Casey Example');
     expect(within(section).getAllByRole('listitem')).toHaveLength(2);
     expect(within(section).queryByText('Drew Deposit')).toBeNull();
 
-    fireEvent.change(within(section).getByRole('textbox', { name: 'Search earnings statements' }), { target: { value: 'CASEY' } });
+    fireEvent.change(within(section).getByRole('textbox', { name: 'Search pay stubs' }), { target: { value: 'CASEY' } });
     expect(within(section).getAllByRole('listitem')).toHaveLength(1);
     expect(within(section).getByText('Casey Example')).toBeTruthy();
     expect(within(section).queryByText('Avery Example')).toBeNull();
 
-    fireEvent.change(within(section).getByRole('textbox', { name: 'Search earnings statements' }), { target: { value: '' } });
+    fireEvent.change(within(section).getByRole('textbox', { name: 'Search pay stubs' }), { target: { value: '' } });
     expect(within(section).getAllByRole('listitem')).toHaveLength(2);
     expect(within(section).queryByText('Drew Deposit')).toBeNull();
   });
 
   it('works for a run containing only statement-only rows and can view or download one', async () => {
     renderStatements([statementOnly]);
-    const statement = await screen.findByRole('listitem', { name: 'Earnings statement for Casey Zero' });
-    expect((screen.getByRole('button', { name: 'Print non-check statements' }) as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(within(statement).getByRole('button', { name: 'View' }));
-    const preview = await screen.findByRole('dialog', { name: 'Earnings statement — Casey Zero' });
+    const statement = await screen.findByRole('listitem', { name: 'Pay stub for Casey Zero' });
+    expect((screen.getByRole('button', { name: 'Print stubs (no paper check)' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(statement).getByRole('button', { name: 'View stub' }));
+    const preview = await screen.findByRole('dialog', { name: 'Pay stub — Casey Zero' });
     expect(within(preview).getByText('Shared PDF preview')).toBeTruthy();
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledTimes(1));
     expect(apiMocks.batchPdf).toHaveBeenNthCalledWith(1, 8, [43]);
     fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF preview' }));
-    expect(screen.queryByRole('dialog', { name: 'Earnings statement — Casey Zero' })).toBeNull();
-    fireEvent.click(within(statement).getByRole('button', { name: 'Download' }));
+    expect(screen.queryByRole('dialog', { name: 'Pay stub — Casey Zero' })).toBeNull();
+    await chooseFrom('More for Casey Zero', 'Download stub');
     await waitFor(() => expect(apiMocks.batchPdf).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:statement-test'));
   });
 
   it('offers only non-check and all statement actions, and refresh removes an obsolete selected row', async () => {
     const view = renderStatements();
-    await screen.findByRole('button', { name: 'Print non-check statements' });
+    await screen.findByRole('button', { name: 'Print stubs (no paper check)' });
     expect(screen.queryByRole('button', { name: 'Print direct-deposit statements' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Download direct-deposit statements' })).toBeNull();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select earnings statement for Casey Zero' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select pay stub for Casey Zero' }));
     apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], earnings_statement_items: [paperStatement], meta });
     view.rerender(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} refreshToken={1} /></FeedbackProvider>);
     // The refresh shows a loading line first, which has no Casey either; wait for the refreshed list itself.
     await waitFor(() => {
       expect(apiMocks.list).toHaveBeenCalledTimes(2);
-      expect(screen.getByRole('listitem', { name: 'Earnings statement for Avery Example' })).toBeTruthy();
+      expect(screen.getByRole('listitem', { name: 'Pay stub for Avery Example' })).toBeTruthy();
     });
     expect(screen.queryByText('Casey Zero')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Print non-check statements' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Print stubs (no paper check)' })).toBeTruthy();
   });
 
   it('ignores a stale list response after moving to another pay run', async () => {
@@ -636,15 +658,15 @@ describe('ChecksPanel earnings statements', () => {
 
   it('explains an empty run, empty search, and failed statement generation', async () => {
     const view = renderStatements([]);
-    await screen.findByText(/No earnings statements are needed/);
-    expect((screen.getByRole('button', { name: 'Print non-check statements' }) as HTMLButtonElement).disabled).toBe(true);
+    await screen.findByText(/No pay stubs are needed/);
+    expect((screen.getByRole('button', { name: 'Print stubs (no paper check)' }) as HTMLButtonElement).disabled).toBe(true);
     cleanup();
     renderStatements([statementOnly]);
     await screen.findByText('Casey Zero');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search earnings statements' }), { target: { value: 'not found' } });
-    expect(screen.getByText('No earnings statements match this search.')).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search pay stubs' }), { target: { value: 'not found' } });
+    expect(screen.getByText('No pay stubs match this search.')).toBeTruthy();
     apiMocks.batchPdf.mockRejectedValue(new Error('Statement could not be generated. Try again.'));
-    fireEvent.click(screen.getByRole('button', { name: 'Download non-check statements' }));
+    await chooseFrom(STUBS_MENU, 'Download stubs (no paper check)');
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('Statement could not be generated'));
     view.unmount();
   });
@@ -667,7 +689,7 @@ describe('ChecksPanel earnings statements', () => {
     await screen.findByText('Bank paid Oct 7, 2026 · QA-BANK-44');
     expect(onChecksChanged).toHaveBeenCalledOnce();
     expect(screen.queryByRole('dialog', { name: 'Confirm bank payment' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Print non-check statements' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Print stubs (no paper check)' })).toBeTruthy();
     expect(screen.getByText('Bank payment recorded for Drew Deposit.')).toBeTruthy();
   });
 
@@ -832,8 +854,8 @@ describe('individual check preview', () => {
     fireEvent.click((await screen.findAllByRole('button', { name: 'Preview' }))[0]);
     const dialog = await screen.findByRole('dialog', { name: 'Check #8101 — Avery Example' });
     expect(previewMocks.show).toHaveBeenLastCalledWith(expect.objectContaining({ blob, filename: 'check_8101.pdf' }));
-    expect(within(dialog).getByRole('button', { name: 'Print Stub' })).toBeTruthy();
-    expect(within(dialog).getByRole('button', { name: 'Download Stub' })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Print stub' })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Download stub' })).toBeTruthy();
     expect(apiMocks.markDelivered).not.toHaveBeenCalled();
     expect(apiMocks.confirmDirectDepositPayment).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close PDF preview' }));
@@ -871,7 +893,7 @@ describe('individual check preview', () => {
 it('does not promise payment or official statement actions on a valid approved workspace baseline', () => {
   companyContext.activeCompany = { test_workspace: true, workspace_can_write: false } as unknown as CompanyListItem;
   render(<ChecksPanel payPeriod={{ id: 8, company_id: 7, status: 'approved', parallel_run: true, test_workspace_role: 'baseline' } as PayPeriod} />);
-  expect(screen.getByText(/Payments and official earnings statements are unavailable in test workspaces/)).toBeTruthy();
+  expect(screen.getByText(/Practice clients have no real checks or pay stubs/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Print|Download|View stub|Issue|Record/i })).toBeNull();
 });
 

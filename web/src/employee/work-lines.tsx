@@ -676,10 +676,9 @@ export function WorkLinesScreen(): ReactElement {
       {state.status === 'error' && <Card><LoadProblem kind={state.kind} onRetry={reload} what="your work lines" /></Card>}
       {data && !hasClients && (
         <Card>
-          <Placeholder icon={ClipboardList} title="Client choices aren't set up yet">
-            <p>{contractor
-              ? "The company hasn't loaded its client list for the time clock. Ask them to refresh client choices."
-              : "Your employer hasn't loaded its client list for the time clock. Ask your manager to refresh client choices."}</p>
+          <Placeholder icon={ClipboardList} title="Nothing to add here yet">
+            <p>{contractor ? 'The company' : 'Your employer'} doesn't ask for hours by client right now. Clock in and out on Time clock as usual. Missed a clock-in or clock-out? Fix it there too.</p>
+            <Link to="/clock" className="emp-btn emp-btn-primary mt-4" onClick={focusHeadingOnNextScreen}>Go to Time clock</Link>
           </Placeholder>
         </Card>
       )}

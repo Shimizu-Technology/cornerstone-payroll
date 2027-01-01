@@ -2,9 +2,11 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { buttonClassName } from '@/components/ui/button-styles';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
+import { SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
 import { formatGuamDate } from '@/lib/utils';
 import { useSupportSession } from '@/lib/support-session';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
@@ -126,9 +128,15 @@ export function DemoAccess() {
         {!loadError && companies === null && <p role="status" className="text-sm text-neutral-600">Loading demo companies…</p>}
 
         {companies && companies.length === 0 && (
-          <div className="rounded-lg border border-neutral-200 bg-white p-4 text-sm text-neutral-700">
-            <p className="font-semibold text-neutral-900">No demo companies</p>
-            <p className="mt-1">This page lists approved emails once your organization has a demo company.</p>
+          <div className="space-y-3 rounded-lg border border-neutral-200 bg-white p-4 text-sm leading-6 text-neutral-700">
+            <h2 className="text-base font-semibold text-neutral-900">Your firm doesn’t have a demo company yet</h2>
+            <p>A demo company is a practice client with made-up workers and pay. Use it to train someone or show them Payroll without touching a real client.</p>
+            <p>Shimizu Technology sets it up for you. Once it’s ready, you choose here who can sign in to it.</p>
+            <a href={`mailto:${SHIMIZU_SUPPORT_EMAIL}?subject=${encodeURIComponent('Please set up a demo company')}`}
+              className={buttonClassName({}, 'w-full sm:w-auto')}>
+              Ask for a demo company
+            </a>
+            <p className="text-neutral-600">Or write to <span className="[overflow-wrap:anywhere]">{SHIMIZU_SUPPORT_EMAIL}</span>.</p>
           </div>
         )}
 

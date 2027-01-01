@@ -60,11 +60,17 @@ import {
   clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
 } from '@/services/timekeeping-workforce-exports';
-import { getClientWhosWorking, staffTimekeepingTodayApi, supervisorTimekeepingTodayApi } from '@/services/timekeeping-today';
+import {
+  getClientWhosWorking,
+  staffTimekeepingTodayApi,
+  supervisorTimekeepingTodayApi,
+  type WhosWorkingBoardData,
+  type WhosWorkingShiftRow,
+} from '@/services/timekeeping-today';
 import { clientCutoffApi, staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
 import { TimeLockPanel } from '@/components/timekeeping/TimeLockPanel';
 import { ClockOutDialog } from '@/components/timekeeping/ClockOutDialog';
-import { breakRulesFrom, clockOutSavedMessage, supervisorClockOut, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
+import { breakRulesFrom, clockOutFor, clockOutSavedMessage, clockOutTargetFrom, type ClockOutApi, type ClockOutTarget } from '@/services/timekeeping-supervisor-clock-out';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
 import {
   ShiftFixDrawer,
@@ -120,7 +126,7 @@ interface TimekeepingShiftReviewProps {
   cutoffApi?: TimekeepingCutoffApi;
   /** Where "See everyone" opens the full live board. Staff get their company's Today page by default. */
   todayPath?: string;
-  /** Clocks out a worker who forgot, from the shift panel. Time supervisors get it; staff use the Team page. */
+  /** Clocks out a worker who forgot, from the shift panel or who's in now. */
   clockOut?: ClockOutApi;
 }
 
@@ -308,8 +314,9 @@ function TimekeepingShiftReviewContent({
   onSelectTab,
   initialStatus,
   initialFlag,
-  clockOut = audience === 'supervisor' ? supervisorClockOut : undefined,
+  clockOut: clockOutApi,
 }: TimekeepingShiftReviewContentProps) {
+  const clockOut = useMemo(() => clockOutApi ?? clockOutFor(audience), [audience, clockOutApi]);
   const [clockOutTarget, setClockOutTarget] = useState<ClockOutTarget | null>(null);
   const clockOutReturnRef = useRef<HTMLElement | null>(null);
   const canAttest = audience !== 'supervisor';
@@ -1592,6 +1599,10 @@ function TimekeepingShiftReviewContent({
     [workspace],
   );
   const stillClockedInShift = stillClockedInShifts[0] ?? null;
+  const openFixClockOut = (row: WhosWorkingShiftRow, board: WhosWorkingBoardData): void => {
+    clockOutReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setClockOutTarget(clockOutTargetFrom(row, board));
+  };
   // Everyone still clocked in, not just the first: the server's open count also covers other pages.
   const stillClockedInTotal = Math.max(stillClockedInShifts.length, workspace?.summary.open_count ?? 0);
 
@@ -1810,12 +1821,14 @@ function TimekeepingShiftReviewContent({
         >
       {/* Who's in now comes first: the full board for a client manager (they have no Today page), one line for reviewers who do. */}
       {audience === 'client' ? (
-        <WhosInNowSection key={activeCompanyId ?? 'none'} load={getClientWhosWorking} refreshToken={panelRefreshToken} />
+        <WhosInNowSection key={activeCompanyId ?? 'none'} load={getClientWhosWorking} refreshToken={panelRefreshToken} onFixClockOut={openFixClockOut} />
       ) : (
         <WhosInNowStrip
           key={activeCompanyId ?? 'none'}
           load={audience === 'supervisor' ? supervisorTimekeepingTodayApi.getWhosWorking : staffTimekeepingTodayApi.getWhosWorking}
           refreshToken={panelRefreshToken}
+          onFixClockOut={openFixClockOut}
+          reviewersPath={audience === 'staff' && activeCompanyId !== null ? `/companies/${activeCompanyId}/timekeeping-assignments#review-groups` : undefined}
           todayPath={todayPath ?? (audience === 'staff' && activeCompanyId !== null ? `/companies/${activeCompanyId}/timekeeping-today` : undefined)}
         />
       )}
@@ -2521,20 +2534,18 @@ function TimekeepingShiftReviewContent({
       )}
 
       {/* Slide-over Fix / Details Drawer */}
-      {clockOut && (
-        <ClockOutDialog
-          target={clockOutTarget}
-          clockOut={clockOut}
-          returnFocusRef={clockOutReturnRef}
-          onClose={() => setClockOutTarget(null)}
-          onDone={(result, target) => {
-            setClockOutTarget(null);
-            showSavedFeedback(clockOutSavedMessage(result, target));
-            refreshPanels();
-            void loadWorkspaceRef.current({ preserveSelection: false });
-          }}
-        />
-      )}
+      <ClockOutDialog
+        target={clockOutTarget}
+        clockOut={clockOut}
+        returnFocusRef={clockOutReturnRef}
+        onClose={() => setClockOutTarget(null)}
+        onDone={(result, target) => {
+          setClockOutTarget(null);
+          showSavedFeedback(clockOutSavedMessage(result, target));
+          refreshPanels();
+          void loadWorkspaceRef.current({ preserveSelection: false });
+        }}
+      />
 
       <ShiftFixDrawer
         open={drawerOpen}
@@ -2553,7 +2564,7 @@ function TimekeepingShiftReviewContent({
         }}
         audience={audience}
         canAttest={canAttest}
-        onClockOut={clockOut && selectedShift?.employee ? () => {
+        onClockOut={selectedShift?.employee ? () => {
           const shift = selectedShift;
           const employee = shift.employee;
           if (!employee) return;
@@ -2564,11 +2575,14 @@ function TimekeepingShiftReviewContent({
             employeeId: employee.id, name: workerDisplayName(shift), shiftId: shift.id, clockedInAt: shift.effective.clocked_in_at,
             openBreak: openBreak ? { type: openBreak.break_type, label: openBreak.break_type_label, startedAt: openBreak.started_at } : null,
             breakRules: null,
+            forgotten: shift.stuck === true,
           });
           // The company's break limits come with Who's working; until (or unless) they load, the
           // dialog states the rule in general words.
           if (openBreak) {
-            void supervisorTimekeepingTodayApi.getWhosWorking().then((board) => {
+            const loadBoard = audience === 'client' ? getClientWhosWorking
+              : audience === 'supervisor' ? supervisorTimekeepingTodayApi.getWhosWorking : staffTimekeepingTodayApi.getWhosWorking;
+            void loadBoard().then((board) => {
               const rules = breakRulesFrom(board);
               if (rules) setClockOutTarget((current) => (current?.shiftId === shift.id ? { ...current, breakRules: rules } : current));
             }, () => undefined);

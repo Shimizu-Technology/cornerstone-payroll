@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -8,11 +8,13 @@ import type { Employee } from '@/types';
 type Entry = { id: number; name: string; active: boolean; occupation_code?: string | null };
 type Catalog = { departments: Entry[]; roles: Entry[]; codes: Record<string, string> };
 
-export function EmployeeOrganizationPanel({ companyId, isClient, employees, onSaved }: {
+export function EmployeeOrganizationPanel({ companyId, isClient, employees, onSaved, onClose }: {
   companyId: number;
   isClient: boolean;
   employees: Employee[];
   onSaved: () => void;
+  /** Opened from a menu: loads right away, and its button closes it. */
+  onClose?: () => void;
 }) {
   const onSavedRef = useRef(onSaved);
   useLayoutEffect(() => { onSavedRef.current = onSaved; }, [onSaved]);
@@ -61,6 +63,10 @@ export function EmployeeOrganizationPanel({ companyId, isClient, employees, onSa
     }
   }
 
+  const openedFromMenu = !!onClose;
+  const loadRef = useRef(() => run(load));
+  useEffect(() => { if (openedFromMenu) void loadRef.current(); }, [openedFromMenu]);
+
   function edit(id: string, entry?: Entry) {
     setEditId(id);
     setName(entry?.name ?? '');
@@ -108,10 +114,17 @@ export function EmployeeOrganizationPanel({ companyId, isClient, employees, onSa
 
   return (
     <section className="mb-6 space-y-3">
-      <Button type="button" variant="outline" aria-expanded={!!data} loading={busy && !data}
-        onClick={() => { if (data) { setData(undefined); setSelected([]); } else void run(load); }}>
-        Roles and departments
-      </Button>
+      {onClose
+        ? <div className="flex items-center justify-between gap-3">
+            <h2 className="font-semibold text-neutral-900">Roles and departments</h2>
+            <Button type="button" variant="outline" size="sm" autoFocus onClick={onClose}>Close</Button>
+          </div>
+        : <Button type="button" variant="outline" aria-expanded={!!data} loading={busy && !data}
+            onClick={() => { if (data) { setData(undefined); setSelected([]); } else void run(load); }}>
+            Roles and departments
+          </Button>}
+      {onClose && !data && !error && <p role="status" className="text-sm text-neutral-600">Loading roles and departments…</p>}
+      {onClose && !data && error && <Button type="button" variant="outline" onClick={() => void run(load)}>Try again</Button>}
       {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
       {data && (

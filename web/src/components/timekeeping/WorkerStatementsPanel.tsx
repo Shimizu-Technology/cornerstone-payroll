@@ -65,6 +65,11 @@ function failureMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+/** Newest first, so the stub the time clock promised is always the first row. */
+function newestFirst(statements: SendableStatement[]): SendableStatement[] {
+  return [...statements].sort((a, b) => b.pay_date.localeCompare(a.pay_date));
+}
+
 /** The inline "turn off this link" form inside the chooser. */
 type Revoking = { linkId: string; reason: string; error: string | null };
 
@@ -73,6 +78,8 @@ type Dialogue =
     step: 'choose';
     worker: StatementWorker;
     requestId: string | null;
+    /** Opened from a time clock request: the newest stub stays first and marked, sent or not. */
+    askedForLatest: boolean;
     data: WorkerStatements | null;
     error: string | null;
     sent: string | null;
@@ -128,7 +135,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
   const openChooser = async (worker: StatementWorker, requestId: string | null): Promise<void> => {
     setActionError(null);
     const seq = ++chooserSeq.current;
-    setDialogue({ step: 'choose', worker, requestId, data: null, error: null, sent: null, revoking: null });
+    setDialogue({ step: 'choose', worker, requestId, askedForLatest: requestId !== null, data: null, error: null, sent: null, revoking: null });
     try {
       const data = await statementsApi.getWorker(worker.employee_id);
       if (seq !== chooserSeq.current) return;
@@ -274,6 +281,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                 <li key={request.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
                     <p className="break-words font-medium text-neutral-900">{request.full_name}</p>
+                    <p className="text-sm font-medium text-neutral-800">Asked for: latest pay stub</p>
                     <p className="text-sm text-neutral-600">{askedLabel(request.requested_at)}</p>
                   </div>
                   {/* Close sits left and Send right, so Send stays under the finger as rows change. */}
@@ -319,7 +327,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                     {worker.email_on_file
                       ? <Badge variant="success">Email on file</Badge>
                       : <Badge variant="warning">No email on file</Badge>}
-                    {worker.open_request_id && <Badge variant="info">Asked for a stub</Badge>}
+                    {worker.open_request_id && <Badge variant="info">Asked for: latest pay stub</Badge>}
                   </p>
                 </div>
                 <div className="flex w-full shrink-0 justify-end sm:w-auto">
@@ -368,10 +376,16 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                 <p className="text-sm text-neutral-600">
                   {dialogue.data.sends_left_today === 1 ? '1 more link today.' : `${dialogue.data.sends_left_today} more links today.`}
                 </p>
-                <ul className="max-h-80 divide-y divide-neutral-100 overflow-y-auto">
-                  {dialogue.data.statements.map((statement) => (
-                    <li key={statement.id} className="flex items-center justify-between gap-3 py-2">
+                <ul className="max-h-80 divide-y divide-neutral-100 overflow-y-auto" aria-label="Pay stubs">
+                  {newestFirst(dialogue.data.statements).map((statement, index) => {
+                    const asked = dialogue.askedForLatest && index === 0;
+                    return (
+                    <li
+                      key={statement.id}
+                      className={`flex items-center justify-between gap-3 py-2 ${asked ? 'rounded-lg border border-primary-300 bg-primary-50 px-3' : dialogue.askedForLatest ? 'px-3' : ''}`}
+                    >
                       <div className="min-w-0">
+                        {asked && <Badge variant="info">Asked for: latest pay stub</Badge>}
                         <p className="font-medium text-neutral-900">Paid {dateLabel(statement.pay_date)}</p>
                         <p className="text-sm text-neutral-600">
                           {[periodLabel(statement), statement.sent_today > 0 ? `Sent ${statement.sent_today} today` : null].filter(Boolean).join(' · ')}
@@ -379,7 +393,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                       </div>
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant={asked ? 'primary' : 'secondary'}
                         className="shrink-0"
                         loading={busy === statement.id}
                         disabled={busy !== null || !statement.can_send || dialogue.data?.sends_left_today === 0}
@@ -389,7 +403,8 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                         Send
                       </Button>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               </>
             )}

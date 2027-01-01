@@ -70,6 +70,28 @@ describe('WorkerStatementsPanel (#880)', () => {
     expect(document.body.textContent).not.toMatch(/\$|@|https?:/);
   });
 
+  it('says which pay stub was asked for, and puts that one first, marked and ready to send', async () => {
+    const older = { ...KAI.statements[0], id: '499', pay_date: '2026-11-13', period_start: '2026-10-31', period_end: '2026-11-07' };
+    statementsApi.getWorker.mockResolvedValue({ ...KAI, statements: [older, KAI.statements[0]] });
+    renderPanel(statementsApi);
+    expect((await screen.findAllByText('Asked for: latest pay stub')).length).toBe(2); // the request and the worker's row
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send Kai Reyes a pay stub' }));
+    const list = await within(await screen.findByRole('dialog')).findByRole('list', { name: 'Pay stubs' });
+    const [first, second] = within(list).getAllByRole('listitem');
+    expect(first.textContent).toContain('Asked for: latest pay stub');
+    expect(first.textContent).toContain('Paid Nov 27, 2026');
+    expect(second.textContent).toContain('Paid Nov 13, 2026');
+    expect(second.textContent).not.toContain('Asked for');
+  });
+
+  it('marks no pay stub when nobody asked for one', async () => {
+    renderPanel(statementsApi);
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose a pay stub for Ana Cruz' }));
+    const list = await within(await screen.findByRole('dialog')).findByRole('list', { name: 'Pay stubs' });
+    expect(list.textContent).not.toContain('Asked for');
+  });
+
   it('closes a request only with a reason and shows a refused send plainly', async () => {
     statementsApi.dismiss.mockResolvedValue({ request: { ...HELP.requests[0], status: 'dismissed' } });
     statementsApi.send.mockRejectedValue(new ApiError('This pay stub has already been emailed 3 times today. Try again tomorrow.', 429));

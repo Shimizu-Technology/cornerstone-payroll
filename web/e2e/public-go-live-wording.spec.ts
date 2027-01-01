@@ -71,6 +71,7 @@ for (const width of [390, 1280]) {
       } },
     });
     await page.goto(`/companies/${companyId}/employee-app/switch`);
+    await page.getByText('Everything Payroll checks').click();
     const check = page.getByRole('listitem').filter({ hasText: 'Not needed while Self-service Form W-4 is off.' });
     await expect(check.getByText('To use it later, turn on Digital W-4 for this company in Modules first.')).toBeVisible();
     const row = page.getByText("Not needed for this client. To use it later, turn on Digital W-4 in Modules first. It's off now.");

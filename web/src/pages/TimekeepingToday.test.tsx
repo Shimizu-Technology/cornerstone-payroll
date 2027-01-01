@@ -216,7 +216,7 @@ describe('TimekeepingToday', () => {
     expect(within(workingList).queryByText('Ben Santos')).toBeNull();
     const breakList = screen.getByRole('list', { name: 'On break' });
     expect(within(breakList).getByText('Ben Santos')).toBeTruthy();
-    expect(within(breakList).getByText('May have forgotten to clock out')).toBeTruthy();
+    expect(within(breakList).getByText(/May have forgotten to clock out\./)).toBeTruthy();
     expect(within(breakList).getByText('15m')).toBeTruthy();
     // The worker's Phone and Kiosk say Lunch, so Today does too (WG-Fix-2).
     expect(within(breakList).getByText(/^Lunch since /)).toBeTruthy();

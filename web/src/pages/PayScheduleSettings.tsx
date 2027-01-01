@@ -16,7 +16,7 @@ import {
 import { companyOperatingProfilePath } from '@/lib/routes';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useInRouterContext } from 'react-router';
-import { AlertTriangle, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
 import { ClientDeadlinesCard, ComingPaydaysCard, ScrollToHash } from '@/components/payroll/ClientDeadlines';
 import { PaydayCalendarCard } from '@/components/payroll/PaydayCalendarCard';
@@ -555,9 +555,9 @@ export function PayScheduleSettings() {
   const firmDefaults = current?.firm_deadline_defaults ?? { client_files_due_days_before_payday: 4, client_approval_due_days_before_payday: 2, max_days_before_payday: 31 };
   const needsConfirmation = current?.pay_schedule.confirmation_status !== 'confirmed' || current?.workweek.confirmation_status !== 'confirmed';
   const sourceLabel = useMemo(() => ({
-    operator_confirmed: 'Operator confirmed',
-    production_inferred: 'Production inferred',
-    legacy_system_default: 'Legacy default',
+    operator_confirmed: 'Confirmed by your firm',
+    production_inferred: 'Worked out from past payrolls',
+    legacy_system_default: 'Not set up yet',
   }[current?.pay_schedule.source || 'legacy_system_default']), [current?.pay_schedule.source]);
 
   const openHistoryBeforeEffective = useMemo(() => {
@@ -776,7 +776,7 @@ export function PayScheduleSettings() {
     if (!form || busy || !canConfigure || baselineBlocksSave) return;
     const cutoffMinutes = timeToMinutes(form.payroll_cutoff_time);
     if (form.notes.trim().length < 5) {
-      setError('Add a short confirmation note identifying who confirmed the schedule or what source was used.');
+      setError('Say who confirmed this schedule, or where it came from, under Confirmation source / notes.');
       return;
     }
     if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 0 || cutoffMinutes > 1439) {
@@ -788,11 +788,11 @@ export function PayScheduleSettings() {
       return;
     }
     if (form.period_rule === 'biweekly' && !form.period_anchor_date) {
-      setError('Choose the first day of a known biweekly pay period so alternating weeks stay aligned.');
+      setError('Pick the first day of any two-week pay period you’re sure of.');
       return;
     }
     if (form.period_rule === 'biweekly' && new Date(`${form.period_anchor_date}T12:00:00`).getDay() !== form.period_start_weekday) {
-      setError(`The biweekly anchor must fall on ${WEEKDAYS[form.period_start_weekday]}.`);
+      setError(`The known period start date has to be a ${WEEKDAYS[form.period_start_weekday]}.`);
       return;
     }
     if (form.period_rule === 'semimonthly_nth_weekdays') {
@@ -934,7 +934,7 @@ export function PayScheduleSettings() {
       holidayRuleTouchedRef.current = false;
       setHolidayRuleTouched(false);
       setErrorConflict(false);
-      setSuccess('The new effective-dated schedule and legal workweek are confirmed. Existing payroll runs were not changed.');
+      setSuccess(`Saved. This schedule and workweek start ${formatDate(form.effective_on)}. Payrolls already made didn’t change.`);
     } catch (err) {
       if (requestGen !== settingsRequestGenRef.current) return;
       const status = typeof err === 'object' && err !== null && 'status' in err
@@ -1042,7 +1042,7 @@ export function PayScheduleSettings() {
   if (isReadOnlySummaryOnly) {
     return (
       <div className="min-w-0">
-        <Header title="Pay schedule & workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
+        <Header title="Pay schedule & workweek" description="Set when people are paid, what’s due before each payday, and the week used for overtime" />
         <div className="space-y-6 p-4 sm:p-6 lg:p-8">
           {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
@@ -1080,6 +1080,7 @@ export function PayScheduleSettings() {
           </div>)}
 
           {historyNotice}
+          {comingPaydays}
           <HashLanding ready />
           <fieldset disabled className="min-w-0 border-0 p-0" aria-label="Files due and Approve by (read-only)">
             {deadlinesCard(
@@ -1091,7 +1092,6 @@ export function PayScheduleSettings() {
               false,
             )}
           </fieldset>
-          {comingPaydays}
           {paydayCalendar}
         </div>
       </div>
@@ -1100,7 +1100,7 @@ export function PayScheduleSettings() {
 
   return (
     <div className="min-w-0">
-      <Header title="Pay schedule & workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
+      <Header title="Pay schedule & workweek" description="Set when people are paid, what’s due before each payday, and the week used for overtime" />
       <div className="space-y-6 p-4 pb-[calc(9rem+env(safe-area-inset-bottom))] sm:p-6 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] lg:p-8 lg:pb-32">
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>
@@ -1133,13 +1133,15 @@ export function PayScheduleSettings() {
             <div className="flex items-start gap-3">
               {needsConfirmation ? <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-700" /> : <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success-700" />}
               <div className="min-w-0">
-                <p className="font-semibold text-neutral-950">{needsConfirmation ? 'Employer confirmation is still needed' : 'Current configuration is confirmed'}</p>
-                <p className="mt-1 text-sm leading-6 text-neutral-600">The current source is shown explicitly so an inferred or legacy rule is never mistaken for an employer-confirmed schedule.</p>
+                <p className="font-semibold text-neutral-950">{readOnlyScheduleSummary}</p>
+                <p className="mt-1 text-sm leading-6 text-neutral-600">{needsConfirmation
+                  ? 'Nobody has confirmed this schedule with the client yet. Check each part below with them, then choose Confirm & save schedule.'
+                  : 'This schedule is confirmed. Change it below only if the client’s paydays change.'}</p>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
               <Badge variant={needsConfirmation ? 'warning' : 'success'}>{needsConfirmation ? 'Needs confirmation' : 'Confirmed'}</Badge>
-              <Badge variant="default">{sourceLabel}</Badge>
+              {needsConfirmation && <Badge variant="default">{sourceLabel}</Badge>}
             </div>
           </CardContent>
         </Card>
@@ -1153,6 +1155,7 @@ export function PayScheduleSettings() {
         {!canConfigure && <p id="pay-schedule-read-only" role="status" className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm leading-6 text-neutral-700"><strong>Read-only schedule.</strong> {readOnlyReason}</p>}
 
         {historyNotice}
+        {comingPaydays}
 
         <div className="max-w-sm space-y-2">
           <Label htmlFor="effective-on">Effective date</Label>
@@ -1171,6 +1174,7 @@ export function PayScheduleSettings() {
             value={form.effective_on}
             onChange={(event) => handleEffectiveOnChange(event.target.value)}
           />
+          <p className="text-sm leading-6 text-neutral-600">Changes start on this date. Payrolls already made stay the same.</p>
           {isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid && nthWeekdayEffectiveValidation.message && (
             <div id="effective-on-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
               <p>{nthWeekdayEffectiveValidation.message}</p>
@@ -1227,7 +1231,7 @@ export function PayScheduleSettings() {
           <Card className="min-w-0">
             <CardHeader>
               <div className="flex items-center gap-3"><CalendarClock className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Pay schedule</CardTitle></div>
-              <CardDescription>Controls how regular pay periods and paydays are scheduled. Manual dates remain available for exceptions and clients whose timing is not yet confirmed.</CardDescription>
+              <CardDescription>When pay periods start and end, and when people are paid.</CardDescription>
             </CardHeader>
             <CardContent className="grid min-w-0 gap-5 sm:grid-cols-2">
               <div className="min-w-0 space-y-2">
@@ -1321,7 +1325,7 @@ export function PayScheduleSettings() {
                 <div className="min-w-0 space-y-2 sm:col-span-2">
                   <Label htmlFor="period-anchor">Known period start date</Label>
                   <Input id="period-anchor" type="date" className="min-h-11" required value={form.period_anchor_date} onChange={(event) => setForm({ ...form, period_anchor_date: event.target.value })} />
-                  <p className="text-xs leading-5 text-neutral-500">Use the first day of any confirmed two-week pay period to keep alternating weeks aligned.</p>
+                  <p className="text-xs leading-5 text-neutral-500">Pick the first day of any two-week pay period you’re sure of. The rest are counted from it.</p>
                 </div>
               )}
               {isNthWeekday && (
@@ -1504,7 +1508,7 @@ export function PayScheduleSettings() {
           <Card className="min-w-0">
             <CardHeader>
               <div className="flex items-center gap-3"><Scale className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Legal overtime workweek</CardTitle></div>
-              <CardDescription>This fixed seven-day window controls overtime analysis. It is independent from weekly, biweekly, or semimonthly payroll dates.</CardDescription>
+              <CardDescription>The same seven days every week, used to work out overtime. It doesn’t change with the pay period.</CardDescription>
             </CardHeader>
             <CardContent className="grid min-w-0 gap-5 sm:grid-cols-2">
               <div className="min-w-0 space-y-2"><Label htmlFor="workweek-day">Workweek starts on</Label><Select id="workweek-day" className="min-h-11 w-full max-w-full" value={form.workweek_start_weekday} onChange={(event) => setForm({ ...form, workweek_start_weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select></div>
@@ -1513,13 +1517,13 @@ export function PayScheduleSettings() {
                 <Input id="workweek-time" type="time" className="min-h-11" value={form.workweek_start_time} disabled />
                 <p className="text-xs leading-5 text-neutral-500">
                   {form.workweek_start_time === '00:00'
-                    ? 'Midnight is required while payroll imports contain work dates rather than clock timestamps.'
-                    : `This legacy ${form.workweek_start_time} boundary is not supported by date-only records. Saving establishes a midnight boundary.`}
+                    ? 'Always midnight.'
+                    : `This is an old ${form.workweek_start_time} start. Saving changes it to midnight.`}
                 </p>
               </div>
               <div className="min-w-0 space-y-2 sm:col-span-2"><Label htmlFor="schedule-notes">Confirmation source / notes</Label><Textarea id="schedule-notes" required value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Who confirmed these settings, and what source was used?" /></div>
               <div className="min-w-0 space-y-2 sm:col-span-2">
-                <p className="text-sm text-neutral-600">To confirm a workweek for a draft whose pay period has ended, use the period’s start date. Apply the confirmation from the draft after saving.</p>
+                <p className="text-sm text-neutral-600">A draft payroll says its workweek isn’t confirmed? Set the Effective date above to that pay period’s first day, then confirm just the workweek. The pay schedule stays as it is.</p>
                 <Button type="button" variant="outline" className="min-h-11" onClick={() => void confirmWorkweek()}>Confirm workweek only</Button>
               </div>
             </CardContent>
@@ -1527,16 +1531,11 @@ export function PayScheduleSettings() {
         </fieldset>
 
         <HashLanding ready />
-        {comingPaydays}
         {paydayCalendar}
-
-        <Card className="border-primary-100 bg-primary-50/30">
-          <CardContent className="flex items-start gap-3 py-5"><History className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" /><div><p className="font-semibold text-neutral-950">Saving creates a new effective-dated record</p><p className="mt-1 text-sm leading-6 text-neutral-600">Prior settings and completed payroll remain intact. This confirmation does not recalculate payroll, change historical dates, or add employee hours.</p></div></CardContent>
-        </Card>
       </div>
 
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-neutral-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_40px_-28px_rgba(15,23,42,0.6)] backdrop-blur sm:px-6 lg:left-[var(--sidebar-width,0px)]">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3"><p className="hidden text-sm text-neutral-500 sm:block">Existing payroll runs will not be recalculated.</p><div className="ml-auto grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto"><Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel</Button><Button className="min-w-0" type="button" onClick={() => void save()} disabled={busy || !canConfigure || baselineBlocksSave}>{saving ? 'Saving…' : 'Confirm & save schedule'}</Button></div></div>
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3"><p className="hidden text-sm text-neutral-500 sm:block">Payrolls already made won’t change.</p><div className="ml-auto grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto"><Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel</Button><Button className="min-w-0" type="button" onClick={() => void save()} disabled={busy || !canConfigure || baselineBlocksSave}>{saving ? 'Saving…' : 'Confirm & save schedule'}</Button></div></div>
       </div>
     </div>
   );

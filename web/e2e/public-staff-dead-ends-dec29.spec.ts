@@ -215,14 +215,14 @@ for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     await baseRoutes(page, inboxRoutes);
     await page.goto('/app/client-inbox');
-    await expect(page.getByText('No messages, files or requests are waiting on staff.')).toBeVisible();
+    await expect(page.getByText('You’re caught up. No messages, files or requests are waiting on staff.')).toBeVisible();
     await check(page.getByText('1 unread item is already handled, so “Waiting on staff” doesn’t list it.')).toBeVisible();
     const waiting = page.getByRole('button', { name: /Payroll Dec 21, 2026 – Jan 3, 2027/ });
     await check(waiting).toBeVisible();
     if (width === 1280 && PREFIX !== 'before-') await waiting.scrollIntoViewIfNeeded();
     await shot(page, 'inbox-waiting', width, true);
     await page.goto('/app/client-inbox?status=handled');
-    await check(page.getByText(/Handled: the payroll was sent to the client again · Dec 28, 2026/)).toBeVisible();
+    await check(page.getByText(/Handled: the payroll was sent to the client again · Dec 28/)).toBeVisible();
     await shot(page, 'inbox-handled', width, true);
     if (PREFIX === 'before-') return;
     await page.goto('/app/client-inbox');

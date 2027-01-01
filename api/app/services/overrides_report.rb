@@ -463,13 +463,43 @@ class OverridesReport
 
   def payroll_intake
     scope = source(PayrollIntakeRow).where.not(staff_overrides: {})
-      .preload(:dispositioned_by, :applied_payroll_item, payroll_intake_session: :applied_by)
+      .preload(:employee, :dispositioned_by, :applied_payroll_item, payroll_intake_session: :applied_by)
     select_rows(:payroll_intake, scope, at: "COALESCE(dispositioned_at, payroll_intake_rows.updated_at)") do |record|
       session = record.payroll_intake_session
       period_id = record.target_pay_period_id || record.applied_payroll_item&.pay_period_id || session.pay_period_id
-      { description: "Imported payroll row #{record.position} adjusted", actor: (record.dispositioned_by || session.applied_by)&.name,
-        reason: nil, path: pay_run(record.company_id, period_id) }
+      { description: "#{record.employee&.full_name || record.source_employee_name} · #{intake_changes(record.staff_overrides)}",
+        actor: (record.dispositioned_by || session.applied_by)&.name, reason: record.disposition_reason, path: pay_run(record.company_id, period_id) }
     end
+  end
+
+  INTAKE_CHANGES = {
+    "regular_hours" => "regular hours", "overtime_hours" => "overtime hours", "week1_hours" => "week 1 hours",
+    "week2_hours" => "week 2 hours", "pto_hours" => "PTO hours", "holiday_hours" => "holiday hours",
+    "reported_tips" => "reported tips", "week1_tips" => "week 1 tips", "week2_tips" => "week 2 tips",
+    "tips_paid_out" => "tips already paid", "loan_deduction" => "loan deduction", "bonus" => "bonus"
+  }.freeze
+  INTAKE_MONEY = %w[reported_tips week1_tips week2_tips tips_paid_out loan_deduction bonus].freeze
+  private_constant :INTAKE_CHANGES, :INTAKE_MONEY
+
+  # What staff changed on one person's imported payroll, in words. The
+  # imported figure isn't kept once the payroll is saved, so only the value
+  # staff set is named.
+  def intake_changes(overrides)
+    set = INTAKE_CHANGES.filter_map do |key, label|
+      value = overrides[key]
+      next if value.blank?
+
+      number = BigDecimal(value.to_s, exception: false)
+      shown = if number.nil? then value
+      elsif INTAKE_MONEY.include?(key) then ActiveSupport::NumberHelper.number_to_currency(number)
+      else number.to_s("F").delete_suffix(".0")
+      end
+      "#{label} to #{shown}"
+    end
+    return "imported payroll, set #{set.to_sentence}" if set.any?
+    return "imported payroll, warnings accepted" if ActiveModel::Type::Boolean.new.cast(overrides["acknowledge_warnings"])
+
+    "imported payroll, changed by staff"
   end
 
   def historical_cutover

@@ -385,20 +385,19 @@ async function expectTappableInView(page: Page, target: Locator) {
   expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
   expect(box.height).toBeGreaterThanOrEqual(44);
 }
-/** All five Organization Package tabs show without scrolling sideways; on a phone each is a 44px target and a repeat tap moves nothing (UI-07). */
+/** The five firm settings tabs stay on one line that scrolls by itself, with the open tab in view; on a phone each is a 44px target and a repeat tap moves nothing (UI-07). */
 async function expectTabsInView(page: Page, width: number) {
   const tablist = page.getByRole('tablist', { name: 'Organization settings' });
   const tabs = await tablist.getByRole('tab').all();
   expect(tabs).toHaveLength(5);
-  expect(await tablist.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
-  for (const tab of tabs) {
-    const box = (await tab.boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-    if (width < 640) expect(box.height).toBeGreaterThanOrEqual(44);
-  }
+  const boxes = await Promise.all(tabs.map(async (tab) => (await tab.boundingBox())!));
+  expect(new Set(boxes.map((box) => Math.round(box.y))).size).toBe(1);
+  if (width < 640) for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(44);
+  else expect(boxes.at(-1)!.x + boxes.at(-1)!.width).toBeLessThanOrEqual(width);
   const selected = tablist.getByRole('tab', { selected: true });
-  const before = await selected.boundingBox();
+  const before = (await selected.boundingBox())!;
+  expect(before.x).toBeGreaterThanOrEqual(0);
+  expect(before.x + before.width).toBeLessThanOrEqual(width);
   await selected.click();
   expect(await selected.boundingBox()).toEqual(before);
 }
@@ -831,7 +830,7 @@ for (const width of retestWidths) {
     await mockApi(page, baseWorld({ checklistOff: true }));
     await retestViewport(page, width);
     await page.goto('/settings/organization-package');
-    await expect(page.getByRole('tab', { name: 'Organization package' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Firm defaults' })).toBeVisible();
     await page.keyboard.press('Control+k');
     const search = page.getByRole('textbox', { name: 'Find a page or client' });
     await expect(search).toBeFocused();
