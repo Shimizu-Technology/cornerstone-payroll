@@ -13,7 +13,7 @@ export const START_FORMS: readonly { value: string; label: string; type: TaxRetu
 ];
 export const OTHER_FORM = 'other';
 
-/** A letter has its own form (New notice response), so it isn't one of these. */
+/** A letter has its own form (Log a letter), so it isn't one of these. */
 export const OTHER_RETURN_TYPES: readonly TaxReturnType[] = ['amended', 'prior_year', 'extension', 'individual', 'business', 'other'];
 
 export const MAX_PAPERS = 20;
@@ -175,7 +175,7 @@ export function checkStartDraft(draft: StartDraft, today: string = guamToday()):
 const text = (value: string) => value.trim() || null;
 const optionalId = (value: string) => (value ? Number(value) : null);
 
-function clientFrom(draft: StartDraft): TaxClientInput {
+export function startClientInput(draft: StartDraft): TaxClientInput {
   const names: TaxClientInput = draft.client_type === 'individual'
     ? {
       first_name: text(draft.first_name), last_name: text(draft.last_name), business_name: text(draft.business_name),
@@ -196,7 +196,7 @@ export function startInput(draft: StartDraft, stages: TaxWorkflowStage[], today?
     request_key: draft.key,
     ...(draft.who === 'have'
       ? { tax_client_id: draft.tax_client_id as number }
-      : { client: clientFrom(draft), confirmed_client_ids: draft.confirmed_client_ids }),
+      : { client: startClientInput(draft), confirmed_client_ids: draft.confirmed_client_ids }),
     tax_return: {
       tax_year: Number(draft.tax_year), return_type: startReturnType(draft),
       form_type: form === OTHER_FORM ? text(draft.other_form) : form,

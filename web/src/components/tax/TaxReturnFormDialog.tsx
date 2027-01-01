@@ -6,8 +6,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import {
-  defaultTaxYear, errorCode, JURISDICTION_LABELS, newReturnDraftKey, NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, readTaxSession,
-  RETURN_TYPE_LABELS, validationMessage, writeTaxSession,
+  errorCode, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS, validationMessage,
 } from '@/lib/tax-practice';
 import {
   taxPracticeApi, type TaxJurisdiction, type TaxNoticeCategory, type TaxPersonReference, type TaxPriority,
@@ -16,21 +15,18 @@ import {
 import { TaxNoticeRoutingCue } from './TaxNoticeRoutingCue';
 import { useTaxPractice } from './TaxPracticeContext';
 import { FieldGroup, Segmented, TaxDialog } from './TaxFormParts';
-import { ClientPicker, PersonSelect } from './TaxPickers';
+import { PersonSelect } from './TaxPickers';
 
 const RETURN_TYPES: TaxReturnType[] = ['individual', 'business', 'amended', 'prior_year', 'extension', 'notice', 'other'];
 const JURISDICTIONS: TaxJurisdiction[] = ['guam', 'federal', 'both', 'other'];
 
 interface ReturnDraft {
-  tax_client_id: number | null;
-  client_name: string;
   tax_year: string;
   return_type: TaxReturnType;
   form_type: string;
   jurisdiction: TaxJurisdiction;
   priority: TaxPriority;
   due_on: string;
-  stage_id: string;
   assigned_to_id: string;
   reviewed_by_id: string;
   notice_category: TaxNoticeCategory;
@@ -40,38 +36,17 @@ interface ReturnDraft {
   notes: string;
 }
 
-function emptyDraft(returnType: TaxReturnType = 'individual'): ReturnDraft {
-  return {
-    tax_client_id: null, client_name: '', tax_year: defaultTaxYear(), return_type: returnType, form_type: '',
-    // A notice comes from one agency. A return starts as both, like every other return in the practice, so nobody files short by missing it.
-    jurisdiction: returnType === 'notice' ? 'guam' : 'both',
-    priority: 'normal', due_on: '', stage_id: '', assigned_to_id: '', reviewed_by_id: '', notice_category: 'income_tax',
-    notice_number: '', notice_received_on: '', payroll_notice_reference: '', notes: '',
-  };
-}
-
 function draftFromReturn(record: TaxReturnDetail): ReturnDraft {
   return {
-    tax_client_id: record.tax_client_id, client_name: record.client_display_name ?? '', tax_year: String(record.tax_year),
+    tax_year: String(record.tax_year),
     return_type: record.return_type as TaxReturnType, form_type: record.form_type ?? '', jurisdiction: record.jurisdiction as TaxJurisdiction,
-    priority: record.priority ?? 'normal', due_on: record.due_on ?? '', stage_id: record.stage ? String(record.stage.id) : '',
+    priority: record.priority ?? 'normal', due_on: record.due_on ?? '',
     assigned_to_id: record.assigned_to?.id ? String(record.assigned_to.id) : '',
     reviewed_by_id: record.reviewed_by?.id ? String(record.reviewed_by.id) : '',
     notice_category: record.notice_category ?? 'income_tax', notice_number: record.notice_number ?? '',
     notice_received_on: record.notice_received_on ?? '', payroll_notice_reference: record.payroll_notice_reference ?? '',
     notes: record.notes ?? '',
   };
-}
-
-function readDraft(key: string): ReturnDraft | null {
-  const raw = readTaxSession(key);
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? { ...emptyDraft(), ...(parsed as Partial<ReturnDraft>) } : null;
-  } catch {
-    return null;
-  }
 }
 
 const text = (value: string) => value.trim() || null;
@@ -97,19 +72,12 @@ function payloadFrom(draft: ReturnDraft): TaxReturnInput {
   };
 }
 
-type FieldErrors = Partial<Record<'client' | 'tax_year', string>>;
+type FieldErrors = Partial<Record<'tax_year', string>>;
 
 /** Assignable staff come from Tax Practice staff grants and practice returns, plus "Me" and whoever is already chosen. */
 interface TaxReturnFormDialogProps {
   open: boolean;
-  /** Edit this return; without one the dialog creates a return. */
-  taxReturn?: TaxReturnDetail | null;
-  /** For a new return: start with this client (from the client's page). */
-  clientId?: number | null;
-  /** The client's name, once it has loaded. */
-  clientName?: string;
-  /** For a new return: start as a Notice Response. */
-  startAsNotice?: boolean;
+  taxReturn: TaxReturnDetail;
   focusDueDate?: boolean;
   stages: TaxWorkflowStage[];
   people?: TaxPersonReference[];
@@ -117,19 +85,15 @@ interface TaxReturnFormDialogProps {
   onSaved: (saved: TaxReturnDetail) => void;
 }
 
-export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, startAsNotice = false, focusDueDate = false, stages, people = [], onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
-  const creating = !taxReturn;
+export function TaxReturnFormDialog({ open, taxReturn, focusDueDate = false, people = [], onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
   const context = useTaxPractice();
-  const draftKey = newReturnDraftKey(context);
-  const [draft, setDraft] = useState<ReturnDraft>(emptyDraft());
-  const [restored, setRestored] = useState(false);
+  const [draft, setDraft] = useState(() => draftFromReturn(taxReturn));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const dueDateRef = useRef<HTMLInputElement>(null);
   const notice = draft.return_type === 'notice';
-  const activeStages = stages.filter((stage) => stage.is_active);
 
   useEffect(() => {
     if (!open || !focusDueDate || !notice) return;
@@ -147,57 +111,22 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
       filledFrom.current = null;
       return;
     }
-    if (taxReturn && filledFrom.current === taxReturn.id) return;
-    filledFrom.current = taxReturn?.id ?? null;
+    if (filledFrom.current === taxReturn.id) return;
+    filledFrom.current = taxReturn.id;
     setErrors({});
     setFailure(undefined);
-    if (taxReturn) {
-      setDraft(draftFromReturn(taxReturn));
-      setRestored(false);
-      return;
-    }
-    let stored = readDraft(draftKey);
-    // A draft started for another client (or for no client yet) never carries its year, form, notes or
-    // notice details over to this one.
-    if (stored && clientId && stored.tax_client_id !== clientId) {
-      writeTaxSession(draftKey, null);
-      stored = null;
-    }
-    // A saved draft keeps its details, but the button pressed decides return or notice response.
-    if (stored && startAsNotice !== (stored.return_type === 'notice')) {
-      stored = { ...stored, return_type: startAsNotice ? 'notice' : 'individual' };
-    }
-    const base = stored ?? emptyDraft(startAsNotice ? 'notice' : 'individual');
-    setDraft(clientId && base.tax_client_id !== clientId ? { ...base, tax_client_id: clientId, client_name: '' } : base);
-    setRestored(Boolean(stored));
-  }, [open, taxReturn, draftKey, clientId, startAsNotice]);
-
-  // The client's name arrives after the dialog opens when it starts from the client's page.
-  useEffect(() => {
-    if (!clientId || !clientName) return;
-    setDraft((current) => (current.tax_client_id === clientId && current.client_name !== clientName ? { ...current, client_name: clientName } : current));
-  }, [clientId, clientName]);
+    setDraft(draftFromReturn(taxReturn));
+  }, [open, taxReturn]);
 
   const update = (changes: Partial<ReturnDraft>) => {
-    setDraft((current) => {
-      const next = { ...current, ...changes };
-      if (creating) writeTaxSession(draftKey, JSON.stringify(next));
-      return next;
-    });
-    if (changes.tax_client_id) setErrors((current) => ({ ...current, client: undefined }));
-    if (changes.tax_year !== undefined) setErrors((current) => ({ ...current, tax_year: undefined }));
-  };
-
-  const close = () => {
-    if (creating) writeTaxSession(draftKey, null);
-    onClose();
+    setDraft((current) => ({ ...current, ...changes }));
+    if (changes.tax_year !== undefined) setErrors({});
   };
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (savingRef.current) return;
     const found: FieldErrors = {};
-    if (creating && !draft.tax_client_id) found.client = 'Choose the client this return is for.';
     const year = Number(draft.tax_year);
     if (!Number.isInteger(year) || year < 1990 || year > 2100) found.tax_year = 'Enter a four-digit tax year.';
     setErrors(found);
@@ -209,13 +138,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
     setSaving(true);
     setFailure(undefined);
     try {
-      const saved = taxReturn
-        ? await taxPracticeApi.updateReturn(taxReturn.id, payloadFrom(draft))
-        : await taxPracticeApi.createReturn({
-          ...payloadFrom(draft), tax_client_id: draft.tax_client_id as number, tax_year: year, return_type: draft.return_type,
-          tax_workflow_stage_id: optionalId(draft.stage_id),
-        });
-      if (creating) writeTaxSession(draftKey, null);
+      const saved = await taxPracticeApi.updateReturn(taxReturn.id, payloadFrom(draft));
       onSaved(saved);
     } catch (error) {
       const code = errorCode(error);
@@ -230,11 +153,8 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
     }
   }
 
-  const formId = creating ? 'tax-return-new-form' : 'tax-return-edit-form';
-  const title = creating ? (notice ? 'New notice response' : 'New tax return') : `Edit ${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}`;
-  const description = creating
-    ? notice ? 'Save the notice to open Documents. Add the letter there, then enter the due date after reading it.' : 'Add the basics now. Fees, documents and income sources are added on the return’s page.'
-    : 'Changes save for everyone on your Tax team and show in the return’s history.';
+  const formId = 'tax-return-edit-form';
+  const title = `Edit ${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}`;
 
   return (
     <TaxDialog
@@ -243,24 +163,14 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
       busy={saving}
       wide
       title={title}
-      description={description}
+      description="Changes save for everyone on your Tax team and show in the return’s history."
       footer={<>
-        <Button type="button" variant="ghost" onClick={creating ? close : onClose} disabled={saving}>Cancel</Button>
-        <Button type="submit" form={formId} loading={saving}>{creating ? (notice ? 'Create notice response' : 'Create return') : 'Save changes'}</Button>
+        <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
+        <Button type="submit" form={formId} loading={saving}>Save changes</Button>
       </>}
     >
       <form id={formId} noValidate onSubmit={(event) => { void submit(event); }} className="space-y-6">
-        {creating && notice && draft.due_on && <Alert tone="info">We’ll keep the due date you entered. You can change it after reading the letter.</Alert>}
-        {restored && <Alert tone="info">We kept the return you were creating. Pick up where you left off, or cancel to discard it.</Alert>}
         {failure && <Alert tone="error">{failure}</Alert>}
-        {creating && (
-          <ClientPicker
-            value={draft.tax_client_id}
-            name={draft.client_name}
-            error={errors.client}
-            onPick={(picked) => update({ tax_client_id: picked?.id ?? null, client_name: picked?.display_name ?? '' })}
-          />
-        )}
         <FieldGroup title="Return">
           <div className="grid gap-3 sm:grid-cols-2">
             <Select label="Type" value={draft.return_type} onChange={(event) => update({ return_type: event.target.value as TaxReturnType })}>
@@ -272,12 +182,6 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
             </Select>
             <Input label="Form (optional)" placeholder="For example 1040" autoComplete="off" value={draft.form_type} onChange={(event) => update({ form_type: event.target.value })} />
             {!notice && <Input label="Due date" type="date" value={draft.due_on} helperText="The day it’s due in Guam time." onChange={(event) => update({ due_on: event.target.value })} />}
-            {creating && (
-              <Select label="Starting stage" value={draft.stage_id} onChange={(event) => update({ stage_id: event.target.value })}>
-                <option value="">No stage yet</option>
-                {activeStages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}</option>)}
-              </Select>
-            )}
           </div>
           <Segmented<TaxPriority>
             label="Priority"
@@ -296,7 +200,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
               <Input label="Notice number (optional)" placeholder="For example CP2000" autoComplete="off" value={draft.notice_number} onChange={(event) => update({ notice_number: event.target.value })} />
               <Input label="Date received (optional)" type="date" value={draft.notice_received_on} onChange={(event) => update({ notice_received_on: event.target.value })} />
               <Input label="Payroll notice reference (optional)" helperText="Only for a letter that also covers payroll." autoComplete="off" value={draft.payroll_notice_reference} onChange={(event) => update({ payroll_notice_reference: event.target.value })} />
-              {!creating && <Input ref={dueDateRef} label="Due date" type="date" value={draft.due_on} helperText="Use the due date on the letter, in Guam time." onChange={(event) => update({ due_on: event.target.value })} />}
+              {<Input ref={dueDateRef} label="Due date" type="date" value={draft.due_on} helperText="Use the due date on the letter, in Guam time." onChange={(event) => update({ due_on: event.target.value })} />}
             </div>
           </FieldGroup>
         )}

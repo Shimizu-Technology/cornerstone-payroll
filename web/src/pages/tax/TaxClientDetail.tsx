@@ -20,7 +20,7 @@ import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
 import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import {
   CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, isReturnLate, JURISDICTION_LABELS,
-  RETURN_TYPE_LABELS, askForDocumentPath, errorCode, taxClientPath, taxReturnPath, validationMessage,
+  RETURN_TYPE_LABELS, TAX_LETTERS_PATH, askForDocumentPath, errorCode, taxClientPath, taxReturnPath, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -65,8 +65,8 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
           <p className="text-sm text-neutral-600">Every return and notice response your practice has for this client, newest first. All dates and times are Guam time.</p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Link to={clientReturnsPipelinePath(clientId, 'notice')} className={secondaryLink}>
-            <Mail aria-hidden="true" className="mr-2 h-4 w-4" />New notice response
+          <Link to={`${TAX_LETTERS_PATH}?client=${clientId}&new=1`} className={secondaryLink}>
+            <Mail aria-hidden="true" className="mr-2 h-4 w-4" />Log a letter
           </Link>
           <Link to={clientReturnsPipelinePath(clientId, 'return')} className={secondaryLink}>
             <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return

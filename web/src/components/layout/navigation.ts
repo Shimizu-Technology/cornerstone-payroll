@@ -115,7 +115,7 @@ import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import type { TaxPracticeContext } from '@/services/tax-practice';
 import {
   TAX_AUDIT_LOG_PATH, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_HOME_PATH, TAX_IMPORT_PATH, TAX_OPERATIONS_PATH,
-  TAX_RETURNS_PATH, TAX_SERVICE_TYPES_PATH, TAX_SETTINGS_PATH, TAX_STAGES_PATH, TAX_TRANSMITTALS_PATH,
+  TAX_LETTERS_PATH, TAX_RETURNS_PATH, TAX_SERVICE_TYPES_PATH, TAX_SETTINGS_PATH, TAX_STAGES_PATH, TAX_TRANSMITTALS_PATH,
 } from '@/lib/tax-practice';
 import { TAX_INTAKE_PATH } from '@/components/tax/intake/intakeCopy';
 import type { CompanyListItem } from '@/services/api';
@@ -363,7 +363,6 @@ export function canUseTaxNavigation(
 }
 
 const canAdministerTax = (ctx: NavigationContext) => canUseTaxNavigation(ctx) && ctx.taxContext?.tax_role === 'admin';
-const isLetterFilter = (params: URLSearchParams) => params.get('type') === 'notice';
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
@@ -1731,7 +1730,6 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: canUseTaxNavigation,
     icon: FileStack,
     matchPrefix: true,
-    matchesSearch: (params) => !isLetterFilter(params),
     keywords: ['tax returns', 'tax preparation', 'filing'],
   },
   {
@@ -1754,10 +1752,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     description: 'Open letters from tax agencies for your tax clients.',
     group: 'tax',
     scope: 'tax',
-    href: () => `${TAX_RETURNS_PATH}?type=notice`,
+    href: () => TAX_LETTERS_PATH,
     visible: canUseTaxNavigation,
     icon: MailOpen,
-    matchesSearch: isLetterFilter,
     keywords: ['tax letters', 'notice responses'],
   },
   {

@@ -11,6 +11,13 @@ export const TAX_CLIENTS_PATH = '/tax/clients';
 export const taxClientPath = (id: number, tab?: string) => `/tax/clients/${id}${tab ? `/${tab}` : ''}`;
 export const TAX_SETUP_PATH = '/settings/tax-practice';
 export const TAX_RETURNS_PATH = '/tax/returns';
+export const TAX_LETTERS_PATH = '/tax/letters';
+export const PAYROLL_LETTERS_PATH = '/app/agency-notices';
+export const TAX_LETTER_ROUTING = 'If one letter covers both, log each part where it belongs and add the payroll letter reference here.';
+
+export const LETTER_AGENCIES: Record<string, string> = {
+  guam_drt: 'DRT', guam: 'DRT', irs: 'IRS', federal: 'IRS', ssa: 'Social Security', guam_dol: 'Guam DOL', both: 'DRT and IRS', other: 'Other agency',
+};
 export const TAX_STAGES_PATH = '/tax/stages';
 export const TAX_SERVICE_TYPES_PATH = '/tax/service-types';
 export const TAX_IMPORT_PATH = '/tax/import';
@@ -31,7 +38,7 @@ export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/
 /** The return's Documents tab with "Ask for a document" open. */
 export const askForDocumentPath = (id: number) => `${taxReturnPath(id, 'documents')}?ask=1`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
-export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
+export const clientReturnsPipelinePath = (clientId: number, create?: 'return') =>
   `${TAX_RETURNS_PATH}?client=${clientId}${create ? `&new=${create}` : ''}`;
 /**
  * Every Tax Practice sessionStorage key starts with "tax-practice:" (sign-out
@@ -52,7 +59,6 @@ export const newClientDraftKey = (scope: TaxStorageScope) => storageKey(scope, '
 export const returnListReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'return-list-search');
 
 /** The unsaved new-return draft. */
-export const newReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-return-draft');
 
 /** Where the unsaved "New return" form is kept: the return, whoever it's for and the papers, never a birth date. */
 export const startReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'start-return-draft');

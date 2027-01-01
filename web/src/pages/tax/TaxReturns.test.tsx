@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +39,7 @@ function renderList(path = '/tax/returns') {
         <Routes>
           <Route path="/tax/returns" element={<><TaxReturns /><Where /></>} />
           <Route path="/tax/returns/:returnId/:tab?" element={<Where />} />
+          <Route path="/tax/letters" element={<Where />} />
         </Routes>
       </TaxPracticeContextProvider>
     </MemoryRouter>,
@@ -67,13 +68,13 @@ function serverNowHas(...items: TaxReturnSummary[]): void {
 
 describe('Returns pipeline', () => {
   it('reads every filter from the URL, so back and reload land on the same list', async () => {
-    renderList('/tax/returns?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
+    renderList('/tax/returns?year=2026&stage=1&type=individual&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
     await screen.findByRole('table', { name: 'Returns' });
     expect(mocks.api.listReturns).toHaveBeenCalledWith({
-      tax_year: 2026, tax_workflow_stage_id: 1, return_type: 'notice', jurisdiction: 'guam', payment_status: 'unpaid',
+      tax_year: 2026, tax_workflow_stage_id: 1, return_type: 'individual', jurisdiction: 'guam', payment_status: 'unpaid',
       assigned_to_id: 3, tax_client_id: 5, state: 'all', page: 2, per_page: 50,
     }, expect.any(AbortSignal));
-    expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
+    expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=individual&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
   });
 
   it('mentions Guam time once in the subtitle, keeps the table header clean and sticky', async () => {
@@ -94,10 +95,10 @@ describe('Returns pipeline', () => {
     // The six dropdowns sit behind More filters so the chip row stays one line on a phone.
     expect(screen.queryByLabelText('Type')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
-    await userEvent.selectOptions(screen.getByLabelText('Type'), 'notice');
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=notice'));
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'individual');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=individual'));
     await userEvent.click(screen.getByRole('button', { name: 'Assigned to me' }));
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=notice&assigned=me'));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=individual&assigned=me'));
     await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
     expect(screen.getByLabelText('1 active')).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Quick return filters' }).className).toContain('flex-nowrap');
@@ -113,41 +114,13 @@ describe('Returns pipeline', () => {
     expect(links.some((link) => link.getAttribute('href') === '/tax/clients/5/returns')).toBe(true);
   });
 
-  it('opens the new notice response form with the routing cue from the URL', async () => {
-    renderList('/tax/returns?new=notice');
-    const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
-    expect(within(dialog).getByRole('region', { name: 'Where this notice belongs' })).toBeTruthy();
-    expect(within(dialog).getByLabelText('Kind of notice')).toBeTruthy();
-  });
-
-  it('opens Documents after creating a notice response so staff can read the letter before setting its due date', async () => {
-    mocks.api.createReturn.mockResolvedValue(summary({ return_type: 'notice', due_on: null }));
-    renderList('/tax/returns?new=notice&client=5');
-    const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
-    expect(within(dialog).queryByLabelText('Due date')).toBeNull();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create notice response' }));
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns/71/documents'));
-    expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ return_type: 'notice', due_on: null }));
-  });
-
-  it('keeps a due date entered while the notice form was set to another type', async () => {
-    mocks.api.createReturn.mockResolvedValue(summary({ return_type: 'notice', due_on: '2027-04-15' }));
-    renderList('/tax/returns?new=notice&client=5');
-    const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
-    await userEvent.selectOptions(within(dialog).getByLabelText('Type'), 'individual');
-    fireEvent.change(within(dialog).getByLabelText('Due date'), { target: { value: '2027-04-15' } });
-    await userEvent.selectOptions(within(dialog).getByLabelText('Type'), 'notice');
-    expect(within(dialog).getByText(/keep the due date you entered/)).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create notice response' }));
-    expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({ return_type: 'notice', due_on: '2027-04-15' }));
-  });
-
-  it('titles the dialog New notice response even when a saved return draft is restored', async () => {
-    sessionStorage.setItem('tax-practice:3:1:new-return-draft', JSON.stringify({ return_type: 'individual', form_type: '1040' }));
-    renderList('/tax/returns?new=notice');
-    const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
-    expect(within(dialog).getByLabelText('Kind of notice')).toBeTruthy();
-    expect(screen.queryByRole('dialog', { name: 'New return' })).toBeNull();
+  it('redirects old letter list and creation links, keeping the client filter', async () => {
+    const view = renderList('/tax/returns?client=5&type=notice&year=2026');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/letters?client=5'));
+    expect(mocks.api.listReturns).not.toHaveBeenCalled();
+    view.unmount();
+    renderList('/tax/returns?client=5&new=notice');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/letters?client=5&new=1'));
   });
 
   it('opens the new return for the client whose page it came from, and then the return it started', async () => {

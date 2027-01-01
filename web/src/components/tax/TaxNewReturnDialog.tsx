@@ -23,7 +23,7 @@ import {
   type TaxReturnSummary, type TaxReturnType, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 import { Segmented, TaxDialog } from './TaxFormParts';
-import { ClientPicker, PersonSelect } from './TaxPickers';
+import { ClientPicker, KnownClients, PersonSelect } from './TaxPickers';
 import { useTaxPractice } from './TaxPracticeContext';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -52,37 +52,6 @@ interface TaxNewReturnDialogProps {
 function refusal(error: unknown): { matches: TaxClientMatch[]; saved?: TaxReturnSummary } {
   const data = (error instanceof ApiError ? error.data : undefined) as { matches?: unknown; return?: TaxReturnSummary } | undefined;
   return { matches: Array.isArray(data?.matches) ? data.matches as TaxClientMatch[] : [], saved: data?.return };
-}
-
-/** The firm already has someone by this name, phone or business: use them, or say it's someone else. */
-function KnownClients({ message, matches, name, busy, onUse, onAddAnother }: {
-  message: string; matches: TaxClientMatch[]; name: string; busy: boolean; onUse: (match: TaxClientMatch) => void; onAddAnother: () => void;
-}): ReactElement {
-  return (
-    <Alert role="alert" className="space-y-3">
-      <p><span className="font-semibold">{message}</span> Nothing was saved yet.</p>
-      <ul aria-label="Clients we have" className="space-y-2">
-        {matches.map((match) => (
-          <li key={match.id} className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
-            <span className="min-w-0">
-              <span className="block break-words font-semibold text-neutral-950">{match.name}</span>
-              <span className="block break-words text-xs text-neutral-600">
-                {[match.business_name !== match.name && match.business_name, match.phone, match.archived && 'Archived'].filter(Boolean).join(' · ') || 'No phone saved'}
-              </span>
-            </span>
-            {match.archived ? (
-              <Link to={taxClientPath(match.id)} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-4">
-                Open to make active
-              </Link>
-            ) : (
-              <Button type="button" variant="outline" disabled={busy} onClick={() => onUse(match)}>Use this client</Button>
-            )}
-          </li>
-        ))}
-      </ul>
-      <Button type="button" variant="outline" wrap disabled={busy} onClick={onAddAnother}>It’s someone else. Add another {name}</Button>
-    </Alert>
-  );
 }
 
 /** Papers to ask for: the common ones on one scrolling line, and a box for anything else. */

@@ -318,7 +318,49 @@ export interface TaxPersonReference { id: number | null; name: string }
 /** One active Tax staff member from the firm directory, for preparer and reviewer pickers. */
 export interface TaxStaffMember { id: number; name: string; tax_role: TaxPracticeContext['tax_role'] }
 
+export type LetterAgency = 'guam_drt' | 'irs' | 'ssa' | 'other';
+export type TaxLetterTab = 'to_answer' | 'mine' | 'answered';
+
+export interface TaxLetter {
+  kind: 'tax' | 'payroll';
+  id: number;
+  client_name: string;
+  agency: string;
+  number: string | null;
+  subject: string;
+  assigned_to_id: number | null;
+  assignee_name: string | null;
+  due_on: string | null;
+  answered: boolean;
+}
+
+export interface TaxLetterPage {
+  letters: TaxLetter[];
+  counts: Record<TaxLetterTab, number>;
+  meta: {
+    today: string;
+    after: string | null;
+    can_open_payroll: boolean;
+    can_log_payroll: boolean;
+  };
+}
+
+export interface TaxLetterStartInput {
+  agency: LetterAgency;
+  subject: string;
+  printed_on: string | null;
+  no_answer_by: boolean;
+}
+
 export interface TaxNoticeRouting {
+  letter?: {
+    agency: LetterAgency;
+    subject: string;
+    printed_on: string | null;
+    received_on: string | null;
+    number: string | null;
+    answer_by: string | null;
+  };
   handled_in_tax_practice: string[];
   payroll_agency_notice_forms: string[];
   payroll_destination: string;
@@ -545,6 +587,7 @@ export interface TaxReturnStartInput {
   confirmed_client_ids?: number[];
   tax_return: Omit<TaxReturnCreateInput, 'tax_client_id'>;
   requests?: TaxDocumentAsk[];
+  letter?: TaxLetterStartInput;
 }
 
 export interface TaxReturnStarted {
@@ -948,6 +991,9 @@ export const taxPracticeApi = {
 
   listClientReturns: (clientId: number, signal?: AbortSignal) =>
     api.get<{ returns: TaxReturnSummary[]; meta: { total: number } }>(`${base}/returns`, { tax_client_id: clientId, per_page: 100 }, { signal }),
+
+  listLetters: (filters: { tab: TaxLetterTab; q?: string; client?: string; after?: string }, signal?: AbortSignal) =>
+    api.get<TaxLetterPage>(`${base}/letters`, filters, { signal }),
 
   listReturns: async (filters: TaxReturnFilters, signal?: AbortSignal): Promise<Paged<TaxReturnSummary>> => {
     const response = await api.get<{ returns: TaxReturnSummary[]; meta: { page: number; per_page: number; total: number } }>(

@@ -573,22 +573,11 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByLabel('Type', { exact: true })).toHaveValue('individual');
     });
 
-    test('J1: a Notice Response shows the Payroll-notice routing cue, and the create form keeps its footer on screen', async ({ page }) => {
-      await mockApi(page);
-      await page.goto('/tax/returns');
-      await page.getByRole('button', { name: 'New notice response' }).click();
-      await expectFooterOnScreen(page, 'New notice response', 'Create notice response', viewport.height);
-      const dialog = page.getByRole('dialog', { name: 'New notice response' });
-      await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters');
-      await expect(dialog.getByLabel('Due date')).toHaveCount(0);
-      if (phone) expect(await smallTargets(page, '[role="dialog"] button')).toEqual([]);
-      await dialog.getByRole('button', { name: 'Sample Taxpayer' }).click();
-      await dialog.getByLabel('Tax year').fill('2026');
-      await dialog.getByLabel('Notice number (optional)').fill('CP2000');
-      await dialog.getByRole('button', { name: 'Create notice response' }).click();
+    test('a saved letter keeps the routing cue and focuses its due date when asked', async ({ page }) => {
+      const state = await mockApi(page);
+      Object.assign(state.returns[0], { return_type: 'notice', due_on: null, notice_routing: NOTICE_ROUTING });
+      await page.goto('/tax/returns/71');
       await expect(page.getByRole('heading', { name: /2026 Notice response/ })).toBeVisible();
-      await expect(page).toHaveURL(/\/tax\/returns\/\d+\/documents$/);
-      await expect(page.getByRole('form', { name: 'Upload documents' })).toBeVisible();
       await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
       await page.getByRole('button', { name: 'Edit notice due date' }).click();
       const dueDate = page.getByRole('dialog').getByLabel('Due date');

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { AlertTriangle, ChevronLeft, ChevronRight, ClipboardCheck, FilePlus2, Mail, Search, Settings2, X } from 'lucide-react';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { AlertTriangle, ChevronLeft, ChevronRight, ClipboardCheck, FilePlus2, Search, Settings2, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -10,8 +10,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxNewReturnDialog, type NewReturnClient } from '@/components/tax/TaxNewReturnDialog';
-import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
-import { PayrollAgencyLettersLink } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
 import { PersonSelect } from '@/components/tax/TaxPickers';
 import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
@@ -21,7 +19,7 @@ import {
   errorCode, formatCents, guamDueLabel, guamToday, isInReviewStage,
   isReturnLate, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS,
   RETURN_TYPE_LABELS, returnListReturnKey, SIGNATURE_STATUS_LABELS, signatureComplete,
-  TAX_STAGES_PATH, taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
+  TAX_LETTERS_PATH, TAX_STAGES_PATH, taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import { formatDate } from '@/lib/display-date';
 import { cn } from '@/lib/utils';
@@ -45,7 +43,7 @@ function oneOf<T extends string>(value: string | null, allowed: readonly T[]): T
   return allowed.includes(value as T) ? value as T : undefined;
 }
 
-const RETURN_TYPES = Object.keys(RETURN_TYPE_LABELS);
+const RETURN_TYPES = Object.keys(RETURN_TYPE_LABELS).filter((type) => type !== 'notice');
 const JURISDICTIONS = Object.keys(JURISDICTION_LABELS);
 const PAYMENT_STATUSES = Object.keys(PAYMENT_STATUS_LABELS) as TaxPaymentStatus[];
 const DUE_FILTERS = ['late', 'week'] as const;
@@ -147,6 +145,18 @@ function QuickChip({ active, danger = false, onClick, children }: {
 }
 
 export function TaxReturns(): ReactElement {
+  const [params] = useSearchParams();
+  if (params.get('type') === 'notice' || params.get('new') === 'notice') {
+    const next = new URLSearchParams();
+    const client = params.get('client');
+    if (client) next.set('client', client);
+    if (params.get('new') === 'notice') next.set('new', '1');
+    return <Navigate to={{ pathname: TAX_LETTERS_PATH, search: next.toString() }} replace />;
+  }
+  return <TaxReturnsList />;
+}
+
+function TaxReturnsList(): ReactElement {
   const context = useTaxPractice();
   const navigate = useNavigate();
   const location = useLocation();
@@ -659,13 +669,9 @@ export function TaxReturns(): ReactElement {
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Returns</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
             Every tax return and notice response in your practice, with where it stands and what’s owed. All dates and times are Guam time.
-            {returnType === 'notice' && <> <PayrollAgencyLettersLink /></>}
           </p>
         </div>
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
-          <Button type="button" variant="outline" onClick={() => setParam({ new: 'notice' }, false)}>
-            <Mail aria-hidden="true" className="mr-2 h-4 w-4" />New notice response
-          </Button>
           <Button type="button" onClick={() => setParam({ new: 'return' }, false)}>
             <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
           </Button>
@@ -1125,16 +1131,6 @@ export function TaxReturns(): ReactElement {
         <p className="text-sm text-neutral-700">Large changes keep running if you stay on this page, and the count updates as they go.</p>
       </TaxDialog>
 
-      <TaxReturnFormDialog
-        open={params.get('new') === 'notice'}
-        stages={stages}
-        people={staffPeople}
-        startAsNotice
-        clientId={clientId ?? null}
-        clientName={clientId && clientName?.id === clientId ? clientName.name : undefined}
-        onClose={() => setParam({ new: null })}
-        onSaved={(saved) => navigate(taxReturnPath(saved.id, saved.return_type === 'notice' ? 'documents' : undefined), { replace: true })}
-      />
       <TaxNewReturnDialog
         open={params.get('new') === 'return'}
         stages={stages}
