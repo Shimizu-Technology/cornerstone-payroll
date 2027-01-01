@@ -111,6 +111,23 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     end
   end
 
+  it "keeps one complete batch when two people save the same choice" do
+    choices = [ [ @actor, "wages_overtime" ], [ @second, "wages_salary" ] ].map do |user, key|
+      lambda do
+        Books::BulkAccountChoices.save!(user: user, company: @company, choices: [
+          { key: "category:#{key}", treatment: "use_account", new_account: { name: user.name, account_type: "expense" } },
+          { key: "category:wages_bonus", treatment: "use_account", account_id: @accounts[:wages].id }
+        ])
+      end
+    end
+    results = together(*choices)
+    saved = results.grep(Array).sole
+    expect(results.grep(Books::BulkAccountChoices::RowError).sole).to have_attributes(row: 1, status: :conflict)
+    expect(BooksAccountChoice.where(company: @company).count).to eq(5)
+    expect(BooksAccount.where(company: @company).count).to eq(4)
+    expect(BooksAccount.find(saved.first.account_id).name).to eq(saved.first.chosen_by.name)
+  end
+
   # Runs the job in a thread and waits until it is stuck behind a lock.
   def start_blocked(&job)
     thread = Thread.new do

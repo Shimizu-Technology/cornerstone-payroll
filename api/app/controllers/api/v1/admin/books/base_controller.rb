@@ -21,6 +21,9 @@ module Api
           rescue_from ::Books::Write::Conflict do |error|
             render json: { error: error.message }, status: :conflict
           end
+          rescue_from ::Books::Write::Stale do |error|
+            render json: { error: error.message, code: "stale" }, status: :conflict
+          end
           rescue_from ::Books::Write::Forbidden do |error|
             render json: { error: error.message }, status: :forbidden
           end

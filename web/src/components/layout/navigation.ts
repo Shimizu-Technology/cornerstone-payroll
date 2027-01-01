@@ -185,6 +185,7 @@ export interface NavigationCompany extends Partial<Pick<CompanyListItem, 'portal
   organization_id?: number;
   historical_payroll_enabled?: boolean;
   firm_ops_enabled?: boolean;
+  accounting_entries_available?: boolean;
   /** Whether this company's employee app is switched on and open today. */
   employee_portal_enabled?: boolean;
   /** Staff only: the phone clock has been on for this client at some point. */
@@ -599,6 +600,18 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: () => true,
     icon: FileBarChart2,
     keywords: ['reports', 'exports', 'reports center', 'register'],
+  },
+  {
+    id: 'accounting-entries',
+    label: 'Accounting entries',
+    description: 'Check and sign the accounting entry for a payday.',
+    group: 'payroll',
+    scope: 'client',
+    href: () => '/accounting-entries',
+    visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations') &&
+      ctx.activeCompany?.id === ctx.activeCompanyId && ctx.activeCompany?.accounting_entries_available === true,
+    icon: BookOpenCheck,
+    keywords: ['accounting', 'books', 'journal', 'debit', 'credit', 'payday', 'sign'],
   },
   {
     id: 'transmittals',
