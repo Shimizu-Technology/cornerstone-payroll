@@ -104,8 +104,8 @@ export function useReturnMove({ taxReturn, onSaved, onStagesOld }: {
         const text = refused ? [refused.text, ...(refused.refused ? ['Nothing was saved.'] : [])].join(' ') : `${validationMessage(error, 'The return couldn’t be moved.').replace(/([^.!?])$/, '$1.')} It stayed where it was.`;
         tell(() => {
           setAsking(undefined);
-          // The same button is the way to try again, and never saves it twice.
-          if (signature && refused && !refused.reason) return setBlocked({ reason: 'signature', text, stage, choices });
+          // Nobody answered: the same button is the way to try again, and never saves it twice.
+          if (signature && refused && !refused.reason && !refused.refused) return setBlocked({ reason: 'signature', text, stage, choices });
           if (code === SIGNATURE_REFUSAL) setBlocked({ reason: 'signature', text, stage, choices });
           else if (code === REVIEW_REFUSAL) setBlocked({ reason: 'review', text, stage, choices });
           else say({ tone: 'error', text });

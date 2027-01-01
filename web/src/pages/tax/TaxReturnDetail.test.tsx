@@ -187,6 +187,16 @@ describe('Signature before filing', () => {
     expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
   });
 
+  it('takes the signature warning away when marking it signed is refused for another reason', async () => {
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('The signature comes first', 422, undefined, { code: 'signature_required_before_filing' }));
+    renderDetail();
+    await pickStage('Ready to File');
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('That status isn’t used anymore', 422));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark as signed' }));
+    expect(await screen.findByText('That status isn’t used anymore. Nothing was saved.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
+  });
+
   it('links to payroll agency letters for someone who can open them', async () => {
     mocks.user.capabilities = ['payroll_operations'];
     mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice' }));
@@ -1315,6 +1325,20 @@ describe('A payment that isn’t taken', () => {
     expect(await screen.findByText('$100.00 recorded. $20.00 still owed.')).toBeTruthy();
     expect(mocks.api.recordPayment.mock.calls.map(([, sent, choice]) => [(sent as { amount_cents: number }).amount_cents, (choice as { expectedBalanceCents: number }).expectedBalanceCents]))
       .toEqual([[10000, 25000], [10000, 25000], [10000, 12000]]);
+  });
+
+  it('says what will be a credit when more than what’s owed is typed, also after somebody else took a payment', async () => {
+    const dialog = await pay();
+    const amount = within(dialog).getByLabelText('Amount received ($)');
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '250');
+    expect(within(dialog).queryByText(/more than what’s owed/)).toBeNull();
+    await userEvent.type(amount, '.50');
+    expect(within(dialog).getByText('That’s $0.50 more than what’s owed. The extra will show as a credit.')).toBeTruthy();
+    mocks.api.recordPayment.mockRejectedValueOnce(new ApiError('What’s owed changed', 422, undefined, { code: 'payment_balance_changed' }));
+    mocks.api.listPayments.mockResolvedValue(payments({ amount_paid_cents: 13000, balance_due_cents: 12000, payment_status: 'partially_paid' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+    expect(await within(dialog).findByText('That’s $130.50 more than what’s owed. The extra will show as a credit.')).toBeTruthy();
   });
 
   it('goes to the invoice somebody else just made', async () => {

@@ -312,6 +312,7 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
           helperText={draft.method === 'card' ? 'Never enter a card number here.' : undefined} onChange={(event) => change({ reference: event.target.value })} />
         <Input label="Note for your team (optional)" autoComplete="off" maxLength={500} helperText="The client doesn’t see this." value={draft.note} onChange={(event) => change({ note: event.target.value })} />
         {stage && left > 0 && <p className="text-sm text-neutral-800">{formatCents(left)} will still be owed. Closing the return keeps that on it.</p>}
+        {owedNow > 0 && left < 0 && <p className="text-sm text-neutral-800">That’s {formatCents(-left)} more than what’s owed. The extra will show as a credit.</p>}
         {email.notice}
       </form>
     </TaxDialog>
