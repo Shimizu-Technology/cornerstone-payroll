@@ -15,12 +15,11 @@ const COMFORTABLE_PANEL = 264;
 interface CompanySwitcherProps {
   isClient?: boolean;
   canAddClient?: boolean;
-  compact?: boolean;
   /** Closes the phone menu when a link in here opens a page. */
   onNavigate?: () => void;
 }
 
-export function CompanySwitcher({ isClient = false, canAddClient = false, compact = false, onNavigate }: CompanySwitcherProps) {
+export function CompanySwitcher({ isClient = false, canAddClient = false, onNavigate }: CompanySwitcherProps) {
   const { companies, activeCompany, activeOrganizationId, canSwitchCompany, switchCompany } = useCompany();
   const location = useLocation();
   const navigate = useNavigate();
@@ -35,7 +34,7 @@ export function CompanySwitcher({ isClient = false, canAddClient = false, compac
   const showSearch = !isClient || organizationCompanies.length >= 8;
   const searchLabel = isClient ? 'Search your companies' : 'Search clients';
   const listLabel = isClient ? 'Your companies' : 'Payroll clients';
-  const switchLabel = compact ? 'Payroll client' : isClient ? `Your companies (${organizationCompanies.length})` : 'Working on';
+  const switchLabel = isClient ? `Your companies (${organizationCompanies.length})` : 'Working on';
   const normalizedQuery = query.trim().toLowerCase();
   const matchingCompanies = normalizedQuery
     ? organizationCompanies.filter(company => company.name.toLowerCase().includes(normalizedQuery))
@@ -121,15 +120,7 @@ export function CompanySwitcher({ isClient = false, canAddClient = false, compac
     triggerRef.current?.focus();
   };
 
-  const compactLabel = (
-    <span className="flex min-w-0 items-baseline gap-1.5 text-sm">
-      <span className="shrink-0 text-xs font-semibold text-amber-800">Payroll client</span>
-      <span className="truncate font-semibold text-neutral-950">{activeLabel || 'Choose a client'}</span>
-    </span>
-  );
-
   if (!canSwitchCompany || organizationCompanies.length <= 1) {
-    if (compact) return <div className="px-3 py-2.5">{compactLabel}</div>;
     return (
       <div className="sticky top-0 z-20 rounded-t-2xl bg-amber-50 px-2.5 pb-2 pt-2.5">
         <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{isClient ? 'Your company' : 'Working on'}</p>
@@ -157,9 +148,9 @@ export function CompanySwitcher({ isClient = false, canAddClient = false, compac
         aria-controls={isOpen ? dropdownId : undefined}
         onClick={toggleOpen}
         onKeyDown={isClient && isOpen ? closeFromKeyboard : undefined}
-        className={`flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left shadow-xs transition-colors hover:bg-amber-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${compact ? 'min-h-11' : ''}`}
+        className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left shadow-xs transition-colors hover:bg-amber-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
       >
-        {compact ? compactLabel : <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{switchLabel}</p>
             {!isClient && <span className="hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex" aria-hidden="true">
@@ -178,7 +169,7 @@ export function CompanySwitcher({ isClient = false, canAddClient = false, compac
           <p className="text-[13px] text-neutral-700">
             {activeCompany?.active_employees || 0} employees
           </p>
-        </div>}
+        </div>
         <span className="flex shrink-0 items-center gap-1">
           {isClient && <span className="text-xs font-semibold text-neutral-700">Switch</span>}
           <svg

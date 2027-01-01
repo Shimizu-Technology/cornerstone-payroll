@@ -33,6 +33,7 @@ import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
+import { clientLabels, organizationClients } from '@/lib/client-switch-labels';
 import { useMoreBelow } from './useMoreBelow';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { safeExternalUrl } from '@/lib/safe-url';
@@ -450,6 +451,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const allClientsGroups = sidebarGroups.filter(({ group }) => group.section === 'all_clients');
   const clientGroups = sidebarGroups.filter(({ group }) => group.section === 'client');
   const firmGroups = sidebarGroups.filter(({ group }) => group.section === 'firm');
+  const payrollClientLabel = taxPage && activeCompany
+    ? clientLabels(organizationClients(companies ?? [], activeOrganizationId)).clientLabel(activeCompany)
+    : 'Choose a client';
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -595,23 +599,35 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
         {taxGroups.map((group) => renderGroup(group, 'section'))}
         {allClientsGroups.map((group) => renderGroup(group, 'section'))}
 
-        {clientGroups.length > 0 && (
+        {clientGroups.length > 0 && (taxPage && !collapsed ? (
+          <details data-nav-section="client" className="group/payroll mt-3 rounded-xl border border-amber-200 bg-amber-50/70">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 [&::-webkit-details-marker]:hidden">
+              <span className="shrink-0 text-xs font-semibold text-amber-800">Payroll client</span>
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-neutral-950">{payrollClientLabel}</span>
+              <ChevronDown className="size-4 shrink-0 text-neutral-700 group-open/payroll:rotate-180" aria-hidden="true" />
+            </summary>
+            <div className="px-1.5 pb-2">
+              <CompanySwitcher onNavigate={onNavigate} canAddClient={isAdmin} />
+              {clientGroups.map((group) => renderGroup(group, 'client'))}
+            </div>
+          </details>
+        ) : (
           <section
             data-nav-section="client"
-            aria-label={taxPage ? 'Payroll client' : activeCompany ? `Working on ${activeCompany.name}` : 'Selected client'}
+            aria-label={activeCompany ? `Working on ${activeCompany.name}` : 'Selected client'}
             className={cn(
               collapsed
                 ? 'space-y-2 rounded-xl border-l-4 border-amber-300 pl-1'
                 : 'mt-3 rounded-2xl border-2 border-amber-200 bg-amber-50/70 px-1.5 pb-2'
             )}
           >
-            {!collapsed && <CompanySwitcher compact={taxPage} isClient={isClient} onNavigate={onNavigate} canAddClient={isAdmin && !isClient} />}
-            {!collapsed && !taxPage && !isClient && !activeCompany && (
+            {!collapsed && <CompanySwitcher isClient={isClient} onNavigate={onNavigate} canAddClient={isAdmin && !isClient} />}
+            {!collapsed && !isClient && !activeCompany && (
               <p className="px-3 pb-1 pt-2 text-sm text-neutral-700">Choose a client to see its payroll and people.</p>
             )}
             {clientGroups.map((group) => renderGroup(group, 'client'))}
           </section>
-        )}
+        ))}
 
         {firmGroups.length > 0 && (
           <div className={cn(!collapsed && 'mt-3')}>

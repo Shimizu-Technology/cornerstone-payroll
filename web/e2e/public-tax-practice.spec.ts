@@ -176,6 +176,11 @@ for (const viewport of VIEWPORTS) {
       const menu = page.getByRole('navigation', { name: 'Main menu' });
       await expect(menu.getByRole('group', { name: 'Tax', exact: true })).toBeVisible();
       await expect(menu.getByRole('link', { name: 'Clients', exact: true })).toHaveAttribute('aria-current', 'page');
+      const payrollClient = menu.getByText('Payroll client', { exact: true });
+      await expect(menu.getByRole('link', { name: 'Client overview', exact: true })).toHaveCount(0);
+      await payrollClient.click();
+      await expect(menu.getByRole('link', { name: 'Client overview', exact: true })).toBeVisible();
+      await payrollClient.click();
       if (viewport.width === 390) await page.getByRole('button', { name: 'Close navigation' }).click();
       expect(await horizontalOverflow(page)).toBe(0);
 
