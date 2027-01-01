@@ -221,11 +221,16 @@ for (const viewport of VIEWPORTS) {
         await expect(card).toContainText(`2 older paychecks have employer amounts we couldn't confirm. Ask ${FIRM} before using this number.`);
         await shot(page, 'reports-unconfirmed', viewport.width);
 
-        // "See every year" goes to the annual totals, which say it again under 2026; Back returns to the top.
-        await page.getByRole('link', { name: 'See every year' }).click();
+        // "See every year" goes to the annual totals, which say it again under 2026; Back returns to where the link was pressed.
+        const everyYear = page.getByRole('link', { name: 'See every year' });
+        await everyYear.scrollIntoViewIfNeeded();
+        // Let the page note where it is before leaving it.
+        await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+        const left = await scrolled(page);
+        await everyYear.click();
         const annual = page.locator('#annual-payroll-totals');
         await expect(annual).toContainText(`2 older paychecks have employer amounts we couldn't confirm. Ask ${FIRM} before using this number.`);
-        await expect.poll(() => scrolled(page)).toBeGreaterThan(200);
+        await expect.poll(() => scrolled(page)).toBeGreaterThan(left + 200);
         await page.waitForTimeout(400);
         // The phone cards or the table, whichever this width shows.
         const yearNote = annual.locator('p:visible', { hasText: '2 older paychecks have employer amounts' });
@@ -235,7 +240,7 @@ for (const viewport of VIEWPORTS) {
         await shot(page, 'annual-totals-unconfirmed', viewport.width);
         await page.goBack();
         await expect(page).not.toHaveURL(/#annual-payroll-totals/);
-        await expect.poll(() => scrolled(page)).toBe(0);
+        await expect.poll(() => scrolled(page)).toBe(left);
       }
 
       await page.getByRole('button', { name: /^Find a page…?$/ }).first().click();
