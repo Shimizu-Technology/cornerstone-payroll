@@ -41,10 +41,10 @@ class RequireTaxReturnReview < ActiveRecord::Migration[8.1]
       UPDATE tax_workflow_stages SET requires_review_before_entry = true
       WHERE platform_default_key IN (#{quoted(TaxReturnReviewGuards::DEFAULT_STAGE_KEYS)});
       UPDATE tax_returns r SET review_rule_exempt = true
-      WHERE r.filed_at IS NOT NULL OR r.filing_status IN (#{TaxReturnReviewGuards.filed_statuses_sql}) OR EXISTS (
+      WHERE r.return_type <> 'notice' AND (r.filed_at IS NOT NULL OR r.filing_status IN (#{TaxReturnReviewGuards.filed_statuses_sql}) OR EXISTS (
         SELECT 1 FROM tax_workflow_stages s
         WHERE s.id = r.tax_workflow_stage_id AND s.organization_id = r.organization_id AND s.requires_review_before_entry
-      );
+      ));
 
       WITH preparers AS (
         SELECT id AS return_id, assigned_to_id AS preparer FROM tax_returns WHERE assigned_to_id IS NOT NULL
@@ -59,7 +59,6 @@ class RequireTaxReturnReview < ActiveRecord::Migration[8.1]
       )
       UPDATE tax_returns r SET review_preparer_ids = g.ids FROM grouped g WHERE r.id = g.return_id;
     SQL
-  ensure
     execute "SELECT set_config('app.rls_mode', '', true), set_config('app.tax_scope', '', true)"
   end
 

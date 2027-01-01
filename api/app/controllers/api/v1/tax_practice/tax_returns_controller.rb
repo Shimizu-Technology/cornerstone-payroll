@@ -237,6 +237,7 @@ module Api
 
         def approve
           client_email = nil
+          message = nil
           previous_stage_id = nil
           after_record = lambda do
             client_email = client_email_after_move(previous_stage_id) if @tax_return.tax_workflow_stage_id != previous_stage_id
@@ -247,12 +248,12 @@ module Api
             previous_stage_id = @tax_return.tax_workflow_stage_id
             move = ActiveModel::Type::Boolean.new.cast(params[:move_to_next_stage]) != false
             expected_stage_id = params.key?(:expected_next_stage_id) ? tax_record_id(params[:expected_next_stage_id]) : :unspecified
-            review(@tax_return).approve!(version: params[:expected_updated_at], reason: params[:review_reason],
+            message = review(@tax_return).approve!(version: params[:expected_updated_at], reason: params[:review_reason],
               move_to_next_stage: move, expected_stage_id: expected_stage_id)
           end
           return if performed?
 
-          render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id, client_email: client_email }
+          render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id, client_email: client_email, message: message }
         end
 
         def send_back

@@ -16,8 +16,8 @@ interface Props {
   onReload: () => void;
 }
 
-function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }: Props & {
-  review: Review; action: 'approve' | 'send_back'; onClose: () => void;
+function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }: Omit<Props, 'onSaved'> & {
+  review: Review; action: 'approve' | 'send_back'; onClose: () => void; onSaved: (saved: TaxReturnDetail, message?: string | null) => void;
 }): ReactElement {
   const [text, setText] = useState('');
   const [failure, setFailure] = useState<{ message: string; stale: boolean }>();
@@ -27,7 +27,8 @@ function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }:
   const approve = action === 'approve';
   const needsText = !approve || review.requires_reason;
   const next = approve ? review.next_stage : null;
-  const emailingStageId = next?.notify_client ? next.id : undefined;
+  const moving = next && !review.signature_needed_to_move ? next : null;
+  const emailingStageId = moving?.notify_client ? moving.id : undefined;
 
   useEffect(() => {
     if (!emailingStageId) return;
@@ -44,7 +45,7 @@ function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }:
 
   const filed = Boolean(taxReturn.filed_at || (taxReturn.filing_status && FILED_STATUSES.includes(taxReturn.filing_status)));
   const title = approve ? 'Approve return' : 'Send back to the preparer';
-  const submitLabel = approve && next ? `Approve and move to ${next.name}` : approve ? 'Approve return' : 'Send back';
+  const submitLabel = approve && moving ? `Approve and move to ${moving.name}` : approve ? 'Approve return' : 'Send back';
   const textLabel = approve ? 'Why are you approving your own work?' : 'What needs fixing?';
 
   function submit(event: FormEvent): void {
@@ -56,15 +57,18 @@ function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }:
     void run(async () => {
       setFailure(undefined);
       try {
-        const saved = approve
-          ? await taxPracticeApi.approveReturn(taxReturn.id, {
+        if (approve) {
+          const saved = await taxPracticeApi.approveReturn(taxReturn.id, {
             expected_updated_at: review.expected_updated_at,
             expected_next_stage_id: next?.id ?? null,
             review_reason: needsText ? text.trim() : undefined,
             skip_client_email: !emailClient,
-          })
-          : await taxPracticeApi.sendReturnBack(taxReturn.id, { expected_updated_at: review.expected_updated_at, send_back_note: text.trim() });
-        onSaved(saved);
+          });
+          onSaved(saved.return, saved.message);
+        } else {
+          const saved = await taxPracticeApi.sendReturnBack(taxReturn.id, { expected_updated_at: review.expected_updated_at, send_back_note: text.trim() });
+          onSaved(saved);
+        }
       } catch (error) {
         setFailure({ message: validationMessage(error, 'The review couldn’t be saved.'),
           stale: ['tax_review_stale', 'tax_review_already_approved', 'tax_review_self_approval_denied'].includes(errorCode(error) ?? '') });
@@ -75,7 +79,8 @@ function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }:
   return (
     <TaxDialog open title={title} busy={busy} onOpenChange={(open) => { if (!open) onClose(); }}
       description={approve
-        ? (next ? `This moves the return to ${next.name}.` : 'The return will stay in its current stage.')
+        ? (moving ? `This moves the return to ${moving.name}.` : review.signature_needed_to_move
+          ? 'The return will stay here until it’s signed or the signature is waived.' : 'The return will stay in its current stage.')
         : (filed ? 'This moves the return back for preparation and clears its filed status. Only staff can see your note.'
           : 'This moves the return back for preparation. Only staff can see your note.')}
       footer={<>
@@ -101,9 +106,10 @@ function ReviewDialog({ taxReturn, review, action, onSaved, onReload, onClose }:
 
 export function TaxReturnReview({ taxReturn, onSaved, onReload }: Props): ReactElement | null {
   const { review } = taxReturn;
+  const beforeRule = review?.before_rule && taxReturn.return_type !== 'notice';
   const [dialog, setDialog] = useState<{ action: 'approve' | 'send_back'; review: Review }>();
   const [notice, setNotice] = useState<string>();
-  if (!review || (!review.in_review && !review.approved_by && !review.can_send_back && !review.before_rule)) {
+  if (!review || (!review.in_review && !review.approved_by && !review.can_send_back && !beforeRule)) {
     return <>
       {notice && <Alert tone="success">{notice}</Alert>}
       {review?.sent_back_note && <Alert tone="info" className="break-words">{review.sent_back_note}</Alert>}
@@ -114,7 +120,7 @@ export function TaxReturnReview({ taxReturn, onSaved, onReload }: Props): ReactE
   const heading = review.approved_by ? `Approved by ${review.approved_by}`
     : review.can_approve ? 'Ready for your review'
     : review.is_own_work ? 'Ask another reviewer to approve'
-    : review.before_rule ? 'Before the review rule'
+    : beforeRule ? 'Before the review rule'
     : !review.in_review && taxReturn.return_type === 'notice' ? 'Return review'
     : waitingFor ? `Waiting for ${waitingFor} to review` : 'Waiting for a Tax admin to review';
   const preparedBy = taxReturn.assigned_to?.name;
@@ -123,7 +129,7 @@ export function TaxReturnReview({ taxReturn, onSaved, onReload }: Props): ReactE
     <section aria-label="Return review" className="space-y-3 rounded-2xl border border-primary-200 bg-primary-50/40 p-4 sm:p-5">
       <h2 className="break-words text-base font-bold text-neutral-950">{heading}</h2>
       {review.can_approve && preparedBy && <p className="break-words text-sm text-neutral-700">Prepared by {preparedBy}.</p>}
-      {review.before_rule && <p className="text-sm text-neutral-700">This return had already moved past review when the rule was added.</p>}
+      {beforeRule && <p className="text-sm text-neutral-700">This return had already moved past review when the rule was added.</p>}
       {review.is_own_work && !review.can_approve && (
         <p className="text-sm text-neutral-700">You prepared this return or it had no preparer. Ask a Tax admin or another assigned reviewer.</p>
       )}
@@ -139,8 +145,8 @@ export function TaxReturnReview({ taxReturn, onSaved, onReload }: Props): ReactE
       )}
       {notice && <p role="status" className="text-sm font-medium text-neutral-800">{notice}</p>}
       {dialog && <ReviewDialog taxReturn={taxReturn} review={dialog.review} action={dialog.action}
-        onClose={() => setDialog(undefined)} onReload={onReload} onSaved={(saved) => {
-          setNotice(dialog.action === 'approve' ? 'Return approved.' : `Sent back to ${saved.stage?.name ?? 'the preparer'}.`);
+        onClose={() => setDialog(undefined)} onReload={onReload} onSaved={(saved, message) => {
+          setNotice(dialog.action === 'approve' ? (message ?? 'Return approved.') : `Sent back to ${saved.stage?.name ?? 'the preparer'}.`);
           setDialog(undefined);
           onSaved(saved);
         }} />}

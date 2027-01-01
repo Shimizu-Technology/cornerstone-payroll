@@ -51,6 +51,7 @@ class TaxReturnWorkflowEvent < ApplicationRecord
   validate { parent_in_same_organization(:tax_return) }
 
   scope :chronological, -> { order(:occurred_at, :id) }
+  scope :staff_review_actions, -> { where(actor_type: "staff", legacy_source_id: nil, event_type: %w[approved sent_back]) }
 
   def readonly?
     persisted? || super

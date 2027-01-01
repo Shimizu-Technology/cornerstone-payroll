@@ -112,6 +112,7 @@ class TaxReturn < ApplicationRecord
   validate :related_return_is_another
 
   scope :ordered, -> { order(tax_year: :desc, id: :desc) }
+  attr_accessor :suppress_stage_signature_request
 
   def self.search(query)
     term = query.to_s.strip.first(100)
@@ -217,7 +218,7 @@ class TaxReturn < ApplicationRecord
   def apply_stage_entry
     return unless will_save_change_to_tax_workflow_stage_id?
 
-    if stage&.requests_signature_on_entry && signature_status == "not_needed"
+    if stage&.requests_signature_on_entry && signature_status == "not_needed" && !suppress_stage_signature_request
       self.signature_status = "requested"
     end
     # Empty until the first move: what came in since counts (TaxReturns::DocumentsIn).
@@ -270,7 +271,7 @@ class TaxReturn < ApplicationRecord
   end
 
   def review_complete_before_entry_or_filing
-    if reviewed_fields_changed? && stage&.requires_review_before_entry
+    if reviewed_fields_changed? && stage&.requires_review_before_entry && !(notice? && return_type_in_database == "notice")
       errors.add(:base, REVIEW_EDIT_BLOCKED, message: REVIEW_MESSAGES.fetch(REVIEW_EDIT_BLOCKED))
     elsif !notice? && !review_rule_exempt && !review_approval_event_id && (filed? || stage&.requires_review_before_entry)
       errors.add(:base, REVIEW_REQUIRED, message: REVIEW_MESSAGES.fetch(REVIEW_REQUIRED))

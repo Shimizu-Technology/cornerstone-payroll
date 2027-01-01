@@ -37,6 +37,7 @@ module TaxReturnReviewGuards
         needs_review boolean := false;
         fields_changed boolean := false;
         sent_back boolean := false;
+        imported_past_review boolean := false;
         previous_preparers bigint[] := ARRAY[]::bigint[];
         historical_import boolean := NEW.legacy_source_id IS NOT NULL
           AND current_setting('app.rls_mode', true) IS NOT DISTINCT FROM 'tax_system'
@@ -44,6 +45,14 @@ module TaxReturnReviewGuards
           AND current_setting('app.tax_return_history_import', true) IS NOT DISTINCT FROM 'on';
       BEGIN
         IF TG_OP = 'UPDATE' THEN
+          IF historical_import AND (OLD.review_approval_event_id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM #{target}.tax_return_workflow_events e
+            WHERE e.organization_id = OLD.organization_id AND e.tax_return_id = OLD.id
+              AND e.event_type IN ('approved', 'sent_back') AND e.actor_type = 'staff' AND e.legacy_source_id IS NULL
+          )) THEN
+            RAISE EXCEPTION 'tax_return_review_import_protected: this return was reviewed in Payroll'
+              USING ERRCODE = 'check_violation';
+          END IF;
           fields_changed := ROW(NEW.tax_year, NEW.form_type, NEW.return_type, NEW.jurisdiction,
             NEW.tax_outcome_status, NEW.tax_outcome_amount_cents) IS DISTINCT FROM
             ROW(OLD.tax_year, OLD.form_type, OLD.return_type, OLD.jurisdiction,
@@ -70,22 +79,24 @@ module TaxReturnReviewGuards
           END IF;
         END IF;
 
-        IF NEW.review_rule_exempt AND (TG_OP = 'INSERT' OR NOT OLD.review_rule_exempt) THEN
-          IF NOT (TG_OP = 'INSERT' AND historical_import
-            AND (needs_review OR NEW.filed_at IS NOT NULL OR NEW.filing_status IN (#{filed_statuses_sql}))) THEN
+        imported_past_review := historical_import AND NEW.review_rule_exempt AND NEW.return_type <> 'notice'
+          AND (needs_review OR NEW.filed_at IS NOT NULL OR NEW.filing_status IN (#{filed_statuses_sql}));
+        IF NEW.review_rule_exempt AND (TG_OP = 'INSERT' OR NOT OLD.review_rule_exempt OR historical_import) THEN
+          IF NOT imported_past_review THEN
             RAISE EXCEPTION 'tax_return_review_exemption: only historical imports can set the mark'
               USING ERRCODE = 'check_violation';
           END IF;
         END IF;
 
         IF TG_OP = 'UPDATE' THEN
-          IF fields_changed AND needs_review THEN
+          IF fields_changed AND needs_review AND NOT imported_past_review
+            AND NOT (OLD.return_type = 'notice' AND NEW.return_type = 'notice') THEN
             RAISE EXCEPTION '#{EDIT_ERROR}: send it back before changing the return' USING ERRCODE = 'check_violation';
           END IF;
           sent_back := NOT needs_review AND NEW.tax_workflow_stage_id IS DISTINCT FROM OLD.tax_workflow_stage_id;
           IF fields_changed OR sent_back THEN
             NEW.review_approval_event_id := NULL;
-            NEW.review_rule_exempt := false;
+            NEW.review_rule_exempt := imported_past_review;
           ELSIF NEW.review_approval_event_id IS DISTINCT FROM OLD.review_approval_event_id
             AND NEW.review_approval_event_id IS NOT NULL THEN
             IF OLD.review_approval_event_id IS NOT NULL OR NOT EXISTS (
@@ -98,7 +109,8 @@ module TaxReturnReviewGuards
                 AND e.metadata->>'return_version' = to_char(OLD.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
                 AND (g.tax_role = 'admin' OR e.actor_user_id = OLD.reviewed_by_id)
                 AND (
-                  (cardinality(previous_preparers) > 0 AND NOT e.actor_user_id = ANY(previous_preparers))
+                  (cardinality(previous_preparers) > 0 AND NOT e.actor_user_id = ANY(previous_preparers)
+                    AND e.actor_user_id IS DISTINCT FROM NEW.assigned_to_id)
                   OR (
                     (p.self_approval_policy = 'anyone_with_reason' OR
                       (p.self_approval_policy = 'admins_with_reason' AND g.tax_role = 'admin'))
@@ -191,7 +203,8 @@ module TaxReturnReviewGuards
 
   def self.drop_sql(schema)
     target = PG::Connection.quote_ident(schema)
-    TRIGGERS.map { |trigger, (table, *)| "DROP TRIGGER IF EXISTS #{trigger} ON #{target}.#{table};" }.join("\n") +
-      FUNCTION_NAMES.map { |name| "DROP FUNCTION IF EXISTS #{target}.#{name}();" }.join("\n")
+    triggers = TRIGGERS.map { |trigger, (table, *)| "DROP TRIGGER IF EXISTS #{trigger} ON #{target}.#{table};" }
+    functions = FUNCTION_NAMES.map { |name| "DROP FUNCTION IF EXISTS #{target}.#{name}();" }
+    (triggers + functions).join("\n")
   end
 end

@@ -365,15 +365,26 @@ module TaxMigration
         connection.execute("SET LOCAL app.tax_return_history_import = 'on'")
         each_row("tax_returns") do |row|
           tax_return = existing[mapped("tax_return", row["id"])] || adopted(TaxReturn, row) || new_record(TaxReturn)
+          if tax_return.persisted?
+            tax_return.lock!
+            if tax_return.review_approval_event_id || tax_return.workflow_events.staff_review_actions.exists?
+              map!("tax_return", row["id"], tax_return.id)
+              count("tax_returns", "skipped")
+              @adjustments["tax_return_reviewed_in_payroll"] += 1
+              next
+            end
+          end
           attributes = return_attributes(row, tax_return)
           attributes[:review_preparer_ids] = (tax_return.review_preparer_ids + previous_preparers.fetch(Integer(row["id"]), [])).uniq.sort
-          if tax_return.new_record?
-            stage = @stage_ids[row["workflow_stage_id"] && Integer(row["workflow_stage_id"])]
-            attributes[:review_rule_exempt] = !!(stage&.requires_review_before_entry || attributes[:filed_at].present? ||
-              TaxReturn::FILED_STATUSES.include?(attributes[:filing_status]))
-          end
+          stage = @stage_ids[row["workflow_stage_id"] && Integer(row["workflow_stage_id"])]
+          attributes[:review_rule_exempt] = attributes[:return_type] != "notice" &&
+            !!(stage&.requires_review_before_entry || attributes[:filed_at].present? || TaxReturn::FILED_STATUSES.include?(attributes[:filing_status]))
+          # The guard can advance the version when legacy facts change but the
+          # source timestamp doesn't. Keep that version on the next import.
+          source_updated = TaxReturn.type_for_attribute("updated_at").cast(attributes[:updated_at])
+          attributes[:updated_at] = [ source_updated, tax_return.updated_at ].compact.max
           assign("tax_returns", row, tax_return, attributes)
-          write("tax_returns", tax_return, "tax_return", row, validate: false)
+          write("tax_returns", tax_return, "tax_return", row, validate: false, touch: false)
         end
         connection.execute("SET LOCAL app.tax_return_history_import = ''")
       end

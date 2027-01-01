@@ -4,6 +4,8 @@ module TaxReturns
   # The caller holds the return lock and records its normal workflow changes
   # and audit entry in the same transaction as the review action.
   class Review
+    SIGNATURE_WAIT = "Return approved. It will stay here until it’s signed or the signature is waived."
+
     class Refusal < StandardError
       attr_reader :code
 
@@ -26,9 +28,10 @@ module TaxReturns
       {
         expected_updated_at: tax_return.tax_review_version,
         approved_by: event&.actor_name, approved_at: event&.occurred_at&.iso8601,
-        before_rule: tax_return.review_rule_exempt, in_review: in_review?, sent_back_note: sent_back_note,
+        before_rule: !tax_return.notice? && tax_return.review_rule_exempt, in_review: in_review?, sent_back_note: sent_back_note,
         can_send_back: reviewer? && (in_review? || tax_return.stage&.requires_review_before_entry == true),
         next_stage: next_stage&.slice(:id, :name, :notify_client),
+        signature_needed_to_move: signature_blocks?(next_stage),
         **permissions
       }
     end
@@ -55,8 +58,10 @@ module TaxReturns
         metadata: { return_version: version })
       tax_return.review_approval_event = event
       tax_return.review_rule_exempt = false
-      tax_return.stage = target if target
+      wait_for_signature = signature_blocks?(target)
+      tax_return.stage = target if target && !wait_for_signature
       tax_return.save!
+      SIGNATURE_WAIT if wait_for_signature
     end
 
     def send_back!(version:, note:)
@@ -67,9 +72,9 @@ module TaxReturns
       end
 
       checked = checked_note(note, field: "note", message: "Write what needs fixing in 480 characters or fewer.", length: 1..480)
-      review_stage = in_review? ? tax_return.stage : stages.find_by(platform_default_key: TaxWorkflowStage::REVIEW_STAGE_KEY)
+      from = review_stage || tax_return.stage
       target = stages.active.where(requires_review_before_entry: false)
-        .where("(position, id) < (?, ?)", review_stage&.position, review_stage&.id)
+        .where("(position, id) < (?, ?)", from.position, from.id)
         .order(position: :desc, id: :desc).lock("FOR SHARE").first
       refuse("no_previous_stage", "Set an active stage before review to send this return back.") unless target
 
@@ -80,8 +85,16 @@ module TaxReturns
         tax_return.filing_status = "not_filed"
         tax_return.filed_at = nil
       end
+      tax_return.suppress_stage_signature_request = true
+      if tax_return.signature_status == "requested"
+        tax_return.signature_status = "not_needed"
+        tax_return.signature_requested_at = nil
+      end
       tax_return.save!
+      StageNotice.supersede!(StageNotice.waiting_scope(tax_return.organization_id).where(tax_return_id: tax_return.id).order(:id).lock)
       checked
+    ensure
+      tax_return.suppress_stage_signature_request = false
     end
 
     private
@@ -117,7 +130,23 @@ module TaxReturns
     end
 
     def in_review?
-      tax_return.stage&.platform_default_key == TaxWorkflowStage::REVIEW_STAGE_KEY
+      review_stage.present? && tax_return.tax_workflow_stage_id == review_stage.id
+    end
+
+    def review_stage
+      return @review_stage if defined?(@review_stage)
+
+      active = stages.active
+      @review_stage = active.find_by(platform_default_key: TaxWorkflowStage::REVIEW_STAGE_KEY)
+      return @review_stage if @review_stage
+
+      first_required = active.where(requires_review_before_entry: true).ordered.first
+      @review_stage = active.where("(position, id) < (?, ?)", first_required.position, first_required.id)
+        .order(position: :desc, id: :desc).first if first_required
+    end
+
+    def signature_blocks?(stage)
+      stage&.requires_signature_before_entry == true && !tax_return.signature_complete?
     end
 
     def stages

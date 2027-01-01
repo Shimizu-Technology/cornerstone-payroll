@@ -433,6 +433,7 @@ export interface TaxReturnReview {
   can_send_back: boolean;
   requires_reason?: boolean;
   is_own_work?: boolean;
+  signature_needed_to_move?: boolean;
   next_stage: { id: number; name: string; notify_client: boolean } | null;
 }
 
@@ -936,7 +937,7 @@ export const taxPracticeApi = {
     ),
   approveReturn: (id: number, input: {
     expected_updated_at: string; expected_next_stage_id: number | null; review_reason?: string; skip_client_email: boolean;
-  }) => api.post<{ return: TaxReturnDetail }>(`${returnPath(id)}/approve`, input).then((response) => response.return),
+  }) => api.post<{ return: TaxReturnDetail; message?: string | null }>(`${returnPath(id)}/approve`, input),
   sendReturnBack: (id: number, input: { expected_updated_at: string; send_back_note: string }) =>
     api.post<{ return: TaxReturnDetail }>(`${returnPath(id)}/send_back`, input).then((response) => response.return),
   listClientEmails: (returnId: number, signal?: AbortSignal) =>

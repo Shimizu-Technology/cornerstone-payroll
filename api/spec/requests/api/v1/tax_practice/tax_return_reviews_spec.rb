@@ -90,6 +90,67 @@ RSpec.describe "Tax return review", type: :request do
     expect(response).to have_http_status(:created), response.body
   end
 
+  it "lets staff correct a letter in a flagged stage and clears its optional approval" do
+    letter = create_return!(stage: stages.fetch("in_review"), return_type: "notice", assigned_to: preparer, reviewed_by: reviewer)
+    approve(record: letter)
+    expect(response).to have_http_status(:ok), response.body
+
+    patch path(letter), headers: tax_sign_in(preparer), as: :json, params: { tax_return: { form_type: "Corrected notice" } }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("return")).to include("form_type" => "Corrected notice",
+      "review" => include("approved_by" => nil))
+
+    patch path(letter), headers: tax_sign_in(preparer), as: :json, params: { tax_return: { return_type: "individual" } }
+    expect(response.parsed_body["error"]).to eq("Send it back first, then change it.")
+
+    approve(skip_client_email: true)
+    expect(response).to have_http_status(:ok), response.body
+    change_return(return_type: "notice")
+    expect(response.parsed_body["error"]).to eq("Send it back first, then change it.")
+  end
+
+  it "uses the last active stage before review is required when the seeded stage is inactive" do
+    as_tax_staff(organization) { stages.fetch("in_review").update!(is_active: false) }
+    record = create_return!(stage: stages.fetch("in_preparation"), assigned_to: preparer, reviewed_by: reviewer)
+    get path(record), headers: tax_sign_in(reviewer)
+    expect(response.parsed_body.dig("return", "review")).to include("in_review" => true, "can_approve" => true)
+
+    approve(record: record, skip_client_email: true)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("return", "stage", "id")).to eq(stages.fetch("ready_to_sign").id)
+
+    post "#{path(record)}/send_back", headers: tax_sign_in(reviewer), as: :json,
+      params: { expected_updated_at: response.parsed_body.dig("return", "review", "expected_updated_at"), send_back_note: "Check the form" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("return", "stage", "id")).to eq(stages.fetch("documents_pending").id)
+  end
+
+  it "saves the approval in place when the next stage requires a signature" do
+    ready = stages.fetch("ready_to_sign")
+    as_tax_staff(organization) { ready.update!(requires_review_before_entry: false) }
+    filing = stages.fetch("filing")
+
+    approve(expected_next_stage_id: filing.id)
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("message" => "Return approved. It will stay here until it’s signed or the signature is waived.",
+      "client_email" => nil, "return" => include("stage" => include("id" => stages.fetch("in_review").id),
+        "review" => include("approved_by" => reviewer.name)))
+  end
+
+  it "sends a flagged return back from its own stage when there is no stage before the first flagged stage" do
+    as_tax_staff(organization) do
+      TaxWorkflowStage.for_organization(organization).where(id: stages.fetch("in_review").id)
+        .update_all(is_active: false, platform_default_key: nil)
+      stages.fetch("intake_received").update!(requires_review_before_entry: true)
+    end
+    letter = create_return!(stage: stages.fetch("ready_to_sign"), return_type: "notice", assigned_to: preparer, reviewed_by: reviewer)
+    post "#{path(letter)}/send_back", headers: tax_sign_in(reviewer), as: :json,
+      params: { expected_updated_at: letter.tax_review_version, send_back_note: "Check the form" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("return", "stage", "id")).to eq(stages.fetch("in_preparation").id)
+  end
+
   it "refuses a stale page, and doesn't record an approval or move" do
     previous = tax_return.updated_at.iso8601(6)
     as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(notes: "Changed while the page was open") }
@@ -132,6 +193,44 @@ RSpec.describe "Tax return review", type: :request do
     expect(history.last).to have_attributes(event_type: "sent_back", description: "Sent back: Check the year on the form")
     change_return(tax_outcome_status: "refund", tax_outcome_amount_cents: 5_000)
     expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "cancels a waiting client email and clears the portal signature request when sent back" do
+    allow(TaxReturns::StageNotice).to receive(:gate_reason).with(organization).and_return(nil)
+    record = tax_return
+    current = as_tax_staff(organization) do
+      client.update!(email: "review-client@example.test")
+      record.update!(portal_visible: true)
+      record.tax_review_version
+    end
+    approve(version: current)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("client_email", "status")).to eq("pending")
+
+    post "#{path}/send_back", headers: tax_sign_in(reviewer), as: :json,
+      params: { expected_updated_at: response.parsed_body.dig("return", "review", "expected_updated_at"), send_back_note: "Check the form" }
+    expect(response).to have_http_status(:ok), response.body
+    as_tax_staff(organization) do
+      expect(TaxPracticeNotification.for_organization(organization).where(tax_return_id: record.id).sole)
+        .to have_attributes(status: "skipped", skip_reason: "replaced_by_later_move")
+      record.reload
+      expect(record).to have_attributes(signature_status: "not_needed", signature_requested_at: nil)
+      presenter = TaxPortal::ReturnPresenter.new(organization_id: organization.id, returns: [ record ], can_upload: false,
+        bills: instance_double(TaxPortal::BillPresenter, bill: nil))
+      expect(presenter.summaries.sole.fetch(:action_items).pluck(:kind)).not_to include("signature_needed", "ready_to_sign")
+    end
+  end
+
+  it "lets the reviewer become the preparer after approval but refuses approval in the other order under nobody" do
+    set_policy("nobody")
+    approve(move_to_next_stage: false)
+    expect(response).to have_http_status(:ok), response.body
+    change_return(assigned_to_id: reviewer.id)
+    expect(response.parsed_body.dig("return", "review", "approved_by")).to eq(reviewer.name)
+    change_return(form_type: "Corrected 1040")
+    expect(response.parsed_body.dig("return", "review", "approved_by")).to be_nil
+    approve(version: response.parsed_body.dig("return", "review", "expected_updated_at"))
+    expect(response.parsed_body["code"]).to eq("tax_review_self_approval_denied")
   end
 
   it "lets staff bill a historical return and requires review again after sending it back" do
@@ -208,11 +307,13 @@ RSpec.describe "Tax return review", type: :request do
     end
 
     %w[approve send_back].each do |action|
-      { outsider => 404, payroll_only => 403, revoked => 403, client_user => 403, nil => 401 }.each do |user, status|
+      { outsider => [ 404, nil ], payroll_only => [ 403, "tax_grant_required" ], revoked => [ 403, "tax_grant_required" ],
+        client_user => [ 403, "tax_client_route_forbidden" ], nil => [ 401, nil ] }.each do |user, (status, code)|
         headers = user ? tax_sign_in(user) : {}
         post "#{path}/#{action}", headers: headers, as: :json,
           params: { expected_updated_at: tax_return.tax_review_version, send_back_note: "Fix the form" }
         expect(response).to have_http_status(status), response.body
+        expect(response.parsed_body["code"]).to eq(code)
       end
     end
     expect(history).to be_empty
@@ -236,14 +337,15 @@ RSpec.describe "Tax return review", type: :request do
       permitted = policy != "nobody" && (role == :admin || (role == :reviewer && policy == "anyone_with_reason"))
 
       approve(actor, record: record, review_reason: "x")
-      expect(response.status).to be_between(400, 499)
+      denied_code = role == :preparer ? "tax_review_reviewer_required" : "tax_review_self_approval_denied"
+      expect(response.parsed_body["code"]).to eq(permitted ? "tax_review_reason_required" : denied_code)
       approve(actor, record: record, review_reason: "Second reviewer away")
       if permitted
         expect(response).to have_http_status(:ok), response.body
         events = as_tax_staff(organization) { record.workflow_events.where(event_type: "approved").to_a }
         expect(events.sole.description).to eq("Approved their own work: Second reviewer away")
       else
-        expect(response.status).to be_between(400, 499)
+        expect(response.parsed_body["code"]).to eq(denied_code)
       end
     end
   end

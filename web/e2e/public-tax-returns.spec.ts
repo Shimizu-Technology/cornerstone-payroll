@@ -322,6 +322,7 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
 
 const reviewVersion = '2026-12-02T00:00:00.000000Z';
 const approvalStage = { id: 5, name: 'Ready to Sign', notify_client: true };
+const signatureWaitMessage = 'Return approved. It will stay here until it’s signed or the signature is waived.';
 
 async function reviewFixture(
   page: Page,
@@ -345,6 +346,11 @@ async function reviewFixture(
       return route.fulfill({ status: 422, json: { error: 'A reviewer needs to approve this first.', code: 'tax_review_required' } });
     }
     if (path.endsWith('/approve')) {
+      if (review.signature_needed_to_move) {
+        expect(input).toMatchObject({ expected_updated_at: reviewVersion, expected_next_stage_id: 5 });
+        record.review = { ...review, can_approve: false, approved_by: 'Demo Reviewer', approved_at: reviewVersion };
+        return route.fulfill({ json: { return: record, message: signatureWaitMessage } });
+      }
       expect(input).toMatchObject({ expected_updated_at: reviewVersion, expected_next_stage_id: 5, skip_client_email: true,
         ...(review.requires_reason ? { review_reason: 'The other reviewer is away.' } : {}) });
       Object.assign(record, { stage: readyStage, review: { ...review, in_review: false, can_approve: false,
@@ -468,6 +474,29 @@ for (const viewport of VIEWPORTS) {
       await reviewEvidence(page, 'own-work-reason', viewport.width);
       await approve.click();
       await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+    });
+
+    test('approval can be saved while waiting for a signature', async ({ page }) => {
+      const state = await reviewFixture(page);
+      Object.assign(state.returns[0].review as Json, { next_stage: { ...approvalStage, name: 'Filing' }, signature_needed_to_move: true });
+      await page.goto('/tax/returns/71');
+      await page.getByRole('button', { name: 'Approve', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Approve return' });
+      await expect(dialog.getByText('The return will stay here until it’s signed or the signature is waived.')).toBeVisible();
+      await expect(dialog.getByRole('checkbox', { name: /Email the client/ })).toHaveCount(0);
+      await reviewEvidence(page, 'signature-wait', viewport.width);
+      await dialog.getByRole('button', { name: 'Approve return', exact: true }).click();
+      await expect(page.getByRole('status').filter({ hasText: signatureWaitMessage })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+    });
+
+    test('historical letters do not show the before-review card', async ({ page }) => {
+      const state = await reviewFixture(page, { id: 10, name: 'Demo Preparer', taxRole: 'employee' });
+      state.returns[0].return_type = 'notice';
+      Object.assign(state.returns[0].review as Json, { before_rule: true, in_review: false, can_approve: false, can_send_back: false });
+      await page.goto('/tax/returns/71');
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Return review' })).toHaveCount(0);
     });
 
     test('J1b: Tax Home shows the server counts past 1,000 returns', async ({ page }) => {
