@@ -251,6 +251,29 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
     expect(response.parsed_body.fetch("clients").pluck("id")).to include(practice.id)
   end
 
+  it "names the person and what staff set on an imported payroll row, and only for the manager's own client" do
+    session = create(:payroll_intake_session, company: company, applied_by: manager)
+    row = ->(name, overrides, **fields) do
+      create(:payroll_intake_row, payroll_intake_session: session, employee: nil, source_employee_name: name, staff_overrides: overrides, **fields)
+    end
+    row.call("Ana Reyes", { "regular_hours" => "38", "bonus" => "100.50", "row_id" => 7 })
+    row.call("Ben Cruz", { "acknowledge_warnings" => true }, position: 1, disposition: "excluded", disposition_reason: "Left before this pay period",
+      dispositioned_at: Time.current, dispositioned_by: manager)
+    row.call("Cora Diaz", { "disposition" => "included" }, position: 2)
+    other_session = create(:payroll_intake_session, company: other_company)
+    create(:payroll_intake_row, payroll_intake_session: other_session, employee: nil, source_employee_name: "Other Person", staff_overrides: { "bonus" => "5" })
+
+    get report_url, headers: headers(manager), params: { type: "payroll_intake" }
+    expect(response).to have_http_status(:ok), response.body
+    rows = response.parsed_body.fetch("rows")
+    expect(rows.map { |entry| entry["description"] }).to contain_exactly(
+      "Ana Reyes · imported payroll, set regular hours to 38 and bonus to 100.5",
+      "Ben Cruz · imported payroll, warnings accepted",
+      "Cora Diaz · imported payroll, changed by staff"
+    )
+    expect(rows.find { |entry| entry["description"].start_with?("Ben Cruz") }["reason"]).to eq("Left before this pay period")
+  end
+
   it "returns controlled errors for invalid or overlong date ranges" do
     [
       [ { company_id: "invalid" }, "Choose a valid client." ],
