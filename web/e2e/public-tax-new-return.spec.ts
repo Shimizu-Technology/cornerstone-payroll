@@ -180,6 +180,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(known.getByRole('listitem')).toHaveCount(2);
       await expect(known.getByText('Demo Bakery · 671-555-0199')).toBeVisible();
       await expect(known).toBeInViewport();
+      await expect(form(page).getByText('We already have a Rosa Demo. Nothing was saved yet.')).toBeVisible();
       expect(firm.returns).toHaveLength(0);
       await check(page, 'same-name');
 
@@ -200,6 +201,20 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page).toHaveURL(/\/tax\/returns\/71$/);
       expect(firm.starts[1].confirmed_client_ids).toEqual([5, 6]);
       expect(firm.clients).toHaveLength(3);
+    });
+
+    test('long names, businesses and papers stay inside the form', async ({ page }) => {
+      const firm = new Firm();
+      const first = 'Maximiliana-Alexandrina-Wilhelmina';
+      const last = 'Featherstonehaugh-Cholmondeley-Marjoribanks';
+      firm.clients.push(client(7, `${first} ${last}`, { business_name: 'Supercalifragilistic Import Export and General Merchandise Company', phone: '671-555-0177' }));
+      await firm.open(page, '/tax/returns?new=return');
+      await typePerson(form(page), first, last);
+      await form(page).getByLabel('Another paper (optional)').fill('Every-single-bank-statement-from-every-account-you-have-used-since-January');
+      await form(page).getByRole('button', { name: 'Add paper' }).click();
+      await form(page).getByRole('button', { name: /^Add Maximiliana/ }).click();
+      await expect(form(page).getByRole('list', { name: 'Clients we have' })).toBeVisible();
+      await check(page, 'long-names');
     });
 
     test('a client we have is found by phone, and a business picks its form', async ({ page }) => {

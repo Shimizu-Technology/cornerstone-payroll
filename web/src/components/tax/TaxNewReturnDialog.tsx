@@ -75,7 +75,7 @@ function KnownClients({ message, matches, name, busy, onUse, onAddAnother }: {
           </li>
         ))}
       </ul>
-      <Button type="button" variant="ghost" disabled={busy} onClick={onAddAnother}>It’s someone else. Add another {name}</Button>
+      <Button type="button" variant="outline" wrap disabled={busy} onClick={onAddAnother}>It’s someone else. Add another {name}</Button>
     </Alert>
   );
 }
@@ -96,7 +96,7 @@ function PaperPicker({ draft, error, busy, onChange }: {
     onChange({ paper: '', papers: known && !draft.papers.includes(known) ? [...draft.papers, known] : startPapers(draft) });
   };
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="flex min-w-0 flex-col gap-4">
       <div role="group" aria-label="Papers to ask for" data-scroll-row className="-m-1 flex gap-1.5 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {labels.map((label) => {
           const on = draft.papers.includes(label);
@@ -145,9 +145,8 @@ function PaperPicker({ draft, error, busy, onChange }: {
 }
 
 function papersNote(draft: StartDraft): string {
-  const portal = 'They can send files online once you invite them to their portal.';
   if (draft.who === 'new' && !draft.email.trim()) return 'These go on the return’s list. There’s no email for this client, so tell them yourself.';
-  return `These go on the return’s list. If client emails are on, the client gets one email in about 5 minutes. It names the return, never the papers. ${portal}`;
+  return `These go on the return’s list. If client emails are on, the client gets one email in about 5 minutes. It names the return, never the papers.${draft.who === 'new' ? ' They can send files online once you invite them to their portal.' : ''}`;
 }
 
 /** New return: whoever it's for, the return, its fee and the papers to ask for, in one save. */
@@ -233,7 +232,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
         return refuse({}, 'This return was already started with what you typed the first time. Open it to change the rest.');
       case 'tax_return_duplicate':
         return refuse({
-          form: `${subject} already has a ${sent.tax_year} ${RETURN_TYPE_LABELS[startReturnType(sent)].toLowerCase()} return${form ? ` on Form ${form}` : ''}. Open that one, or change the year or form.`,
+          form: `${subject} already has a ${sent.tax_year} ${RETURN_TYPE_LABELS[startReturnType(sent)].toLowerCase()} return${form ? ` on Form ${form}` : ''}. Change the year or form.`,
         });
       case 'tax_client_archived':
         return refuse({ client: 'This client is archived. Make them active on their page before adding a return.' });
