@@ -879,7 +879,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
       <CardHeader className="gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div><CardTitle>Pay history</CardTitle><p className="mt-2 text-sm text-neutral-500">Every paycheck, newest first.{hasImported ? ' Payroll brought in from QuickBooks can be viewed but not changed.' : ''}</p></div>
         {report && report.history.length > 0 && (
-          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="min-w-0 text-xs font-semibold text-neutral-600">Year
               <select value={yearFilter} onChange={(event) => setHistoryFilter('history_year', event.target.value)} className="mt-1 block h-11 w-full min-w-0 max-w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-900 sm:h-10">
                 <option value="all">All years</option>

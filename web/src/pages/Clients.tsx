@@ -104,7 +104,7 @@ const isExpiredWorkspace = (company: CompanyListItem): boolean =>
 const testWorkspaceOpenLabel = (company: CompanyListItem): string => {
   if (company.test_workspace_purpose === 'backup_snapshot') return 'Open backup';
   if (company.test_workspace_sealed_at) return 'Open read-only';
-  return 'Open test';
+  return 'Open';
 };
 
 interface SettingToggleProps {
@@ -960,7 +960,7 @@ export function Clients() {
           </Button>
         )}
         {practice && c.migration_rehearsal_status === 'ready' && (
-          <Button size="sm" onClick={() => handleOpenReadyRehearsal(c.id)}>{testWorkspaceOpenLabel(c)}</Button>
+          <Button size="sm" onClick={() => handleOpenReadyRehearsal(c.id)} aria-label={`${testWorkspaceOpenLabel(c)}: ${c.name}`}>{testWorkspaceOpenLabel(c)}</Button>
         )}
         {canManageClients && !isReadOnlyWorkspace(c) && c.migration_rehearsal_status === 'failed' && !(supportSession && workspaceGivesAccess(c)) && (
           <Button size="sm" onClick={() => handleRetryWorkspace(c)} disabled={retryingRehearsalId === c.id}>

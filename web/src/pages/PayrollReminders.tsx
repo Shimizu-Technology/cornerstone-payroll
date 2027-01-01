@@ -410,15 +410,7 @@ export default function PayrollReminders() {
           </CardContent>
         </Card>
 
-        {/* Action buttons */}
-        <div className="sticky bottom-0 z-10 -mx-4 flex flex-col gap-3 border-t border-neutral-200 bg-white/95 px-4 py-3 backdrop-blur sm:mx-0 sm:flex-row sm:flex-wrap sm:items-center sm:rounded-xl sm:border">
-          <p role="status" className="text-sm text-neutral-700 sm:mr-auto">
-            {!canConfigure ? 'You can see these settings, but your login can’t change them.' : hasChanges ? 'Your changes aren’t saved yet.' : 'Everything is saved.'}
-          </p>
-          <Button onClick={handleSave} disabled={saving || !hasChanges || !canConfigure}>
-            {saving ? 'Saving...' : 'Save reminders'}
-          </Button>
-
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
           {config?.enabled && recipients.length > 0 && (
             <Button variant="outline" onClick={handleSendTest} disabled={testing || !canSendTest}>
               <Send className="mr-1.5 h-4 w-4" />
@@ -536,6 +528,16 @@ export default function PayrollReminders() {
             </CardContent>
           </Card>
         )}
+
+        {/* Only Save stays in view, so the bar covers little of a phone. */}
+        <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 bg-white/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border">
+          <p role="status" className="text-sm text-neutral-700">
+            {!canConfigure ? 'You can see these settings, but your login can’t change them.' : hasChanges ? 'Your changes aren’t saved yet.' : 'Everything is saved.'}
+          </p>
+          <Button onClick={handleSave} disabled={saving || !hasChanges || !canConfigure}>
+            {saving ? 'Saving...' : 'Save reminders'}
+          </Button>
+        </div>
       </div>
     </div>
   );
