@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { Link, MemoryRouter, useLocation } from 'react-router';
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
@@ -950,6 +950,50 @@ it.each([['a computer', true], ['a phone', false]])('keeps "Send a message" when
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
   expect(document.activeElement).toBe(reply);
   expect(screen.queryByRole('button', { name: 'Choose the file' })).toBeNull();
+});
+
+it.each([['a computer', true, true], ['a phone', false, true], ['a computer, with nothing asked for', true, false], ['a phone, with nothing asked for', false, false]])('puts the cursor in the reply box when the conversation was already showing before the pay period loaded, on %s', async (_screen, desktop, asked) => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: desktop, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const open = asked ? requestThread(riley) : thread(2, 'Payroll Nov 2–15');
+  api.list.mockResolvedValue({ data: [open] });
+  api.get.mockResolvedValue({ data: open });
+  let load: (value: unknown) => void = () => {};
+  const periodApi = { get: vi.fn().mockReturnValue(new Promise(resolve => { load = resolve; })), message: vi.fn() };
+  render(<MemoryRouter initialEntries={['/messages?period_ref=9&compose=1']}><PortalMessagesPanel api={api} periodApi={periodApi} documents={[]} documentsApi={documentsApi()} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  if (asked) await screen.findByRole('button', { name: 'Choose the file' });
+  else await screen.findByLabelText('Reply client');
+  await act(async () => { load({ data: { id: 9, ref: '9', label: 'Nov 2–15, 2026', thread_id: 2 } }); });
+  const reply = await screen.findByLabelText('Reply client');
+  await waitFor(() => expect(document.activeElement).toBe(reply));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  expect(document.activeElement).toBe(reply);
+});
+
+it.each([['a computer', true], ['a phone', false]])('moves the cursor to a new message only once, not again when a conversation opens or the person goes back, on %s', async (_screen, desktop) => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: desktop, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll Nov 2–15'), { ...thread(2, 'Payroll Oct 19–Nov 1'), id: 3 }] });
+  api.get.mockImplementation((id: number) => (id === 3 ? Promise.reject(new Error('No answer')) : Promise.resolve({ data: thread(2, 'Payroll Nov 2–15') })));
+  let go: ReturnType<typeof useNavigate> = () => {};
+  const Go = (): null => { go = useNavigate(); return null; };
+  render(<MemoryRouter initialEntries={['/messages?compose=1']}><Go /><PortalMessagesPanel api={api} documents={[]} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  const message = await screen.findByLabelText('Message client');
+  await waitFor(() => expect(document.activeElement).toBe(message));
+  const reply = await screen.findByLabelText('Reply client');
+  const taken: EventTarget[] = [];
+  const note = (event: FocusEvent): void => { if (event.target === message || event.target === reply) taken.push(event.target); };
+  message.blur();
+  document.addEventListener('focusin', note);
+  const settle = (): Promise<void> => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  // One that doesn't load, and back.
+  fireEvent.click(await screen.findByRole('button', { name: /Payroll Oct 19–Nov 1/ }));
+  await settle();
+  await act(async () => { go(-1); });
+  await settle();
+  // The one that was already showing.
+  fireEvent.click(await screen.findByRole('button', { name: /Payroll Nov 2–15/ }));
+  await settle();
+  document.removeEventListener('focusin', note);
+  expect(taken).toEqual([]);
 });
 
 it('offers no message box until the pay period has loaded, so nothing typed goes to another draft', async () => {

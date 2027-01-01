@@ -41,6 +41,7 @@ module Api
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
         @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
+        @accounting_entries_company_ids = accounting_entries_company_ids(companies)
         @time_menu_company_ids = time_menu_company_ids(companies)
         @employee_portal_enabled_company_ids = employee_portal_enabled_company_ids(
           companies,
@@ -147,6 +148,7 @@ module Api
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
         summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
+        summary[:accounting_entries_available] = true if @accounting_entries_company_ids.include?(company.id)
         if current_user.client?
           summary[:manage_client_timekeeping] = Timekeeping::ClientAccess.available?(current_user, company, history: true)
         end
@@ -301,6 +303,13 @@ module Api
         return Set.new if live_companies.empty?
 
         ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
+      end
+
+      def accounting_entries_company_ids(companies)
+        return Set.new unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+
+        own_firm = companies.select { |company| company.organization_id == current_user.organization_id }
+        ModuleSwitch.enabled_company_ids(own_firm, ModuleSwitch::ACCOUNTING_ENTRIES_KEY).to_set
       end
 
       # Display hint for the staff Time & shifts menu: the timekeeping pages
