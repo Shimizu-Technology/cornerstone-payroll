@@ -190,6 +190,8 @@ Rails.application.routes.draw do
             get :options
             get :summary
             post :bulk
+            # A client, their return, its fee and the papers to ask for, in one save.
+            post :start, to: "tax_return_starts#create"
             get "bulk/:token", action: :bulk_status, as: :bulk_status
           end
           member do

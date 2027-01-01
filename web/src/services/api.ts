@@ -136,6 +136,8 @@ const SOURCE_TIME_CODES = new Set([
 const NON_STALE_REVIEW_CONFLICT_CODES = new Set([
   'overlapping_shift', 'period_locked', 'shift_not_completed', 'self_review_forbidden',
   'uncorrected_auto_closure', 'unsettled_long_break', 'shift_not_pending', 'bulk_review_refused',
+  // Starting a tax return: nothing was saved, or it already is. There is no record to reload.
+  'tax_client_exists', 'start_already_saved',
 ]);
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
 
