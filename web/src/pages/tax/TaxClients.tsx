@@ -19,7 +19,7 @@ import { useListSearch } from '@/hooks/useListSearch';
 import { PORTAL_STATUS_CHOICES, readPortalStatus } from '@/lib/tax-portal-invites';
 import type { PortalInviteBatch } from '@/services/tax-portal-invites';
 import {
-  CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, taxClientPath, taxReturnPath,
+  CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, keptListSearch, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -105,10 +105,7 @@ export function TaxClients(): ReactElement {
 
   useEffect(() => {
     try {
-      const search = new URLSearchParams(location.search);
-      search.delete('new');
-      const value = search.toString();
-      globalThis.sessionStorage?.setItem(clientListReturnKey(context), value ? `?${value}` : '');
+      globalThis.sessionStorage?.setItem(clientListReturnKey(context), keptListSearch(location.search));
     } catch {
       // Without storage, "Back to clients" opens the default list.
     }

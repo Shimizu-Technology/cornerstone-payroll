@@ -20,6 +20,8 @@ interface FoundRow {
   late?: boolean;
 }
 
+const returnName = (item: TaxReturnSummary): string => (item.return_type === 'notice' ? letterLine(item) : shortReturnTitle(item));
+
 function clientRow(client: TaxClientSummary): FoundRow {
   const open = client.open_return;
   const more = (client.open_return_count ?? 0) - 1;
@@ -27,7 +29,7 @@ function clientRow(client: TaxClientSummary): FoundRow {
     id: `client-${client.id}`, href: taxClientPath(client.id), name: client.display_name,
     aside: [client.phone ?? 'No phone saved', client.archived && 'Archived'].filter(Boolean).join(' · '),
     next: open
-      ? `${shortReturnTitle(open)}: ${open.next_step?.text ?? 'Open'}${more > 0 ? ` (and ${more} more open)` : ''}`
+      ? `${returnName(open)}: ${open.next_step?.text ?? 'Open'}${more > 0 ? ` (and ${more} more open)` : ''}`
       : client.latest_return ? 'Nothing open' : 'No returns yet',
     stage: open?.stage, late: open?.late,
   };
@@ -36,7 +38,7 @@ function clientRow(client: TaxClientSummary): FoundRow {
 function returnRow(item: TaxReturnSummary): FoundRow {
   return {
     id: `return-${item.id}`, href: taxReturnPath(item.id), name: item.client_display_name ?? 'Tax client',
-    aside: item.return_type === 'notice' ? letterLine(item) : shortReturnTitle(item), next: item.next_step?.text ?? '', stage: item.stage, late: item.late,
+    aside: returnName(item), next: item.next_step?.text ?? '', stage: item.stage, late: item.late,
   };
 }
 

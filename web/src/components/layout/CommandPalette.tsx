@@ -29,7 +29,7 @@ import { addClientPath, employeesPath, newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { buildNavigationContext, canUseTaxNavigation, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
-import { hasTaxNumber, returnAgency, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
+import { hasTaxNumber, letterSubject, returnAgency, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
 import type { TaxPracticeContext } from '@/services/tax-practice';
 
 type CommandPaletteMode = 'all' | 'companies';
@@ -188,7 +188,7 @@ export function CommandPalette({
       label: item.client_display_name ?? 'Tax client',
       group: item.return_type === 'notice' ? 'Tax letter' : 'Tax return',
       description: (item.return_type === 'notice'
-        ? [item.tax_year, item.form_type, returnAgency(item), item.notice_number?.trim()] : [item.tax_year, item.form_type]).filter(Boolean).join(' · '),
+        ? [item.tax_year, letterSubject(item), returnAgency(item), item.notice_number?.trim()] : [item.tax_year, item.form_type]).filter(Boolean).join(' · '),
       icon: item.return_type === 'notice' ? <Mail className="h-4 w-4" /> : <FileStack className="h-4 w-4" />,
       keywords: [],
       kind: 'navigation',

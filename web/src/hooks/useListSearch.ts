@@ -33,10 +33,16 @@ export function useListSearch(asked: string, onSearch: (query: string) => void, 
   useEffect(() => {
     const wanted = searchable(text);
     if (wanted === asked) return undefined;
-    const timer = globalThis.setTimeout(() => {
+    const search = () => {
       sent.current = wanted;
       onSearch(wanted);
-    }, waitMs);
+    };
+    // A link with a tax number in it: out of the address now, not after a pause.
+    if (hasTaxNumber(asked)) {
+      search();
+      return undefined;
+    }
+    const timer = globalThis.setTimeout(search, waitMs);
     return () => globalThis.clearTimeout(timer);
   }, [text, asked, onSearch, waitMs]);
   return { text, setText, query: searchable(asked), taxNumber };

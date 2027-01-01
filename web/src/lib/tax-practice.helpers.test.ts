@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   defaultTaxYear, guamDateTime, guamDueLabel, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage,
-  isWaitingForReviewer, letterLine, rememberReturnOrigin, resolveWorkflowStage, returnOrigin, SCAN_STATUS_LABELS, stageSlugFromName,
+  isWaitingForReviewer, keptListSearch, letterLine, rememberReturnOrigin, resolveWorkflowStage, returnOrigin, returnTitle, SCAN_STATUS_LABELS, shortReturnTitle, stageSlugFromName,
 } from './tax-practice';
 
 describe('Tax Practice plain-words & status helpers', () => {
@@ -42,6 +42,9 @@ describe('Tax Practice plain-words & status helpers', () => {
   it('names a letter in one line, and says nothing for what it is about until somebody has', () => {
     expect(letterLine({ form_type: 'Proposed changes', notice_number: ' CP2000 ', agency_name: 'IRS', jurisdiction: 'federal' })).toBe('Letter CP2000 · IRS · Proposed changes');
     expect(letterLine({ form_type: 'Letter to read', notice_number: null, agency_name: null, jurisdiction: 'guam' })).toBe('Letter · Guam (DRT)');
+    const unnamed = { tax_year: 2026, return_type: 'notice', form_type: 'Letter to read' };
+    expect(shortReturnTitle(unnamed)).toBe('2026 Letter');
+    expect(returnTitle(unnamed)).toBe('2026 Notice response');
   });
 
   it('goes back to Letters from a letter opened there, without opening the form again', () => {
@@ -49,6 +52,12 @@ describe('Tax Practice plain-words & status helpers', () => {
     rememberReturnOrigin(scope, '/tax/letters?client=5&new=1');
     expect(returnOrigin(scope)).toEqual({ path: '/tax/letters?client=5', label: 'Letters' });
     sessionStorage.clear();
+  });
+
+  it('never keeps a tax number somebody searched for', () => {
+    expect(keptListSearch('?q=Mina+123-45-6789&stage=2&new=1')).toBe('?stage=2');
+    expect(keptListSearch('q=12-3456789')).toBe('');
+    expect(keptListSearch('?q=671-555-0142&page=2')).toBe('?q=671-555-0142&page=2');
   });
 
   it('auto-generates valid internal stage slugs from plain-English names', () => {

@@ -18,7 +18,7 @@ import { useLiveReturns } from '@/hooks/useLiveReturns';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { TaxReturnsBulkBar } from '@/components/tax/TaxReturnsBulkBar';
 import {
-  errorCode, guamToday, isInReviewStage, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
+  errorCode, guamToday, isInReviewStage, JURISDICTION_LABELS, keptListSearch, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
   rememberReturnOrigin, returnListReturnKey, returnTitle, stageColor, TAX_LETTERS_PATH, TAX_RETURNS_PATH, TAX_STAGES_PATH, taxClientPath,
   taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
@@ -186,11 +186,9 @@ function TaxReturnsList(): ReactElement {
 
   // What “Back to Returns” on a return comes back to.
   const rememberList = useCallback((search: URLSearchParams) => {
-    const kept = new URLSearchParams(search);
-    kept.delete('new');
-    const value = kept.toString();
-    writeTaxSession(returnListReturnKey(context), value ? `?${value}` : '');
-    rememberReturnOrigin(context, `${TAX_RETURNS_PATH}${value ? `?${value}` : ''}`);
+    const kept = keptListSearch(search);
+    writeTaxSession(returnListReturnKey(context), kept);
+    rememberReturnOrigin(context, `${TAX_RETURNS_PATH}${kept}`);
   }, [context]);
 
   // Filters live in the URL, so back, reload and a shared link land on the same list (UX-05).

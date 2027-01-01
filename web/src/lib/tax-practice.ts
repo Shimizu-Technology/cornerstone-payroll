@@ -106,16 +106,21 @@ export function returnListReturnPath(scope: TaxStorageScope): string {
   return `${TAX_RETURNS_PATH}${readTaxSession(returnListReturnKey(scope)) ?? ''}`;
 }
 
+/** A list's filters as kept for coming back to it: never the "new" form, never a tax number somebody searched for. */
+export function keptListSearch(search: string | URLSearchParams): string {
+  const kept = new URLSearchParams(search);
+  kept.delete('new');
+  if (hasTaxNumber(kept.get('q') ?? '')) kept.delete('q');
+  return kept.size ? `?${kept.toString()}` : '';
+}
+
 const isReturnPath = (path: string) => /^\/tax\/returns\/\d+(\/|\?|$)/.test(path);
 
 /** Keeps the Tax page someone is on, filters included, unless it is a return itself. */
 export function rememberReturnOrigin(scope: TaxStorageScope, path: string): void {
   if (isReturnPath(path)) return;
   const [pathname, search] = path.split('?');
-  const params = new URLSearchParams(search);
-  // Going back never opens the "new" form again.
-  params.delete('new');
-  writeTaxSession(returnOriginKey(scope), `${pathname}${params.size ? `?${params.toString()}` : ''}`);
+  writeTaxSession(returnOriginKey(scope), `${pathname}${keptListSearch(search ?? '')}`);
 }
 
 const ORIGIN_LABELS: [RegExp, string][] = [
@@ -127,11 +132,11 @@ const ORIGIN_LABELS: [RegExp, string][] = [
 /** Where a return's back link goes and what it says: the page it was opened from, or the Returns list as it was last filtered. */
 export function returnOrigin(scope: TaxStorageScope): { path: string; label: string } {
   const stored = readTaxSession(returnOriginKey(scope)) ?? '';
-  const [pathname, search = ''] = stored.split('?');
+  const [pathname] = stored.split('?');
   const label = ORIGIN_LABELS.find(([pattern]) => pattern.test(pathname))?.[1];
   if (!label || label === 'Returns') {
     const path = label ? stored : returnListReturnPath(scope);
-    return { path, label: new URLSearchParams(search || path.split('?')[1]).get('type') === 'notice' ? 'Letters' : 'Returns' };
+    return { path, label: new URLSearchParams(path.split('?')[1]).get('type') === 'notice' ? 'Letters' : 'Returns' };
   }
   return { path: stored, label };
 }
@@ -175,12 +180,13 @@ interface ReturnNameParts { tax_year: number; return_type: string; form_type: st
 
 /** The full name of a return, for dialogs, checkboxes and messages. */
 export function returnTitle(item: ReturnNameParts): string {
-  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${item.form_type && item.form_type !== 'general' ? ` · ${item.return_type === 'notice' ? '' : 'Form '}${item.form_type}` : ''}`;
+  const name = letterSubject(item);
+  return `${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}${name ? ` · ${item.return_type === 'notice' ? '' : 'Form '}${name}` : ''}`;
 }
 
 /** The short name that fits one line of the list, such as "2026 1040". */
 export function shortReturnTitle(item: ReturnNameParts): string {
-  if (item.return_type === 'notice') return `${item.tax_year} ${item.form_type && item.form_type !== 'general' ? item.form_type : 'Letter'}`;
+  if (item.return_type === 'notice') return `${item.tax_year} ${letterSubject(item) ?? 'Letter'}`;
   const form = item.form_type && item.form_type !== 'general' ? item.form_type : RETURN_TYPE_LABELS[item.return_type] ?? 'Return';
   return `${item.tax_year} ${form}`;
 }

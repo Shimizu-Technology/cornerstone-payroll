@@ -205,6 +205,17 @@ describe('Tax results in Find', () => {
     expect(letter.className).toContain('bg-primary-50');
   });
 
+  it('says nothing for what a letter is about until somebody has described it', async () => {
+    access.tax = true;
+    access.listClients.mockResolvedValue({ items: [] });
+    access.listReturns.mockResolvedValue({
+      items: [{ id: 72, client_display_name: 'Sample Taxpayer', return_type: 'notice', form_type: 'Letter to read', tax_year: 2026, agency_name: 'DRT', notice_number: 'A12' }],
+    });
+    render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'A12' } });
+    expect(await screen.findByRole('button', { name: /Sample Taxpayer Tax letter.*2026 · DRT · A12/ })).toBeTruthy();
+  });
+
   it('does not repeat Tax requests when only the text after 100 characters changes', async () => {
     vi.useFakeTimers();
     try {

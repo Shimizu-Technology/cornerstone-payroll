@@ -266,6 +266,7 @@ describe('Returns pipeline', () => {
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns'));
     const box = screen.getByRole('searchbox', { name: 'Search returns' }) as HTMLInputElement;
     expect(box.value).toBe('Mina 123-45-6789');
+    expect(JSON.stringify(sessionStorage)).not.toContain('6789');
     expect(await screen.findByText('You can’t search by tax number. Use a name, phone or letter number.')).toBeTruthy();
     await userEvent.clear(box);
     await userEvent.type(box, 'Mina');
@@ -275,6 +276,12 @@ describe('Returns pipeline', () => {
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns'));
     expect(box.value).toBe('Mina 12-34567');
     expect(new Set(mocks.api.listReturns.mock.calls.map(([filters]) => filters.q))).toEqual(new Set([undefined, 'Mina']));
+  });
+
+  it('takes a tax number out of a shared link at once, with no pause to leave it behind', () => {
+    renderList('/tax/returns?q=Mina+123-45-6789&year=2026');
+    expect(screen.getByTestId('where').textContent).toBe('/tax/returns?year=2026');
+    expect(JSON.stringify(sessionStorage)).not.toContain('6789');
   });
 
   it('redirects old letter list and creation links, keeping the client filter', async () => {

@@ -134,6 +134,19 @@ describe('Who are you helping?', () => {
     expect(where()).toBe('/tax/clients/1');
   });
 
+  it('names an open letter under its client the same way as the letter itself', async () => {
+    const letter = { return_type: 'notice', jurisdiction: 'guam', next_step: { key: 'letter', waiting_on: 'us' as const, text: 'Answer the letter', detail: null } };
+    mocks.taxApi.listClients.mockResolvedValue({ items: [
+      client({ open_return: taxReturn({ ...letter, form_type: 'Proposed changes', agency_name: 'IRS', notice_number: 'CP2000' }), open_return_count: 1 }),
+      client({ id: 2, display_name: 'Toves, Ben', open_return: taxReturn({ ...letter, form_type: 'Letter to read' }), open_return_count: 1 }),
+    ], page: 1, perPage: 5, total: 2 });
+    renderHome();
+    await userEvent.type(screen.getByRole('combobox'), 'toves');
+    const found = await screen.findAllByRole('option');
+    expect(found[0].textContent).toContain('Letter CP2000 · IRS · Proposed changes: Answer the letter');
+    expect(found[1].textContent).toContain('Letter · Guam (DRT): Answer the letter');
+  });
+
   it('moves with the arrows, and opens the first one when Enter comes before the answer', async () => {
     const pair = { items: [client({}), client({ id: 2, display_name: 'Toves, Ben' })], page: 1, perPage: 5, total: 2 };
     mocks.taxApi.listClients.mockResolvedValue(pair);
