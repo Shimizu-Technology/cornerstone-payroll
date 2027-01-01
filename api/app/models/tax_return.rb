@@ -180,7 +180,10 @@ class TaxReturn < ApplicationRecord
   private
 
   def normalize_fields
-    self.form_type = form_type.to_s.squish.presence || "general"
+    # Keep imported form names intact when staff change other fields.
+    if new_record? || will_save_change_to_form_type?
+      self.form_type = form_type.to_s.squish.presence || "general"
+    end
     %i[drt_confirmation irs_confirmation notice_number payroll_notice_reference].each do |field|
       self[field] = self[field].to_s.squish.presence
     end

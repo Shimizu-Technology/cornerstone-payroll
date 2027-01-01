@@ -134,6 +134,32 @@ RSpec.describe "Tax return review", type: :request do
     expect(response).to have_http_status(:ok), response.body
   end
 
+  it "lets staff bill a historical return and requires review again after sending it back" do
+    historical = TaxReturn.new(organization: organization, tax_client: client, tax_year: 2026,
+      form_type: "Form  1040", tax_outcome_status: "refund", tax_outcome_amount_cents: 5_000,
+      signature_status: "signed", signed_at: Time.current, filing_status: "filed_irs", filed_at: Time.current,
+      received_at: Time.current, stage: stages.fetch("filing"), assigned_to: preparer, reviewed_by: reviewer, legacy_source_id: "701",
+      review_rule_exempt: true)
+    TenantScope.as_tax_system(reason: "Import a historical Tax return in the spec", actor: "spec") do
+      connection = TaxReturn.connection
+      connection.execute("SET LOCAL app.tax_return_history_import = 'on'")
+      historical.save!(validate: false)
+      connection.execute("SET LOCAL app.tax_return_history_import = ''")
+    end
+
+    patch path(historical), headers: tax_sign_in(preparer), as: :json, params: { tax_return: { base_fee_cents: 8_000 } }
+    expect(response).to have_http_status(:ok), response.body
+    updated = response.parsed_body.fetch("return")
+    expect(updated).to include("form_type" => "Form  1040", "tax_outcome_amount_cents" => 5_000, "base_fee_cents" => 8_000,
+      "review" => include("before_rule" => true))
+
+    post "#{path(historical)}/send_back", headers: tax_sign_in(reviewer), as: :json,
+      params: { expected_updated_at: updated.dig("review", "expected_updated_at"), send_back_note: "Check the form" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("return")).to include("filing_status" => "not_filed", "filed_at" => nil,
+      "review" => include("before_rule" => false, "sent_back_note" => "Sent back: Check the form"))
+  end
+
   it "keeps approval for fees, notes, due dates and a preparer change, then clears it when approved facts change" do
     approve(move_to_next_stage: false)
     expect(response).to have_http_status(:ok), response.body
