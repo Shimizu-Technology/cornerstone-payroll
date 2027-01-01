@@ -16,6 +16,10 @@ const positions = new Map<string, number>();
 const slotOf = (location: { key: string; pathname: string; search: string; hash: string }): string =>
   `${location.key} ${location.pathname}${location.search}${location.hash}`;
 
+/** Whether Back or Forward is taking this entry to a place it was left at, further down than its top. */
+export const hasSavedPlace = (location: { key: string; pathname: string; search: string; hash: string }): boolean =>
+  (positions.get(slotOf(location)) ?? 0) > 0;
+
 type Seen = { slot: string; pathname: string; search: string; hash: string };
 
 function hashTarget(hash: string): HTMLElement | null {

@@ -84,7 +84,7 @@ class Firm {
     const person = (id: number | null) => PEOPLE.find((entry) => entry.id === id) ?? null;
     return {
       id: item.id, tax_client_id: item.client, client_display_name: nameOf(client), tax_year: item.tax_year, return_type: item.letter ? 'notice' : 'individual',
-      form_type: item.letter ? 'Notice' : '1040', notice_number: item.letter ?? null, jurisdiction: 'both', due_on: item.due_on, late: isLate(item),
+      form_type: item.letter ? 'Proposed changes' : '1040', agency_name: item.letter ? 'IRS' : null, notice_number: item.letter ?? null, jurisdiction: 'both', due_on: item.due_on, late: isLate(item),
       stage: STAGES.find((entry) => entry.id === item.stage_id), assigned_to: person(item.person), reviewed_by: person(item.reviewer), filed_at: null,
       signature_status: 'not_needed', payment_status: item.owes ? 'unpaid' : 'not_set', balance_due_cents: item.owes,
       next_step: { key: item.letter ? 'letter' : 'example', waiting_on: 'us', text: item.step, detail: item.detail || null },
@@ -188,6 +188,9 @@ class Firm {
       Object.assign(task, { status, done: status === 'completed' });
       return json({ daily_task: task });
     }
+    if (path === '/tax_practice/letters') {
+      return json({ letters: [], counts: { to_answer: 0, mine: 0, answered: 0 }, meta: { today: TODAY, after: null, can_open_payroll: false, can_log_payroll: false } });
+    }
     const one = /^\/tax_practice\/clients\/(\d+)$/.exec(path);
     const client = one && this.clients.find((entry) => entry.id === Number(one[1]));
     if (client) return json({ client: { ...client, display_name: nameOf(client), client_type: 'individual', archived: false, contacts: [], dependents: [], service_types: [] } });
@@ -245,7 +248,7 @@ for (const { name, width, height } of VIEWPORTS) {
       await page.keyboard.press('Escape');
       await expect(box(page)).toHaveValue('');
       await page.keyboard.type('CP2000');
-      await expect(page.getByRole('option')).toContainText('Harbor Kitchen LLC Letter CP2000');
+      await expect(page.getByRole('option')).toContainText('Harbor Kitchen LLC Letter CP2000 · IRS · Proposed changes');
       await page.keyboard.press('Enter');
       await expect(page).toHaveURL(/\/tax\/returns\/11$/);
     });
@@ -286,10 +289,45 @@ for (const { name, width, height } of VIEWPORTS) {
       }
     });
 
-    test('opens the letter form from “A letter came in”', async ({ page }) => {
-      await new Firm().open(page);
+    test('logs a letter from “A letter came in”, then stays on Home and says what was saved', async ({ page }) => {
+      const firm = new Firm();
+      await firm.open(page);
+      await expect(next(page)).toBeVisible();
       await page.getByRole('button', { name: 'A letter came in' }).click();
-      await expect(page.getByRole('dialog', { name: 'New notice response' })).toBeVisible();
+      const form = page.getByRole('dialog', { name: 'Log a letter' });
+      await form.getByRole('searchbox', { name: 'Client' }).fill('harbor');
+      await form.getByRole('button', { name: /Harbor Kitchen LLC/ }).click();
+      await form.getByLabel('Letter number').fill('CP2000');
+      await form.getByRole('textbox', { name: 'What the letter is about' }).fill('Proposed changes');
+      await form.getByLabel('Answer by').fill('2027-01-08');
+      const before = firm.reads.filter((read) => read === 'home').length;
+      await form.getByRole('button', { name: 'Log the letter' }).click();
+      await expect(page.getByText('Letter saved for Harbor Kitchen LLC: Proposed changes.')).toBeVisible();
+      await expect(form).toHaveCount(0);
+      expect(firm.starts).toHaveLength(1);
+      expect(firm.starts[0]).toMatchObject({ tax_client_id: 2, letter: { agency: 'guam_drt', subject: 'Proposed changes' } });
+      await expect.poll(() => firm.reads.filter((read) => read === 'home').length).toBe(before + 1);
+      await expect(page).toHaveURL(/\/tax$/);
+      await check(page, 'after-letter-saved');
+    });
+
+    test('no Tax list searches for a tax number either', async ({ page }) => {
+      const firm = new Firm();
+      await firm.open(page);
+      for (const [path, label] of [['returns', 'Search returns'], ['clients', 'Search clients'], ['letters', 'Search letters']]) {
+        await page.goto(`/tax/${path}`);
+        const search = page.getByRole('searchbox', { name: label });
+        const sent: string[] = [];
+        page.on('request', (request) => { sent.push(decodeURIComponent(request.url())); });
+        await search.fill('Mina 123-45-6789');
+        const why = page.getByText('You can’t search by tax number. Use a name, phone or letter number.');
+        await expect(why).toBeVisible();
+        await check(page, `after-tax-number-${path}`);
+        await search.fill('Mina');
+        await expect(why).toBeHidden();
+        await expect.poll(() => sent.some((url) => url.includes('q=Mina'))).toBe(true);
+        expect(sent.join(' ')).not.toMatch(/6789/);
+      }
     });
 
     test('every count opens a list of exactly that many', async ({ page }) => {
@@ -320,7 +358,7 @@ for (const { name, width, height } of VIEWPORTS) {
       await firm.open(page);
       await expect(next(page).getByRole('heading', { level: 3 })).toHaveText('Harbor Kitchen LLC');
       await expect(next(page)).toContainText('5 things to do');
-      await expect(next(page)).toContainText('Letter CP2000');
+      await expect(next(page)).toContainText('Letter CP2000 · IRS · Proposed changes');
       await next(page).getByRole('button', { name: 'Skip for now' }).click();
       await expect(next(page).getByRole('heading', { level: 3 })).toHaveText('Cruz, Joseph');
       await expect(next(page)).toContainText('Late, was due Oct 15, 2026');

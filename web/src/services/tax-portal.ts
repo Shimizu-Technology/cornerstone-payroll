@@ -110,6 +110,8 @@ export interface TaxPortalReturn {
   return_type: string;
   form_type: string | null;
   jurisdiction: string;
+  agency_name?: string | null;
+  letter_printed_on?: string | null;
   filing_status: string;
   signature_status: string;
   documents_enabled: boolean;

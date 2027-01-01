@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   defaultTaxYear, guamDateTime, guamDueLabel, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage,
-  isWaitingForReviewer, resolveWorkflowStage, SCAN_STATUS_LABELS, stageSlugFromName,
+  isWaitingForReviewer, letterLine, rememberReturnOrigin, resolveWorkflowStage, returnOrigin, SCAN_STATUS_LABELS, stageSlugFromName,
 } from './tax-practice';
 
 describe('Tax Practice plain-words & status helpers', () => {
@@ -37,6 +37,18 @@ describe('Tax Practice plain-words & status helpers', () => {
     expect(hasUnpaidBalance({ balance_due_cents: 1500, payment_status: 'unpaid' })).toBe(true);
     expect(hasUnpaidBalance({ balance_due_cents: 0, payment_status: 'paid' })).toBe(false);
     expect(hasUnpaidBalance({ balance_due_cents: 1500, payment_status: 'waived' })).toBe(false);
+  });
+
+  it('names a letter in one line, and says nothing for what it is about until somebody has', () => {
+    expect(letterLine({ form_type: 'Proposed changes', notice_number: ' CP2000 ', agency_name: 'IRS', jurisdiction: 'federal' })).toBe('Letter CP2000 · IRS · Proposed changes');
+    expect(letterLine({ form_type: 'Letter to read', notice_number: null, agency_name: null, jurisdiction: 'guam' })).toBe('Letter · Guam (DRT)');
+  });
+
+  it('goes back to Letters from a letter opened there, without opening the form again', () => {
+    const scope = { user_id: 3, organization_id: 1 };
+    rememberReturnOrigin(scope, '/tax/letters?client=5&new=1');
+    expect(returnOrigin(scope)).toEqual({ path: '/tax/letters?client=5', label: 'Letters' });
+    sessionStorage.clear();
   });
 
   it('auto-generates valid internal stage slugs from plain-English names', () => {

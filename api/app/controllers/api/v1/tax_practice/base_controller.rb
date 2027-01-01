@@ -249,7 +249,7 @@ module Api
           fields = record ? record.errors.attribute_names.map(&:to_s).uniq.sort : []
           record_tax_audit!("mutation", outcome: "denied", http_status: 422, reason: error, **resource.compact,
             metadata: metadata.merge({ code: code, invalid_fields: fields.presence }.compact))
-          render json: { error: error, code: code, errors: record&.errors&.full_messages }.compact, status: :unprocessable_content
+          render json: { error: error, code: code, errors: record&.errors&.full_messages, field_errors: record&.errors&.to_hash }.compact, status: :unprocessable_content
         end
       end
     end

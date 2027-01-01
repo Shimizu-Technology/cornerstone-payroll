@@ -6,8 +6,24 @@ import { taxPracticeApi, type TaxClientSummary, type TaxReturnSummary } from '@/
 export const TAX_FIND_LIMIT = 5;
 const WAIT_MS = 250;
 const MAX_QUERY = 100;
-/** What either search says instead of looking for a tax number. */
+/** What every Tax search says instead of looking for a tax number. */
 export const NO_TAX_NUMBERS = 'You can’t search by tax number. Use a name, phone or letter number.';
+
+/**
+ * Whether what was typed has a tax number in it. blocked is the answer now:
+ * don't search for it. taxNumber waits for a pause before saying so, since a
+ * phone number passes through nine digits on its way to ten.
+ */
+export function useTaxNumberCheck(typed: string, enabled = true): { blocked: boolean; taxNumber: boolean } {
+  const blocked = enabled && hasTaxNumber(typed);
+  const [pausedAt, setPausedAt] = useState<string>();
+  useEffect(() => {
+    if (!blocked) return undefined;
+    const timer = globalThis.setTimeout(() => setPausedAt(typed), WAIT_MS);
+    return () => globalThis.clearTimeout(timer);
+  }, [blocked, typed]);
+  return { blocked, taxNumber: blocked && pausedAt === typed };
+}
 
 interface TaxFindRequest { query: string; organization: number | undefined; userId: number }
 
@@ -44,15 +60,7 @@ export function useTaxFind({ typed, enabled, organization, userId, withOpenRetur
 } {
   const query = typed.trim().slice(0, MAX_QUERY);
   const [attempt, setAttempt] = useState(0);
-  const blocked = enabled && hasTaxNumber(typed);
-  // A phone number passes through nine digits on its way to ten, so wait for a pause before saying so.
-  const [pausedAt, setPausedAt] = useState<string>();
-  useEffect(() => {
-    if (!blocked) return undefined;
-    const timer = globalThis.setTimeout(() => setPausedAt(typed), WAIT_MS);
-    return () => globalThis.clearTimeout(timer);
-  }, [blocked, typed]);
-  const taxNumber = blocked && pausedAt === typed;
+  const { blocked, taxNumber } = useTaxNumberCheck(typed, enabled);
   const request = useMemo<TaxFindRequest | null>(() => (
     enabled && !blocked && userId && query ? { query, organization: organization ?? undefined, userId } : null
     // A new attempt is a new request, so a failed answer doesn't stay.

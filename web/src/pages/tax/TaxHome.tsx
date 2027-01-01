@@ -9,7 +9,7 @@ import { FilterChipLink, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { TaxFindBox } from '@/components/tax/TaxFindBox';
 import { TaxNewReturnDialog } from '@/components/tax/TaxNewReturnDialog';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
-import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
+import { TaxLogLetterDialog } from '@/components/tax/TaxLogLetterDialog';
 import { TaxWhosIn } from '@/components/tax/TaxWhosIn';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useHeld } from '@/hooks/useHeld';
@@ -18,12 +18,12 @@ import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { typedClient, type StartDraft } from '@/lib/tax-new-return';
 import {
-  boardDateLabel, guamDueLabel, guamToday, readTaxSession, returnTitle, skippedReturnsKey, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH,
-  taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
+  boardDateLabel, guamDueLabel, guamToday, letterLine, letterSubject, readTaxSession, returnTitle, skippedReturnsKey, TAX_DAILY_TASKS_PATH,
+  TAX_LETTERS_PATH, TAX_RETURNS_PATH, taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import { cn, formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
-import { taxPracticeApi, type TaxHomeData, type TaxHomeStage, type TaxNextUpItem, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxHomeData, type TaxHomeStage, type TaxNextUpItem, type TaxReturnSummary, type TaxWorkflowStage } from '@/services/tax-practice';
 import { taxPortalAccessApi, type TaxPortalShareRequest } from '@/services/tax-portal-access';
 import { taxWorkApi, type DailyTask, type DailyTaskStatus } from '@/services/tax-practice-work';
 import { getFirmWhosWorking, type WhosWorkingBoardData } from '@/services/timekeeping-today';
@@ -53,9 +53,9 @@ function stageLabel(stage: TaxHomeStage, stages: TaxHomeStage[]): string {
 
 const isLetter = (item: TaxNextUpItem) => item.return.return_type === 'notice';
 
-/** What it is, for the line above the name: "2026 Individual · Form 1040", or "Letter CP2000". */
+/** What it is, for the line above the name: "2026 Individual · Form 1040", or "Letter CP2000 · IRS · Proposed changes". */
 function whatItIs(item: TaxNextUpItem): string {
-  return isLetter(item) ? ['Letter', item.return.notice_number?.trim()].filter(Boolean).join(' ') : returnTitle(item.return);
+  return isLetter(item) ? letterLine(item.return) : returnTitle(item.return);
 }
 
 function DueText({ item }: { item: TaxNextUpItem }): ReactElement | null {
@@ -68,9 +68,11 @@ function DueText({ item }: { item: TaxNextUpItem }): ReactElement | null {
 
 function thenText(item: TaxNextUpItem): string {
   const { due_on: due, late, next_step: step } = item.return;
-  if (step?.key === 'letter' && due && !late) return `letter to answer by ${guamDueLabel(due)}`;
+  const subject = isLetter(item) ? letterSubject(item.return) : null;
+  const about = subject ? ` (${subject})` : '';
+  if (step?.key === 'letter' && due && !late) return `letter to answer by ${guamDueLabel(due)}${about}`;
   const text = step?.text ?? 'Open it';
-  return `${late ? 'late. ' : ''}${isLetter(item) ? 'Letter: ' : ''}${text}`;
+  return `${late ? 'late. ' : ''}${isLetter(item) ? `Letter${about}: ` : ''}${text}`;
 }
 
 interface NextUpProps {
@@ -266,6 +268,7 @@ export function TaxHome(): ReactElement {
   const [shareRequests, setShareRequests] = useState<TaxPortalShareRequest[]>([]);
   const [canInvite, setCanInvite] = useState(false);
   const [dialog, setDialog] = useState<'new' | 'letter'>();
+  const [letterSaved, setLetterSaved] = useState<{ text: string; link: string; href: string }>();
   const [typed, setTyped] = useState<Partial<StartDraft>>();
   const [savingTasks, setSavingTasks] = useState<ReadonlySet<number>>(new Set());
   // Set before any await, so a double press can't save twice before the page draws again.
@@ -391,14 +394,9 @@ export function TaxHome(): ReactElement {
   const skipRequest = useRef<AbortController>(undefined);
   useEffect(() => () => skipRequest.current?.abort(), []);
 
-  function keepSkipped(ids: number[]): void {
-    const kept = ids.slice(-MAX_SKIPPED);
-    writeTaxSession(skippedKey, kept.length > 0 ? JSON.stringify(kept) : null);
-    skippedRef.current = kept;
-    setSkipped(kept);
+  /** Reads the page again after a change made here, in place, whatever it was waiting to show. */
+  function reload(): void {
     changes.current += 1;
-    // The ones after it show now; the server fills in the last place.
-    setHome((current) => (current ? { ...current, fresh: true } : current));
     skipRequest.current?.abort();
     const controller = new AbortController();
     skipRequest.current = controller;
@@ -407,6 +405,33 @@ export function TaxHome(): ReactElement {
       if (refused(error)) setAttempt((value) => value + 1);
       else setOutOfDate(true);
     });
+  }
+
+  function keepSkipped(ids: number[]): void {
+    const kept = ids.slice(-MAX_SKIPPED);
+    writeTaxSession(skippedKey, kept.length > 0 ? JSON.stringify(kept) : null);
+    skippedRef.current = kept;
+    setSkipped(kept);
+    // The ones after it show now; the server fills in the last place.
+    setHome((current) => (current ? { ...current, fresh: true } : current));
+    reload();
+  }
+
+  function showSavedLetter(letter: TaxReturnSummary, withFile: boolean): void {
+    const subject = letterSubject(letter);
+    setDialog(undefined);
+    setLetterSaved({
+      text: `${withFile ? 'Letter and its file' : 'Letter'} saved for ${letter.client_display_name ?? 'the client'}${subject ? `: ${subject}` : ''}.`,
+      link: 'Open it', href: taxReturnPath(letter.id, withFile ? 'documents' : undefined),
+    });
+    reload();
+  }
+
+  function closeLetter(saved: boolean): void {
+    setDialog(undefined);
+    if (!saved) return;
+    setLetterSaved({ text: 'The letter was saved. To add its file or change it, open it from Letters.', link: 'Open Letters', href: TAX_LETTERS_PATH });
+    reload();
   }
 
   async function toggleTask(task: DailyTask): Promise<void> {
@@ -454,9 +479,18 @@ export function TaxHome(): ReactElement {
           <Button type="button" variant="outline" onClick={() => startSomeoneNew('')}>
             <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Someone new
           </Button>
-          <Button type="button" variant="outline" onClick={() => setDialog('letter')}>
+          <Button type="button" variant="outline" onClick={() => { setLetterSaved(undefined); setDialog('letter'); }}>
             <Mail aria-hidden="true" className="mr-2 h-4 w-4" />A letter came in
           </Button>
+        </div>
+        {/* Always here, so a screen reader hears it. */}
+        <div role="status">
+          {letterSaved && (
+            <Alert tone="success" className="mt-3 flex flex-wrap items-center justify-between gap-x-3">
+              <span className="min-w-0 wrap-anywhere">{letterSaved.text}</span>
+              <Link to={letterSaved.href} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4">{letterSaved.link}</Link>
+            </Alert>
+          )}
         </div>
       </div>
 
@@ -546,13 +580,10 @@ export function TaxHome(): ReactElement {
         onClose={() => setDialog(undefined)}
         onStarted={(started) => navigate(taxReturnPath(started.id))}
       />
-      <TaxReturnFormDialog
+      <TaxLogLetterDialog
         open={dialog === 'letter'}
-        stages={stages}
-        people={staffPeople}
-        startAsNotice
-        onClose={() => setDialog(undefined)}
-        onSaved={(saved) => navigate(taxReturnPath(saved.id, saved.return_type === 'notice' ? 'documents' : undefined))}
+        onClose={closeLetter}
+        onSaved={(letter, withFile, open) => { if (open) navigate(taxReturnPath(letter.id)); else showSavedLetter(letter, withFile); }}
       />
     </div>
   );

@@ -12,7 +12,7 @@ import { TaxHome } from './TaxHome';
 
 const mocks = vi.hoisted(() => ({
   taxApi: {
-    getHome: vi.fn(), listReturns: vi.fn(), listStaffMembers: vi.fn(), listWorkflowStages: vi.fn(), listClients: vi.fn(), startReturn: vi.fn(),
+    uploadDocument: vi.fn(), getHome: vi.fn(), listReturns: vi.fn(), listStaffMembers: vi.fn(), listWorkflowStages: vi.fn(), listClients: vi.fn(), startReturn: vi.fn(),
   },
   workApi: { updateDailyTask: vi.fn() },
   accessApi: { shareRequests: vi.fn() },
@@ -54,7 +54,7 @@ const client = (overrides: Partial<TaxClientSummary>): TaxClientSummary => ({
 });
 
 const FOUR = [
-  item({ id: 11, client_display_name: 'Harbor Kitchen LLC', return_type: 'notice', form_type: 'Notice', notice_number: 'CP2000', due_on: '2027-01-05',
+  item({ id: 11, client_display_name: 'Harbor Kitchen LLC', return_type: 'notice', form_type: 'Proposed changes', agency_name: 'IRS', notice_number: 'CP2000', due_on: '2027-01-05',
     next_step: { key: 'letter', waiting_on: 'us', text: 'Answer the letter', detail: 'Answer by Jan 5. Joel has it.' } }, { reason: 'letter' }),
   item({ id: 12, client_display_name: 'Cruz, Ben', late: true, due_on: '2026-10-15' }, { reason: 'late' }),
   item({ id: 13, client_display_name: 'Santos, Ray' }, { reason: 'new_paper', new_paper: true }),
@@ -156,7 +156,7 @@ describe('Who are you helping?', () => {
     mocks.taxApi.listReturns.mockResolvedValue({ items: [FOUR[0].return], page: 1, perPage: 5, total: 1 });
     renderHome();
     await userEvent.type(screen.getByRole('combobox'), 'CP2000');
-    expect((await screen.findByRole('option')).textContent).toContain('Harbor Kitchen LLC Letter CP2000Answer the letter');
+    expect((await screen.findByRole('option')).textContent).toContain('Harbor Kitchen LLC Letter CP2000 · IRS · Proposed changesAnswer the letter');
     await userEvent.keyboard('{Enter}');
     expect(where()).toBe('/tax/returns/11');
   });
@@ -237,11 +237,28 @@ describe('your next one', () => {
     const card = await screen.findByRole('region', { name: 'Your next one' });
     expect(within(card).getByText('9 things to do')).toBeTruthy();
     expect(within(card).getByRole('heading', { level: 3 }).textContent).toContain('Harbor Kitchen LLC');
-    expect(card.textContent).toContain('Letter CP2000');
+    expect(card.textContent).toContain('Letter CP2000 · IRS · Proposed changes');
     expect(card.textContent).toContain('Answer the letter. Answer by Jan 5. Joel has it.');
     expect(within(card).getByRole('link', { name: 'Open it' }).getAttribute('href')).toBe('/tax/returns/11');
     expect(within(card).getAllByRole('listitem').map((row) => row.textContent)).toEqual([
       'Then: Cruz, Ben, late. Prepare the return', 'Then: Santos, Ray, Prepare the return New paper', 'Then: Ada, Joel, Prepare the return',
+    ]);
+  });
+
+  it('says what the letters after it are about, and nothing for one nobody has described', async () => {
+    const letter = { return_type: 'notice', jurisdiction: 'guam', next_step: { key: 'letter', waiting_on: 'us' as const, text: 'Answer the letter', detail: null } };
+    mocks.taxApi.getHome.mockResolvedValue(homeOf({ next_up: { total: 4, skipped: 0, items: [
+      item({ ...letter, id: 20, form_type: 'Letter to read', notice_number: null, due_on: null }, { reason: 'letter' }),
+      item({ ...letter, id: 21, form_type: 'Missing W-2', due_on: '2027-01-06' }, { reason: 'letter' }),
+      item({ ...letter, id: 22, form_type: 'Missing W-2', due_on: '2026-12-20', late: true }, { reason: 'letter' }),
+      item({ ...letter, id: 23, form_type: 'Letter to read', due_on: null }),
+    ] } }));
+    renderHome();
+    const card = await screen.findByRole('region', { name: 'Your next one' });
+    expect(within(card).getByText('Letter · Guam (DRT)')).toBeTruthy();
+    expect(within(card).getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      'Then: Toves, Mina, letter to answer by Jan 6, 2027 (Missing W-2)', 'Then: Toves, Mina, late. Letter (Missing W-2): Answer the letter',
+      'Then: Toves, Mina, Letter: Answer the letter',
     ]);
   });
 
@@ -460,6 +477,60 @@ describe('staying current', () => {
     fireEvent.click(screen.getByRole('button', { name: 'A letter came in' }));
     await aMinute(90_000);
     expect(mocks.taxApi.getHome).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a letter came in', () => {
+  const saved = taxReturn({ id: 90, client_display_name: 'Quan, Rosa', return_type: 'notice', form_type: 'Missing W-2', agency_name: 'DRT' });
+  async function logLetter(file?: File) {
+    renderHome();
+    await screen.findByText('9 things to do');
+    await userEvent.click(screen.getByRole('button', { name: 'A letter came in' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Log a letter' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Someone new' }));
+    await userEvent.type(within(dialog).getByLabelText('First name'), 'Rosa');
+    await userEvent.type(within(dialog).getByLabelText('Last name'), 'Quan');
+    await userEvent.type(within(dialog).getByLabelText('What the letter is about'), 'Missing W-2');
+    await userEvent.click(within(dialog).getByLabelText('The letter has no date'));
+    if (file) await userEvent.upload(within(dialog).getByLabelText('Scan or photo (optional)'), file);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Log the letter' }));
+    return dialog;
+  }
+  const scan = () => new File(['x'], 'letter.pdf', { type: 'application/pdf' });
+
+  beforeEach(() => { mocks.taxApi.startReturn.mockResolvedValue({ return: saved, client: {}, document_requests: [], client_email: null, repeated: false }); });
+
+  it('stays on Home, says what was saved and reads the page again', async () => {
+    await logLetter();
+    expect(await screen.findByText('Letter saved for Quan, Rosa: Missing W-2.')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(where()).toBe('/tax');
+    expect(mocks.taxApi.startReturn.mock.calls[0][0]).toMatchObject({ tax_return: { return_type: 'notice' }, letter: { subject: 'Missing W-2', no_answer_by: true } });
+    expect(mocks.taxApi.getHome).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByRole('link', { name: 'Open it' })[0].getAttribute('href')).toBe('/tax/returns/90');
+  });
+
+  it('says its file was saved too, and opens the letter there', async () => {
+    mocks.taxApi.uploadDocument.mockResolvedValue({});
+    await logLetter(scan());
+    const message = (await screen.findByText('Letter and its file saved for Quan, Rosa: Missing W-2.')).closest('[role="status"]') as HTMLElement;
+    expect(within(message).getByRole('link', { name: 'Open it' }).getAttribute('href')).toBe('/tax/returns/90/documents');
+  });
+
+  it('closed after its file failed, says the letter was saved and points to Letters', async () => {
+    mocks.taxApi.uploadDocument.mockRejectedValue(new ApiError('Storage is down', 503));
+    const dialog = await logLetter(scan());
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Close' }));
+    const message = (await screen.findByText(/^The letter was saved\./)).closest('[role="status"]') as HTMLElement;
+    expect(within(message).getByRole('link', { name: 'Open Letters' }).getAttribute('href')).toBe('/tax/letters');
+    expect(mocks.taxApi.getHome).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the letter when they choose Open letter', async () => {
+    mocks.taxApi.uploadDocument.mockRejectedValue(new ApiError('Storage is down', 503));
+    const dialog = await logLetter(scan());
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Open letter' }));
+    expect(where()).toBe('/tax/returns/90');
   });
 });
 

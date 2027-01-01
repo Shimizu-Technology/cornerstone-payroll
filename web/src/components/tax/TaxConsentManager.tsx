@@ -17,6 +17,7 @@ import {
 } from '@/services/tax-practice';
 import { loadEvidence, type EvidenceOption } from './vaultDocuments';
 import { CheckboxRow, ConfirmDialog, FieldGroup, Segmented, TaxDialog } from './TaxFormParts';
+import { returnPartHeadingId } from './useReturnPart';
 import { useSingleFlight } from './useSingleFlight';
 
 const KIND_LABELS: Record<TaxConsentKind, { label: string; detail: string }> = {
@@ -389,6 +390,8 @@ interface TaxConsentManagerProps {
   /** Show and record only this purpose (the Payroll link uses payroll_entity_link). */
   purpose?: TaxConsentPurpose;
   title?: string;
+  /** Inside a card of the return's page, whose address for consents opens at this heading. */
+  embedded?: boolean;
   /** After a consent is recorded or revoked, so a panel that depends on it can reload at once. */
   onChanged?: (consent: TaxConsent) => void;
 }
@@ -397,7 +400,7 @@ interface TaxConsentManagerProps {
  * IRS §7216 consents on a client: view, record and revoke Use and Disclosure
  * consents as strictly separate records. Revoking takes effect at once.
  */
-export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = 'Client consents', onChanged }: TaxConsentManagerProps): ReactElement {
+export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = 'Client consents', embedded = false, onChanged }: TaxConsentManagerProps): ReactElement {
   const [consents, setConsents] = useState<TaxConsent[]>();
   const [firmForms, setFirmForms] = useState<TaxConsentFirmForm[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -450,11 +453,15 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
     .filter((kind) => !purpose || CONSENT_PURPOSES[purpose].kind === kind)
     .map((kind) => ({ kind, items: visible?.filter((consent) => consent.consent_kind === kind) ?? [] }));
 
+  const titleId = embedded ? returnPartHeadingId('consents') : `tax-consents-title-${purpose ?? 'all'}`;
+  const Heading = embedded ? 'h3' : 'h2';
+  const KindHeading = embedded ? 'h4' : 'h3';
+
   return (
-    <section aria-labelledby={`tax-consents-title-${purpose ?? 'all'}`} className="space-y-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <section aria-labelledby={titleId} className="@container space-y-3">
+      <div className="flex flex-col gap-3 @min-[36rem]:flex-row @min-[36rem]:items-end @min-[36rem]:justify-between">
         <div>
-          <h2 id={`tax-consents-title-${purpose ?? 'all'}`} className="text-base font-bold text-neutral-950">{title}</h2>
+          <Heading id={titleId} tabIndex={embedded ? -1 : undefined} className="rounded text-base font-bold text-neutral-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">{title}</Heading>
           <p className="max-w-3xl text-sm text-neutral-600">
             Federal tax privacy rules (IRS §7216) require the taxpayer’s signed consent before their tax information is used or shared
             beyond preparing their return.
@@ -475,13 +482,13 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
       ) : (
         groups.map(({ kind, items }) => (
           <div key={kind} className="space-y-2">
-            <h3 className="text-sm font-bold text-neutral-950">{KIND_LABELS[kind].label}s</h3>
+            <KindHeading className="text-sm font-bold text-neutral-950">{KIND_LABELS[kind].label}s</KindHeading>
             {items.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-4 text-sm text-neutral-600">None on file.</p>
+              <p className={embedded ? 'text-sm text-neutral-600' : 'rounded-xl border border-dashed border-neutral-300 px-4 py-4 text-sm text-neutral-600'}>None on file.</p>
             ) : (
               <ul aria-label={`${KIND_LABELS[kind].label}s`} className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
                 {items.map((consent) => (
-                  <li key={consent.id} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <li key={consent.id} className="flex flex-col gap-2 px-4 py-3 @min-[36rem]:flex-row @min-[36rem]:items-center @min-[36rem]:justify-between">
                     <span className="min-w-0 text-sm text-neutral-800">
                       <span className="flex flex-wrap items-center gap-2">
                         <FileSignature aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />
@@ -499,7 +506,7 @@ export function TaxConsentManager({ clientId, returnId, returnYear, purpose, tit
                       </span>
                     </span>
                     {consent.status !== 'revoked' && (
-                      <Button type="button" variant="ghost" className="self-start sm:self-center" onClick={() => { setReason(''); setRevokeProblem(undefined); setRevoking(consent); }}>
+                      <Button type="button" variant="ghost" className="self-start @min-[36rem]:self-center" onClick={() => { setReason(''); setRevokeProblem(undefined); setRevoking(consent); }}>
                         Revoke
                       </Button>
                     )}

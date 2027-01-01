@@ -4,7 +4,7 @@ import { Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { NO_TAX_NUMBERS, useTaxFind } from '@/hooks/useTaxFind';
-import { shortReturnTitle, stageStyle, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
+import { letterLine, shortReturnTitle, stageStyle, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import type { TaxClientSummary, TaxReturnSummary, TaxStageReference } from '@/services/tax-practice';
 
@@ -34,10 +34,9 @@ function clientRow(client: TaxClientSummary): FoundRow {
 }
 
 function returnRow(item: TaxReturnSummary): FoundRow {
-  const letter = item.return_type === 'notice' ? item.notice_number?.trim() : '';
   return {
     id: `return-${item.id}`, href: taxReturnPath(item.id), name: item.client_display_name ?? 'Tax client',
-    aside: letter ? `Letter ${letter}` : shortReturnTitle(item), next: item.next_step?.text ?? '', stage: item.stage, late: item.late,
+    aside: item.return_type === 'notice' ? letterLine(item) : shortReturnTitle(item), next: item.next_step?.text ?? '', stage: item.stage, late: item.late,
   };
 }
 

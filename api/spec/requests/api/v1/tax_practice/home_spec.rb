@@ -124,6 +124,12 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
       expect(first).to include("client_display_name" => "Toves, Mina", "return_type" => "notice")
     end
 
+    it "names a letter by its subject and agency, never by the code older ones carry" do
+      letter!(assigned_to: preparer, due_on: today + 1, form_type: "Missing W-2 · #{'0a' * 16}", letter_agency: "irs")
+      letter!(assigned_to: preparer, due_on: today + 2, letter_subject: "Proposed changes", letter_agency: "guam_drt")
+      expect(waiting.map { |item| item.fetch("return").values_at("form_type", "agency_name") }).to eq([ [ "Missing W-2", "IRS" ], [ "Proposed changes", "DRT" ] ])
+    end
+
     it "leaves out what waits for the client or somebody else, unless it is late or a paper came in" do
       waiting_papers = return!("documents_pending", assigned_to: preparer, due_on: today + 20)
       ask!(waiting_papers)

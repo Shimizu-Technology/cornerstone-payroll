@@ -98,7 +98,7 @@ export const CONSENT_PURPOSE_LABELS: Record<string, { title: string; detail: str
 
 export function returnTitle(item: { tax_year: number; return_type: string; form_type: string | null }): string {
   const kind = RETURN_TYPE_LABELS[item.return_type] ?? 'Tax return';
-  return `${item.tax_year} ${kind}${item.form_type ? ` (Form ${item.form_type})` : ''}`;
+  return `${item.tax_year} ${kind}${item.form_type ? ` (${item.return_type === 'notice' ? '' : 'Form '}${item.form_type})` : ''}`;
 }
 
 export function consentTitle(purposeKey: string): string {

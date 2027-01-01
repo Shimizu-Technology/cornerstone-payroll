@@ -176,6 +176,7 @@ Rails.application.routes.draw do
         resources :client_imports, only: :create do
           collection { post :preview }
         end
+        resources :letters, only: :index
         # Workflow stages, returns, Notice Responses and income sources (#972).
         resources :workflow_stages, only: %i[index create update] do
           collection do

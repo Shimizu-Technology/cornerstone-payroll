@@ -53,13 +53,19 @@ function guessKind(name: string): UploadKind {
   return /8879|8453|signature/.test(name.toLowerCase()) ? SIGNED_FORM : guessDocumentCategory(name);
 }
 
-interface UploadFormProps {
+interface AddPaperProps {
   returnId: number;
-  /** Called once a batch finishes, with every file that went up, and the one added as the signed signature form. */
-  onUploaded: (documents: TaxDocument[], signedForm?: TaxDocument) => void;
+  /** Opened for the client's signed form, so each file starts as one. */
+  signedForm: boolean;
+  /** Called once a batch finishes, with every file that went up. True keeps the dialog for the question about the signed form. */
+  onUploaded: (documents: TaxDocument[], signedForm?: TaxDocument) => boolean;
+  /** The question itself, shown here as soon as a signed form is in. */
+  offer?: ReactNode;
+  onClose: () => void;
 }
 
-function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
+/** Add one or several files. Closes by itself once everything is in and nothing is left to answer. */
+function AddPaperDialog({ returnId, signedForm: forSignature, onUploaded, offer, onClose }: AddPaperProps): ReactElement {
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [description, setDescription] = useState('');
   const [clientVisible, setClientVisible] = useState(false);
@@ -80,7 +86,7 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
         refused.push(`${file.name} is empty. Choose the file again.`);
       } else {
         keySeed.current += 1;
-        accepted.push({ key: `f${keySeed.current}`, file, category: guessKind(file.name), status: 'queued' });
+        accepted.push({ key: `f${keySeed.current}`, file, category: forSignature ? SIGNED_FORM : guessKind(file.name), status: 'queued' });
       }
     }
     const waitingNow = queue.filter((item) => item.status !== 'done');
@@ -126,22 +132,34 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
           patch(item.key, { status: 'failed', problem: uploadProblem(error) });
         }
       }
-      if (uploaded.length > 0) {
-        onUploaded(uploaded, signedForm);
-        setQueue((current) => current.filter((item) => item.status !== 'done'));
-        if (uploaded.length === pending.length) {
-          setDescription('');
-          setClientVisible(false);
-        }
-      }
+      if (uploaded.length === 0) return;
+      const asking = onUploaded(uploaded, signedForm);
+      setQueue((current) => current.filter((item) => item.status !== 'done'));
+      if (uploaded.length < pending.length) return;
+      if (!asking) onClose();
     });
   }
 
   const waiting = queue.filter((item) => item.status !== 'done');
   const inputId = `tax-document-file-${returnId}`;
   const uploadLabel = waiting.length > 1 ? `Upload ${waiting.length} files` : 'Upload';
+  const formId = `tax-add-paper-${returnId}`;
   return (
-    <form noValidate onSubmit={submit} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4" aria-label="Upload documents">
+    <TaxDialog
+      open
+      busy={busy}
+      onOpenChange={(open) => { if (!open) onClose(); }}
+      title={forSignature ? 'Add the signed form' : 'Add a paper'}
+      footer={<>
+        <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{offer ? 'Close' : 'Cancel'}</Button>
+        {(!offer || waiting.length > 0) && (
+          <Button type="submit" form={formId} loading={busy} disabled={waiting.length === 0}><FileUp aria-hidden="true" className="mr-2 h-4 w-4" />{uploadLabel}</Button>
+        )}
+      </>}
+    >
+      {offer && <div className="mb-4">{offer}</div>}
+      {(!offer || waiting.length > 0) && (
+      <form id={formId} noValidate onSubmit={submit} className="space-y-3" aria-label="Upload documents">
       <div
         data-testid="tax-document-dropzone"
         onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
@@ -217,6 +235,7 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
         </ul>
       )}
 
+      {waiting.length > 0 && <>
       <Input label="Description (optional)" helperText={waiting.length > 1 ? 'Added to every file in this upload.' : undefined} autoComplete="off" value={description} onChange={(event) => setDescription(event.target.value)} />
       <CheckboxRow
         label="Show to the client in their portal"
@@ -224,9 +243,11 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
         checked={clientVisible}
         onChange={setClientVisible}
       />
+      </>}
       {problem && <Alert tone="error">{problem}</Alert>}
-      <Button type="submit" loading={busy}><FileUp aria-hidden="true" className="mr-2 h-4 w-4" />{uploadLabel}</Button>
-    </form>
+      </form>
+      )}
+    </TaxDialog>
   );
 }
 
@@ -418,15 +439,20 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
   }
 
   return (
-    <li id={`tax-document-row-${document.id}`} className="scroll-mt-24 space-y-2 px-4 py-3">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+    <li id={`tax-document-row-${document.id}`} className="scroll-mt-24 space-y-2 py-2.5">
+      <div className="flex flex-col gap-1.5 @min-[36rem]:flex-row @min-[36rem]:items-start @min-[36rem]:justify-between">
         <div className="min-w-0">
           <p className="break-all font-semibold text-neutral-950">{document.filename}</p>
-          <p className="text-sm text-neutral-600">
+          <p className="text-sm text-neutral-600 wrap-anywhere">
             {formatFileSize(document.byte_size)} · added {formatGuamDate(document.created_at)}{document.uploaded_by ? ` by ${document.uploaded_by.name}` : ''}
             {document.description ? ` · ${document.description}` : ''}
           </p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <div className="w-44">
+              <Select aria-label={`Kind of paper: ${document.filename}`} className="sm:min-h-8 sm:py-0.5 sm:text-[0.8125rem] sm:pointer-coarse:min-h-11" value={document.category} disabled={busy} onChange={(event) => save({ category: event.target.value as TaxDocumentCategory })}>
+                {CATEGORIES.map((value) => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}
+              </Select>
+            </div>
             <ScanBadge document={document} />
             <Badge variant={document.client_visible ? 'info' : 'outline'}>
               {document.client_visible ? 'Client can see it' : 'Staff only'}
@@ -435,16 +461,16 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1">
           {document.scan_status === 'error' && (
-            <Button type="button" variant="outline" disabled={busy} onClick={rescan}>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={rescan}>
               <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Check again
             </Button>
           )}
           {canPreviewDocument(document) && (
-            <Button type="button" variant="outline" disabled={busy} onClick={() => onPreview(document)} aria-label={`Preview ${document.filename}`}>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onPreview(document)} aria-label={`Preview ${document.filename}`}>
               <FileSearch aria-hidden="true" className="mr-2 h-4 w-4" />Preview
             </Button>
           )}
-          <Button type="button" variant="outline" disabled={!document.downloadable || busy} onClick={download} aria-describedby={document.downloadable ? undefined : `tax-document-scan-${document.id}`}>
+          <Button type="button" size="sm" variant="outline" aria-label={`Download ${document.filename}`} disabled={!document.downloadable || busy} onClick={download} aria-describedby={document.downloadable ? undefined : `tax-document-scan-${document.id}`}>
             <Download aria-hidden="true" className="mr-2 h-4 w-4" />Download
           </Button>
           <button
@@ -462,11 +488,6 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
         </div>
       </div>
       {!document.downloadable && <p id={`tax-document-scan-${document.id}`} className="text-sm text-neutral-700">{scan.detail}</p>}
-      <div className="sm:w-64">
-        <Select label="Category" value={document.category} disabled={busy} onChange={(event) => save({ category: event.target.value as TaxDocumentCategory })}>
-          {CATEGORIES.map((value) => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}
-        </Select>
-      </div>
       {problem && <Alert tone="error">{problem}</Alert>}
     </li>
   );
@@ -504,16 +525,18 @@ function answeredBy(document: TaxDocument | null, requests: TaxDocumentRequest[]
 }
 
 /**
- * A return's private Tax Documents Vault. Files land in quarantine and can be
- * opened only after the virus scan finds them clean; staff uploads stay
- * hidden from the client unless someone shows them.
- */
-/**
+ * A return's private files. Each lands in quarantine and can be opened only
+ * after the virus scan finds it clean; staff uploads stay hidden from the
+ * client unless someone shows them.
+ *
  * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
- * return header (the Preparer packet button) can keep its document count current without reloading the page.
+ * packet button can keep its document count current without reloading the page.
  */
-export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHaveAnotherFile, onDocumentsChanged, onSignedForm, refreshKey = 0, children }: {
+export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, clientSeesRequests, onHaveAnotherFile, onDocumentsChanged, onSignedForm, offer, refreshKey = 0 }: {
   returnId: number;
+  /** The form to add files is open: for any paper, or for the client's signed form. */
+  adding?: 'paper' | 'signed';
+  onAddingChange: (adding?: 'paper' | 'signed') => void;
   /** What the client was asked for, once loaded, so a delete can say what it asks for again. */
   requests?: TaxDocumentRequest[];
   /** Whether the client can open that list in their portal, once loaded. */
@@ -525,8 +548,8 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHav
   onSignedForm?: (document: TaxDocument) => boolean;
   /** A new value loads the list again (the client just sent a file). */
   refreshKey?: number;
-  /** Shown right under the upload form. */
-  children?: ReactNode;
+  /** What to do with a signed form that just went up, shown where it was added. */
+  offer?: ReactNode;
 }): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
@@ -592,7 +615,7 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHav
       setDocuments((current) => mergeDocuments(current, page.documents));
       setNextAfterId(page.nextAfterId);
     } catch {
-      if (generation.current === started) setNotice({ tone: 'error', text: 'More documents couldn’t be loaded. Try again.' });
+      if (generation.current === started) setNotice({ tone: 'error', text: 'More papers couldn’t be loaded. Try again.' });
     } finally {
       if (generation.current === started) setLoadingMore(false);
     }
@@ -634,14 +657,8 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHav
   const checking = documents?.some((document) => document.scan_status === 'pending' || document.scan_status === 'not_scanned');
 
   return (
-    <section aria-labelledby="tax-vault-title" className="space-y-4">
-      <div>
-        <h2 id="tax-vault-title" className="text-base font-bold text-neutral-950">Documents</h2>
-        <p className="mt-1 max-w-3xl text-sm text-neutral-600">
-          This return’s private document vault. Files open only after the virus scan finds them clean, and stay staff-only unless you show them to the client.
-        </p>
-      </div>
-      <UploadForm returnId={returnId} onUploaded={(uploaded, signedForm) => {
+    <section aria-label="Files" className="space-y-2">
+      {adding && <AddPaperDialog returnId={returnId} signedForm={adding === 'signed'} offer={offer} onClose={() => onAddingChange(undefined)} onUploaded={(uploaded, signedForm) => {
         setDocuments((current) => mergeDocuments(current, uploaded));
         if (uploaded.length > 0) onDocumentsChanged?.(uploaded.length);
         setNotice({
@@ -652,7 +669,8 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHav
         });
         const offered = signedForm ? onSignedForm?.(signedForm) === true : false;
         if (!offered) setScrollToId(uploaded[uploaded.length - 1]?.id);
-      }} />
+        return offered;
+      }} />}
       <div aria-live="polite">
         {notice && (
           <Alert tone={notice.tone} className="space-y-3">
@@ -669,16 +687,15 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHav
           </Alert>
         )}
       </div>
-      {children}
       {loadError ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>The documents couldn’t be loaded.</span>
+          <span>The files couldn’t be loaded.</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
       ) : !documents ? (
-        <WorkspaceLoader label="Loading documents" minHeightClassName="min-h-32" />
+        <WorkspaceLoader label="Loading documents" minHeightClassName="min-h-12" />
       ) : documents.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">No documents on this return yet.</p>
+        <p className="text-sm text-neutral-600">No papers yet.</p>
       ) : (
         <>
           {checking && (
@@ -689,7 +706,7 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHav
               </Button>
             </div>
           )}
-          <ul aria-label="Documents on this return" className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
+          <ul aria-label="Papers on this return" className="divide-y divide-neutral-200 border-t border-neutral-200">
             {documents.map((document) => (
               <DocumentRow
                 key={document.id}
@@ -702,7 +719,7 @@ export function TaxDocumentVault({ returnId, requests, clientSeesRequests, onHav
             ))}
           </ul>
           {nextAfterId && (
-            <Button type="button" variant="outline" loading={loadingMore} onClick={() => { void loadMore(); }}>Show more documents</Button>
+            <Button type="button" variant="outline" loading={loadingMore} onClick={() => { void loadMore(); }}>Show more papers</Button>
           )}
         </>
       )}

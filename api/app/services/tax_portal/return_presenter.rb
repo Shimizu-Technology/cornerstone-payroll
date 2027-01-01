@@ -75,7 +75,8 @@ module TaxPortal
       bill = @bills.bill(tax_return)
       {
         id: tax_return.id, tax_year: tax_return.tax_year, return_type: tax_return.return_type,
-        form_type: tax_return.form_type, jurisdiction: tax_return.jurisdiction,
+        form_type: tax_return.display_form_type, jurisdiction: tax_return.jurisdiction, agency_name: tax_return.display_agency,
+        letter_printed_on: tax_return.letter_printed_on&.iso8601,
         filing_status: tax_return.filing_status, signature_status: tax_return.signature_status,
         documents_enabled: tax_return.documents_enabled,
         received_at: tax_return.received_at&.iso8601, completed_at: tax_return.completed_at&.iso8601,

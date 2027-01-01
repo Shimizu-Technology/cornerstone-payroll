@@ -416,9 +416,10 @@ module TaxMigration
         raise RecordFailed, "tax_returns legacy row #{Integer(row['id'])} failed: unmigrated workflow stage"
       end
       discount = Integer(row["discount_amount_cents"] || 0)
-      {
+      return_type = enum("tax_returns", "return_type", row)
+      attributes = {
         tax_client_id: required_mapping("tax_client", row["client_id"]), tax_year: row["tax_year"],
-        return_type: enum("tax_returns", "return_type", row), form_type: text(row["form_type"])&.first(60) || "general",
+        return_type: return_type, form_type: text(row["form_type"])&.first(60) || "general",
         jurisdiction: enum("tax_returns", "jurisdiction", row), source: enum("tax_returns", "source", row),
         priority: enum("tax_returns", "priority", row), due_on: row["due_on"],
         tax_workflow_stage_id: stage&.id,
@@ -440,6 +441,8 @@ module TaxMigration
         completed_at: row["completed_at"], legacy_source_id: row["id"].to_s,
         created_at: row["created_at"], updated_at: row["updated_at"]
       }
+      attributes.merge!(letter_subject: nil, letter_printed_on: nil, letter_agency: nil) unless return_type == "notice"
+      attributes
     end
 
     def signature_status(row, stage)

@@ -73,6 +73,14 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Tax transmittals', () => {
+  it('uses the letter subject without a Form prefix on the transmittal', async () => {
+    mocks.api.getTransmittal.mockResolvedValue(transmittal({
+      tax_return: { id: 72, tax_year: 2026, return_type: 'notice', form_type: 'Benefit statement' },
+    }));
+    renderAt('/tax/transmittals/9');
+    expect(await screen.findByRole('link', { name: '2026 Notice response · Benefit statement' })).toBeTruthy();
+  });
+
   it('creates a numbered draft for a client and its return, then opens it', async () => {
     mocks.api.createTransmittal.mockResolvedValue(transmittal());
     renderAt('/tax/transmittals');

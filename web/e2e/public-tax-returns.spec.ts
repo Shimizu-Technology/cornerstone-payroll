@@ -238,6 +238,11 @@ async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: 
         Object.assign(record, { amount_paid_cents: paid, balance_due_cents: balance, payment_status: balance === 0 ? 'paid' : 'partially_paid' });
         return json({ ...state.paymentsFor(record), payment: state.payments.at(-1) }, 201);
       }
+      if (rest === '/document_requests' && method === 'GET') return json({
+        document_requests: [],
+        email: { will_email: false, subject: null, skip_reason: null, skip_label: null, hold_minutes: 5 },
+        portal: { portal_on: true, return_shown: false, uploads_on: true, client_has_login: true },
+      });
       if (rest === '/events') return json({ events: record.events });
       if (rest === '/documents' && method === 'GET') {
         return json({
@@ -367,6 +372,7 @@ async function reviewFixture(
     stage: reviewStage,
     assigned_to: { id: 10, name: 'Demo Preparer' },
     reviewed_by: { id: 3, name: 'Demo Reviewer' },
+    next_step: { key: 'review', waiting_on: 'us', text: 'Ready for your review', detail: 'Prepared by Demo Preparer.' },
     review: { expected_updated_at: reviewVersion, approved_by: null, approved_at: null, before_rule: false,
       in_review: true, can_approve: true, can_send_back: true, next_stage: approvalStage },
   });
@@ -414,13 +420,12 @@ for (const viewport of VIEWPORTS) {
       const state = await reviewFixture(page);
       await page.goto('/tax/returns/71');
       await expect(page.getByRole('heading', { name: 'Ready for your review' })).toBeVisible();
-      if (process.env.E2E_EVIDENCE_DIR) await page.getByRole('region', { name: 'Return review' }).scrollIntoViewIfNeeded();
       await reviewEvidence(page, 'reviewer', viewport.width);
       await page.getByRole('button', { name: 'Send back', exact: true }).click();
       await page.getByLabel('What needs fixing?').fill('Check the year on the form.');
       await page.getByRole('dialog').getByRole('button', { name: 'Send back', exact: true }).click();
-      await expect(page.getByRole('status').filter({ hasText: 'Sent back to In Preparation.' })).toBeVisible();
-      await page.getByRole('navigation', { name: 'Return sections' }).getByRole('link', { name: 'History' }).click();
+      await expect(page.getByText('Sent back to In Preparation.')).toBeVisible();
+      await page.goto('/tax/returns/71/history');
       await expect(page.getByText('Sent back: Check the year on the form.')).toBeVisible();
 
       Object.assign(state.returns[0], { stage: state.stages[3], review: { ...(state.returns[0].review as Json),
@@ -429,7 +434,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Approve', exact: true }).click();
       await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
       await page.getByRole('button', { name: 'Approve and move to Ready to Sign' }).click();
-      await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Review, signature, filing' }).getByText(/^Demo Reviewer, Dec 2, 2026/)).toBeVisible();
       await expect(page.getByText('Return approved.')).toBeVisible();
       expect(await horizontalOverflow(page)).toBe(0);
     });
@@ -437,15 +442,15 @@ for (const viewport of VIEWPORTS) {
     test('preparer sees who is reviewing and cannot move around approval', async ({ page }) => {
       const state = await reviewFixture(page, { id: 10, name: 'Demo Preparer', taxRole: 'employee' });
       Object.assign(state.returns[0].review as Json, { can_approve: false, can_send_back: false, next_stage: null });
+      state.returns[0].next_step = { key: 'with_reviewer', waiting_on: 'us', text: 'With Demo for review', detail: 'Demo Reviewer will approve it or send it back.' };
       await page.goto('/tax/returns/71');
-      await expect(page.getByRole('heading', { name: 'Waiting for Demo Reviewer to review' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'With Demo for review' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
-      if (process.env.E2E_EVIDENCE_DIR) await page.getByRole('region', { name: 'Return review' }).scrollIntoViewIfNeeded();
       await reviewEvidence(page, 'preparer', viewport.width);
-      await page.getByLabel('Move to', { exact: true }).selectOption('5');
+      await page.getByRole('combobox', { name: /^Status for/ }).selectOption('5');
       await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
-      await page.getByRole('button', { name: 'Move return' }).click();
-      await expect(page.getByRole('alert').filter({ hasText: 'A reviewer needs to approve this first.' })).toBeVisible();
+      await page.getByRole('button', { name: 'Move to Ready to Sign' }).click();
+      await expect(page.getByText('A reviewer needs to approve this first. It stayed where it was.')).toBeVisible();
       await reviewEvidence(page, 'refused-move', viewport.width);
       await page.goto('/tax/returns?state=all');
       const status = page.getByLabel('Status for Sample Taxpayer, 2026 1040').filter({ visible: true });
@@ -468,7 +473,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
       await reviewEvidence(page, 'own-work-reason', viewport.width);
       await approve.click();
-      await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Review, signature, filing' }).getByText(/^Demo Reviewer, Dec 2, 2026/)).toBeVisible();
     });
 
     test('approval can be saved while waiting for a signature', async ({ page }) => {
@@ -481,17 +486,18 @@ for (const viewport of VIEWPORTS) {
       await expect(dialog.getByRole('checkbox', { name: /Email the client/ })).toHaveCount(0);
       await reviewEvidence(page, 'signature-wait', viewport.width);
       await dialog.getByRole('button', { name: 'Approve return', exact: true }).click();
-      await expect(page.getByRole('status').filter({ hasText: signatureWaitMessage })).toBeVisible();
-      await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+      await expect(page.getByText(signatureWaitMessage)).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Review, signature, filing' }).getByText(/^Demo Reviewer, Dec 2, 2026/)).toBeVisible();
     });
 
-    test('historical letters do not show the before-review card', async ({ page }) => {
+    test('letters never show a review or a signature', async ({ page }) => {
       const state = await reviewFixture(page, { id: 10, name: 'Demo Preparer', taxRole: 'employee' });
       state.returns[0].return_type = 'notice';
       Object.assign(state.returns[0].review as Json, { before_rule: true, in_review: false, can_approve: false, can_send_back: false });
       await page.goto('/tax/returns/71');
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-      await expect(page.getByRole('region', { name: 'Return review' })).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Answer', exact: true })).toBeVisible();
+      await expect(page.getByText(/^(Reviewed|Signed form)$/)).toHaveCount(0);
     });
 
     test('J1b: Tax Home shows the server counts past 1,000 returns', async ({ page }) => {
@@ -559,34 +565,35 @@ for (const viewport of VIEWPORTS) {
       await page.getByLabel('Type', { exact: true }).selectOption('individual');
       await expect(page).toHaveURL(/type=individual/);
       await page.getByRole('link', { name: /Sample Taxpayer/ }).first().click();
-      await expect(page.getByRole('heading', { name: /2026 Individual/ })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: 'Sample Taxpayer' })).toBeVisible();
       await page.reload();
-      await expect(page.getByRole('heading', { name: /2026 Individual/ })).toBeVisible();
-      await page.getByRole('link', { name: 'All returns' }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Sample Taxpayer' })).toBeVisible();
+      await page.getByRole('link', { name: 'Back to Returns' }).click();
       await expect(page).toHaveURL(/\/tax\/returns\?type=individual$/);
       await expect(page.getByRole('button', { name: /More filters.*1 active/ })).toBeVisible();
       await page.getByRole('button', { name: /More filters/ }).click();
       await expect(page.getByLabel('Type', { exact: true })).toHaveValue('individual');
     });
 
-    test('J1: a Notice Response shows the Payroll-notice routing cue, and the create form keeps its footer on screen', async ({ page }) => {
-      await mockApi(page);
-      await page.goto('/tax/returns');
-      await page.getByRole('button', { name: 'New notice response' }).click();
-      await expectFooterOnScreen(page, 'New notice response', 'Create notice response', viewport.height);
-      const dialog = page.getByRole('dialog', { name: 'New notice response' });
-      await expect(dialog.getByRole('region', { name: 'Where this notice belongs' })).toContainText('Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters');
-      await expect(dialog.getByLabel('Due date')).toHaveCount(0);
-      if (phone) expect(await smallTargets(page, '[role="dialog"] button')).toEqual([]);
-      await dialog.getByRole('button', { name: 'Sample Taxpayer' }).click();
-      await dialog.getByLabel('Tax year').fill('2026');
-      await dialog.getByLabel('Notice number (optional)').fill('CP2000');
-      await dialog.getByRole('button', { name: 'Create notice response' }).click();
-      await expect(page.getByRole('heading', { name: /2026 Notice response/ })).toBeVisible();
-      await expect(page).toHaveURL(/\/tax\/returns\/\d+\/documents$/);
-      await expect(page.getByRole('form', { name: 'Upload documents' })).toBeVisible();
+    test('a saved letter keeps its subject, agency, routing cue, and due date link', async ({ page }) => {
+      const state = await mockApi(page);
+      const letter = { agency: 'ssa', subject: 'Review benefit statement', printed_on: '2026-12-01',
+        received_on: '2026-12-02', number: 'EXAMPLE-2026', answer_by: null };
+      Object.assign(state.returns[0], {
+        return_type: 'notice', form_type: letter.subject, agency_name: 'Social Security', jurisdiction: 'federal',
+        due_on: null, notice_received_on: letter.received_on, notice_number: letter.number,
+        notice_routing: { ...NOTICE_ROUTING, letter },
+      });
+      await page.goto('/tax/returns/71/documents');
+      await expect(page.getByText('2026 Notice response · Review benefit statement · EXAMPLE-2026')).toBeVisible();
+      await expect(page.getByText('Social Security', { exact: true })).toBeVisible();
+      await expect(page.getByText('Federal (IRS)', { exact: true })).toHaveCount(0);
       await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
-      await page.getByRole('button', { name: 'Edit notice due date' }).click();
+      await expect(page.getByLabel('Answer by')).toBeVisible();
+      await page.getByRole('button', { name: 'Details', exact: true }).click();
+      await expect(page.getByText('Date on the letter', { exact: true })).toBeVisible();
+      await reviewEvidence(page, 'letter-details', viewport.width);
+      await page.goto('/tax/returns/71?edit=due-date');
       const dueDate = page.getByRole('dialog').getByLabel('Due date');
       await expect(dueDate).toBeFocused();
       await expect(dueDate).toBeInViewport({ ratio: 1 });
@@ -607,23 +614,20 @@ for (const viewport of VIEWPORTS) {
       if (phone) expect(await smallTargets(page)).toEqual([]);
 
       await page.goto('/tax/returns/71');
-      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency (needs signature)' });
-      await page.getByRole('button', { name: 'Move return' }).click();
-      await expect(page.getByText('The taxpayer’s signature comes first.')).toBeVisible();
-      await expect(page.getByText(/signed or waived signature before it can be filed/)).toHaveCount(0);
+      await page.getByRole('combobox', { name: /^Status for/ }).selectOption({ label: 'Filing with Agency' });
+      await expect(page.getByText(/signed or waived signature before it can be filed.*It stayed where it was\./)).toBeVisible();
       await page.getByRole('button', { name: 'Mark as signed' }).click();
-      await expect(page.getByText(/Marked as signed/)).toBeVisible();
-      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency' });
-      await page.getByRole('button', { name: 'Move return' }).click();
+      await expect(page.getByText(/The return is marked signed/)).toBeVisible();
+      await page.getByRole('button', { name: 'Move to Filing with Agency' }).click();
       await expect(page.getByText('Moved to Filing with Agency.')).toBeVisible();
 
+      await page.getByRole('button', { name: 'Change signature or filing' }).click();
       await page.getByLabel('Filing', { exact: true }).selectOption('filed_drt');
       await page.getByLabel('Guam DRT confirmation number').fill('DRT-2026-0001');
       await page.getByRole('button', { name: 'Save filing details' }).click();
-      await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+      await expect(page.getByText('Signature and filing saved.')).toBeVisible();
       expect(state.returns[0]).toMatchObject({ drt_confirmation: 'DRT-2026-0001', filing_status: 'filed_drt' });
 
-      await page.getByRole('navigation', { name: 'Return sections' }).getByRole('link', { name: /Fees/ }).click();
       await page.getByRole('button', { name: 'Record a payment' }).click();
       const payment = page.getByRole('dialog', { name: 'Record a payment' });
       await payment.getByLabel('Amount received ($)').fill('250');
@@ -670,10 +674,14 @@ for (const viewport of VIEWPORTS) {
     test('J1: the vault blocks unscanned downloads and keeps a consent’s signed copy', async ({ page }) => {
       await mockApi(page);
       await page.goto('/tax/returns/71/documents');
-      const list = page.getByRole('list', { name: 'Documents on this return' });
+      const list = page.getByRole('list', { name: 'Papers on this return' });
       await expect(list.getByText('Checking for viruses')).toBeVisible();
-      await expect(list.locator('li').filter({ hasText: 'w2-still-scanning.pdf' }).getByRole('button', { name: 'Download' })).toBeDisabled();
-      await expect(page.getByRole('checkbox', { name: /Show to the client in their portal/ })).not.toBeChecked();
+      await expect(list.getByRole('button', { name: 'Download w2-still-scanning.pdf' })).toBeDisabled();
+      await page.getByRole('button', { name: 'Add a paper' }).click();
+      const add = page.getByRole('dialog', { name: 'Add a paper' });
+      await add.locator('input[type=file]').setInputFiles({ name: 'sample.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF synthetic') });
+      await expect(add.getByRole('checkbox', { name: /Show to the client in their portal/ })).not.toBeChecked();
+      await add.getByRole('button', { name: 'Cancel' }).click();
       await page.getByRole('button', { name: 'Delete signed-consent-form.pdf' }).click();
       const dialog = page.getByRole('dialog', { name: 'Delete signed-consent-form.pdf?' });
       await dialog.getByRole('button', { name: 'Delete file' }).click();

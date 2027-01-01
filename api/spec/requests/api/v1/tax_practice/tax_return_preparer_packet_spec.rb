@@ -115,6 +115,20 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     reader.pages.map(&:text)
   end
 
+  it "labels a Social Security letter by its agency on the packet cover" do
+    as_tax_staff(organization) do
+      tax_return.update!(return_type: "notice", jurisdiction: "federal", letter_agency: "ssa", letter_subject: "Benefit statement")
+    end
+    vault_document!(pdf_with_pages("LETTER"), category: "other", filename: "letter.pdf")
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:ok), response.body
+    cover = packet_text(response.body).first
+    expect(cover).to match(/Agency\s+Social Security/)
+    expect(cover).not_to include("Federal (IRS)", "Filing with")
+  end
+
   it "builds one PDF: a cover page, then IDs, wages, 1099s, prior-year and other documents in order, with bookmarks" do
     vault_document!(pdf_with_pages("RECEIPT PAGE"), category: "other", filename: "receipt.pdf", minutes: 1)
     vault_document!(pdf_with_pages("INT PAGE"), category: "1099", filename: "1099-INT Sample Bank.pdf", minutes: 2)

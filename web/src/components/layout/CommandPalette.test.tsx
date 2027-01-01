@@ -197,11 +197,11 @@ describe('Tax results in Find', () => {
     access.tax = true;
     access.listClients.mockResolvedValue({ items: [] });
     access.listReturns.mockResolvedValue({
-      items: [{ id: 71, client_display_name: 'Sample Taxpayer', return_type: 'notice', form_type: 'CP2000' }],
+      items: [{ id: 71, client_display_name: 'Sample Taxpayer', return_type: 'notice', form_type: 'CP2000', tax_year: 2026, agency_name: 'IRS', notice_number: null }],
     });
     render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
     fireEvent.change(screen.getByRole('textbox', { name: 'Find a page or client' }), { target: { value: 'CP2000' } });
-    const letter = await screen.findByRole('button', { name: /Sample Taxpayer Tax letter.*CP2000/ });
+    const letter = await screen.findByRole('button', { name: /Sample Taxpayer Tax letter.*2026 · CP2000 · IRS/ });
     expect(letter.className).toContain('bg-primary-50');
   });
 
