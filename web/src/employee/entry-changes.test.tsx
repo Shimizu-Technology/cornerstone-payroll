@@ -220,6 +220,7 @@ describe('withdraw and request change on the clock page (AP-6)', () => {
     const row = await screen.findByTestId('entry-changes-801');
     await user.click(within(row).getByRole('button', { name: 'Request change' }));
     const form = within(row).getByRole('form', { name: 'Request a change' });
+    expect(within(form).getByText(/Times are in Guam time\.$/)).toBeTruthy();
     expect((within(form).getByLabelText('Start time') as HTMLInputElement).value).toBe('08:00');
     const endTime = within(form).getByLabelText('End time');
     await user.clear(endTime);

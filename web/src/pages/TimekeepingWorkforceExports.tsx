@@ -233,7 +233,8 @@ function WorkforceExportsPage({
     if (workerRows) workerRows.push(row);
     else missingByWorker.set(row.clock_subject_id, [row]);
   }
-  const estimatedSeconds = missingClockOuts.reduce((sum, row) => sum + (row.counted ? row.worked_seconds : 0), 0);
+  const countedMissingClockOuts = missingClockOuts.filter((row) => row.counted);
+  const estimatedSeconds = countedMissingClockOuts.reduce((sum, row) => sum + row.worked_seconds, 0);
   // The exact-seconds totals round once, so a total can differ by a hundredth from the rows added up: say so beside it.
   const roundingNote = preview?.notes.find((note) => /rounded/i.test(note))?.split(' The seconds columns')[0];
   // The files are built for the scope on screen: hold them while it loads, is invalid or no longer matches the preview.
@@ -322,9 +323,9 @@ function WorkforceExportsPage({
 
       {preview && totals && (
         <>
-          {missingClockOuts.length > 0 && (
+          {countedMissingClockOuts.length > 0 && (
             <Alert tone="warning">
-              {missingClockOuts.length === 1 ? '1 shift is missing a clock-out.' : `${missingClockOuts.length} shifts are missing a clock-out.`}{' '}
+              {countedMissingClockOuts.length === 1 ? '1 shift is missing a clock-out.' : `${countedMissingClockOuts.length} shifts are missing a clock-out.`}{' '}
               The clock filled in an estimated end time. Check the actual time before approving.
             </Alert>
           )}
@@ -420,7 +421,7 @@ function WorkforceExportsPage({
                           )}
                           {missingByWorker.get(worker.clock_subject_id)?.map((shift) => (
                             <p key={shift.shift_id} className="text-xs font-medium text-warning-800">
-                              {formatDate(shift.work_date)} · Clock-out missing · {formatSecondsAsHours(shift.worked_seconds)} estimated
+                              {formatDate(shift.work_date)} · Clock-out missing · {shift.counted ? `${formatSecondsAsHours(shift.worked_seconds)} estimated` : 'Denied, not counted'}
                             </p>
                           ))}
                         </TableCell>

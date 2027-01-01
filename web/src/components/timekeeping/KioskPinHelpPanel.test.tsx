@@ -221,7 +221,8 @@ describe('KioskPinHelpPanel', () => {
 
   it('explains an empty supervisor list and a paused clock', async () => {
     render(<KioskPinHelpPanel helpApi={fakeApi(help({ scope: 'review_groups', review_groups_assigned: false, locked_count: 0, workers: [] }))} audience="supervisor" />);
-    expect(await screen.findByText(/aren't a reviewer on any review group/)).toBeTruthy();
+    expect(await screen.findByText(/Your firm administrator can assign you a team to help/)).toBeTruthy();
+    expect(screen.getByText(/You can only help workers assigned to you/)).toBeTruthy();
     cleanup();
 
     render(<KioskPinHelpPanel helpApi={fakeApi(help({ module_open: false, can_reset: false }))} audience="staff" />);

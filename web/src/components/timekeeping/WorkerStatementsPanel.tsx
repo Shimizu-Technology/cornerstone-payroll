@@ -261,7 +261,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
       {actionError && <Alert tone="error">{actionError}</Alert>}
       {!help && !loadError && <p role="status" className="text-sm text-neutral-600">Loading pay stub requests…</p>}
       {help && !help.review_groups_assigned && (
-        <Alert tone="info">You aren&apos;t a reviewer on any review group here yet, so no workers are listed. Your firm administrator adds you.</Alert>
+        <Alert tone="info">No workers are listed yet. Your firm administrator can assign you a team to help.</Alert>
       )}
 
       {help && help.requests.length > 0 && (
