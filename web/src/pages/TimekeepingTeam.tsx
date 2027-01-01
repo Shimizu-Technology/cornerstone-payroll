@@ -16,7 +16,7 @@ import { monotonicNowMs } from '@/lib/live-elapsed';
 import { notifyTimekeepingLiveChange, subscribeTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { resolveWorkChoicesAt, singleChoiceDefaults, type WorkChoiceCatalog } from '@/lib/timekeeping-work-choices';
 import { ApiError } from '@/services/api';
-import { breakSecondsAsOf, formatBreakLabel } from '@/services/timekeeping-today';
+import { breakSecondsAsOf, formatBreakLabel, formatStaleReason, formatWorkingSince } from '@/services/timekeeping-today';
 import {
   formatBoardDay,
   formatGuamTime,
@@ -821,6 +821,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   // server's current reviewer scope for actions, even in an empty week.
   const reportedIds = new Set(activity?.workers.map((row) => row.employee_id));
   const liveIds = new Set(working.working.map((row) => row.employee_id));
+  const workingRows = [...working.working].sort((a, b) => Number(!!b.stale) - Number(!!a.stale));
   const otherWorkers = recordableWorkers.filter((row) => !reportedIds.has(row.employee_id));
   const selectableWorkers: RecordableWorker[] = (() => {
     if (!recordTarget || recordTarget.employeeId === null) return recordableWorkers;
@@ -846,8 +847,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         <h1 className="text-2xl font-semibold">Who&apos;s working</h1>
         <p className="mt-1 text-sm text-neutral-600">
           {working.whole_team
-            ? `Everyone clocked in at this company.${boardOnly ? '' : ' You see schedules and can change time for your review groups only.'}`
-            : 'Workers in your review groups.'} Who&apos;s working refreshes every 30 seconds. Times are Guam time.
+            ? `Everyone clocked in at this company.${boardOnly ? '' : ' You can see schedules and change hours for the people whose time you approve.'}`
+            : 'People whose time you approve.'} Who&apos;s working refreshes every 30 seconds. Times are Guam time.
         </p>
       </div>
 
@@ -868,7 +869,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             As of {formatGuamTime(working.as_of)} · {working.summary.working_count} working · {working.summary.on_break_count} on break
             {!boardOnly && <>
               {' · '}{working.summary.late_count} late · {working.summary.missed_count} missed · {working.summary.starting_count + working.summary.upcoming_count} still to start
-              {working.whole_team && ' in your review groups'}
+              {working.whole_team && ' among people whose time you approve'}
             </>}
           </p>
         </CardHeader>
@@ -877,12 +878,12 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             <p className="text-sm text-neutral-600">Nobody is clocked in.</p>
           ) : (
             <ul className="divide-y">
-              {working.working.map((row) => (
+              {workingRows.map((row) => (
                 <li key={row.shift_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                   <span className="min-w-0">
                     <span className="font-medium">{row.full_name}</span>{' '}
                     <span className="text-neutral-600">
-                      since {formatGuamTime(row.clocked_in_at)} ·{' '}
+                      since {formatWorkingSince(row.clocked_in_at, working.as_of)} ·{' '}
                       {/* View only: how long they've been in. Their break's kind and times stay with their reviewer. */}
                       {row.view_only ? <>
                         in for{' '}
@@ -921,13 +922,14 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                               </>
                             )}
                           </span>
-                          {row.on_break_since && <span className="whitespace-nowrap">{` (since ${formatGuamTime(row.on_break_since)})`}</span>}
+                          {row.on_break_since && ` (since ${formatWorkingSince(row.on_break_since, working.as_of)})`}
                         </>
                       )}
                       {row.work_category_name && ` · ${row.work_category_name}`}
                     </span>
                   </span>
-                  <span className="flex flex-wrap items-center gap-2">
+                  <span className="flex min-w-0 flex-wrap items-center gap-2">
+                    {row.stale && <Badge variant="danger" wrap>{formatStaleReason(row.stale_reason ?? null)}</Badge>}
                     <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
                     <AttendanceBadge attendance={row.attendance} />
                     {!row.view_only && row.status === 'working' && startBreakOptions.length > 0 && (

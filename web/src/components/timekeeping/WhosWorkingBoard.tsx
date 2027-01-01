@@ -11,6 +11,7 @@ import {
   breakSecondsAsOf,
   formatBreakLabel,
   formatStaleReason,
+  formatWorkingSince,
   notInYetCount,
   type WhosWorkingBoardData,
   type WhosWorkingScheduledRow,
@@ -108,15 +109,15 @@ function ClockedInRow({ row, asOf, receivedAtMs, onClockOut: clockOut }: Clocked
         </span>
       </div>
       {onBreak && row.on_break_since && (
-        <p className="text-neutral-700">{formatBreakLabel(row.break_type ?? null, row.break_type_label)} since {formatGuamTime(row.on_break_since)}</p>
+        <p className="text-neutral-700">{formatBreakLabel(row.break_type ?? null, row.break_type_label)} since {formatWorkingSince(row.on_break_since, asOf)}</p>
       )}
       <p className="break-words text-neutral-600">
-        In since {formatGuamTime(row.clocked_in_at)}
+        In since {formatWorkingSince(row.clocked_in_at, asOf)}
         {place && ` · ${place}`}
       </p>
       {(row.stale || row.attendance) && (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {row.stale && <Badge variant="danger">{formatStaleReason(row.stale_reason ?? null)}</Badge>}
+          {row.stale && <Badge variant="danger" wrap>{formatStaleReason(row.stale_reason ?? null)}</Badge>}
           <AttendanceBadge attendance={row.attendance} />
         </div>
       )}
