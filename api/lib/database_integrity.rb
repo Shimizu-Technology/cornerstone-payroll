@@ -48,6 +48,8 @@ require_relative "../db/migrate/support/tax_compliance_template_guards"
 require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
+require_relative "../db/migrate/support/books_account_guards"
+require_relative "../db/migrate/support/books_signed_entry_guards"
 require_relative "../db/migrate/support/certified_payroll_guards"
 require_relative "../db/migrate/support/certified_payroll_line_guards"
 require_relative "../db/migrate/support/certified_payroll_report_guards"
@@ -106,6 +108,8 @@ module DatabaseIntegrity
     WebsiteModuleGuards::APPEND_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     WebsiteModuleGuards::DOMAIN_RESOLVE_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    **BooksAccountGuards::FUNCTION_NAMES.to_h { |name| [ name, BooksAccountGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **BooksSignedEntryGuards::FUNCTION_NAMES.to_h { |name| [ name, BooksSignedEntryGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **CertifiedPayrollGuards::WD_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
@@ -247,6 +251,8 @@ module DatabaseIntegrity
       TaxClientPortalGuards.schema_sql(schema) +
       WebsiteModuleGuards.schema_sql(schema) +
       TaxClientPortalCoreGuards.schema_sql(schema) +
+      BooksAccountGuards.schema_sql +
+      BooksSignedEntryGuards.schema_sql(schema) +
       CertifiedPayrollGuards.schema_sql(schema) +
       CertifiedPayrollGuards.project_schema_sql(retention_lock: true) +
       CertifiedPayrollGuards.wd_schema_sql(schema, retention_lock: true) +

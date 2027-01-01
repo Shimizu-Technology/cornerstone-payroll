@@ -75,6 +75,7 @@ module PlatformModuleCatalog
     "payroll.remittance_queue" => { registry: :module_switch, owning_module: "core.payroll" },
     "payroll.remittance_client_view" => { registry: :module_switch, owning_module: "company.portals_and_hr" },
     "payroll.filing_corrections_and_notices" => { registry: :module_switch, owning_module: "org.firm_ops" },
+    "payroll.accounting_entries" => { registry: :module_switch, owning_module: "org.firm_ops" },
     "timekeeping.phone_clock" => { registry: :module_switch, owning_module: "company.timekeeping" },
     "payroll.firm_ops" => { registry: :module_switch, owning_module: "org.firm_ops" },
     "payroll.loan_deduction_schedules" => { registry: :module_switch, owning_module: "core.payroll" },

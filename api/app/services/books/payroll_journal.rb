@@ -8,6 +8,7 @@ module Books
     Choice = Data.define(:key, :question)
     Line = Data.define(:category, :label, :side, :amount_cents, :date, :source_ids, :choice)
     Journal = Data.define(:kind, :date, :source_id, :lines, :debit_cents, :credit_cents)
+    LoanPayment = Data.define(:payroll_item_id, :loan_id, :amount, :deduction_type_id)
     Result = Data.define(:status, :pay_period_id, :journals, :choices, :reason)
     UNAVAILABLE = "Payroll was not found or is outside your access."
     STATUSES = %i[ready needs_choices refused].freeze
@@ -17,12 +18,16 @@ module Books
       @company_id = company_id
     end
 
+    # Yields the loaded payroll and its result inside the same read, for
+    # checks that must see the same saved amounts.
     def call(pay_period_id:)
       read do |periods|
         period = periods.find_by(id: pay_period_id)
         next refused(nil, UNAVAILABLE) unless period
 
-        evaluate([ period ]).first
+        result = evaluate([ period ]).first
+        yield period, result if block_given?
+        result
       end
     rescue Refusal => error
       refused(nil, error.message)
@@ -53,13 +58,7 @@ module Books
 
     def read
       AgencyNotices::QueueQuery.with_consistent_read_snapshot do
-        actor = User.find_by(id: @user&.id, organization_id: @user&.organization_id, active: true)
-        unless StaffRolePolicy.allowed?(actor, :payroll_operations) && actor.payroll_access_allowed?(deactivate_closed_practice: false)
-          raise Refusal, UNAVAILABLE
-        end
-
-        companies = Company.where(organization_id: actor.organization_id, id: actor.accessible_company_ids)
-        company_id = companies.where(id: @company_id).pick(:id)
+        _actor, company_id = Access.find(user: @user, company_id: @company_id)
         raise Refusal, UNAVAILABLE unless company_id
 
         TenantScope.with_company(company_id) { yield PayPeriod.where(company_id: company_id) }
@@ -85,18 +84,21 @@ module Books
       changed_dates = changed_pay_dates(company_id, dates_to_check)
       repaired_items = AuditLog.where(company_id: company_id, record_type: "PayrollItem",
         record_id: item_ids | original_items.keys, action: PaycheckLabelRepair::ACTION).pluck(:record_id).to_set
-      imported = PriorProviderHistoryOnboarding.where(company_id: company_id).pluck(:evidence)
-        .flat_map { |evidence| Array(evidence["source_run_ids"]) }.map(&:to_i).to_set
+      imported = PriorProviderHistoryOnboarding.where(company_id: company_id).pluck(Arel.sql("evidence -> 'source_run_ids'"))
+        .flatten.compact.map(&:to_i).to_set
       legacy_items = PayrollItemLegacyDisposition.where(company_id: company_id, payroll_item_id: item_ids).pluck(:payroll_item_id).to_set
       pending_items = TimeTrackingFinancialCorrectionLink.where(company_id: company_id, payroll_item_id: item_ids, accepted_at: nil)
         .pluck(:payroll_item_id).to_set
       pending_periods = TimeTrackingManualAllocation.pending_payment_resolution.where(company_id: company_id, pay_period_id: ids)
         .pluck(:pay_period_id).to_set
+      loan_payments = LoanTransaction.payments.joins(:employee_loan).where(company_id: company_id, payroll_item_id: item_ids, source: "payroll")
+        .order(:id).pluck(:payroll_item_id, :employee_loan_id, :amount, "employee_loans.deduction_type_id")
+        .map { |row| LoanPayment.new(*row) }.group_by(&:payroll_item_id)
 
       PayrollLegacyEmployerComponents.with_postings_for(ids) do
         periods.map do |period|
           validate_period!(period, imported:, changed_dates:, legacy_items:, pending_items:, pending_periods:, original_items:, repaired_items:)
-          journals = Events.new(period).journals
+          journals = Events.new(period, loan_payments).journals
           choices = journals.flat_map { |journal| journal.lines.filter_map(&:choice) }.uniq
           Result.new(status: choices.empty? ? :ready : :needs_choices, pay_period_id: period.id,
             journals: journals, choices: choices, reason: nil)
