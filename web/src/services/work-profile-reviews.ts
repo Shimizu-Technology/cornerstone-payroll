@@ -21,6 +21,7 @@ export interface WorkProfileReviewRow {
   employment_type: EmploymentType;
   salary_type: string | null;
   pay_rate: string | number | null;
+  multiple_hourly_rates: boolean;
   pay_frequency: string | null;
   hire_date: string | null;
   status: WorkProfileReviewStatus;

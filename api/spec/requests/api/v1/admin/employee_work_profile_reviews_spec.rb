@@ -10,6 +10,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
   let(:manager) { create(:user, company: company, organization: company.organization, role: :manager, name: "Mara Manager") }
   let(:accountant) { create(:user, company: company, organization: company.organization, role: :accountant, name: "Abe Accountant") }
   let(:current_user) { manager }
+  let(:rate_average) { EmployeeWorkProfile::WEIGHTED_AVERAGE_PAY_BASIS }
 
   # Thursday Dec 24, 2026. The open pay period starts Wednesday Dec 16, so
   # its first legal workweek (Sunday start) begins Dec 13.
@@ -81,6 +82,23 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
   end
 
   describe "GET /api/v1/admin/employee_work_profile_reviews" do
+    it "shows distinct rates in effect today and excludes another company's workers" do
+      create(:employee_wage_rate, employee: hourly, rate: 20, is_primary: true)
+      create(:employee_wage_rate, employee: hourly, rate: 20)
+      create(:employee_wage_rate, employee: hourly, rate: nil)
+      create(:employee_wage_rate, employee: confirmed, rate: 20, is_primary: true)
+      create(:employee_wage_rate, employee: confirmed, rate: 30, active: false)
+      outsider = create(:employee, company: create(:company, organization: company.organization))
+
+      rows = list_rows
+      expect(rows.fetch(hourly.id)).to include("multiple_hourly_rates" => false)
+      expect(rows.fetch(confirmed.id)).to include("multiple_hourly_rates" => false)
+      expect(rows).not_to have_key(outsider.id)
+
+      create(:employee_wage_rate, employee: hourly, rate: 30)
+      expect(list_rows.fetch(hourly.id)).to include("multiple_hourly_rates" => true)
+    end
+
     it "lists active workers with their status and a suggestion starting at the open pay period's first workweek" do
       create(:employee, company: company, department: nil, first_name: "Wren", last_name: "Intake", **w9_intake_attributes)
 
@@ -438,7 +456,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
     it "confirms every row in one go and audits each profile like the single endpoint" do
       expect {
         confirm!([
-          { employee_id: hourly.id, expected_current_profile_id: nil, work_profile: hourly_fields },
+          { employee_id: hourly.id, expected_current_profile_id: nil, work_profile: hourly_fields(mixed_rate_pay_basis: rate_average) },
           { employee_id: salaried.id, expected_current_profile_id: nil, work_profile: exempt_salary_fields }
         ])
       }.to change(EmployeeWorkProfile, :count).by(2)
@@ -460,6 +478,24 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
         expect(audit.metadata["changed_fields"]).to include("work_profile.overtime_status", "work_profile.effective_on")
       end
       expect(AuditLog.where(action: "employee_work_profile_reviews#confirm")).to be_empty
+      hourly_profile = hourly.employee_work_profiles.sole
+      expect(hourly_profile).to be_verified_weighted_mixed_rate
+      expect(audits.find { |audit| audit.record_id == hourly_profile.id }.metadata).to include("mixed_rate_pay_basis" => rate_average)
+    end
+
+    it "saves nothing when a worker is ineligible for the two-rate choice" do
+      old = create(:employee_work_profile, employee: hourly)
+      expect {
+        confirm!([
+          { employee_id: hourly.id, work_profile: hourly_fields(mixed_rate_pay_basis: rate_average) },
+          { employee_id: salaried.id, work_profile: exempt_salary_fields(mixed_rate_pay_basis: rate_average) }
+        ])
+      }.not_to change(EmployeeWorkProfile, :count)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("row_errors", 0, "error")).to match(/only available for hourly employees eligible for overtime/)
+      expect(old.reload.ends_on).to be_nil
+      expect(AuditLog.where(action: "employee_work_profiles#create")).to be_empty
     end
 
     it "closes a current unconfirmed profile the same way the single endpoint does" do
@@ -581,7 +617,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
 
       def confirm_in_place!(overrides = {})
         confirm!([ { employee_id: hourly.id, mode: "confirm_existing", profile_id: copy.id, expected_current_profile_id: copy.id,
-          work_profile: { overtime_status: "nonexempt" } }.merge(overrides) ])
+          work_profile: { overtime_status: "nonexempt", mixed_rate_pay_basis: rate_average } }.merge(overrides) ])
       end
 
       it "audits the fields that actually changed, not the submitted keys" do
@@ -633,6 +669,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
         expect(audit.metadata.dig("before", "overtime_status")).to eq("needs_review")
         expect(audit.metadata.dig("after", "confirmation_status")).to eq("confirmed")
         expect(audit.metadata.dig("after", "overtime_status")).to eq("nonexempt")
+        expect(audit.metadata.dig("after", "mixed_rate_pay_basis")).to eq(rate_average)
         expect(list_rows.fetch(hourly.id)["status"]).to eq("confirmed")
       end
 
@@ -698,7 +735,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
     it "does not confirm a worker from another company" do
       outsider = create(:employee, company: create(:company, organization: company.organization), department: nil)
 
-      confirm!([ { employee_id: outsider.id, work_profile: hourly_fields } ])
+      confirm!([ { employee_id: outsider.id, work_profile: hourly_fields(mixed_rate_pay_basis: rate_average) } ])
 
       expect(response).to have_http_status(:unprocessable_content)
       expect(EmployeeWorkProfile.where(employee: outsider)).to be_empty
@@ -737,7 +774,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       let(:current_user) { accountant }
 
       it "is forbidden and saves nothing" do
-        expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields } ]) }.not_to change(EmployeeWorkProfile, :count)
+        expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields(mixed_rate_pay_basis: rate_average) } ]) }.not_to change(EmployeeWorkProfile, :count)
         expect(response).to have_http_status(:forbidden)
       end
     end
@@ -750,9 +787,20 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
           get "/api/v1/admin/employee_work_profile_reviews"
           expect(response).to have_http_status(:forbidden)
 
-          expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields } ]) }.not_to change(EmployeeWorkProfile, :count)
+          expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields(mixed_rate_pay_basis: rate_average) } ]) }.not_to change(EmployeeWorkProfile, :count)
           expect(response).to have_http_status(:forbidden)
         end
+      end
+    end
+
+    context "as an employee" do
+      let(:current_user) { create(:user, company: company, organization: company.organization, role: :employee) }
+
+      it "cannot list the workers or set the choice" do
+        get "/api/v1/admin/employee_work_profile_reviews"
+        expect(response).to have_http_status(:forbidden)
+        expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields(mixed_rate_pay_basis: rate_average) } ]) }.not_to change(EmployeeWorkProfile, :count)
+        expect(response).to have_http_status(:forbidden)
       end
     end
 

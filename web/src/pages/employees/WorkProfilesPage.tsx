@@ -10,11 +10,11 @@ import { Input } from '@/components/ui/input';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { EXEMPT_REASON_PLACEHOLDER, NEEDS_REVIEW_NOTE, NONEXEMPT_SALARY_NOTE } from '@/components/employees/work-profile-notes';
+import { EXEMPT_REASON_PLACEHOLDER, NEEDS_REVIEW_NOTE, NONEXEMPT_SALARY_NOTE, TWO_RATE_OVERTIME_CHOICE, TWO_RATE_OVERTIME_HELP, WEIGHTED_AVERAGE_PAY_BASIS } from '@/components/employees/work-profile-notes';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { formatDate } from '@/lib/display-date';
-import { employeeEditPath, employeesPath } from '@/lib/routes';
+import { employeeEditPath, employeesPath, employeeWorkProfilePath, workProfilesPath } from '@/lib/routes';
 import { formatCurrency } from '@/lib/utils';
 import {
   isStaleError,
@@ -32,7 +32,7 @@ import type { EmployeeOvertimeStatus, EmployeeTimekeepingMode, EmployeeWorkProfi
 // themselves; confirming runs every selected row through the same rules as
 // the single-profile panel, and saves all of them or none.
 
-type Filter = 'needs' | WorkProfileReviewStatus | 'all';
+type Filter = 'needs' | 'missing_rate_average' | WorkProfileReviewStatus | 'all';
 
 const WEEKDAYS = [
   ['sunday', 'Sun'], ['monday', 'Mon'], ['tuesday', 'Tue'], ['wednesday', 'Wed'],
@@ -65,6 +65,16 @@ function scheduleTotal(schedule: Record<string, number> | undefined): number {
 
 function isSalaryNonexempt(draft: EmployeeWorkProfileInput): boolean {
   return draft.pay_basis === 'salary' && draft.overtime_status === 'nonexempt';
+}
+
+function isHourlyNonexempt(profile: Pick<EmployeeWorkProfileInput, 'pay_basis' | 'overtime_status'>): boolean {
+  return profile.pay_basis === 'hourly' && profile.overtime_status === 'nonexempt';
+}
+
+function missingRateAverage(row: WorkProfileReviewRow): boolean {
+  const profile = row.current_profile;
+  return row.status === 'confirmed' && row.employment_type === 'hourly' && profile?.confirmation_status === 'confirmed'
+    && isHourlyNonexempt(profile) && !profile.mixed_rate_pay_basis;
 }
 
 // The same checks the single-profile panel makes before it lets someone
@@ -127,8 +137,8 @@ function confirmDialogSummary(rows: WorkProfileReviewRow[]): string {
 // Confirming in place sends only the overtime decision and its fields; the
 // server keeps the profile's start date, pay type, hours and schedule.
 function confirmPayloadFor(draft: EmployeeWorkProfileInput): Partial<EmployeeWorkProfileInput> {
-  const { overtime_status, exemption_category, exemption_reason, salary_covers_weekly_hours, salary_coverage_reason } = payloadFor(draft);
-  return { overtime_status, exemption_category, exemption_reason, salary_covers_weekly_hours, salary_coverage_reason };
+  const { overtime_status, mixed_rate_pay_basis, exemption_category, exemption_reason, salary_covers_weekly_hours, salary_coverage_reason } = payloadFor(draft);
+  return { overtime_status, mixed_rate_pay_basis, exemption_category, exemption_reason, salary_covers_weekly_hours, salary_coverage_reason };
 }
 
 // Only the fields that apply to the choice made, so a hidden field never
@@ -141,6 +151,7 @@ function payloadFor(draft: EmployeeWorkProfileInput): EmployeeWorkProfileInput {
     effective_on: draft.effective_on,
     pay_basis: draft.pay_basis,
     overtime_status: draft.overtime_status,
+    mixed_rate_pay_basis: isHourlyNonexempt(draft) ? draft.mixed_rate_pay_basis : undefined,
     exemption_category: exempt ? draft.exemption_category : undefined,
     exemption_reason: exempt ? draft.exemption_reason?.trim() : undefined,
     standard_weekly_hours: weekly > 0 ? weekly : undefined,
@@ -157,6 +168,7 @@ function draftFrom(row: WorkProfileReviewRow): EmployeeWorkProfileInput | null {
   if (!suggestion) return null;
   return {
     ...suggestion,
+    mixed_rate_pay_basis: isHourlyNonexempt(suggestion) ? WEIGHTED_AVERAGE_PAY_BASIS : undefined,
     exemption_category: suggestion.exemption_category ?? '',
     exemption_reason: suggestion.exemption_reason ?? '',
     salary_coverage_reason: suggestion.salary_coverage_reason ?? '',
@@ -187,6 +199,7 @@ function overtimeLabel(profile: Pick<EmployeeWorkProfile, 'pay_basis' | 'overtim
 function matchesFilter(row: WorkProfileReviewRow, filter: Filter): boolean {
   if (filter === 'all') return true;
   if (filter === 'needs') return row.status !== 'confirmed';
+  if (filter === 'missing_rate_average') return missingRateAverage(row);
   return row.status === filter;
 }
 
@@ -275,6 +288,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   // Counted from the rows on screen, so a confirmation applied locally moves
   // its workers between filters straight away.
   const counts = rows.reduce<Partial<Record<WorkProfileReviewStatus, number>>>((all, row) => ({ ...all, [row.status]: (all[row.status] ?? 0) + 1 }), {});
+  const missingAverageCount = rows.filter(missingRateAverage).length;
   const chips: Array<{ value: Filter; label: string; count: number }> = [
     { value: 'needs', label: 'Needs action', count: (counts.needs_confirmation ?? 0) + (counts.suggested ?? 0) },
     { value: 'needs_confirmation', label: 'Needs confirmation', count: counts.needs_confirmation ?? 0 },
@@ -355,11 +369,14 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   };
 
   const selectedSummary = useMemo(() => {
-    const summary = { hourly: 0, exempt: 0, nonexempt: 0, contractor: 0 };
+    const summary = { hourly: 0, rateAverage: 0, exempt: 0, nonexempt: 0, contractor: 0 };
     selectedRows.forEach((row) => {
       const draft = drafts[row.employee_id];
       if (draft.pay_basis === 'contractor') summary.contractor += 1;
-      else if (draft.pay_basis === 'hourly') summary.hourly += 1;
+      else if (draft.pay_basis === 'hourly') {
+        summary.hourly += 1;
+        if (draft.mixed_rate_pay_basis === WEIGHTED_AVERAGE_PAY_BASIS) summary.rateAverage += 1;
+      }
       else if (draft.overtime_status === 'exempt') summary.exempt += 1;
       else summary.nonexempt += 1;
     });
@@ -408,6 +425,20 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
             )}
 
             <div className="space-y-3">
+              {rows.some((row) => row.employment_type === 'hourly') && (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl border border-neutral-200 bg-white px-4 py-3">
+                  <div className="flex-1 basis-72 text-sm text-neutral-700" id="two-rate-overtime-help">
+                    <p className="font-semibold text-neutral-900">Overtime at two pay rates</p>
+                    <p>{TWO_RATE_OVERTIME_CHOICE} {TWO_RATE_OVERTIME_HELP}</p>
+                  </div>
+                  {missingAverageCount > 0 && (
+                    <Button variant="outline" aria-pressed={filter === 'missing_rate_average'}
+                      onClick={() => setFilter(filter === 'missing_rate_average' ? 'all' : 'missing_rate_average')}>
+                      Setting missing ({missingAverageCount})
+                    </Button>
+                  )}
+                </div>
+              )}
               <div
                 data-testid="work-profile-filter-chips"
                 data-scroll-row
@@ -478,6 +509,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
                           companyId={companyId}
                           draft={drafts[row.employee_id]}
                           editable={canConfirm && row.fixable}
+                          canConfirm={canConfirm}
                           coverageStart={list.coverage_start}
                           hasOpenPeriod={Boolean(list.open_period_start)}
                           goLive={Boolean(list.go_live_effective_on)}
@@ -529,7 +561,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
             </DialogDescription>
           </DialogHeader>
           <ul className="space-y-1 text-sm text-neutral-800">
-            {selectedSummary.hourly > 0 && <li>{selectedSummary.hourly} hourly, eligible for overtime</li>}
+            {selectedSummary.hourly > 0 && <li>{selectedSummary.hourly} hourly, eligible for overtime · {selectedSummary.rateAverage} with the two-rate overtime setting</li>}
             {selectedSummary.nonexempt > 0 && <li>{selectedSummary.nonexempt} salaried, eligible for overtime</li>}
             {selectedSummary.exempt > 0 && <li>{selectedSummary.exempt} salaried, exempt from overtime</li>}
             {selectedSummary.contractor > 0 && <li>{selectedSummary.contractor} {selectedSummary.contractor === 1 ? 'contractor' : 'contractors'}, paid straight time</li>}
@@ -544,7 +576,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   );
 }
 
-function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draft, editable, selected, serverErrors, onToggle, onChange }: {
+function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draft, editable, canConfirm, selected, serverErrors, onToggle, onChange }: {
   row: WorkProfileReviewRow;
   companyId: number;
   coverageStart: string;
@@ -552,6 +584,7 @@ function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draf
   goLive: boolean;
   draft: EmployeeWorkProfileInput | undefined;
   editable: boolean;
+  canConfirm: boolean;
   selected: boolean;
   serverErrors?: string[];
   onToggle: () => void;
@@ -571,6 +604,7 @@ function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draf
           <div className="flex flex-wrap items-center gap-2">
             <span id={nameId} className="font-semibold text-neutral-900 [overflow-wrap:anywhere]">{row.name}</span>
             <Badge variant={badge.variant}>{badge.label}</Badge>
+            {row.multiple_hourly_rates && <Badge variant="info">Multiple pay rates</Badge>}
           </div>
           <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">
             {[payLabel(row), row.job_title, row.department_name].filter(Boolean).join(' · ')}
@@ -582,7 +616,7 @@ function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draf
         {editable && draft ? (
           <EditableFields row={row} draft={draft} onChange={onChange} />
         ) : (
-          <ProfileSummary row={row} companyId={companyId} />
+          <ProfileSummary row={row} companyId={companyId} canConfirm={canConfirm} />
         )}
       </div>
 
@@ -621,9 +655,13 @@ function RowCheckbox({ row, selected, onToggle }: { row: WorkProfileReviewRow; s
   );
 }
 
-function ProfileSummary({ row, companyId }: { row: WorkProfileReviewRow; companyId: number }): ReactElement {
+function ProfileSummary({ row, companyId, canConfirm }: { row: WorkProfileReviewRow; companyId: number; canConfirm: boolean }): ReactElement {
   const profile = row.current_profile ?? (row.suggestion ? { ...row.suggestion } : null);
-  const editLink = <ButtonLink variant="ghost" size="sm" to={employeeEditPath(companyId, row.employee_id)}>Open employee</ButtonLink>;
+  const missingAverage = missingRateAverage(row);
+  const fixAverage = missingAverage && canConfirm;
+  const editLink = fixAverage
+    ? <ButtonLink variant="outline" size="sm" to={employeeWorkProfilePath(companyId, row.employee_id, { returnTo: workProfilesPath(companyId) })}>Set two-rate overtime</ButtonLink>
+    : <ButtonLink variant="ghost" size="sm" to={employeeEditPath(companyId, row.employee_id)}>Open employee</ButtonLink>;
   if (!profile) return <div className="lg:col-span-4">{editLink}</div>;
   return (
     <div className="grid grid-cols-2 gap-3 text-sm text-neutral-800 lg:col-span-4 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)_minmax(0,1.5fr)_minmax(0,0.6fr)]">
@@ -632,8 +670,9 @@ function ProfileSummary({ row, companyId }: { row: WorkProfileReviewRow; company
       <SummaryField label="Timekeeping" value={TIMEKEEPING_LABELS[profile.timekeeping_mode]} />
       <SummaryField label="Hours / week" value={profile.standard_weekly_hours ? Number(profile.standard_weekly_hours) : '—'} />
       <div className="col-span-2 lg:col-span-4">
+        {missingAverage && <p className="mb-1 text-xs font-medium text-warning-800">Two-rate overtime setting missing</p>}
         {editLink}
-        {row.status === 'confirmed' && <span className="ml-1 text-xs text-neutral-600">to change a confirmed profile.</span>}
+        {row.status === 'confirmed' && canConfirm && !fixAverage && <span className="ml-1 text-xs text-neutral-600">to change a confirmed profile.</span>}
       </div>
     </div>
   );
@@ -689,6 +728,15 @@ function EditableFields({ row, draft, onChange }: {
           </Select>
         ) : (
           <p id={`wp-${id}-overtime`} className="flex min-h-11 items-center text-sm text-neutral-800">{overtimeLabel(draft)}</p>
+        )}
+        {isHourlyNonexempt(draft) && (
+          <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-800">
+            <input type="checkbox" className="h-5 w-5 shrink-0 rounded border-neutral-300"
+              aria-label={`Use average for ${row.name}`} aria-describedby="two-rate-overtime-help"
+              checked={draft.mixed_rate_pay_basis === WEIGHTED_AVERAGE_PAY_BASIS}
+              onChange={(event) => onChange({ mixed_rate_pay_basis: event.target.checked ? WEIGHTED_AVERAGE_PAY_BASIS : null })} />
+            Use average
+          </label>
         )}
       </div>
       <div className="col-span-2 min-w-0 lg:col-span-1 lg:col-start-3 lg:row-start-1">

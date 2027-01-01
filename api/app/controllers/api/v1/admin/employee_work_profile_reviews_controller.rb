@@ -221,6 +221,13 @@ module Api
         # also stops the generic request audit from logging the batch again.
         def record_audit!(row, profile, row_count)
           confirm_existing = row[:mode] == "confirm_existing"
+          decision = if confirm_existing
+            { confirmed_in_place: true, effective_on: profile.effective_on.iso8601 }.merge(row[:changes])
+          elsif profile.mixed_rate_pay_basis || row[:attributes].key?("mixed_rate_pay_basis")
+            { mixed_rate_pay_basis: profile.mixed_rate_pay_basis }
+          else
+            {}
+          end
           AuditLog.record!(
             user: current_user,
             company_id: current_company_id,
@@ -236,7 +243,7 @@ module Api
               bulk_confirmation: true,
               bulk_row_count: row_count,
               response_status: 200
-            }.merge(confirm_existing ? { confirmed_in_place: true, effective_on: profile.effective_on.iso8601 }.merge(row[:changes]) : {}),
+            }.merge(decision),
             ip_address: request.remote_ip,
             user_agent: request.user_agent,
             request_id: request.request_id
@@ -253,6 +260,7 @@ module Api
             employment_type: employee.employment_type,
             salary_type: employee.salary? ? employee.salary_type : nil,
             pay_rate: employee.pay_rate,
+            multiple_hourly_rates: row[:multiple_hourly_rates],
             pay_frequency: employee.pay_frequency,
             hire_date: employee.hire_date,
             status: row[:status],

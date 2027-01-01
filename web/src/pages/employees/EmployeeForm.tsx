@@ -58,7 +58,7 @@ import {
   type RowConflictState,
   type RowFieldDrafts,
 } from '@/lib/employee-contact-editor';
-import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, EMPLOYMENT_STATUS_ID, PAY_ITEMS_ID, safeInternalReturnPath } from '@/lib/routes';
+import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, EMPLOYEE_WORK_PROFILE_ID, EMPLOYMENT_STATUS_ID, PAY_ITEMS_ID, safeInternalReturnPath } from '@/lib/routes';
 import { filingStatusLabels, formatCurrency } from '@/lib/utils';
 import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
 import { PayChangeEffectiveDate } from '@/components/employees/PayChangeEffectiveDate';
@@ -654,7 +654,8 @@ export function EmployeeForm() {
   useEffect(() => {
     if (isLoading || loadedEmployee?.id !== Number(id)) return;
     const section = location.hash.slice(1);
-    if (section !== CONTRACTOR_W9_FIELD_ID && section !== PAY_ITEMS_ID && section !== EMPLOYMENT_STATUS_ID && (!clientManaged || !['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section))) return;
+    if (![CONTRACTOR_W9_FIELD_ID, PAY_ITEMS_ID, EMPLOYMENT_STATUS_ID, EMPLOYEE_WORK_PROFILE_ID].includes(section)
+      && (!clientManaged || !['employee-personal', 'employee-employment', 'employee-tax', 'employee-address'].includes(section))) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(section);
       target?.focus({ preventScroll: true });

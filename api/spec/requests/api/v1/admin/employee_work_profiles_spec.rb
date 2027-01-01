@@ -8,12 +8,97 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfiles", type: :request do
   let(:manager) { create(:user, company: company, organization: company.organization, role: :manager) }
   let(:accountant) { create(:user, company: company, organization: company.organization, role: :accountant) }
   let(:current_user) { manager }
+  let(:rate_average) { EmployeeWorkProfile::WEIGHTED_AVERAGE_PAY_BASIS }
 
   before do
     allow_any_instance_of(Api::V1::Admin::EmployeeWorkProfilesController)
       .to receive(:current_company_id).and_return(company.id)
     allow_any_instance_of(Api::V1::Admin::EmployeeWorkProfilesController)
       .to receive(:current_user).and_return(current_user)
+  end
+
+  describe "setting overtime at two pay rates" do
+    let(:hourly) { create(:employee, :hourly, company: company, hire_date: Date.new(2026, 1, 1)) }
+    let(:profile_fields) do
+      { effective_on: "2026-01-01", pay_basis: "hourly", overtime_status: "nonexempt", timekeeping_mode: "manual",
+        source: "operator_confirmed", mixed_rate_pay_basis: rate_average }
+    end
+
+    def create_profile(worker = hourly, fields = profile_fields)
+      post "/api/v1/admin/employees/#{worker.id}/work_profiles", params: { work_profile: fields }, as: :json
+    end
+
+    it "records and audits the choice, keeps it on replacement, and allows an explicit opt-out" do
+      create_profile
+      expect(response).to have_http_status(:created)
+      profile_id = response.parsed_body.dig("data", "id")
+      expect(response.parsed_body.dig("data", "mixed_rate_pay_basis")).to eq(rate_average)
+      expect(AuditLog.find_by!(action: "employee_work_profiles#create", record_id: profile_id).metadata)
+        .to include("mixed_rate_pay_basis" => rate_average)
+
+      create_profile(hourly, profile_fields.except(:mixed_rate_pay_basis).merge(effective_on: "2026-02-01"))
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.dig("data", "mixed_rate_pay_basis")).to eq(rate_average)
+
+      create_profile(hourly, profile_fields.merge(effective_on: "2026-03-01", mixed_rate_pay_basis: nil))
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.dig("data", "mixed_rate_pay_basis")).to be_nil
+      expect(EmployeeWorkProfile.find(profile_id)).to be_verified_weighted_mixed_rate
+    end
+
+    it "refuses the choice for contractors, salaried workers, and exempt workers" do
+      contractor = create(:employee, :contractor, company: company)
+      [ [ contractor, "contractor", "nonexempt" ], [ employee, "salary", "nonexempt" ], [ hourly, "hourly", "exempt" ] ].each do |worker, basis, status|
+        create_profile(worker, profile_fields.merge(pay_basis: basis, overtime_status: status))
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["error"]).to match(/only available for hourly employees eligible for overtime/)
+        expect(worker.employee_work_profiles).to be_empty
+      end
+    end
+
+    it "does not set the choice on a worker from another company" do
+      outsider = create(:employee, :hourly, company: create(:company, organization: company.organization))
+      create_profile(outsider)
+      expect(response).to have_http_status(:not_found)
+      expect(outsider.employee_work_profiles).to be_empty
+    end
+
+    it "can record the choice in place on an unpaid profile but refuses to rewrite a confirmed profile" do
+      profile = create(:employee_work_profile, employee: hourly, confirmation_status: "needs_confirmation", confirmed_at: nil, confirmed_by: nil)
+      path = "/api/v1/admin/employees/#{hourly.id}/work_profiles/#{profile.id}/confirm"
+      post path, params: { work_profile: profile_fields }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(profile.reload).to be_verified_weighted_mixed_rate
+      expect(AuditLog.find_by!(action: "employee_work_profiles#confirm", record_id: profile.id).metadata.fetch("after"))
+        .to include("mixed_rate_pay_basis" => rate_average)
+
+      post path, params: { work_profile: profile_fields.merge(mixed_rate_pay_basis: nil) }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(profile.reload).to be_verified_weighted_mixed_rate
+    end
+
+    %w[accountant client employee].each do |role|
+      context "as a #{role}" do
+        let(:current_user) do
+          if role == "client"
+            create(:user, :with_client_assignment, company: company, role: role, client_access_level: "viewer")
+          else
+            create(:user, company: company, organization: company.organization, role: role)
+          end
+        end
+
+        it "cannot save the choice on a new profile or in place" do
+          copy = create(:employee_work_profile, employee: hourly, confirmation_status: "needs_confirmation", confirmed_at: nil, confirmed_by: nil)
+          create_profile(hourly, profile_fields.merge(effective_on: "2026-02-01"))
+          expect(response).to have_http_status(:forbidden)
+          post "/api/v1/admin/employees/#{hourly.id}/work_profiles/#{copy.id}/confirm", params: { work_profile: profile_fields }, as: :json
+          expect(response).to have_http_status(:forbidden)
+          expect(hourly.employee_work_profiles.reload).to contain_exactly(copy)
+          expect(copy.reload.mixed_rate_pay_basis).to be_nil
+        end
+      end
+    end
   end
 
   describe "POST /api/v1/admin/employees/:employee_id/work_profiles" do

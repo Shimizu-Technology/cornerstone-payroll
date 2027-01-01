@@ -941,6 +941,7 @@ export interface EmployeeWorkProfile {
   ends_on?: string | null;
   pay_basis: EmploymentType;
   overtime_status: EmployeeOvertimeStatus;
+  mixed_rate_pay_basis?: 'weighted_average_778_115' | null;
   exemption_category?: string | null;
   exemption_reason?: string | null;
   standard_weekly_hours?: number | null;
@@ -959,6 +960,7 @@ export interface EmployeeWorkProfileInput {
   effective_on: string;
   pay_basis: EmploymentType;
   overtime_status: EmployeeOvertimeStatus;
+  mixed_rate_pay_basis?: EmployeeWorkProfile['mixed_rate_pay_basis'];
   exemption_category?: string;
   exemption_reason?: string;
   standard_weekly_hours?: number;

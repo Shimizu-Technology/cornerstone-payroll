@@ -13,12 +13,12 @@ module Api
         end
 
         def create
-          profile = EmployeeWorkProfileChangeService.call!(
+          @created_profile = EmployeeWorkProfileChangeService.call!(
             employee: @employee,
             actor: current_user,
             attributes: work_profile_params
           )
-          render json: { data: serialize(profile) }, status: :created
+          render json: { data: serialize(@created_profile) }, status: :created
         rescue EmployeeWorkProfileChangeService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
@@ -52,6 +52,12 @@ module Api
         end
 
         private
+
+        def audit_record_metadata(_record)
+          return {} unless @created_profile && (@created_profile.mixed_rate_pay_basis || work_profile_params.key?(:mixed_rate_pay_basis))
+
+          { mixed_rate_pay_basis: @created_profile.mixed_rate_pay_basis }
+        end
 
         def expected_latest_profile_id
           return EmployeeWorkProfileChangeService::UNCHECKED unless params.key?(:expected_current_profile_id)

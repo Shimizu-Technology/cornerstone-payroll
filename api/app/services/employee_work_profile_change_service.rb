@@ -17,6 +17,7 @@ class EmployeeWorkProfileChangeService
     :effective_on,
     :pay_basis,
     :overtime_status,
+    :mixed_rate_pay_basis,
     :exemption_category,
     :exemption_reason,
     :standard_weekly_hours,
@@ -43,6 +44,17 @@ class EmployeeWorkProfileChangeService
     category = attributes[:exemption_category].to_s
     raise Error, "Choose the exemption category for an exempt worker" if category.blank?
     raise Error, "Choose a listed exemption category" unless EXEMPTION_CATEGORIES.include?(category)
+  end
+
+  def self.check_mixed_rate_pay_basis!(choice, pay_basis:, overtime_status:)
+    return if choice.nil?
+
+    unless pay_basis == "hourly" && overtime_status == "nonexempt"
+      raise Error, "Averaging two pay rates is only available for hourly employees eligible for overtime"
+    end
+    return if EmployeeWorkProfile::MIXED_RATE_PAY_BASES.include?(choice)
+
+    raise Error, "Choose whether to use the average for overtime at two pay rates"
   end
 
   # Raises StaleProfile unless the worker's latest profile is still the one
@@ -80,6 +92,8 @@ class EmployeeWorkProfileChangeService
 
   def call!
     effective_on = parse_date!(@attributes.fetch(:effective_on), "effective date")
+    self.class.check_mixed_rate_pay_basis!(@attributes[:mixed_rate_pay_basis], pay_basis: @attributes[:pay_basis],
+      overtime_status: @attributes[:overtime_status])
     check_classification!
 
     ApplicationRecord.transaction do
@@ -91,12 +105,15 @@ class EmployeeWorkProfileChangeService
         raise Error, "The new work profile must begin after the current profile's effective date"
       end
 
+      mixed_rate_pay_basis = @attributes.fetch(:mixed_rate_pay_basis) { inherited_mixed_rate_pay_basis(current) }
+
       close_for_replacement!(current, effective_on) if current
 
       @employee.employee_work_profiles.create!(
         @attributes.except(:effective_on).merge(
           company: @employee.company,
           effective_on: effective_on,
+          mixed_rate_pay_basis: mixed_rate_pay_basis,
           confirmed_by: (@actor if @confirm),
           confirmed_at: (Time.current if @confirm),
           confirmation_status: @confirm ? "confirmed" : "needs_confirmation"
@@ -115,6 +132,14 @@ class EmployeeWorkProfileChangeService
 
   def check_expected_latest_profile!
     self.class.check_expected_latest_profile!(@employee, @expected_latest_profile_id)
+  end
+
+  # Omission keeps an existing choice. An explicit null leaves it unset.
+  def inherited_mixed_rate_pay_basis(current)
+    return unless @attributes[:pay_basis] == "hourly" && @attributes[:overtime_status] == "nonexempt"
+
+    previous = current || @employee.employee_work_profiles.order(effective_on: :desc).first
+    EmployeeWorkProfile::WEIGHTED_AVERAGE_PAY_BASIS if previous&.verified_weighted_mixed_rate?
   end
 
   # Ending the old profile only sets its end date. The pay-type match is

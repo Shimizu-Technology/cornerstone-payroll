@@ -6,7 +6,8 @@ class EmployeeWorkProfile < ApplicationRecord
   TIMEKEEPING_MODES = %w[imported manual schedule_with_exceptions].freeze
   SOURCES = %w[operator_confirmed production_migration imported legacy_system_default].freeze
   CONFIRMATION_STATUSES = %w[confirmed needs_confirmation].freeze
-  MIXED_RATE_PAY_BASES = %w[weighted_average_778_115].freeze
+  WEIGHTED_AVERAGE_PAY_BASIS = "weighted_average_778_115"
+  MIXED_RATE_PAY_BASES = [ WEIGHTED_AVERAGE_PAY_BASIS ].freeze
   WEEKDAY_KEYS = %w[sunday monday tuesday wednesday thursday friday saturday].freeze
   # Validation context for ending a profile because a newer one replaces it.
   CLOSE_FOR_REPLACEMENT = :close_for_replacement
@@ -65,7 +66,7 @@ class EmployeeWorkProfile < ApplicationRecord
   end
 
   def verified_weighted_mixed_rate?
-    confirmed? && pay_basis == "hourly" && nonexempt? && mixed_rate_pay_basis == "weighted_average_778_115"
+    confirmed? && pay_basis == "hourly" && nonexempt? && mixed_rate_pay_basis == WEIGHTED_AVERAGE_PAY_BASIS
   end
 
   def scheduled_hours_for(date)
