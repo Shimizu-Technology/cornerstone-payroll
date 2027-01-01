@@ -550,6 +550,10 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   version?: string;
   /** Changes with every paper: one added, checked, asked for or taken away. */
   papers_version?: string;
+  /** Changes with every email to the client about this return: one put in line, sent, stopped or failed. */
+  client_emails_version?: string;
+  /** An email to the client is waiting to go. */
+  client_email_waiting?: boolean;
 }
 
 export interface TaxBillPreview {

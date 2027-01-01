@@ -101,7 +101,7 @@ export function SignedFormDialog({ taxReturn, stage: wanted, document: already, 
       description="The form with the client’s signature, such as Form 8879."
       footer={<>
         <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{uploaded ? 'Not now' : 'Cancel'}</Button>
-        <Button type="submit" form="tax-signed-form" loading={busy} disabled={!email.ready}>{stage ? `Save and move to ${stage.name}` : 'Save the form'}</Button>
+        <Button type="submit" wrap form="tax-signed-form" loading={busy} disabled={!email.ready}>{stage ? `Save and move to ${stage.name}` : 'Save the form'}</Button>
       </>}
     >
       <form id="tax-signed-form" noValidate onSubmit={submit} className="space-y-4">

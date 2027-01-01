@@ -63,6 +63,7 @@ export function useReturnMove({ taxReturn, onSaved, onStagesOld }: {
     setAsking(undefined);
   }, [returnId]);
 
+  /** In place of whatever was said before, a move that was refused included. */
   function say(next?: ReturnMessage): void {
     setBlocked(undefined);
     setMessage(next);
@@ -107,7 +108,7 @@ export function useReturnMove({ taxReturn, onSaved, onStagesOld }: {
           if (signature && refused && !refused.reason) return setBlocked({ reason: 'signature', text, stage, choices });
           if (code === SIGNATURE_REFUSAL) setBlocked({ reason: 'signature', text, stage, choices });
           else if (code === REVIEW_REFUSAL) setBlocked({ reason: 'review', text, stage, choices });
-          else setMessage({ tone: 'error', text });
+          else say({ tone: 'error', text });
           return undefined;
         });
         return;
@@ -123,7 +124,7 @@ export function useReturnMove({ taxReturn, onSaved, onStagesOld }: {
         } catch (error) {
           tell(() => {
             setAsking(undefined);
-            setMessage({ tone: 'error', text: `Moved to ${stage.name}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again').replace(/\.$/, '')}). Pick the reviewer under Details.${emailed ? ` ${emailed}` : ''}` });
+            say({ tone: 'error', text: `Moved to ${stage.name}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again').replace(/\.$/, '')}). Pick the reviewer under Details.${emailed ? ` ${emailed}` : ''}` });
           });
           return;
         }
@@ -131,7 +132,7 @@ export function useReturnMove({ taxReturn, onSaved, onStagesOld }: {
       const who = isInReviewStage(stage) && !isLetter ? saved.reviewed_by?.name : undefined;
       tell(() => {
         setAsking(undefined);
-        setMessage({ tone: 'success', text: [who ? `Sent to ${stage.name} for ${who}.` : `Moved to ${stage.name}.`, ...notes].join(' ') });
+        say({ tone: 'success', text: [who ? `Sent to ${stage.name} for ${who}.` : `Moved to ${stage.name}.`, ...notes].join(' ') });
       });
     });
   }

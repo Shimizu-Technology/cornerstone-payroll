@@ -160,7 +160,10 @@ export class ReturnDesk {
   /** What the page gets: the return, and a name for everything in it. */
   record(): Json {
     const named = (value: unknown, length: number) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, length);
-    const record = { ...this.facts(), papers_version: named([this.asked, this.files], 12) };
+    const record = {
+      ...this.facts(), papers_version: named([this.asked, this.files], 12), client_emails_version: named(this.emails, 12),
+      client_email_waiting: this.emails.some((email) => email.status === 'pending'),
+    };
     return { ...record, version: named(record, 32) };
   }
 
@@ -195,7 +198,7 @@ export class ReturnDesk {
       assigned_to: person(this.preparer), reviewed_by: person(this.reviewer), filing_status: this.filing, filed_at: this.filedAt, signature_status: this.signature,
       signature_requested_at: null, signed_at: this.signedAt, drt_confirmation: this.drt, irs_confirmation: this.irs, tax_outcome_status: 'unknown', tax_outcome_amount_cents: 0, tax_outcome_notes: null,
       payment_status: this.paymentStatus(), final_fee_cents: this.fee, balance_due_cents: this.owes, base_fee_cents: this.fee, gross_fee_cents: this.fee, fee_line_items: [], fee_line_items_total_cents: 0,
-      discount_amount_cents: 0, discount_reason: null, amount_paid_cents: this.paid, credit_cents: 0, paid_at: null, payment_notes: null, linked_invoice_id: null, bill_shared: false,
+      discount_amount_cents: 0, discount_reason: null, amount_paid_cents: this.paid, credit_cents: 0, paid_at: null, payment_notes: null, linked_invoice_id: this.invoice ? 401 : null, bill_shared: false,
       bill_delivery: { portal_shown: false, test_capture: false, billed_directly: this.lastBill !== null, blocked_by_invoice: false, invoice_message: null, last: this.lastBill },
       bill: { source: 'return', ...this.money() }, portal_visible: this.shown, documents_enabled: true, notice_category: this.letter ? 'income_tax' : null, received_at: MADE, completed_at: null,
       created_at: MADE, updated_at: this.updatedAt, notes: this.notes, notice_number: this.letter ? 'SAMPLE-1' : null, notice_received_on: null, payroll_notice_reference: null, related_tax_return_id: null,
@@ -235,6 +238,9 @@ export class ReturnDesk {
 
   /** A stage that didn't email the client when the page loaded does now. */
   startsEmailing(stageId: number): void { this.stages = this.stages.map((item) => (item.id === stageId ? { ...item, notify_client: true } : item)); }
+
+  /** An email to the client goes out. Nothing else on the return changes. */
+  emailGoesOut(): void { this.emails[0] = { ...this.emails[0], status: 'sent', sent_at: NOW.toISOString() }; }
 
   /** A bill email goes into line, out, or is stopped. */
   billBecomes(status: 'pending' | 'sent' | 'skipped'): void {
@@ -284,7 +290,7 @@ export class ReturnDesk {
   private paymentState(): Json {
     return {
       payments: this.payments, recorded_cents: this.paid, paid_before_cents: 0, amount_paid_cents: this.paid, final_fee_cents: this.fee, balance_due_cents: this.owes, credit_cents: 0,
-      payment_status: this.paymentStatus(), payment_notes: null, bill: { source: 'return', ...this.money() }, recorded_on: 'return', payment_instructions_set: true,
+      payment_status: this.paymentStatus(), payment_notes: null, bill: { source: 'return', ...this.money() }, recorded_on: this.invoice ? 'invoice' : 'return', payment_instructions_set: true,
     };
   }
 

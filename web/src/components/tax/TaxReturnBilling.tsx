@@ -63,11 +63,13 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
       setInvoiceOpen(true);
       return;
     }
-    goneTo.current = invoiceAsked;
+    // An invoice somebody else just made shows once the return has been read again.
     const heading = document.getElementById('tax-invoice-title');
-    heading?.scrollIntoView?.({ block: 'center' });
-    heading?.focus({ preventScroll: true });
-  }, [invoiceAsked, invoiceOpen]);
+    if (!heading) return;
+    goneTo.current = invoiceAsked;
+    heading.scrollIntoView?.({ block: 'center' });
+    heading.focus({ preventScroll: true });
+  }, [invoiceAsked, invoiceOpen, taxReturn.linked_invoice_id]);
 
   const badge = waived ? <Badge variant="success">Fee waived</Badge>
     : !hasFee ? <span className="text-sm text-neutral-600">No fee yet</span>

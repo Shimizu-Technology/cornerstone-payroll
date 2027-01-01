@@ -202,7 +202,7 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
   /** With the payment as it was saved, never as it was typed, and what to say about the close. */
   onDone: (next: TaxReturnPaymentRecorded, said: string[]) => void;
   onAlreadySaved: (message: string) => void;
-  /** Somebody else took a payment meanwhile: read what's owed again. */
+  /** Somebody else took a payment or billed it with an invoice meanwhile: read the return again. */
   onOutOfDate: () => void;
   onGoToInvoice: () => void;
 }): ReactElement {
@@ -237,6 +237,8 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
     setErrors(found);
     if (found.amount || found.date || cents === null) return;
     setSaving(close ? 'close' : 'only');
+    // What's owed as the form says it now, so a payment in part still goes through after somebody else took one.
+    setOwed(owedNow);
     void run(async () => {
       setRefusal(undefined);
       try {
@@ -244,7 +246,7 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
         const next = await taxPracticeApi.recordPayment(returnId, {
           amount_cents: cents, received_on: draft.receivedOn, payment_method: draft.method,
           reference: draft.reference.trim() || null, note: draft.note.trim() || null, request_key: draft.key,
-        }, { expectedBalanceCents: owed, ...(close ? { close, ...email.choice } : {}) });
+        }, { expectedBalanceCents: owedNow, ...(close ? { close, ...email.choice } : {}) });
         if (next.closed && email.changed(next.client_email)) closing.onStagesOld?.();
         onDone(next, !close ? [] : next.closed
           ? [`The return is closed${next.stage ? `, in ${next.stage.name}` : ''}.`, ...email.said(next.client_email)]
@@ -263,7 +265,7 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
         // Only an answer about what's owed says an earlier try never arrived: a saved payment is found before that is checked.
         const kept = unsure && code !== 'payment_balance_changed' ? 'An earlier try may have been recorded: close this to see the payments.' : 'Nothing was recorded.';
         setRefusal({ code, text: `${validationMessage(error, 'The payment couldn’t be recorded.').replace(/([^.!?])$/, '$1.')} ${kept}` });
-        if (code === 'payment_balance_changed') onOutOfDate();
+        if (code === 'payment_balance_changed' || code === 'payment_on_invoice') onOutOfDate();
       }
     });
   }

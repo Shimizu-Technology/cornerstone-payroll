@@ -142,7 +142,7 @@ export function RecordFilingDialog({ taxReturn, stage: wanted, onSaved, onLatest
       footer={<>
         <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
         {stage && <Button type="button" variant="outline" disabled={busy} loading={busy && saving === 'stay'} onClick={() => submit(false)}>Save without moving</Button>}
-        <Button type="submit" form="tax-filing-form" disabled={busy || !email.ready} loading={busy && saving !== 'stay'}>
+        <Button type="submit" wrap form="tax-filing-form" disabled={busy || !email.ready} loading={busy && saving !== 'stay'}>
           {!stage ? 'Save the filing' : stage.platform_default_key === 'ready_for_pickup' && stage.name === PICKUP_NAME ? 'Save and mark ready for pickup' : `Save and move to ${stage.name}`}
         </Button>
       </>}

@@ -175,6 +175,18 @@ describe('Signature before filing', () => {
     expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
   });
 
+  it('takes the signature warning away when somebody else changed the return, still unsigned', async () => {
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('The signature comes first', 422, undefined, { code: 'signature_required_before_filing' }));
+    renderDetail();
+    await pickStage('Ready to File');
+    const latest = record({ stage: { id: 3, name: 'In Review', color: null, is_terminal: false }, updated_at: '2026-12-09T00:00:00Z' });
+    mocks.api.moveReturn.mockRejectedValueOnce(new ApiError('Someone else changed this return while you had this open.', 409, undefined, { code: 'return_changed', return: latest }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark as signed' }));
+    expect(await screen.findByText(/^Someone else changed this return while you had this open/)).toBeTruthy();
+    expect(screen.queryByText(/The signature comes first/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark as signed' })).toBeNull();
+  });
+
   it('links to payroll agency letters for someone who can open them', async () => {
     mocks.user.capabilities = ['payroll_operations'];
     mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice' }));
@@ -1116,8 +1128,8 @@ describe('An open page keeping itself current', () => {
   });
 
   it('shows a bill somebody else sent, then that it went out, and reads the client’s emails again each time', async () => {
-    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', bill_delivery: { ...bill({}), last: null } }));
-    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v2', bill_delivery: bill({}) }));
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', client_emails_version: 'none', bill_delivery: { ...bill({}), last: null } }));
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v2', client_emails_version: 'queued', client_email_waiting: true, bill_delivery: bill({}) }));
     renderDetail('/tax/returns/71/fees');
     expect(await screen.findByRole('button', { name: 'Send the bill' })).toBeTruthy();
     await waitFor(() => expect(mocks.api.listClientEmails).toHaveBeenCalledTimes(1));
@@ -1127,12 +1139,67 @@ describe('An open page keeping itself current', () => {
     expect(mocks.api.listClientEmails).toHaveBeenCalledTimes(2);
 
     // While it waits to go, the page looks twice as often, and still with the one small question.
-    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v3', bill_delivery: bill({ status: 'sent', at: '2026-12-22T01:05:00Z' }) }));
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v3', client_emails_version: 'sent', client_email_waiting: false, bill_delivery: bill({ status: 'sent', at: '2026-12-22T01:05:00Z' }) }));
     await passes(31_000);
     expect(mocks.api.refreshReturn).toHaveBeenLastCalledWith(71, 'v2', expect.any(AbortSignal));
     expect(await screen.findByText(/^Bill sent to .* on Dec 22, 2026\.$/)).toBeTruthy();
     expect(mocks.api.listClientEmails).toHaveBeenCalledTimes(3);
     expect(mocks.api.getReturn).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows what became of any other email to the client, and looks twice as often while one waits', async () => {
+    const waiting = { version: 'v1', client_emails_version: '1-a', client_email_waiting: true };
+    mocks.api.getReturn.mockResolvedValue(record(waiting));
+    mocks.api.listClientEmails.mockResolvedValueOnce(emailState({ client_emails: [queued()] }))
+      .mockResolvedValue(emailState({ client_emails: [queued({ status: 'sent', sent_at: '2026-12-22T01:05:00Z' })] }));
+    renderDetail();
+    const list = await screen.findByRole('list', { name: 'Client emails' });
+    expect(within(list).getByText('Waiting to send')).toBeTruthy();
+    expect(within(list).getByRole('button', { name: 'Don’t send' })).toBeTruthy();
+    // Nothing else on the return changed.
+    mocks.api.refreshReturn.mockResolvedValue(record({ ...waiting, version: 'v2', client_emails_version: '1-b', client_email_waiting: false }));
+    await passes(31_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
+    expect(await within(list).findByText('Sent')).toBeTruthy();
+    expect(within(list).queryByRole('button', { name: 'Don’t send' })).toBeNull();
+    // With none waiting, once a minute again.
+    await passes(31_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
+  });
+
+  it('doesn’t wait for good on a list somebody went to and left alone', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1' }));
+    mocks.api.refreshReturn.mockResolvedValue(record({ version: 'v2', due_on: '2027-10-15' }));
+    renderDetail();
+    const picker = await status();
+    picker.focus();
+    fireEvent.keyDown(picker, { key: 'Escape' });
+    await passes(50_000);
+    fireEvent.keyDown(picker, { key: 'Escape' });
+    await passes(50_000);
+    expect(mocks.api.refreshReturn).not.toHaveBeenCalled();
+    await passes(20_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(picker);
+  });
+
+  it('reads the payments again when one took the place of another of the same amount', async () => {
+    const event = (id: number, event_type: string) => ({ id, event_type, description: 'Changed', old_value: null, new_value: null, metadata: {}, actor_type: 'staff' as const, actor_user_id: 3, actor_name: 'Example Preparer', occurred_at: '2026-12-02T00:00:00Z' });
+    const paid = { amount_paid_cents: 15000, balance_due_cents: 10000, payment_status: 'partially_paid' as const };
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', ...paid, events: [event(1, 'payment_updated')] }));
+    mocks.api.listPayments.mockResolvedValue(payments({ ...paid, payments: [CASH] }));
+    renderDetail('/tax/returns/71/fees');
+    await screen.findByText(/1042/);
+    const reads = mocks.api.listPayments.mock.calls.length;
+    // A note is no reason to read them.
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v2', ...paid, events: [event(1, 'payment_updated'), event(2, 'note_updated')] }));
+    await passes(64_000);
+    expect(mocks.api.listPayments).toHaveBeenCalledTimes(reads);
+    mocks.api.listPayments.mockResolvedValue(payments({ ...paid, payments: [{ ...CASH, id: 302, reference: '2077' }] }));
+    mocks.api.refreshReturn.mockResolvedValueOnce(record({ version: 'v3', ...paid, events: [event(1, 'payment_updated'), event(2, 'note_updated'), event(3, 'payment_updated'), event(4, 'payment_updated')] }));
+    await passes(64_000);
+    expect(await screen.findByText(/2077/)).toBeTruthy();
+    expect(mocks.api.listPayments).toHaveBeenCalledTimes(reads + 1);
   });
 
   it('takes the warning away once the server answers again, even with nothing new', async () => {
@@ -1222,6 +1289,52 @@ describe('A payment that isn’t taken', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Take payment and close' }));
     expect(await within(dialog).findByText('$120.00 is still owed on this return.')).toBeTruthy();
     expect(within(dialog).getByText(/^\$20\.00 will still be owed\./)).toBeTruthy();
+  });
+
+  it('takes a payment in part after somebody else took one, once the page says what is owed now', async () => {
+    const dialog = await pay();
+    const amount = within(dialog).getByLabelText<HTMLInputElement>('Amount received ($)');
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '100');
+    const again = () => userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+    const changed = new ApiError('What’s owed changed', 422, undefined, { code: 'payment_balance_changed' });
+    mocks.api.recordPayment.mockRejectedValueOnce(changed).mockRejectedValueOnce(changed);
+    let loaded: (value: TaxReturnPayments) => void = () => undefined;
+    mocks.api.listPayments.mockImplementation(() => new Promise((resolve) => { loaded = resolve; }));
+    await again();
+    await within(dialog).findByText('What’s owed changed. Nothing was recorded.');
+    // Still loading: what was seen first goes again, and is refused again.
+    await again();
+    await waitFor(() => expect(mocks.api.recordPayment).toHaveBeenCalledTimes(2));
+    await within(dialog).findByText('What’s owed changed. Nothing was recorded.');
+    await act(async () => { loaded(payments({ amount_paid_cents: 13000, balance_due_cents: 12000, payment_status: 'partially_paid' })); });
+    expect(await within(dialog).findByText('$120.00 is still owed on this return.')).toBeTruthy();
+    expect(amount.value).toBe('100');
+    mocks.api.recordPayment.mockResolvedValueOnce({ payment: { ...CASH, amount_cents: 10000 }, ...payments({ amount_paid_cents: 23000, balance_due_cents: 2000, payment_status: 'partially_paid' }) });
+    await again();
+    expect(await screen.findByText('$100.00 recorded. $20.00 still owed.')).toBeTruthy();
+    expect(mocks.api.recordPayment.mock.calls.map(([, sent, choice]) => [(sent as { amount_cents: number }).amount_cents, (choice as { expectedBalanceCents: number }).expectedBalanceCents]))
+      .toEqual([[10000, 25000], [10000, 25000], [10000, 12000]]);
+  });
+
+  it('goes to the invoice somebody else just made', async () => {
+    mocks.user.organization_modules = ['org.firm_ops'];
+    mocks.api.getInvoiceLink.mockRejectedValue(new ApiError('Forbidden', 403));
+    // Paid up, so there is nothing about invoices on the page yet.
+    const paid = { amount_paid_cents: 25000, balance_due_cents: 0, payment_status: 'paid' as const };
+    mocks.api.getReturn.mockResolvedValue(record(paid));
+    mocks.api.listPayments.mockResolvedValue(payments(paid));
+    const dialog = await pay();
+    await userEvent.type(within(dialog).getByLabelText('Amount received ($)'), '10');
+    mocks.api.recordPayment.mockRejectedValueOnce(new ApiError('This return has an invoice. Record payments on the invoice, not here.', 422, undefined, { code: 'payment_on_invoice' }));
+    let loaded: (value: TaxReturnRecord) => void = () => undefined;
+    mocks.api.getReturn.mockImplementation(() => new Promise((resolve) => { loaded = resolve; }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Go to the invoice' }));
+    expect(screen.queryByRole('heading', { name: 'Invoice' })).toBeNull();
+    await act(async () => { loaded(record({ ...paid, linked_invoice_id: 401, updated_at: '2026-12-09T00:00:00Z' })); });
+    const heading = await screen.findByRole('heading', { name: 'Invoice' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 });
 

@@ -249,7 +249,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
     client: (
       <TaxReturnClientView
         taxReturn={taxReturn} name={name} consentsNow={part === 'consents'}
-        emailsKey={`${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}:${changes}:${lastBill?.id ?? ''}:${lastBill?.status ?? ''}`}
+        emailsKey={`${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}:${changes}:${taxReturn.client_emails_version ?? ''}:${lastBill?.status ?? ''}`}
         onSaved={saved} onChanged={refresh}
       />
     ),

@@ -87,6 +87,39 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
     end
   end
 
+  it "gives an open return a new version for each change to an email its page lists, and only for those" do
+    opened = lambda do
+      get "#{returns_path}/#{tax_return.id}", headers: headers, params: { refresh: true }
+      response.parsed_body.fetch("return").slice("version", "client_emails_version", "client_email_waiting").values
+    end
+    change = ->(**attributes) { as_tax_staff(organization) { TaxPracticeNotification.find(notices.last.id).update!(attributes) } }
+    seen = [ opened.call ]
+    move(stages.fetch("documents_pending"))
+    seen << opened.call
+    [ { attempts: 1, failure_reason: "The mail server didn't answer" }, { status: "failed" }, { status: "pending" }, { status: "sent" } ].each do |attributes|
+      change.call(**attributes)
+      seen << opened.call
+    end
+    as_tax_staff(organization) do
+      TaxReturns::DocumentRequestNotice.enqueue(tax_return.reload, actor: preparer,
+        requests: [ TaxDocumentRequest.create!(organization: organization, tax_client: client, tax_return: tax_return, label: "W-2", asked_at: Time.current) ])
+    end
+    seen << opened.call
+    change.call(status: "skipped", skip_reason: "staff_skipped")
+    seen << opened.call
+    expect(seen.map(&:last)).to eq([ false, true, true, false, true, false, true, false ])
+    expect(seen.map(&:first).uniq.size).to eq(8)
+    expect(seen.map(&:second).uniq.size).to eq(8)
+
+    # What the page doesn't list: a note staff keep, and another return's email.
+    as_tax_staff(organization) do
+      other = TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2025, stage: stages.fetch("in_preparation"))
+      notices.last.dup.tap { |notice| notice.assign_attributes(tax_return: other, dedupe_key: "stage-entry-other") }.save!
+      TaxPracticeNotification.create!(organization: organization, tax_client: client, tax_return: tax_return, kind: "reminder", channel: "in_app", subject: "Call them")
+    end
+    expect(opened.call).to eq(seen.last)
+  end
+
   it "never emails for an internal stage" do
     expect { move(stages.fetch("in_review")) }.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
     expect(notices).to be_empty

@@ -29,6 +29,11 @@ module Api
         MAX_LANES = 101
         # What can be saved with a move: the signed form, or the filing.
         MOVE_FACTS = %w[signature_status signed_at filing_status filed_at drt_confirmation irs_confirmation].freeze
+        # Names a list of rows. Each row counts on its own: two virus checks can
+        # finish in the other order than their times say, which leaves the
+        # latest time as it was.
+        ROWS_VERSION = Arel.sql("COUNT(*) || '-' || COALESCE(MD5(STRING_AGG(id || '@' || EXTRACT(EPOCH FROM updated_at), ',' ORDER BY id)), '')")
+        ROWS_WAITING = Arel.sql("COUNT(*) FILTER (WHERE status = 'pending')")
 
         before_action :set_tax_return, only: %i[show update transition approve send_back events]
 
@@ -434,16 +439,26 @@ module Api
           fields = MOVE_FACTS.select do |field|
             next false unless shown.key?(field) && @tax_return.will_save_change_to_attribute?(field)
 
-            saved = @tax_return.attribute_in_database(field)
-            # Typed text is tidied as it is saved, so the same request again
-            # brings what is there already.
-            next false if saved.is_a?(String) && @tax_return[field].to_s.squish == saved
+            saved, sent = @tax_return.attribute_in_database(field), @tax_return[field]
+            # Typed text is tidied as it is saved, and a cleared number is none,
+            # so the same request again brings what is there already.
+            next false if (sent.is_a?(String) ? sent.squish.presence : sent) == saved
 
-            (saved.respond_to?(:iso8601) ? saved.iso8601 : saved).presence != shown[field].presence
+            !shown_as?(saved, shown[field])
           end
           moved = shown.key?(:stage_id) && @tax_return.will_save_change_to_tax_workflow_stage_id? &&
             @tax_return.attribute_in_database(:tax_workflow_stage_id) != tax_record_id(shown[:stage_id])
           moved ? [ "tax_workflow_stage_id", *fields ] : fields
+        end
+
+        # Times are the same instant however they're written, to the second the
+        # page was given.
+        def shown_as?(saved, shown)
+          return saved.presence == shown.presence unless saved.acts_like?(:time) && shown.present?
+
+          Time.iso8601(shown.to_s).to_i == saved.to_i
+        rescue ArgumentError
+          false
         end
 
         def refuse_overtaken(fields)
@@ -455,20 +470,19 @@ module Api
         end
 
         # version names everything in the payload, as the signed-in person sees
-        # it; papers_version, what was asked for and every file's state. Each
-        # paper counts on its own: two virus checks can finish in the other
-        # order than their times say, which leaves the latest time as it was.
+        # it; papers_version, what was asked for and every file's state;
+        # client_emails_version, the client emails the page lists.
         def detail(tax_return)
           payload = return_detail(tax_return)
-          payload[:papers_version] = papers_version(tax_return)
+          emails_version, emails_waiting = TaxReturns::StageNotice.client_emails(tax_return).pick(ROWS_VERSION, ROWS_WAITING)
+          payload.merge!(papers_version: papers_version(tax_return), client_emails_version: emails_version,
+            client_email_waiting: emails_waiting.positive?)
           payload.merge(version: Digest::SHA256.hexdigest(payload.to_json).first(32))
         end
 
         def papers_version(tax_return)
           [ tax_return.documents.for_organization(tax_organization),
-            TaxDocumentRequest.for_organization(tax_organization).where(tax_return_id: tax_return.id) ].map do |papers|
-            papers.pick(Arel.sql("COUNT(*) || '-' || COALESCE(MD5(STRING_AGG(id || '@' || EXTRACT(EPOCH FROM updated_at), ',' ORDER BY id)), '')"))
-          end.join("/")
+            TaxDocumentRequest.for_organization(tax_organization).where(tax_return_id: tax_return.id) ].map { |papers| papers.pick(ROWS_VERSION) }.join("/")
         end
 
         def return_detail(tax_return)

@@ -7,12 +7,14 @@ import { taxPracticeApi, type TaxReturnDetail } from '@/services/tax-practice';
 
 /** How often an open return asks whether anything on it changed: one small question while nothing did. */
 export const RETURN_REFRESH_MS = 60_000;
-/** The same while a bill email is waiting to go, so what became of it shows soon after. */
-export const WAITING_BILL_REFRESH_MS = 30_000;
+/** The same while an email to the client is waiting to go, so what became of it shows soon after. */
+export const WAITING_EMAIL_REFRESH_MS = 30_000;
 /** How long after the last touch, key or scroll the page still counts as being used. */
 const IDLE_MS = 2_000;
 /** How long a text box with the cursor in it still counts as being typed in. What's in it is kept either way. */
 const TYPING_MS = 60_000;
+/** How long a list somebody went to still counts as being picked from: closing it without a change tells nobody. */
+const PICKING_MS = 60_000;
 /** How often a page in use looks whether it is free again. */
 const LOOK_MS = 500;
 /** How long cards that read their lists again may still be growing. */
@@ -23,8 +25,9 @@ const TYPED_IN = 'textarea, input:not([type="checkbox"]):not([type="radio"]):not
 /**
  * Whether the page may change under the person now. Not while a form is open,
  * the person is typing in a box, a list is open to pick from, or they touched
- * anything in the last moments. A picker counts until something is picked or
- * they leave it: the browser keeps the focus on it long after.
+ * anything in the last moments. A picker counts until something is picked,
+ * they leave it, or a while after they last touched it: the browser keeps the
+ * focus on it long after.
  */
 function useFree(page: RefObject<HTMLElement | null>): () => boolean {
   const active = useRef(false);
@@ -35,6 +38,7 @@ function useFree(page: RefObject<HTMLElement | null>): () => boolean {
     if (!root) return undefined;
     let timer: number | undefined;
     let typingTimer: number | undefined;
+    let pickingTimer: number | undefined;
     const touched = () => {
       active.current = true;
       typing.current = true;
@@ -43,7 +47,12 @@ function useFree(page: RefObject<HTMLElement | null>): () => boolean {
       timer = window.setTimeout(() => { active.current = false; }, IDLE_MS);
       typingTimer = window.setTimeout(() => { typing.current = false; }, TYPING_MS);
     };
-    const pick = (event: Event) => { if (event.target instanceof HTMLSelectElement) picking.current = event.target; };
+    const pick = (event: Event) => {
+      if (!(event.target instanceof HTMLSelectElement)) return;
+      picking.current = event.target;
+      window.clearTimeout(pickingTimer);
+      pickingTimer = window.setTimeout(() => { picking.current = null; }, PICKING_MS);
+    };
     const picked = (event: Event) => { if (event.target === picking.current) picking.current = null; };
     ACTIVITY.forEach((name) => window.addEventListener(name, touched, { capture: true, passive: true }));
     const stopListening = onAppScroll(root, touched);
@@ -52,6 +61,7 @@ function useFree(page: RefObject<HTMLElement | null>): () => boolean {
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(typingTimer);
+      window.clearTimeout(pickingTimer);
       ACTIVITY.forEach((name) => window.removeEventListener(name, touched, true));
       stopListening();
       ['focusin', 'pointerdown', 'keydown'].forEach((name) => root.removeEventListener(name, pick));
@@ -112,9 +122,10 @@ function holdPlace(page: HTMLElement, places: Place[]): () => void {
 }
 
 /**
- * Keeps an open return current: what somebody else did, or a paper the client
- * just sent, or a bill email that went out, shows by itself. While nobody changed anything it asks one small
- * question a minute, only in a tab somebody can see. What did change waits
+ * Keeps an open return current: what somebody else did, a paper the client
+ * just sent, or an email to the client that went out, shows by itself. While
+ * nobody changed anything it asks one small question a minute (two while an
+ * email waits to go), only in a tab somebody can see. What did change waits
  * until the person isn't typing, choosing, saving or in a form, and then shows
  * without moving what they're looking at or taking the focus.
  */
@@ -147,7 +158,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
   });
 
   useLiveRefresh({
-    intervalMs: taxReturn.bill_delivery?.last?.status === 'pending' ? WAITING_BILL_REFRESH_MS : RETURN_REFRESH_MS,
+    intervalMs: taxReturn.client_email_waiting ? WAITING_EMAIL_REFRESH_MS : RETURN_REFRESH_MS,
     enabled: taxReturn.version !== undefined,
     resetKey: taxReturn.id,
     onRefresh: async (signal) => {

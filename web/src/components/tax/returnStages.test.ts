@@ -18,14 +18,26 @@ describe('Where a return goes next', () => {
   const own = stage(3, 'We file it', { requires_signature_before_entry: true });
   const pickup = stage(5, 'Ready for Pickup', { platform_default_key: 'ready_for_pickup', portal_action_kind: 'ready_for_pickup' });
   const filing = stage(4, 'Filing', { platform_default_key: 'filing', requires_signature_before_entry: true });
-  const names = (stages: TaxWorkflowStage[]) => {
-    const { toFile, toPickup } = stagesAhead(taxReturn({}), stages);
+  const names = (stages: TaxWorkflowStage[], from: TaxWorkflowStage = sign) => {
+    const { toFile, toPickup } = stagesAhead(taxReturn({ stage: { id: from.id, name: from.name, color: null, is_terminal: false } }), stages);
     return [toFile?.name, toPickup?.name];
   };
 
   it('is never a stage before the one it’s filed in, the firm’s own one too', () => {
     expect(names([sign, scan, filing, pickup])).toEqual(['Filing', 'Ready for Pickup']);
     expect(names([sign, scan, own, { ...filing, is_active: false }, pickup])).toEqual(['We file it', 'Ready for Pickup']);
+  });
+
+  it('is only the pickup, when the firm has no stage to file in and the return isn’t in one', () => {
+    const prepare = stage(-2, 'In Preparation', { platform_default_key: 'in_preparation' });
+    const review = stage(-1, 'In Review', { platform_default_key: 'in_review' });
+    const desk = stage(4, 'At the desk');
+    const off = { ...filing, is_active: false };
+    for (const from of [prepare, review, sign]) expect(names([prepare, review, sign, scan, off, pickup], from)).toEqual([undefined, 'Ready for Pickup']);
+    expect(names([prepare, review, sign, scan, off], sign)).toEqual([undefined, undefined]);
+    // From the firm's own stage it's filed in, the next one is the next one.
+    expect(names([sign, scan, own, desk, pickup], own)).toEqual([undefined, 'At the desk']);
+    expect(names([sign, scan, { ...off, id: 3, position: 30 }, desk, pickup], { ...off, id: 3, position: 30 })).toEqual([undefined, 'At the desk']);
   });
 });
 

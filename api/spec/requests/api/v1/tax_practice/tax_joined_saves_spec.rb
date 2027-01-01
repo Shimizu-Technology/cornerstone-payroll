@@ -583,6 +583,36 @@ RSpec.describe "Tax joined saves", type: :request do
       expect(history(tax_return).count("filing_updated")).to eq(1)
     end
 
+    it "takes a cleared number again, sent as nothing or as spaces" do
+      tax_return = approved_return!
+      move(tax_return, "ready_for_pickup", skip_client_email: true,
+        tax_return: { signature_status: "signed", filing_status: "filed_drt", drt_confirmation: "DRT-1", irs_confirmation: "IRS-1" })
+      seen = shown(tax_return)
+      2.times do
+        patch "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer), as: :json,
+          params: { expected: seen, tax_return: { drt_confirmation: "", irs_confirmation: "  " } }
+        expect(response).to have_http_status(:ok), response.body
+      end
+      expect(saved(tax_return)).to have_attributes(drt_confirmation: nil, irs_confirmation: nil)
+    end
+
+    it "compares times as instants, however they're written" do
+      tax_return = approved_return!
+      filed_at = Time.utc(2026, 12, 1, 3, 30, 15, 250_000)
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(signature_status: "signed", filing_status: "filed_drt", filed_at: filed_at) }
+      path = "#{returns_path}/#{tax_return.id}"
+      seen = shown(tax_return)
+      [ [ "2026-12-01T13:30:15+10:00", "2026-12-02T00:00:00Z" ], [ "2026-12-02T00:00:00.000Z", "2026-12-03T00:00:00Z" ] ].each do |known, next_day|
+        patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen.merge("filed_at" => known), tax_return: { filed_at: next_day } }
+        expect(response).to have_http_status(:ok), response.body
+      end
+      [ "2026-12-01T13:30:15+10:00", "not a time", nil ].each do |known|
+        expect_nothing_kept(code: "return_changed", status: :conflict) do
+          patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen.merge("filed_at" => known), tax_return: { filed_at: "2026-12-04T00:00:00Z" } }
+        end
+      end
+    end
+
     it "guards a save without a move the same way, and only for what it would change" do
       tax_return = return!
       seen = shown(tax_return)

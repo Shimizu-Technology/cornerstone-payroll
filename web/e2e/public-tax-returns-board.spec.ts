@@ -203,6 +203,27 @@ for (const viewport of VIEWPORTS) {
       expect(await sidewaysScroll(page)).toBe(0);
     });
 
+    test('pressing Board before a search is on screen keeps the search, and never loads the returns without it', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/returns?assigned=me');
+      await expect(view(page, 'List')).toHaveAttribute('aria-pressed', 'true');
+      // The moment the search is in the address, before the page is drawn again.
+      await page.evaluate(() => {
+        const real = window.history.replaceState.bind(window.history);
+        window.history.replaceState = (...entry) => {
+          real(...entry);
+          if (!String(entry[2]).includes('q=o')) return;
+          window.history.replaceState = real;
+          queueMicrotask(() => [...document.querySelectorAll('button')].find((item) => item.textContent?.trim() === 'Board')?.click());
+        };
+      });
+      await page.getByRole('searchbox', { name: 'Search returns' }).fill('o');
+      await expect(view(page, 'Board')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('[data-board-card]').first()).toBeVisible();
+      await expect.poll(() => asked(page)).toMatchObject({ assigned: 'me', q: 'o', view: 'board' });
+      expect(state.boards.map((item) => item.get('q'))).toEqual(state.boards.map(() => 'o'));
+    });
+
     test('a picked status becomes the lane it opens at, and the List shows every status again', async ({ page }) => {
       await mockApi(page);
       await page.goto('/tax/returns?stage=6');

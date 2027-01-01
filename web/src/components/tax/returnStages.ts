@@ -9,6 +9,9 @@ export function finishedStage(stages: TaxWorkflowStage[]): TaxWorkflowStage | un
   return terminal.find((stage) => stage.platform_default_key === 'complete') ?? terminal[0];
 }
 
+/** One of the firm's own stages where a return is filed: it needs the signature, and isn't where the client picks it up. */
+const isOwnFilingStage = (stage: TaxWorkflowStage) => stage.requires_signature_before_entry && !isReadyForPickupStage(stage);
+
 /**
  * Where a return goes once it's signed, and once it's filed: the firm's own
  * stages, found by what each one is for, never by its name. Only ever ahead
@@ -22,11 +25,14 @@ export function stagesAhead(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage
   const ahead = active.filter((stage) => !stage.is_terminal && stage.id !== current?.id && (!current || inOrder(stage, current) > 0));
   const filing = active.find((stage) => stage.platform_default_key === 'filing');
   const toFile = ahead.find((stage) => stage.id === filing?.id)
-    ?? (filing ? undefined : ahead.find((stage) => stage.requires_signature_before_entry && !isReadyForPickupStage(stage)));
-  // Past the stage it is filed in, and no further than the one where the client picks it up.
+    ?? (filing ? undefined : ahead.find(isOwnFilingStage));
+  // Past the stage it is filed in, and no further than the one where the client picks it up. With no stage to file in,
+  // only that one: what comes first is then a step before filing, such as the review.
   const pickup = active.find(isReadyForPickupStage);
-  const filedIn = filing ?? toFile;
-  const toPickup = ahead.find((stage) => (!filedIn || inOrder(stage, filedIn) > 0) && (!pickup || inOrder(stage, pickup) <= 0) && stage.id !== toFile?.id);
+  const filedIn = filing ?? (current && isOwnFilingStage(current) ? current : toFile);
+  const toPickup = ahead.find((stage) => (filedIn
+    ? inOrder(stage, filedIn) > 0 && (!pickup || inOrder(stage, pickup) <= 0) && stage.id !== toFile?.id
+    : stage.id === pickup?.id));
   return { toFile, toPickup };
 }
 

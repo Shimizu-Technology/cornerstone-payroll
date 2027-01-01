@@ -160,7 +160,7 @@ export function ConfirmDialog({ open, title, description, confirmLabel, busy, wa
       title={title}
       footer={<>
         <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button type="button" variant={danger ? 'danger' : 'primary'} loading={busy} disabled={waiting} onClick={onConfirm}>{confirmLabel}</Button>
+        <Button type="button" wrap variant={danger ? 'danger' : 'primary'} loading={busy} disabled={waiting} onClick={onConfirm}>{confirmLabel}</Button>
       </>}
     >
       <div className="space-y-3 text-sm leading-6 text-neutral-700">

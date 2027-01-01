@@ -257,10 +257,14 @@ module TaxReturns
     end
 
     def history(tax_return, limit: HISTORY_LIMIT)
+      client_emails(tax_return).order(created_at: :desc, id: :desc).limit(limit).to_a
+    end
+
+    # Every email to the client about this return: the rows history lists.
+    def client_emails(tax_return)
       TaxPracticeNotification.for_organization(tax_return.organization_id)
         .where(tax_return_id: tax_return.id, kind: [ KIND, DocumentRequestNotice::KIND, BillDelivery::KIND ], channel: "email")
         .where.not(dedupe_key: nil)
-        .order(created_at: :desc, id: :desc).limit(limit).to_a
     end
 
     def payload(notice)

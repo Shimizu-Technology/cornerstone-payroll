@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { ChevronLeft, ChevronRight, ClipboardList, Columns3, Plus, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -16,6 +16,7 @@ import { TaxReturnsBoard } from '@/components/tax/TaxReturnsBoard';
 import { TaxRowMoveDialog, type RowMoveChoices } from '@/components/tax/TaxRowMoveDialog';
 import { useMediaQuery } from '@/employee/useMediaQuery';
 import { appScroller } from '@/lib/app-scroll';
+import { useAddressParams } from '@/hooks/useAddressParams';
 import { useListSearch } from '@/hooks/useListSearch';
 import { LIST_SHAPE, useLiveReturns } from '@/hooks/useLiveReturns';
 import { BOARD_SHAPE, laneKey, startingLane, useReturnsBoard } from '@/hooks/useReturnsBoard';
@@ -186,7 +187,7 @@ function TaxReturnsList(): ReactElement {
   const context = useTaxPractice();
   const navigate = useNavigate();
   const location = useLocation();
-  const [params, setParams] = useSearchParams();
+  const [params, changeAddress] = useAddressParams();
   const year = positiveId(params.get('year'));
   const stageId = positiveId(params.get('stage'));
   const returnType = oneOf(params.get('type'), RETURN_TYPES);
@@ -259,17 +260,15 @@ function TaxReturnsList(): ReactElement {
 
   // Filters live in the URL, so back, reload and a shared link land on the same list (UX-05).
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
+    const next = changeAddress((address) => {
       Object.entries(updates).forEach(([key, value]) => {
-        if (value === null || value === '') next.delete(key);
-        else next.set(key, value);
+        if (value === null || value === '') address.delete(key);
+        else address.set(key, value);
       });
-      // Now, not once the list is drawn again: a return opened straight away still comes back here.
-      rememberList(next);
-      return next;
-    }, { replace });
-  }, [setParams, rememberList]);
+    }, replace);
+    // Now, not once the list is drawn again: a return opened straight away still comes back here.
+    rememberList(next);
+  }, [changeAddress, rememberList]);
 
   const searchFor = useCallback((next: string) => setParam({ q: next || null, page: null }), [setParam]);
   const { text: searchText, setText: setSearchText, query, taxNumber } = useListSearch(params.get('q') ?? '', searchFor);
@@ -455,7 +454,8 @@ function TaxReturnsList(): ReactElement {
   function switchView(next: ReturnsView): void {
     if (next === view) return;
     writeReturnsView(context, next);
-    setChosenView(next);
+    // Drawn with the address, like every filter: sooner, and it would load with the filters of the address before.
+    startTransition(() => setChosenView(next));
     setInlineError(undefined);
     setInlineNotice(undefined);
     const ticked = selectedCount;
@@ -745,10 +745,8 @@ function TaxReturnsList(): ReactElement {
   const activeMoreCount = [year, reviewerParam, returnType, jurisdiction, payment, effectiveState !== 'open' && !stageId && exactChip?.state !== effectiveState].filter(Boolean).length;
   const clearFilters = () => {
     setSearchText('');
-    const next = new URLSearchParams();
-    if (askedView) next.set('view', askedView);
-    if (board && lane) next.set('lane', lane);
-    setParams(next, { replace: true });
+    const kept = board ? ['view', 'lane'] : ['view'];
+    changeAddress((address) => { [...address.keys()].forEach((key) => { if (!kept.includes(key)) address.delete(key); }); });
   };
 
   async function handleInlineStageChange(item: TaxReturnSummary, nextStageValue: string): Promise<void> {

@@ -41,6 +41,7 @@ function MoveDialog({ taxReturn, move, people, asking }: {
         <Button type="button" variant="ghost" disabled={move.busy} onClick={move.cancel}>Cancel</Button>
         <Button
           type="button"
+          wrap
           loading={move.busy}
           disabled={stage.notify_client && !previewReady(preview)}
           onClick={() => move.confirm({

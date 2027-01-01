@@ -249,6 +249,23 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(page.getByText('Filing recorded. Moved to At the front desk.')).toBeVisible();
       });
 
+      test('a long stage name wraps inside its button', async ({ page }) => {
+        const long = 'With the front desk, waiting for the client to come and pick everything up';
+        const desk = toSign({ stages: STAGES.map((item) => (item.id === 6 ? { ...item, name: long } : item.id === 7 ? { ...item, name: `${long} again` } : item)) });
+        await desk.open(page);
+        await press(page, 'Add the signed form');
+        await expect(button(page, `Save and move to ${long}`)).toBeVisible();
+        await buttonsFit(page);
+        await shot(page, 'long-stage-name');
+        await button(page, 'Cancel').click();
+        await press(page, 'Signature not needed');
+        await buttonsFit(page);
+        await button(page, `Save and move to ${long}`).click();
+        await press(page, 'Record the filing');
+        await expect(button(page, `Save and move to ${long} again`)).toBeVisible();
+        await buttonsFit(page);
+      });
+
       test('a signature taken back is refused in the server’s words, with the way to fix it there', async ({ page }) => {
         const desk = toFile();
         await desk.open(page);
@@ -355,7 +372,22 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         desk.invoice = true;
         await button(page, 'Take payment and close').click();
         await expect(dialog(page).getByText('This return has an invoice. Record payments on the invoice, not here. Nothing was recorded.')).toBeVisible();
-        await expect(button(page, 'Go to the invoice')).toBeVisible();
+        await button(page, 'Go to the invoice').click();
+        await expect(page.getByRole('region', { name: 'Our fee' }).getByText(/its payments are recorded on the invoice, in one place/)).toBeVisible();
+      });
+
+      test('a payment in part still goes through after somebody else took one', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page);
+        await press(page, 'Take payment and close');
+        await dialog(page).getByLabel('Amount received ($)').fill('50');
+        desk.meanwhile('ray', () => { desk.paid = 10_000; });
+        await button(page, 'Record the payment only').click();
+        await expect(dialog(page).getByText('$125.00 is still owed on this return.')).toBeVisible();
+        await expect(dialog(page).getByLabel('Amount received ($)')).toHaveValue('50');
+        await button(page, 'Record the payment only').click();
+        await step(page, 'Ready for pickup. Tomas owes $75');
+        expect(desk.sent.map((item) => item.body.expected_balance_cents)).toEqual([22_500, 12_500]);
       });
 
       test('money somebody else just took is never taken twice', async ({ page }) => {
@@ -506,6 +538,22 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(emails.getByText('Sent', { exact: true })).toBeAttached();
         // Each change is one read of the return, and of the lists that depend on it. Never the whole page again.
         expect(desk.requests.filter((item) => item === 'GET /returns/71/client_emails')).toHaveLength(2);
+      });
+
+      test('an email waiting for the client shows that it went out', async ({ page }) => {
+        const desk = toPickup();
+        await desk.open(page, undefined, { ticking: true });
+        desk.meanwhile('ray', () => desk.billBecomes('pending'));
+        desk.lastBill = null;
+        await page.getByRole('heading', { name: 'What Tomas can see' }).scrollIntoViewIfNeeded();
+        await settled(page, desk);
+        await aMinutePasses(page);
+        const emails = page.getByRole('list', { name: 'Client emails' });
+        await expect(emails.getByRole('button', { name: 'Don’t send' })).toBeAttached();
+        desk.emailGoesOut();
+        await aMinutePasses(page);
+        await expect(emails.getByText('Sent', { exact: true })).toBeAttached();
+        await expect(emails.getByRole('button', { name: 'Don’t send' })).toHaveCount(0);
       });
 
       test('a paper the client just sent shows among the papers, and is asked about once', async ({ page }) => {
