@@ -30,7 +30,7 @@ module Api
         def index
           payload = state_payload
           tax_audit("read", resource_type: "TaxDocumentRequest", metadata: { tax_return_id: @tax_return.id,
-            result_count: payload[:document_requests].size })
+            result_count: payload[:document_requests].size }.merge(page_refresh_metadata))
           render json: payload
         end
 

@@ -46,7 +46,7 @@ module Api
           more = page.size > per_page
           page = page.first(per_page)
           tax_audit("read", resource_type: "TaxReturnDocument", metadata: { tax_return_id: @tax_return.id,
-            result_count: page.size, category: params[:category].presence }.compact)
+            result_count: page.size, category: params[:category].presence }.compact.merge(page_refresh_metadata))
           render json: { documents: page.map { |document| TaxReturnDocumentPayload.summary(document) },
             meta: { per_page: per_page, next_after_id: (page.last.id if more) } }
         end

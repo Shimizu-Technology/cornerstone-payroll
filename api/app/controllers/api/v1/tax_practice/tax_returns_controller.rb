@@ -142,15 +142,23 @@ module Api
         end
 
         # GET /api/v1/tax_practice/returns/:id
+        # refresh: an open page asked by itself. With the version it already
+        # shows (known_version), it gets { unchanged: true } and no facts while
+        # nothing changed, so nothing was read and nothing is logged. A changed
+        # return is sent whole, and logged as a page refreshing itself.
         def show
-          tax_audit("read", resource: @tax_return)
-          render json: { return: detail(@tax_return) }
+          payload = detail(@tax_return)
+          refresh = page_refresh_metadata
+          return render json: { unchanged: true } if refresh.any? && params[:known_version] == payload[:version]
+
+          tax_audit("read", resource: @tax_return, metadata: refresh)
+          render json: { return: payload }
         end
 
         # GET /api/v1/tax_practice/returns/:id/events
         def events
           events = @tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a
-          tax_audit("read", resource: @tax_return, metadata: { result_count: events.size, events: true })
+          tax_audit("read", resource: @tax_return, metadata: { result_count: events.size, events: true }.merge(page_refresh_metadata))
           render json: { events: events.map { |event| TaxReturnPayload.event(event) } }
         end
 
@@ -175,7 +183,8 @@ module Api
         end
 
         # PATCH /api/v1/tax_practice/returns/:id
-        # An edit that changes nothing is logged as a read.
+        # An edit that changes nothing is logged as a read. The optional
+        # expected is the same as for a move.
         def update
           if params[:tax_return].respond_to?(:key?) && params[:tax_return].key?(:tax_workflow_stage_id)
             return render_tax_refused(code: "use_transition", record: nil, resource_type: "TaxReturn",
@@ -216,6 +225,9 @@ module Api
             refuse_future_dates!(@tax_return)
             refuse_typed_total!
             refuse_waiver_beside_invoice!
+            overtaken = overtaken_facts
+            next refuse_overtaken(overtaken) if overtaken.any?
+
             lock_stage_for_share!(@tax_return)
             @tax_return.save!
           end
@@ -230,7 +242,9 @@ module Api
         # in this organization. Entering the stage the return is already in
         # changes nothing and is logged as a read. The optional tax_return
         # holds the signature (signed or waived) or the filing details that go
-        # with the move (MOVE_FACTS): both are saved, or neither is.
+        # with the move (MOVE_FACTS): both are saved, or neither is. The optional
+        # expected holds the stage_id and facts the person was looking at: a
+        # move that would undo what somebody else saved since is refused (409).
         def transition
           facts = move_facts
           return if performed?
@@ -254,6 +268,9 @@ module Api
             @tax_return.stage = locked_stage
             @tax_return.assign_attributes(facts)
             refuse_future_dates!(@tax_return)
+            overtaken = overtaken_facts
+            next refuse_overtaken(overtaken) if overtaken.any?
+
             @tax_return.save! unless unchanged && facts.empty?
           end
           return if performed?
@@ -375,7 +392,49 @@ module Api
             changed_fields: fields, return: detail(@tax_return) }, status: :conflict
         end
 
+        # The fields this save would change that no longer hold what the person
+        # was looking at. The same request sent again changes nothing, so it is
+        # never refused.
+        def overtaken_facts
+          shown = params[:expected]
+          return [] unless shown.respond_to?(:key?)
+
+          fields = MOVE_FACTS.select do |field|
+            next false unless shown.key?(field) && @tax_return.will_save_change_to_attribute?(field)
+
+            saved = @tax_return.attribute_in_database(field)
+            (saved.respond_to?(:iso8601) ? saved.iso8601 : saved).presence != shown[field].presence
+          end
+          moved = shown.key?(:stage_id) && @tax_return.will_save_change_to_tax_workflow_stage_id? &&
+            @tax_return.attribute_in_database(:tax_workflow_stage_id) != tax_record_id(shown[:stage_id])
+          moved ? [ "tax_workflow_stage_id", *fields ] : fields
+        end
+
+        def refuse_overtaken(fields)
+          @tax_return.reload
+          record_tax_audit!("mutation", resource: @tax_return, outcome: "denied", http_status: 409,
+            reason: "Return changed", metadata: { code: "return_changed", changed_fields: fields })
+          render json: { code: "return_changed", error: "Someone else changed this return while you had this open.",
+            changed_fields: fields, return: detail(@tax_return) }, status: :conflict
+        end
+
+        # version names everything in the payload, as the signed-in person sees
+        # it; papers_version, what was asked for and every file's state.
         def detail(tax_return)
+          payload = return_detail(tax_return)
+          payload[:papers_version] = papers_version(tax_return)
+          payload.merge(version: Digest::SHA256.hexdigest(payload.to_json).first(32))
+        end
+
+        def papers_version(tax_return)
+          [ tax_return.documents.for_organization(tax_organization),
+            TaxDocumentRequest.for_organization(tax_organization).where(tax_return_id: tax_return.id) ].map do |papers|
+            count, latest = papers.pick(Arel.sql("COUNT(*)"), Arel.sql("MAX(updated_at)"))
+            "#{count}-#{latest&.utc&.iso8601(6)}"
+          end.join("/")
+        end
+
+        def return_detail(tax_return)
           tax_return.reload if tax_return.saved_changes?
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,

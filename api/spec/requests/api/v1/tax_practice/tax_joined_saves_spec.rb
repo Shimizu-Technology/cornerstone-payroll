@@ -478,6 +478,157 @@ RSpec.describe "Tax joined saves", type: :request do
     end
   end
 
+  describe "two people on one return" do
+    def shown(tax_return, user: preparer)
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(user)
+      body = response.parsed_body.fetch("return")
+      body.slice("signature_status", "signed_at", "filing_status", "filed_at", "drt_confirmation", "irs_confirmation")
+          .merge("stage_id" => body.dig("stage", "id"))
+    end
+
+    it "refuses a move that would undo what somebody else saved, says what changed, and sends the return as it is" do
+      tax_return = approved_return!
+      seen = shown(tax_return)
+      move(tax_return, "ready_for_pickup", skip_client_email: true, tax_return: { signature_status: "signed",
+        signed_at: today.iso8601, filing_status: "filed_drt", filed_at: today.iso8601 })
+
+      expect_nothing_kept(code: "return_changed", status: :conflict) do
+        move(tax_return, "filing", expected: seen, tax_return: { signature_status: "waived" })
+      end
+      expect(response.parsed_body).to include("error" => "Someone else changed this return while you had this open.",
+        "changed_fields" => %w[tax_workflow_stage_id signature_status],
+        "return" => include("signature_status" => "signed", "stage" => include("id" => stages.fetch("ready_for_pickup").id)))
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 409)
+      expect(tax_audit_entries.last.metadata).to include("code" => "return_changed",
+        "changed_fields" => %w[tax_workflow_stage_id signature_status])
+    end
+
+    it "saves when nothing changed, and answers the same request again after a lost reply" do
+      tax_return = approved_return!
+      seen = shown(tax_return)
+      request = { expected: seen, tax_return: { signature_status: "signed", signed_at: today.iso8601 } }
+      move(tax_return, "filing", **request)
+      expect(response).to have_http_status(:ok), response.body
+      before = kept
+      move(tax_return, "filing", **request)
+      expect(response).to have_http_status(:ok), response.body
+      expect(kept).to eq(before)
+      expect(tax_audit_entries.last.metadata).to include("already_in_stage" => true)
+
+      # A date that is already there is the same date.
+      move(tax_return, "ready_for_pickup", expected: shown(tax_return), tax_return: { signed_at: today.iso8601,
+        filing_status: "filed_drt", filed_at: today.iso8601 })
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "guards a save without a move the same way, and only for what it would change" do
+      tax_return = return!
+      seen = shown(tax_return)
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(signature_status: "signed", priority: "high") }
+      path = "#{returns_path}/#{tax_return.id}"
+      expect_nothing_kept(code: "return_changed", status: :conflict) do
+        patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen, tax_return: { signature_status: "waived" } }
+      end
+      patch path, headers: tax_sign_in(preparer), as: :json, params: { expected: seen, tax_return: { drt_confirmation: "DRT-2" } }
+      expect(response).to have_http_status(:ok), response.body
+      patch path, headers: tax_sign_in(preparer), as: :json, params: { tax_return: { signature_status: "waived" } }
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "never takes a payment twice when somebody else just took it" do
+      tax_return = filed_return!(base_fee_cents: 20_000)
+      pay(tax_return, amount_cents: 15_000, expected_balance_cents: 20_000)
+      expect(response).to have_http_status(:created), response.body
+      expect_nothing_kept(code: "payment_balance_changed") { pay(tax_return, amount_cents: 20_000, expected_balance_cents: 20_000, close: true) }
+      expect(response.parsed_body["error"]).to eq("What’s owed changed while you had this open: it’s $50.00 now.")
+
+      key = SecureRandom.hex(16)
+      pay(tax_return, amount_cents: 5_000, key: key, expected_balance_cents: 5_000, close: true)
+      expect(response.parsed_body).to include("closed" => true)
+      before = kept
+      pay(tax_return, amount_cents: 5_000, key: key, expected_balance_cents: 5_000, close: true)
+      expect(response).to have_http_status(:ok), response.body
+      expect(kept).to eq(before)
+    end
+  end
+
+  describe "a page that reads itself again" do
+    def read_again(tax_return, user: preparer, **params)
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(user), params: { refresh: true }.merge(params)
+      response.parsed_body
+    end
+
+    it "sends no facts and logs nothing while nothing changed, and the whole return once something did" do
+      tax_return = return!
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer)
+      opened = response.parsed_body.fetch("return")
+      entries = tax_audit_entries.count
+      expect(read_again(tax_return, known_version: opened.fetch("version"))).to eq("unchanged" => true)
+      expect(tax_audit_entries.count).to eq(entries)
+
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(priority: "urgent") }
+      body = read_again(tax_return, known_version: opened.fetch("version"))
+      expect(body.fetch("return")).to include("priority" => "urgent", "papers_version" => opened.fetch("papers_version"))
+      expect(body.dig("return", "version")).not_to eq(opened.fetch("version"))
+      expect(tax_audit_entries.count).to eq(entries + 1)
+      expect(tax_audit_entries.last).to have_attributes(event_category: "read", outcome: "success")
+      expect(tax_audit_entries.last.metadata).to include("refresh" => true)
+    end
+
+    it "notices a paper somebody asked for" do
+      tax_return = return!
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer)
+      opened = response.parsed_body.fetch("return")
+      send_json("#{returns_path}/#{tax_return.id}/document_requests", document_requests: [ { label: "Form 1098", category: "other" } ])
+      expect(response).to have_http_status(:created), response.body
+      expect(read_again(tax_return, known_version: opened.fetch("version")).dig("return", "papers_version"))
+        .not_to eq(opened.fetch("papers_version"))
+    end
+
+    it "still logs a read that isn't a refresh, or that has no version to compare" do
+      tax_return = return!
+      version = read_again(tax_return).dig("return", "version")
+      expect(tax_audit_entries.last.metadata).to include("refresh" => true)
+      get "#{returns_path}/#{tax_return.id}", headers: tax_sign_in(preparer), params: { known_version: version }
+      expect(response.parsed_body).to have_key("return")
+      expect(tax_audit_entries.last.metadata).not_to have_key("refresh")
+    end
+
+    it "marks the cards it reads again too" do
+      tax_return = return!
+      %w[events documents document_requests payments client_emails].each do |card|
+        entries = tax_audit_entries.count
+        get "#{returns_path}/#{tax_return.id}/#{card}", headers: tax_sign_in(preparer), params: { refresh: true }
+        expect(response).to have_http_status(:ok), "#{card}: #{response.body}"
+        expect(tax_audit_entries.count).to eq(entries + 1), card
+        expect(tax_audit_entries.last.metadata).to include("refresh" => true), card
+        get "#{returns_path}/#{tax_return.id}/#{card}", headers: tax_sign_in(preparer)
+        expect(tax_audit_entries.last.metadata).not_to have_key("refresh"), card
+      end
+    end
+
+    it "answers only this firm's Tax staff with a grant, and logs each refusal" do
+      tax_return = return!
+      tax_workspace_on!(other_org)
+      version = read_again(tax_return).dig("return", "version")
+      revoked = staff("refresh_revoked")
+      TenantScope.as_system(reason: "Spec revoke") do
+        TaxStaffAccessGrant.find_by!(user: revoked).update!(status: "revoked", revoked_at: Time.current, revoked_by: preparer)
+      end
+      payroll_only = create(:user, organization: organization, company: company, role: :admin, clerk_id: "user_refresh_payroll")
+      portal_client = create(:user, organization: organization, company: company, role: :client, clerk_id: "user_refresh_client")
+
+      expect(read_again(tax_return, user: staff("refresh_outsider", org: other_org), known_version: version)).not_to have_key("unchanged")
+      expect(response).to have_http_status(:not_found)
+      [ payroll_only, portal_client, revoked ].each do |user|
+        expect(read_again(tax_return, user: user, known_version: version)).not_to have_key("unchanged")
+        expect(response).to have_http_status(:forbidden), user.clerk_id
+      end
+      get "#{returns_path}/#{tax_return.id}", params: { refresh: true, known_version: version }
+      expect(response).to have_http_status(:unauthorized)
+    end
+  end
+
   it "lets in only this firm's Tax staff with a grant" do
     tax_return = filed_return!(base_fee_cents: 20_000)
     tax_workspace_on!(other_org)
