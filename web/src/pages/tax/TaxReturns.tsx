@@ -173,6 +173,14 @@ export function TaxReturns(): ReactElement {
     return () => globalThis.clearTimeout(timer);
   }, [inlineNotice]);
 
+  // What “All returns” on a return comes back to.
+  const rememberList = useCallback((search: URLSearchParams) => {
+    const kept = new URLSearchParams(search);
+    kept.delete('new');
+    const value = kept.toString();
+    writeTaxSession(returnListReturnKey(context), value ? `?${value}` : '');
+  }, [context]);
+
   // Filters live in the URL, so back, reload and a shared link land on the same list (UX-05).
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
     setParams((current) => {
@@ -181,9 +189,11 @@ export function TaxReturns(): ReactElement {
         if (value === null || value === '') next.delete(key);
         else next.set(key, value);
       });
+      // Now, not once the list is drawn again: a return opened straight away still comes back here.
+      rememberList(next);
       return next;
     }, { replace });
-  }, [setParams]);
+  }, [setParams, rememberList]);
 
   useEffect(() => { setSearchText(query); }, [query]);
   useEffect(() => {
@@ -192,12 +202,7 @@ export function TaxReturns(): ReactElement {
     return () => globalThis.clearTimeout(timer);
   }, [searchText, query, setParam]);
 
-  useEffect(() => {
-    const search = new URLSearchParams(location.search);
-    search.delete('new');
-    const value = search.toString();
-    writeTaxSession(returnListReturnKey(context), value ? `?${value}` : '');
-  }, [location.search, context]);
+  useEffect(() => { rememberList(new URLSearchParams(location.search)); }, [location.search, rememberList]);
 
   useEffect(() => {
     const controller = new AbortController();
