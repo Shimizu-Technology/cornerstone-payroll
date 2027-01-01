@@ -336,7 +336,7 @@ RSpec.describe "Timekeeping pay-period work summary and downloads", type: :reque
       expect(body.dig("totals", "minutes")).to eq(505)
       expect(body.dig("totals", "by_status", "approved", "minutes")).to eq(0)
       expect(body.dig("totals", "by_status", "pending", "minutes")).to eq(505)
-      expect(body["notes"]).to include(a_string_including("changed a session's worked time after it was split"))
+      expect(body["notes"]).to include(a_string_including("changed the worked time after a shift was split"))
     end
 
     it "never shows an approval as approved once a neighboring session changes the evidence it was made on" do
