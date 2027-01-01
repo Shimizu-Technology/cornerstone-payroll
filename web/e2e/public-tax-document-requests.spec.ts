@@ -171,7 +171,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(send).toBeFocused();
       await send.press('Enter');
       await expect(page.getByText(ALL_DONE)).toBeVisible();
-      await expect(page.getByText('The file you sent has a virus in it, so we can’t open it. Please send a clean copy.')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText('The file sent for this has a virus in it, so we can’t open it. Please send a clean copy.')).toBeVisible({ timeout: 20_000 });
       await expect(page.getByText(ALL_DONE)).toHaveCount(0);
       await expect(page.getByText(/^Thanks, we got/)).toHaveCount(0);
       await expect(start).toBeVisible();

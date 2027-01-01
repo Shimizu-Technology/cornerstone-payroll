@@ -14,7 +14,8 @@ module TaxPortal
   # - asks for a signature: Signing.
   # - can't be entered unsigned, or is for picking up: past Signing, with Done
   #   still to come.
-  # - closes the return: Done.
+  # - closes the return: Done, unless it still asks the client to sign or to
+  #   come and pick it up.
   # - anything else: Preparing, or past Signing when it comes after the stage
   #   that asks for a signature and there is one.
   #
@@ -67,6 +68,11 @@ module TaxPortal
       end
     end
 
+    # The stage is the one that asks for a signature.
+    def asks_to_sign?(stage = @stage)
+      stage.present? && (stage.portal_action_kind == "ready_to_sign" || stage.requests_signature_on_entry)
+    end
+
     def finished?
       at == "done"
     end
@@ -82,7 +88,12 @@ module TaxPortal
     private
 
     def closed?
-      @stage ? @stage.is_terminal : @tax_return.tax_workflow_stage_id.present? && @tax_return.completed_at.present?
+      @stage ? @stage.is_terminal && !asks_of_client? : @tax_return.tax_workflow_stage_id.present? && @tax_return.completed_at.present?
+    end
+
+    def asks_of_client?
+      @stage.portal_action_kind == "ready_for_pickup" ||
+        (@stage.portal_action_kind == "ready_to_sign" && !@tax_return.signature_complete?)
     end
 
     def at_stage
@@ -90,7 +101,7 @@ module TaxPortal
       when "documents_needed" then return "papers"
       when "ready_for_pickup" then return past_signing(SIGNED)
       end
-      return @tax_return.signature_complete? ? SIGNED : "signing" if asks_to_sign?(@stage)
+      return @tax_return.signature_complete? ? SIGNED : "signing" if asks_to_sign?
       return past_signing(SIGNED) if @stage.requires_signature_before_entry || (signing_behind? && @tax_return.signature_status != "not_needed")
 
       before_papers? ? "papers" : "preparing"
@@ -108,10 +119,6 @@ module TaxPortal
       return "signing" if @tax_return.signature_status == "requested"
 
       step == SIGNED && signing_ahead? ? "preparing" : step
-    end
-
-    def asks_to_sign?(stage)
-      stage.portal_action_kind == "ready_to_sign" || stage.requests_signature_on_entry
     end
 
     def before_papers?

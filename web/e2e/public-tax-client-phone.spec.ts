@@ -32,6 +32,10 @@ class ClientSide {
   /** Holds an upload until the test lets it go. */
   slow: Promise<void> | null = null;
   uploads = 0;
+  /** What was typed in "Add a note" with the last file. */
+  note: string | null = null;
+  /** The server hasn't been updated yet: it answers without the words these pages show. */
+  outdated = false;
   returns: TaxPortalReturn[];
 
   constructor(...returns: TaxPortalReturn[]) {
@@ -56,6 +60,10 @@ class ClientSide {
     if (path === '/public/tax_portal_branding') return json({ name: this.firmName, portal_host_label: 'sample-firm' });
     if (path === '/auth/me') return json({ user, roles: { tax_client: true, tax_client_links_count: 1 }, tax_portal_workspaces: [] });
     if (path === '/tax_portal/context') return json({ user, organization: { id: 1, name: this.firmName, portal_host_label: 'sample-firm', portal_url: `https://${HOST}` }, active_link: link, links: [link] });
+    if (this.outdated && path.startsWith('/tax_portal/returns')) {
+      const old = { id: 71, tax_year: 2026, form_type: '1040', stage: { name: 'Documents', action: 'documents_needed' }, document_requests: [] };
+      return json(path === '/tax_portal/returns' ? { returns: [old] } : { return: old, documents: [] });
+    }
     if (path === '/tax_portal/returns') return json({ returns: this.returns });
     const match = /^\/tax_portal\/returns\/(\d+)(\/documents)?$/.exec(path);
     const shown = this.returns.find((item) => item.id === Number(match?.[1]));
@@ -63,6 +71,7 @@ class ClientSide {
     if (!match[2]) return json({ return: { ...shown, other_returns_count: this.returns.length - 1 } });
     if (request.method() === 'GET') return json({ documents: this.documents, meta: { truncated: false } });
     this.uploads += 1;
+    this.note = /name="description"\r\n\r\n([^\r]*)/.exec(request.postDataBuffer()?.toString('utf8') ?? '')?.[1] ?? null;
     await this.slow;
     if (this.refuse) return json(this.refuse.body, this.refuse.status);
     return json(this.receive(shown), 201);
@@ -128,6 +137,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       // Two taps and the phone's own picker.
       await pick(page, send);
       await expect(page.getByText(PHOTO.name)).toBeVisible();
+      await expect(page.getByText('Add a note')).toBeVisible();
+      await expect(page.getByLabel('Note for our office')).toBeHidden();
       if (mobile) await bigEnoughToTap(page);
       await picture(page, 'ready-to-send');
       await page.getByRole('button', { name: 'Send it' }).click();
@@ -136,8 +147,45 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByText(`We’re looking them over. ${NOTHING_TO_DO}`)).toBeVisible();
       await expect(page.getByRole('list', { name: 'Your papers' }).getByText(PHOTO.name)).toBeVisible();
       expect(client.uploads).toBe(1);
+      expect(client.note).toBeNull();
       await noSidewaysScroll(page);
       await picture(page, 'sent');
+    });
+
+    test('can add a note to a paper we asked for', async ({ page }) => {
+      const client = new ClientSide(askedReturn([W2]));
+      await client.open(page);
+      await pick(page, page.getByRole('button', { name: 'Send W-2' }));
+      await page.getByText('Add a note').click();
+      await page.getByLabel('Note for our office').fill('This is from my second job');
+      await noSidewaysScroll(page);
+      if (mobile) await bigEnoughToTap(page);
+      await picture(page, 'note');
+      await page.getByRole('button', { name: 'Send it' }).click();
+      await expect(headline(page, 'We have your papers')).toBeVisible();
+      expect(client.note).toBe('This is from my second job');
+    });
+
+    test('while the server is being updated, is told to try again instead of shown a blank page', async ({ page }) => {
+      const client = new ClientSide(askedReturn([W2]));
+      client.outdated = true;
+      await client.open(page);
+      await expect(page.getByText('This return couldn’t be loaded. Check your internet connection and try again.')).toBeVisible();
+      client.outdated = false;
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await expect(headline(page, 'We need one paper from you')).toBeVisible();
+      client.outdated = true;
+      await page.goto(`/returns?all=1&profile=11&portalHost=${HOST}`);
+      await expect(page.getByText('Your returns couldn’t be loaded. Check your internet connection and try again.')).toBeVisible();
+    });
+
+    test('sees when a signature wasn’t needed', async ({ page }) => {
+      await new ClientSide(quietReturn({
+        headline: 'We’re finishing your return', steps: steps('signed').map((step) => (step.key === 'signing' ? { ...step, state: 'not_needed' as const } : step)),
+      })).open(page);
+      await expect(page.getByRole('list', { name: 'Where your return is' }).getByText('Not needed')).toBeVisible();
+      await noSidewaysScroll(page);
+      await picture(page, 'no-signature');
     });
 
     test('sees plainly that there is nothing to do', async ({ page }) => {

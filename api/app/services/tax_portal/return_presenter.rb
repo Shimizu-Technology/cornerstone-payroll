@@ -10,7 +10,8 @@ module TaxPortal
   # still needed, then what the stage asks of the client (portal_action_kind),
   # a signature, what is recorded about filing, and whether it is closed. A
   # stage's name or slug never decides it and never leaves here. The firm's
-  # own words for a stage (office_words) do, when the firm wrote them.
+  # own words for a stage (office_words) do, when the firm wrote them and the
+  # headline comes from that stage too.
   #
   # It says only what is recorded: "signed" and "filed" come from the return's
   # own signature and filing status, and a balance on a bill the client can
@@ -29,11 +30,17 @@ module TaxPortal
       "business" => "business tax return", "amended" => "corrected tax return",
       "extension" => "request for more time to file", "notice" => "tax letter"
     }.freeze
+    # Kinds of return the title alone can't tell from an ordinary one.
+    KINDS = { "prior_year" => "past-year return", "other" => "other return" }.freeze
     PLATFORM_DESCRIPTIONS = TaxWorkflowStage::PLATFORM_DEFAULTS.pluck(:description).freeze
     NOTHING_TO_DO = "Nothing for you to do right now."
     BILL_BELOW = "Your bill is below. Nothing else for you to do right now."
 
-    Said = Data.define(:headline, :line)
+    # by_stage: the headline says what the stage itself is about, so the
+    # firm's own words for that stage belong under it.
+    Said = Data.define(:headline, :line, :by_stage) do
+      def initialize(headline:, line:, by_stage: true) = super
+    end
 
     # bills: a TaxPortal::BillPresenter for the same returns and link.
     # visible: every return the link can see, when that is more than returns.
@@ -51,7 +58,7 @@ module TaxPortal
 
     # One return on its own page, with how many others the person can open.
     def detail(tax_return)
-      summary(tax_return).merge(other_returns_count: title_parts.size - 1)
+      summary(tax_return).merge(other_returns_count: [ title_parts.size - 1, 0 ].max)
     end
 
     def summary(tax_return)
@@ -66,13 +73,13 @@ module TaxPortal
       asked_of_client = waiting.positive? || papers == :nothing || to_sign?(tax_return, progress) || to_pick_up?(progress) || owed
       {
         id: tax_return.id, title: title(tax_return), letter: tax_return.notice?,
-        headline: said.headline, line: said.line, office_words: office_words(tax_return, progress.stage, papers),
+        headline: said.headline, line: said.line, office_words: office_words(tax_return, progress, said),
         action_needed: asked_of_client, finished: progress.finished? && !asked_of_client,
         steps: (progress.steps unless tax_return.notice?),
         documents_enabled: tax_return.documents_enabled,
         papers_needed: (waiting.positive? ? "named" : ("any" if papers == :nothing)),
         document_requests: requests.map { |request| DocumentRequestPayload.summary(request) },
-        bill: bill
+        bill: bill, fee_for: (Words.for(tax_return).fee_for if bill)
       }
     end
 
@@ -82,24 +89,25 @@ module TaxPortal
       words = Words.for(tax_return)
       rest = owed ? BILL_BELOW : NOTHING_TO_DO
       if waiting.positive?
-        Said.new(papers_headline(waiting), with_signature(papers_line(waiting, tax_return, words), tax_return))
+        Said.new(papers_headline(waiting), with_signature(papers_line(waiting, tax_return, words), tax_return), papers.present?)
       elsif papers == :nothing
-        with_papers_to_bring(tax_return, any_asked)
+        with_papers_to_bring(tax_return, any_asked, rest)
       elsif progress.stage&.portal_action_kind == "ready_to_sign" && !tax_return.signature_complete?
         Said.new(words.ready_to_sign, sign_line)
       elsif to_pick_up?(progress)
         Said.new(words.ready_for_pickup,
           with_signature(@can_upload ? "Come by our office to get your copy." : "It’s ready at our office.", tax_return))
       elsif tax_return.signature_status == "requested"
-        Said.new(@can_upload ? "We need your signature" : "We’re waiting for a signature", sign_line)
+        Said.new(@can_upload ? "We need your signature" : "We’re waiting for a signature", sign_line,
+          progress.stage.present? && progress.stage.requests_signature_on_entry)
       elsif progress.rejected?
-        Said.new("We’re working on a filing problem", "#{words.rejected} We’re working on it. #{rest}")
+        Said.new("We’re working on a filing problem", "#{words.rejected} We’re working on it. #{rest}", false)
       elsif progress.finished?
         Said.new(words.finished, rest)
       elsif tax_return.filing_status == "accepted"
-        Said.new(words.accepted, rest)
+        Said.new(words.accepted, rest, false)
       elsif ReturnProgress::FILED.include?(tax_return.filing_status)
-        Said.new(words.filed, rest)
+        Said.new(words.filed, rest, false)
       elsif papers
         papers_in(papers, rest)
       elsif progress.at == ReturnProgress::SIGNED && progress.signed?
@@ -128,24 +136,26 @@ module TaxPortal
     end
 
     # The stage itself asks for papers and nothing is named.
-    def with_papers_to_bring(tax_return, asked_before)
-      unless @can_upload
-        return Said.new(asked_before ? "We’re waiting for something more" : "We’re waiting for papers", NOTHING_TO_DO)
+    def with_papers_to_bring(tax_return, asked_before, rest)
+      headline, line = if !@can_upload
+        [ asked_before ? "We’re waiting for something more" : "We’re waiting for papers", rest ]
+      elsif asked_before
+        [ "We need something more from you", "Not sure what we need? Call our office." ]
+      else
+        [ "We need papers from you",
+          tax_return.documents_enabled ? "Send them here, or bring them to our office." : "Bring them to our office, or call us." ]
       end
-      return Said.new("We need something more from you", "Not sure what we need? Call our office.") if asked_before
-
-      Said.new("We need papers from you",
-        tax_return.documents_enabled ? "Send them here, or bring them to our office." : "Bring them to our office, or call us.")
+      Said.new(headline, with_signature(line, tax_return))
     end
 
     # A stage that asks for papers, once it isn't waiting for any. What came in
     # without being asked for by name may not be all we need.
     def papers_in(state, rest)
       case state
-      when :all_received then Said.new("We have your papers", "We’re looking them over. #{rest}")
+      when :all_received then Said.new("We have your papers", "We’re looking them over. #{rest}", false)
       when :upload_received
-        Said.new("We got what you sent", "We’re looking it over. If we need anything else, it will show here. #{rest}")
-      else Said.new("We don’t need any papers right now", "If that changes, it will show here. #{rest}")
+        Said.new("We got what you sent", "We’re looking it over. If we need anything else, it will show here. #{rest}", false)
+      else Said.new("We don’t need any papers right now", "If that changes, it will show here. #{rest}", false)
       end
     end
 
@@ -179,31 +189,45 @@ module TaxPortal
     end
 
     # What the firm wrote about the stage. Never the platform's own
-    # descriptions, which are written for staff, and never words that ask for
-    # something that is already in.
-    def office_words(tax_return, stage, papers)
-      return if stage&.description.blank? || PLATFORM_DESCRIPTIONS.include?(stage.description)
-      return if papers && %i[waiting nothing].exclude?(papers)
-      return if stage.portal_action_kind == "ready_to_sign" && tax_return.signature_complete?
+    # descriptions, which are written for staff, and never words the headline
+    # contradicts: for a filing that was rejected, a paper still needed in a
+    # later stage, or something that is already in or already signed.
+    def office_words(tax_return, progress, said)
+      words = progress.stage&.description
+      return if words.blank? || PLATFORM_DESCRIPTIONS.include?(words) || !said.by_stage
 
-      stage.description
+      words unless progress.asks_to_sign? && tax_return.signature_complete?
     end
 
-    # "2026 tax return", with its form only when another one has the same title.
+    # "2026 tax return", with its form only when another one has the same
+    # title, and what kind it is when that has the same form too.
     def title(tax_return)
-      plain = plain_title(tax_return.tax_year, tax_return.return_type)
-      form = tax_return.form_type.to_s
-      return plain if form.blank? || form == "general" || title_parts.count { |year, type| plain_title(year, type) == plain } < 2
+      year, type, form = title_part(tax_return)
+      plain = plain_title(year, type)
+      alike = title_parts.select { |other| plain_title(*other.first(2)) == plain }
+      return plain if alike.size < 2
 
-      "#{plain} (#{tax_return.notice? || form.match?(/\Aform\b/i) ? form : "Form #{form}"})"
+      label = form_label(type, form)
+      kind = KINDS[type] if alike.count { |_, other_type, other_form| form_label(other_type, other_form) == label } > 1
+      [ plain, [ label, kind ].compact.join(", ").presence&.then { |more| "(#{more})" } ].compact.join(" ")
     end
 
     def plain_title(year, type)
       "#{year} #{TITLES.fetch(type, "tax return")}"
     end
 
+    def form_label(type, form)
+      return if form.blank? || form == "general"
+
+      type == "notice" || form.match?(/\Aform\b/i) ? form : "Form #{form}"
+    end
+
+    def title_part(tax_return)
+      [ tax_return.tax_year, tax_return.return_type, tax_return.form_type ]
+    end
+
     def title_parts
-      @title_parts ||= @visible ? @visible.pluck(:tax_year, :return_type) : @returns.map { |item| [ item.tax_year, item.return_type ] }
+      @title_parts ||= @visible ? @visible.pluck(:tax_year, :return_type, :form_type) : @returns.map { |item| title_part(item) }
     end
 
     def stages
@@ -228,7 +252,7 @@ module TaxPortal
     # The same facts for a return, a request for more time, and a letter from a
     # tax agency, which we answer rather than prepare and file.
     Words = Data.define(:noun, :ready_to_sign, :ready_for_pickup, :on_our_list, :preparing, :finishing, :filed, :accepted,
-      :rejected, :finished) do
+      :rejected, :finished, :fee_for) do
       def self.for(tax_return)
         return self::LETTER if tax_return.notice?
 
@@ -237,14 +261,16 @@ module TaxPortal
           on_our_list: "Your #{noun} is on our list", preparing: "We’re preparing your #{noun}",
           finishing: "We’re finishing your #{noun}", filed: "We filed your #{noun}", accepted: "Your #{noun} was accepted",
           rejected: "We filed your #{noun} and it wasn’t accepted.",
-          finished: "Your #{tax_return.tax_year} #{noun} is finished")
+          finished: "Your #{tax_return.tax_year} #{noun} is finished",
+          fee_for: tax_return.return_type == "extension" ? "your #{noun}" : "preparing your #{noun}")
       end
     end
     Words::LETTER = Words.new(noun: "letter", ready_to_sign: "The answer to your letter is ready to sign",
       ready_for_pickup: "The answer to your letter is ready to pick up", on_our_list: "Your letter is on our list to answer",
       preparing: "We’re answering your letter", finishing: "We’re finishing the answer to your letter",
       filed: "We sent the answer to your letter", accepted: "The answer to your letter was accepted",
-      rejected: "We sent the answer to your letter and it wasn’t accepted.", finished: "We’re finished with your letter")
+      rejected: "We sent the answer to your letter and it wasn’t accepted.", finished: "We’re finished with your letter",
+      fee_for: "answering your letter")
     private_constant :Words, :Said
   end
 end

@@ -32,12 +32,21 @@ describe('profileLabels', () => {
 
 describe('plainDay and plainMoment', () => {
   afterEach(() => { vi.useRealTimers(); });
-  it('leaves the year out only for a day close by, and uses Guam’s calendar for a moment', () => {
-    vi.useFakeTimers({ now: new Date('2027-02-20T00:00:00Z') });
+  it('leaves the year out only when it is this one, so an overdue day never reads as one to come', () => {
+    vi.useFakeTimers({ now: new Date('2027-03-01T00:00:00Z') });
     expect(plainDay('2027-03-10')).toBe('Mar 10');
-    expect(plainDay('2026-03-10')).toBe('Mar 10, 2026');
+    expect(plainDay('2027-12-31')).toBe('Dec 31');
+    expect(plainDay('2026-10-15')).toBe('Oct 15, 2026');
     expect(plainMoment('2027-02-17T20:00:00Z')).toBe('Feb 18');
-    expect(plainMoment('2025-02-17T20:00:00Z')).toBe('Feb 18, 2025');
+    expect(plainMoment('2026-11-17T20:00:00Z')).toBe('Nov 18, 2026');
+  });
+  it('goes by the year it is in Guam', () => {
+    // Already January 1, 2027 in Guam.
+    vi.useFakeTimers({ now: new Date('2026-12-31T15:00:00Z') });
+    expect(plainDay('2027-01-31')).toBe('Jan 31');
+    expect(plainDay('2026-12-30')).toBe('Dec 30, 2026');
+    expect(plainMoment('2026-12-31T14:30:00Z')).toBe('Jan 1');
+    expect(plainMoment('2026-12-31T13:30:00Z')).toBe('Dec 31, 2026');
   });
 });
 

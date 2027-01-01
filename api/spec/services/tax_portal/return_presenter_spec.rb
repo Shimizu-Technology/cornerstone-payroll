@@ -118,6 +118,22 @@ RSpec.describe TaxPortal::ReturnPresenter do
       end
     end
 
+    it "still says we want a signature when nothing is asked for by name" do
+      fresh = tax_return!("documents_pending", signature_status: "requested")
+      expect(seen(fresh)).to include(headline: "We need papers from you",
+        line: "Send them here, or bring them to our office. We also need your signature.")
+      again = tax_return!("documents_pending", tax_year: 2025, signature_status: "requested")
+      ask!(again, status: "received", received_at: 1.hour.ago, received_via: "paper")
+      staff do
+        again.update!(stage: stages.fetch("in_review"))
+        again.update!(stage: stages.fetch("documents_pending"))
+      end
+      expect(seen(again)).to include(headline: "We need something more from you",
+        line: "Not sure what we need? Call our office. We also need your signature.")
+      expect(seen(fresh, can_upload: false)).to include(headline: "We’re waiting for papers",
+        line: "#{nothing} We’re also waiting for a signature.")
+    end
+
     it "says they are in, without claiming more, once every one came" do
       tax_return = tax_return!("documents_pending")
       request = ask!(tax_return, status: "received", received_at: Time.current, received_via: "paper")
@@ -201,6 +217,18 @@ RSpec.describe TaxPortal::ReturnPresenter do
       expect(seen(finished, bill: { status: "waived" })).to include(line: nothing, finished: true)
       expect(seen(tax_return!("in_review", tax_year: 2025), bill: owing)).to include(headline: "We’re preparing your return",
         line: "Your bill is below. Nothing else for you to do right now.", action_needed: true)
+      expect(seen(tax_return!("documents_pending", tax_year: 2024), can_upload: false, bill: owing))
+        .to include(line: "Your bill is below. Nothing else for you to do right now.")
+    end
+
+    it "says what the fee is for, and only beside a bill" do
+      returns = { "preparing your return" => {}, "your request for more time" => { return_type: "extension", form_type: "4868" },
+        "answering your letter" => { return_type: "notice", form_type: "CP2000" } }
+      returns.each do |words, attributes|
+        tax_return = tax_return!("in_preparation", **attributes)
+        expect(seen(tax_return, bill: owing)).to include(fee_for: words)
+        expect(seen(tax_return)).to include(fee_for: nil)
+      end
     end
   end
 
@@ -238,6 +266,20 @@ RSpec.describe TaxPortal::ReturnPresenter do
       expect(line_of(summary)).to eq(steps(*at_signing))
     end
 
+    it "never says Done beside a closing stage that still asks them to sign or to come and get it" do
+      pickup = stage!("Come and get it", position: 90, is_terminal: true, portal_action_kind: "ready_for_pickup")
+      signing = stage!("Last signature", position: 91, is_terminal: true, portal_action_kind: "ready_to_sign")
+      ready = seen(tax_return!(pickup, signature_status: "signed"))
+      expect(ready).to include(headline: "Your return is ready to pick up", action_needed: true, finished: false)
+      expect(line_of(ready)).to eq(steps(*signed))
+      to_sign = seen(tax_return!(signing, tax_year: 2025))
+      expect(to_sign).to include(headline: "Your return is ready to sign", action_needed: true, finished: false)
+      expect(line_of(to_sign)).to eq(steps(*at_signing))
+      done = seen(tax_return!(signing, tax_year: 2024, signature_status: "signed"))
+      expect(done).to include(headline: "Your 2024 return is finished", finished: true)
+      expect(line_of(done)).to eq(steps(*all_done))
+    end
+
     it "still tells the truth when stages are turned off" do
       staff { stages.values_at("documents_pending", "ready_to_sign").each { |stage| stage.update!(is_active: false) } }
       expect(line_of(seen(tax_return!("intake_received")))).to eq(steps(*at_papers))
@@ -273,6 +315,23 @@ RSpec.describe TaxPortal::ReturnPresenter do
       expect(seen(waiting)).to include(office_words: nil)
       expect(seen(tax_return!("ready_to_sign", tax_year: 2025))).to include(office_words: "We sign on Fridays.")
       expect(seen(tax_return!("ready_to_sign", tax_year: 2024, signature_status: "signed"))).to include(office_words: nil)
+      expect(seen(tax_return!("ready_to_sign", tax_year: 2023, signature_status: "waived"))).to include(office_words: nil)
+    end
+
+    it "keeps the firm's own words off a headline they would contradict" do
+      staff { stages.each_value { |stage| stage.update!(description: "Our words for this step.") } }
+      filing = { signature_status: "signed" }
+      expect(seen(tax_return!("filing", **filing))).to include(headline: "We have your signature", office_words: "Our words for this step.")
+      expect(seen(tax_return!("filing", tax_year: 2025, filing_status: "rejected", **filing)))
+        .to include(headline: "We’re working on a filing problem", office_words: nil)
+      expect(seen(tax_return!("filing", tax_year: 2024, filing_status: "accepted", **filing)))
+        .to include(headline: "Your return was accepted", office_words: nil)
+      late = tax_return!("ready_for_pickup", tax_year: 2023, **filing)
+      expect(seen(late)).to include(office_words: "Our words for this step.")
+      ask!(late)
+      expect(seen(late)).to include(headline: "We need one paper from you", office_words: nil)
+      expect(seen(tax_return!("in_review", tax_year: 2022, signature_status: "requested")))
+        .to include(headline: "We need your signature", office_words: nil)
     end
   end
 
@@ -319,6 +378,30 @@ RSpec.describe TaxPortal::ReturnPresenter do
       alone = described_class.new(organization_id: org.id, returns: [ returns.first ], can_upload: true,
         bills: instance_double(TaxPortal::BillPresenter, bill: nil), visible: TaxReturn.for_organization(org).where(tax_client_id: client.id))
       expect(alone.detail(returns.first)).to include(title: "2026 tax return (Form 1040)", other_returns_count: 4)
+    end
+  end
+
+  it "tells an ordinary return from a past-year one with the same year and form" do
+    returns = [ {}, { return_type: "prior_year" }, { return_type: "other" }, { return_type: "prior_year", form_type: "1040-NR" } ]
+      .map { |attributes| tax_return!("in_preparation", tax_year: 2024, **attributes) }
+    staff do
+      presenter = described_class.new(organization_id: org.id, returns: returns, can_upload: true, bills: instance_double(TaxPortal::BillPresenter, bill: nil))
+      expect(presenter.summaries.pluck(:title)).to eq([ "2024 tax return (Form 1040)", "2024 tax return (Form 1040, past-year return)",
+        "2024 tax return (Form 1040, other return)", "2024 tax return (Form 1040-NR)" ])
+    end
+    general = [ {}, { return_type: "prior_year" } ].map { |attributes| tax_return!("in_preparation", form_type: "general", **attributes) }
+    staff do
+      presenter = described_class.new(organization_id: org.id, returns: general, can_upload: true, bills: instance_double(TaxPortal::BillPresenter, bill: nil))
+      expect(presenter.summaries.pluck(:title)).to eq([ "2026 tax return", "2026 tax return (past-year return)" ])
+    end
+  end
+
+  it "never counts fewer than no other returns" do
+    tax_return = tax_return!("in_preparation")
+    staff do
+      presenter = described_class.new(organization_id: org.id, returns: [ tax_return ], can_upload: true,
+        bills: instance_double(TaxPortal::BillPresenter, bill: nil), visible: TaxReturn.none)
+      expect(presenter.detail(tax_return)).to include(other_returns_count: 0)
     end
   end
 end

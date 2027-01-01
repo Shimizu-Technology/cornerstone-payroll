@@ -117,6 +117,8 @@ export interface TaxPortalReturn {
   papers_needed: 'named' | 'any' | null;
   document_requests: TaxPortalDocumentRequest[];
   bill: TaxPortalBill | null;
+  /** What the bill is for, to follow "our fee for": "preparing your return". Null without a bill. */
+  fee_for: string | null;
   /** On a return's own page only: how many others this person can open. */
   other_returns_count?: number;
 }
@@ -244,6 +246,18 @@ export const TAX_PORTAL_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 /** Categories a client may choose (the server refuses draft and final returns from the portal). */
 export const TAX_PORTAL_UPLOAD_CATEGORIES = ['w2', '1099_int', '1099_div', '1099', 'id', 'prior_return', 'tax_notice', 'organizer', 'supporting_statement', 'other'] as const;
 
+/**
+ * The return, once its answer is one these pages can show. While a new version
+ * goes out, an older server can still answer with the words it used to send;
+ * the pages then say it couldn't be loaded and offer to try again.
+ */
+function readable(value: TaxPortalReturn): TaxPortalReturn {
+  if (typeof value?.headline !== 'string' || typeof value.line !== 'string' || !Array.isArray(value.document_requests)) {
+    throw new Error('This return came back in a form this page can’t show.');
+  }
+  return value;
+}
+
 const link = (linkId: number | null | undefined) => (linkId ? { link_id: linkId } : undefined);
 
 export const taxPortalApi = {
@@ -252,9 +266,9 @@ export const taxPortalApi = {
   context: (linkId: number | null, signal?: AbortSignal) =>
     api.get<TaxPortalContext>('/tax_portal/context', link(linkId), { signal, notifyMfa: false }),
   returns: (linkId: number, signal?: AbortSignal) =>
-    api.get<{ returns: TaxPortalReturn[] }>('/tax_portal/returns', link(linkId), { signal }).then((response) => response.returns),
+    api.get<{ returns: TaxPortalReturn[] }>('/tax_portal/returns', link(linkId), { signal }).then((response) => response.returns.map(readable)),
   getReturn: (linkId: number, id: number, signal?: AbortSignal) =>
-    api.get<{ return: TaxPortalReturn }>(`/tax_portal/returns/${id}`, link(linkId), { signal }).then((response) => response.return),
+    api.get<{ return: TaxPortalReturn }>(`/tax_portal/returns/${id}`, link(linkId), { signal }).then((response) => readable(response.return)),
   documents: (linkId: number, returnId: number, signal?: AbortSignal) =>
     api.get<{ documents: TaxPortalDocument[]; meta: { truncated: boolean } }>(`/tax_portal/returns/${returnId}/documents`, link(linkId), { signal }),
   upload: (linkId: number, returnId: number, input: {

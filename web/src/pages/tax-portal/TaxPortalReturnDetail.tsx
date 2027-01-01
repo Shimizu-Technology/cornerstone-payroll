@@ -9,7 +9,7 @@ import { PortalDocumentRequests } from '@/components/tax-portal/PortalDocumentRe
 import { PortalDocuments } from '@/components/tax-portal/PortalDocuments';
 import { PortalSteps } from '@/components/tax-portal/PortalSteps';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
-import { ALL_RETURNS, parseProfileId, PORTAL_CONSENTS_PATH, PORTAL_RETURNS_PATH, PORTAL_SETTINGS_PATH, PORTAL_SHARE_PATH, portalPath } from '@/lib/tax-portal';
+import { ALL_RETURNS, parseProfileId, PORTAL_CONSENTS_PATH, PORTAL_RETURNS_PATH, PORTAL_SETTINGS_PATH, PORTAL_SHARE_PATH, portalPath, type SentNews } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
 import { isViewOnlyLink, taxPortalApi, type TaxPortalReturn, type TaxPortalUploadResult } from '@/services/tax-portal';
 
@@ -46,6 +46,22 @@ export function TaxPortalReturnDetail(): ReactElement {
   const refreshReturn = useCallback(() => setAttempt((value) => value + 1), []);
   const taxReturn = loaded?.id === returnId ? loaded : undefined;
   const [sent, setSent] = useState<TaxPortalUploadResult>();
+  // One thing said at a time, beside the button the file was sent from.
+  const [lastSaid, setSaid] = useState<{ returnId: number | null; from: 'asked' | 'more'; news: SentNews }>();
+  const said = lastSaid?.returnId === returnId ? lastSaid : undefined;
+  const hush = useCallback(() => setSaid(undefined), []);
+
+  const uploadedFrom = (from: 'asked' | 'more') => (result: TaxPortalUploadResult, news: SentNews) => {
+    setSaid({ returnId, from, news });
+    setSent(result);
+    // The page says so at once; the refresh brings the rest of it along.
+    setLoaded((current) => current && withAnswer(current, result));
+    refreshReturn();
+  };
+  // "Thanks" ends once the same thing is needed again.
+  const neededAgain = said?.news.tone === 'success'
+    && taxReturn?.document_requests.some((request) => request.id === said.news.requestId && request.status === 'needed');
+  useEffect(() => { if (neededAgain) hush(); }, [neededAgain, hush]);
 
   useEffect(() => {
     if (!returnId) return undefined;
@@ -123,19 +139,28 @@ export function TaxPortalReturnDetail(): ReactElement {
         link={link}
         taxReturn={taxReturn}
         canSend={canSend}
-        onUploaded={(result) => {
-          setSent(result);
-          // The page says so at once; the refresh brings the rest of it along.
-          setLoaded((current) => current && withAnswer(current, result));
-          refreshReturn();
-        }}
+        news={said?.from === 'asked' ? said.news : undefined}
+        onPick={hush}
+        onUploaded={uploadedFrom('asked')}
       />
 
       {taxReturn.steps && <PortalSteps steps={taxReturn.steps} />}
 
-      {taxReturn.bill && <PortalBill bill={taxReturn.bill} firmName={firmName} letter={taxReturn.letter} />}
+      {taxReturn.bill && <PortalBill bill={taxReturn.bill} firmName={firmName} feeFor={taxReturn.fee_for} />}
 
-      <PortalDocuments link={link} taxReturn={taxReturn} firmName={firmName} canSend={canSend} sent={sent} onDocumentsChanged={refreshReturn} />
+      <PortalDocuments
+        link={link}
+        taxReturn={taxReturn}
+        firmName={firmName}
+        canSend={canSend}
+        sent={sent}
+        waitingOn={said?.news.documentId}
+        news={said?.from === 'more' ? said.news : undefined}
+        onPick={hush}
+        onUploaded={uploadedFrom('more')}
+        onRefused={hush}
+        onDocumentsChanged={refreshReturn}
+      />
 
       <ul aria-label="More" className="divide-y divide-neutral-200 overflow-hidden rounded-2xl border border-neutral-200 bg-white">
         {!viewOnly && <MoreLink to={portalPath(PORTAL_SHARE_PATH, link.id)} label="Share with someone" detail="Like your husband or wife" />}

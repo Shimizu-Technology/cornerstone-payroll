@@ -1,10 +1,10 @@
 import { formatDate, shortDate } from '@/lib/display-date';
-import { formatCents } from '@/lib/tax-practice';
+import { formatCents, guamToday } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import type {
   TaxPortalAccountLink, TaxPortalAuthorizationBasis, TaxPortalBill, TaxPortalConsent, TaxPortalLink, TaxPortalRelationship,
-  TaxPortalRequestOutcome, TaxPortalScanStatus, TaxPortalUploadResult,
+  TaxPortalDocumentRequest, TaxPortalRequestOutcome, TaxPortalScanStatus, TaxPortalUploadResult,
 } from '@/services/tax-portal';
 
 // Plain-word labels and paths for the Tax Client Portal (#990). The acting
@@ -168,17 +168,16 @@ export function portalApiCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-const HALF_A_YEAR_MS = 183 * 86_400_000;
-const isNear = (time: number) => Math.abs(time - Date.now()) < HALF_A_YEAR_MS;
+const isThisYear = (day: string) => day.slice(0, 4) === guamToday().slice(0, 4);
 
-/** "Mar 10", with the year only when it's more than half a year away. */
+/** "Mar 10", with its year whenever that isn't this year in Guam, so an overdue day never reads as one to come. */
 export function plainDay(day: string): string {
-  return isNear(new Date(day).getTime()) ? shortDate(day) : formatDate(day);
+  return isThisYear(day) ? shortDate(day) : formatDate(day);
 }
 
-/** When something happened, on Guam's calendar: "Feb 18", or with its year when that's long ago. */
+/** When something happened, on Guam's calendar: "Feb 18", with its year when that isn't this one. */
 export function plainMoment(timestamp: string): string {
-  return formatGuamDate(timestamp, isNear(new Date(timestamp).getTime()) ? { year: undefined } : undefined);
+  return formatGuamDate(timestamp, isThisYear(guamToday(new Date(timestamp))) ? { year: undefined } : undefined);
 }
 
 /** What the file did for the paper it was sent for, when that isn't simply "we got it". */
@@ -188,9 +187,13 @@ const OUTCOME_TEXT: Record<Exclude<TaxPortalRequestOutcome, 'received'>, (label:
   not_needed: (label) => `Your file was sent. We don’t need “${label}” any more, so there’s nothing else to do for it.`,
 };
 
-/** What to tell the client once a file is in, and whether it answered what we asked for (called `label`). */
-export function sentMessage(result: TaxPortalUploadResult, label = ''): { answered: boolean; text: string } {
+/** What a sent file came to: whose file it was, the paper it was for, and whether that is now in. */
+export interface SentNews { documentId: number; requestId?: number; tone: 'success' | 'warning'; text: string }
+
+/** What to tell the client once a file is in. `request` is what they sent it for, if we asked for it by name. */
+export function sentNews(result: TaxPortalUploadResult, request?: Pick<TaxPortalDocumentRequest, 'id' | 'label'>): SentNews {
   const outcome = result.document_request?.outcome;
-  if (outcome && outcome !== 'received') return { answered: false, text: OUTCOME_TEXT[outcome](label) };
-  return { answered: Boolean(outcome), text: `Thanks, we got “${outcome ? label : result.document.filename}”. If there’s a problem with the file, it will say so here.` };
+  const about = { documentId: result.document.id, requestId: request?.id };
+  if (outcome && outcome !== 'received') return { ...about, tone: 'warning', text: OUTCOME_TEXT[outcome](request?.label ?? '') };
+  return { ...about, tone: 'success', text: `Thanks, we got “${(outcome && request?.label) || result.document.filename}”. If there’s a problem with the file, it will say so here.` };
 }

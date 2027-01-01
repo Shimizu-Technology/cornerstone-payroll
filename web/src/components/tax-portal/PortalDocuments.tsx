@@ -3,12 +3,13 @@ import { Check, Clock, TriangleAlert } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
-import { PORTAL_CATEGORY_LABELS, PORTAL_FILE_STATUS, plainMoment, portalApiCode } from '@/lib/tax-portal';
+import { PORTAL_CATEGORY_LABELS, PORTAL_FILE_STATUS, plainMoment, portalApiCode, type SentNews } from '@/lib/tax-portal';
 import { safeExternalUrl } from '@/lib/safe-url';
 import { ApiError } from '@/services/api';
 import {
   taxPortalApi, type TaxPortalDocument, type TaxPortalDocumentRequest, type TaxPortalLink, type TaxPortalReturn, type TaxPortalUploadResult,
 } from '@/services/tax-portal';
+import { PortalNews } from './PortalNews';
 import { PortalUploadForm } from './PortalUploadForm';
 
 /** How often a file still being checked for viruses is asked about, and for how long. */
@@ -16,6 +17,7 @@ export const SCAN_POLL_MS = 5_000;
 export const SCAN_POLL_LIMIT = 36;
 
 const WAITING = new Set(['pending', 'not_scanned']);
+const isRefused = (document: TaxPortalDocument) => document.scan_status === 'infected' || document.scan_status === 'error';
 
 const ROW = 'flex items-start gap-3 py-3 [overflow-wrap:anywhere]';
 
@@ -29,7 +31,7 @@ function DocumentRow({ document, request, firmName, canSend, opening, onOpen }: 
   onOpen: (document: TaxPortalDocument) => void;
 }): ReactElement {
   const status = document.scan_status === 'clean' ? undefined : PORTAL_FILE_STATUS[document.scan_status];
-  const blocked = document.scan_status === 'infected' || document.scan_status === 'error';
+  const blocked = isRefused(document);
   const Icon = blocked ? TriangleAlert : status ? Clock : Check;
   const kind = request?.label ?? (document.category === 'other' ? undefined : PORTAL_CATEGORY_LABELS[document.category]);
   const from = document.uploaded_by_you ? 'Sent by you' : document.upload_source === 'portal' ? 'Sent' : `From ${firmName},`;
@@ -53,13 +55,21 @@ function DocumentRow({ document, request, firmName, canSend, opening, onOpen }: 
 }
 
 /** What the client sent and what the office shared, and (when allowed) a way to send more. */
-export function PortalDocuments({ link, taxReturn, firmName, canSend, sent, onDocumentsChanged }: {
+export function PortalDocuments({ link, taxReturn, firmName, canSend, sent, waitingOn, news, onPick, onUploaded, onRefused, onDocumentsChanged }: {
   link: TaxPortalLink;
   taxReturn: TaxPortalReturn;
   firmName: string;
   canSend: boolean;
-  /** The last file sent from a request above, to show here at once. */
+  /** The last file sent from this page, to show here at once. */
   sent?: TaxPortalUploadResult;
+  /** The file the page is still saying thank you for. */
+  waitingOn?: number;
+  /** What became of the last file sent from here. */
+  news?: SentNews;
+  onPick: () => void;
+  onUploaded: (result: TaxPortalUploadResult, news: SentNews) => void;
+  /** Told when the virus check refuses the file in `waitingOn`. */
+  onRefused: () => void;
   onDocumentsChanged: () => void;
 }): ReactElement {
   const [documents, setDocuments] = useState<TaxPortalDocument[]>();
@@ -68,8 +78,7 @@ export function PortalDocuments({ link, taxReturn, firmName, canSend, sent, onDo
   const [opening, setOpening] = useState<number | null>(null);
   const [openProblem, setOpenProblem] = useState<string>();
   const [announcement, setAnnouncement] = useState('');
-  const [said, setSaid] = useState<string>();
-  const saidRef = useRef<HTMLDivElement>(null);
+  const [holding, setHolding] = useState(false);
   const polls = useRef(0);
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -143,7 +152,8 @@ export function PortalDocuments({ link, taxReturn, firmName, canSend, sent, onDo
     }
   };
 
-  useEffect(() => { if (said) saidRef.current?.focus(); }, [said]);
+  const refused = documents?.some((document) => document.id === waitingOn && isRefused(document)) ?? false;
+  useEffect(() => { if (refused) onRefused(); }, [refused, onRefused]);
 
   const answered = new Map(taxReturn.document_requests.filter((request) => request.status === 'received' && request.document_id).map((request) => [request.document_id, request]));
   // On paper, or a file the client can't open here: still theirs, and still in.
@@ -180,26 +190,22 @@ export function PortalDocuments({ link, taxReturn, firmName, canSend, sent, onDo
         </ul>
       )}
       {openProblem && <Alert tone="error">{openProblem}</Alert>}
-      {/* With nothing named, "Send a paper" is at the top of the page instead. */}
-      {canSend && taxReturn.papers_needed !== 'any' && (
-        <div className="flex flex-col gap-3 pt-1">
+      {/* With nothing named, "Send a paper" is at the top of the page instead. A file already in this form keeps it here. */}
+      <div className="flex flex-col gap-3 pt-1 empty:hidden">
+        {((canSend && taxReturn.papers_needed !== 'any') || holding) && (
           <PortalUploadForm
             link={link}
             taxReturn={taxReturn}
             requests={taxReturn.document_requests.filter((request) => request.status === 'needed')}
             startLabel="Send another paper"
             primary={false}
-            onUploaded={(result, message) => {
-              setSaid(message.text);
-              add(result.document);
-              onDocumentsChanged();
-            }}
+            onPick={onPick}
+            onUploaded={onUploaded}
+            onHoldChange={setHolding}
           />
-          <div ref={saidRef} tabIndex={-1} aria-live="polite" className="rounded-xl empty:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-            {said && <Alert tone="success" role="none" className="[overflow-wrap:anywhere]">{said}</Alert>}
-          </div>
-        </div>
-      )}
+        )}
+        <PortalNews news={news} />
+      </div>
     </section>
   );
 }
