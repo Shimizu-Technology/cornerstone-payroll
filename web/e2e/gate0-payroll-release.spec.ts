@@ -185,10 +185,10 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       const page = await context.newPage();
       try {
         await page.goto(`/companies/${fixture.delivery_company_id}/pay-runs/${fixture.delivery_pay_period_id}/checks`);
-        const statement = page.getByRole('listitem', { name: 'Earnings statement for Zero Earnings', exact: true });
+        const statement = page.getByRole('listitem', { name: 'Pay stub for Zero Earnings', exact: true });
         await expect(statement).toContainText('No payment issued', { timeout: 30_000 });
-        await statement.getByRole('button', { name: 'View', exact: true }).click();
-        const preview = page.getByRole('dialog', { name: 'Earnings statement — Zero Earnings', exact: true });
+        await statement.getByRole('button', { name: 'View stub', exact: true }).click();
+        const preview = page.getByRole('dialog', { name: 'Pay stub — Zero Earnings', exact: true });
         await expect(preview.getByLabel('Page 1 preview', { exact: true })).toBeVisible();
         await expect(preview).toContainText('Page 1 of 1');
         const downloadPromise = page.waitForEvent('download');
@@ -197,7 +197,8 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
         await preview.getByRole('button', { name: 'Close PDF preview', exact: true }).click();
         await statement.getByRole('checkbox').check();
         const selectedDownload = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Download selected statements', exact: true }).click();
+        await page.getByRole('button', { name: 'More pay stub actions', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Download selected pay stubs', exact: true }).click();
         expect((await selectedDownload).suggestedFilename()).toContain('selected_paystubs');
         const zeroResponse = await context.request.get(`${apiBaseUrl}admin/pay_periods/${fixture.delivery_pay_period_id}/payroll_items/${fixture.delivery_zero_item_id}`);
         expect(zeroResponse.ok()).toBe(true);
@@ -209,7 +210,8 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
         const itemId = width === 390 ? fixture.delivery_mobile_item_id : fixture.delivery_desktop_item_id;
         const employeeName = width === 390 ? 'Printed Mobile' : 'Printed Desktop';
         const before = (await (await context.request.get(`${apiBaseUrl}admin/pay_periods/${fixture.delivery_pay_period_id}/payroll_items/${itemId}`)).json()).payroll_item;
-        await page.getByRole('button', { name: `Change payment method for ${employeeName}`, exact: true }).click();
+        await page.getByRole('button', { name: `More for ${employeeName}`, exact: true }).click();
+        await page.getByRole('menuitem', { name: `Change payment method for ${employeeName}`, exact: true }).click();
         const change = page.getByRole('dialog', { name: 'Change payment method', exact: true });
         await change.getByLabel('Reason for changing this payment (at least 10 characters)', { exact: true }).fill('Synthetic employee requested direct deposit before payment');
         await change.getByLabel(/I verified that this payment has not been paid/).check();

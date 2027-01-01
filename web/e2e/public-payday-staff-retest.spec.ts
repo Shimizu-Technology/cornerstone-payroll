@@ -162,12 +162,13 @@ for (const width of [390, 1280]) {
     test('Lost check in the first list opens by keyboard and returns focus', async ({ page }) => {
       await fixtures(page);
       await page.goto('/companies/1/pay-runs/2/checks');
-      const row = page.getByRole('listitem', { name: 'Earnings statement for Piper Example' });
-      await capture(page, row.getByRole('button', { name: 'View' }), 'lost-check');
+      const row = page.getByRole('listitem', { name: 'Pay stub for Piper Example' });
+      await capture(page, row.getByRole('button', { name: 'View stub' }), 'lost-check');
       if (before) return;
       await expect(page.getByText('Saved for printing', { exact: true }).filter({ visible: true })).toBeVisible();
-      const action = row.getByRole('button', { name: /Lost check.*torn or damaged/ });
+      const action = row.getByRole('button', { name: 'More for Piper Example' });
       await action.press('Enter');
+      await page.getByRole('menuitem', { name: /Lost check.*torn or damaged/ }).press('Enter');
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
       await expect(dialog).toBeVisible();
       await page.keyboard.press('Escape');

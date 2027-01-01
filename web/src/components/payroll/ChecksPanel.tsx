@@ -18,6 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
+import { ActionMenu } from '@/components/ui/action-menu';
 import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { VoidCheckModal } from './VoidCheckModal';
 import { ReprintCheckModal } from './ReprintCheckModal';
@@ -233,7 +234,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       setCheckNumberDrafts(Object.fromEntries(data.checks.map((item) => [item.id, item.check_number || ''])));
       setSelectedStubIds((current) => current.filter((id) => statements.some((item) => item.id === id)));
     } catch (err) {
-      if (request === loadRequest.current) setError(err instanceof Error ? err.message : 'Failed to load checks and earnings statements');
+      if (request === loadRequest.current) setError(err instanceof Error ? err.message : 'Checks and pay stubs did not load. Try again.');
     } finally {
       if (request === loadRequest.current) setLoading(false);
     }
@@ -551,7 +552,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     return (
       <div className="p-4 bg-yellow-50 border border-yellow-200 rounded-lg text-sm text-yellow-800">
         {isTestWorkspaceCompany(activeCompany)
-          ? 'Payments and official earnings statements are unavailable in test workspaces. Review the payroll results in this workspace.'
+          ? 'Practice clients have no real checks or pay stubs. Look at the payroll results instead.'
           : 'Check printing is only available for committed pay periods.'}
       </div>
     );
@@ -560,7 +561,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   if (loading) {
     return (
       <div className="flex items-center justify-center py-8 text-gray-500 text-sm">
-        Loading checks and earnings statements…
+        Loading checks and pay stubs…
       </div>
     );
   }
@@ -629,11 +630,11 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       if (request === loadRequest.current) setStatementPreview({
         blob: result.blob,
         filename: result.filename || `earnings_statement_${item.id}.pdf`,
-        title: `Earnings statement — ${item.employee_name}`,
-        note: 'Print on plain paper. This statement does not issue a check or bank transfer.',
+        title: `Pay stub — ${item.employee_name}`,
+        note: 'Print on plain paper. A pay stub does not pay anyone.',
       });
     } catch (err) {
-      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to open earnings statement' });
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'The pay stub did not open. Try again.' });
     } finally {
       setActionLoading(null);
     }
@@ -708,10 +709,9 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
             <ol className="mt-1 list-decimal space-y-1 pl-5 leading-6">
               <li>Choose <strong>Print checks</strong>, check the numbers, and choose <strong>Get checks ready</strong> to save the PDF.</li>
               <li>Open the saved PDF and print it on your check paper.</li>
-              <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below, or <strong>Record all as issued</strong> when they all went out the same day.</li>
+              <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below (the button appears once the check is saved), or <strong>Record all as issued</strong> when they all went out the same day.</li>
             </ol>
             <p className="mt-1 text-xs leading-5 text-blue-900">
-              The business&apos;s later handout does not change the issue date.
               {checks.some((item) => item.aire_linked && !item.voided) && ' Linked time tracking hours are marked paid only when a check is recorded as issued.'}
             </p>
           </div>
@@ -735,72 +735,72 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         )}
       </section>}
 
-      <section aria-label="Earnings statements" className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
+      <section aria-label="Pay stubs" className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h3 className="font-semibold text-neutral-950">Earnings statements</h3>
-            <p className="mt-2 max-w-2xl text-sm text-neutral-600">Includes paper checks, direct deposits, and earned pay reduced to $0 by deductions. Statements print on plain paper and do not issue a payment.</p>
-            <p className="mt-2 text-sm text-neutral-600">{statementItems.length} statement{statementItems.length === 1 ? '' : 's'} · {directDepositCount} direct deposit{directDepositCount === 1 ? '' : 's'} · {statementOnlyCount} statement only</p>
+            <h3 className="font-semibold text-neutral-950">Pay stubs</h3>
+            <p className="mt-2 max-w-2xl text-sm text-neutral-600">{isFirstHawaiian4Up ? 'Print stubs on plain paper. Printing a stub does not pay anyone.' : 'A paper check already has its stub attached, so print these on plain paper for everyone else. Printing a stub does not pay anyone.'}</p>
+            <p className="mt-2 text-sm text-neutral-600">{statementItems.length} pay stub{statementItems.length === 1 ? '' : 's'} · {directDepositCount} direct deposit{directDepositCount === 1 ? '' : 's'} · {statementOnlyCount} with no payment</p>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
-            <Button size="sm" onClick={() => void handlePrintPayStubs()} disabled={batchLoading || (!selectedStubIds.length && !hasNonCheckStub)}>
-              {selectedStubIds.length ? `Print ${selectedStubIds.length} selected statement${selectedStubIds.length === 1 ? '' : 's'}` : 'Print non-check statements'}
+            <Button size="sm" variant="outline" onClick={() => void handlePrintPayStubs()} disabled={batchLoading || (!selectedStubIds.length && !hasNonCheckStub)}>
+              {selectedStubIds.length ? `Print ${selectedStubIds.length} selected pay stub${selectedStubIds.length === 1 ? '' : 's'}` : 'Print stubs (no paper check)'}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void handleDownloadPayStubs()} disabled={batchLoading || (!selectedStubIds.length && !hasNonCheckStub)}>
-              {selectedStubIds.length ? 'Download selected statements' : 'Download non-check statements'}
-            </Button>
+            <ActionMenu ariaLabel="More pay stub actions" menuLabel="Pay stub actions" disabled={batchLoading} items={[
+              { key: 'download', label: selectedStubIds.length ? 'Download selected pay stubs' : 'Download stubs (no paper check)', unavailable: !selectedStubIds.length && !hasNonCheckStub ? 'Everyone here is paid by paper check.' : undefined, onSelect: () => void handleDownloadPayStubs() },
+              ...(hasPrintableStub ? [
+                { key: 'print-all', label: 'Print every pay stub', onSelect: () => void handlePrintPayStubs(true) },
+                { key: 'download-all', label: 'Download every pay stub', onSelect: () => void handleDownloadPayStubs(true) },
+              ] : []),
+            ]} />
           </div>
-        </div>
-        <p className="mt-3 text-sm text-neutral-600">Non-check statements include direct deposit and statement-only employees. Top-check stock already includes a stub. Use all statements when separate paper-check stubs are needed. Select employees below to print specific statements.</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => void handlePrintPayStubs(true)} disabled={batchLoading || !hasPrintableStub}>Print all earnings statements</Button>
-          <Button size="sm" variant="outline" onClick={() => void handleDownloadPayStubs(true)} disabled={batchLoading || !hasPrintableStub}>Download all earnings statements</Button>
         </div>
         {statementItems.length > 0 ? (
           <>
             <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <Input aria-label="Search earnings statements" placeholder="Search employees…" value={statementSearch} onChange={(event) => setStatementSearch(event.target.value)} className="sm:max-w-xs" />
+              <Input aria-label="Search pay stubs" placeholder="Search employees…" value={statementSearch} onChange={(event) => setStatementSearch(event.target.value)} className="sm:max-w-xs" />
               <div className="flex flex-wrap items-center gap-4 text-sm">
                 <label className="flex min-h-12 items-center gap-2">
-                  <input type="checkbox" className="h-4 w-4" checked={allVisibleStubsSelected} onChange={toggleAllVisibleStubs} disabled={stubEligibleIds.length === 0} aria-label="Select all visible earnings statements" />
+                  <input type="checkbox" className="h-4 w-4" checked={allVisibleStubsSelected} onChange={toggleAllVisibleStubs} disabled={stubEligibleIds.length === 0} aria-label="Select all visible pay stubs" />
                   Select visible
                 </label>
                 {selectedStubIds.length > 0 && <Button size="sm" variant="outline" onClick={() => setSelectedStubIds([])}>Clear selection ({selectedStubIds.length})</Button>}
               </div>
             </div>
-            {filteredStatements.length === 0 && <p className="mt-4 text-sm text-neutral-500">{normalizedSearch && !statementSearch.trim() ? `No earnings statements match ${pageSearchNote}.` : 'No earnings statements match this search.'}</p>}
+            {filteredStatements.length === 0 && <p className="mt-4 text-sm text-neutral-500">{normalizedSearch && !statementSearch.trim() ? `No pay stubs match ${pageSearchNote}.` : 'No pay stubs match this search.'}</p>}
             {[true, false].map((statementOnly) => {
               const groupItems = filteredStatements.filter((item) => item.statement_only === statementOnly);
               if (!groupItems.length) return null;
               return (
                 <div key={String(statementOnly)} className="mt-4">
-                  <h4 className="text-sm font-semibold text-neutral-800">{statementOnly ? 'Statement only · no payment issued' : 'Paychecks and direct deposits'} ({groupItems.length})</h4>
+                  <h4 className="text-sm font-semibold text-neutral-800">{statementOnly ? 'Pay stub only · no payment' : 'Paychecks and direct deposits'} ({groupItems.length})</h4>
                   <ul className="mt-2 space-y-2">
                     {groupItems.map((item) => {
                       const check = !readOnly && !statementOnly && item.payment_delivery_method !== 'direct_deposit' ? checksById.get(item.id) : undefined;
                       return (
-                        <li key={item.id} className="rounded-xl border border-neutral-200 p-4 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4" aria-label={`Earnings statement for ${item.employee_name}`}>
+                        <li key={item.id} className="rounded-xl border border-neutral-200 p-4 sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4" aria-label={`Pay stub for ${item.employee_name}`}>
                           <div>
                             <label className="flex min-h-12 items-center gap-4">
-                              <input type="checkbox" className="h-4 w-4 shrink-0" checked={selectedStubIdSet.has(item.id)} onChange={() => toggleStubSelection(item)} aria-label={`Select earnings statement for ${item.employee_name}`} />
+                              <input type="checkbox" className="h-4 w-4 shrink-0" checked={selectedStubIdSet.has(item.id)} onChange={() => toggleStubSelection(item)} aria-label={`Select pay stub for ${item.employee_name}`} />
                               <span className="min-w-0 break-words font-semibold text-neutral-950">{item.employee_name}</span>
                             </label>
                             <CancellationSyncNotice state={item.payment_cancellation_sync} reviewHref={timeTrackingReviewHref} />
                             <p className="ml-8 text-xs text-neutral-600">{item.statement_only ? 'No payment issued' : item.payment_delivery_method === 'direct_deposit' ? 'Direct deposit' : 'Paper check'} · Gross {formatCurrency(item.gross_pay)} · Deductions {formatCurrency(item.total_deductions)} · Net {formatCurrency(item.net_pay)}</p>
                           </div>
-                          <div className="mt-4 grid grid-cols-2 gap-2 sm:mt-0 sm:flex sm:flex-wrap sm:justify-end [&>button]:min-h-11">
+                          <div className="mt-4 flex flex-wrap items-center gap-2 sm:mt-0 sm:justify-end">
                             <BankPaymentEvidence readOnly={readOnly} item={depositsById.get(item.id)} onConfirm={setDepositTarget} />
-                            {!readOnly && !item.statement_only && onChangePaymentMethod && <Button size="sm" variant="outline" aria-label={`Change payment method for ${item.employee_name}`} onClick={() => onChangePaymentMethod(item.id)}>Change method</Button>}
-                            <Button size="sm" variant="outline" onClick={() => void handleViewStatement(item)} disabled={isActionLoading(item.id, 'stub')}>View</Button>
-                            <Button size="sm" variant="outline" onClick={() => void handlePrintStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>Print</Button>
-                            <Button size="sm" variant="outline" className={item.statement_only || !onChangePaymentMethod ? 'col-span-2 sm:col-span-1' : undefined} onClick={() => void handleDownloadStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>Download</Button>
-                            {check && offersLostCheck(check) && <Button size="sm" variant="outline"
-                              className="col-span-2 border-orange-300 text-orange-700 hover:bg-orange-50"
-                              onClick={(event) => { lostReturnFocus.current = event.currentTarget; setLostTarget(check); }}
-                              disabled={actionLoading?.id === check.id}
-                              aria-label={`${LOST_CHECK_LABEL} #${check.check_number} for ${item.employee_name} (also for torn or damaged checks)`}>
-                              {LOST_CHECK_LABEL}<span className="ml-1.5 text-xs font-normal">· Torn or damaged too</span>
-                            </Button>}
+                            <Button size="sm" variant="outline" onClick={() => void handleViewStatement(item)} disabled={isActionLoading(item.id, 'stub')}>View stub</Button>
+                            <ActionMenu ariaLabel={`More for ${item.employee_name}`} menuLabel={`Actions for ${item.employee_name}`} disabled={isActionLoading(item.id, 'stub')} items={[
+                              { key: 'print', label: 'Print stub', onSelect: () => void handlePrintStubForItem(item) },
+                              { key: 'download', label: 'Download stub', onSelect: () => void handleDownloadStubForItem(item) },
+                              ...(!readOnly && !item.statement_only && onChangePaymentMethod
+                                ? [{ key: 'method', label: 'Change payment method', ariaLabel: `Change payment method for ${item.employee_name}`, onSelect: () => onChangePaymentMethod(item.id) }] : []),
+                              ...(check && offersLostCheck(check) ? [{
+                                key: 'lost', label: `${LOST_CHECK_LABEL} (torn or damaged too)`,
+                                ariaLabel: `${LOST_CHECK_LABEL} #${check.check_number} for ${item.employee_name} (also for torn or damaged checks)`,
+                                onSelect: (trigger: HTMLButtonElement | null) => { lostReturnFocus.current = trigger; setLostTarget(check); },
+                              }] : []),
+                            ]} />
                           </div>
                         </li>
                       );
@@ -810,7 +810,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               );
             })}
           </>
-        ) : <p className="mt-4 text-sm text-neutral-500">No earnings statements are needed for this run. Employees with no payroll activity are omitted.</p>}
+        ) : <p className="mt-4 text-sm text-neutral-500">No pay stubs are needed for this payday: nobody was paid.</p>}
       </section>
 
       {checkNumberChanges.length > 0 && (
@@ -841,6 +841,10 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       {checkNumberSaveError && <CheckNumberConflictLink link={checkNumberConflictLink} className="mt-1" />}
 
       {/* Checks table */}
+      {filteredChecks.length > 0 && <div>
+        <h3 className="font-semibold text-neutral-950">Paper checks</h3>
+        <p className="mt-1 text-sm text-neutral-600">Change a check number, or record that a check was issued, lost or voided.</p>
+      </div>}
       {filteredChecks.length === 0 ? (
         <div className="py-8 text-center text-gray-500 text-sm">
           {normalizedSearch ? `No checks match ${pageSearchNote}.` : <>
@@ -920,7 +924,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                     )}
                     {!item.voided && (
                       <Button size="sm" variant="outline" onClick={() => void handlePrintStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>
-                        {isActionLoading(item.id, 'stub') ? 'Loading…' : 'Stub'}
+                        {isActionLoading(item.id, 'stub') ? 'Loading…' : 'Print stub'}
                       </Button>
                     )}
                     {!readOnly && !item.voided && (item.check_status === 'prepared' || item.check_status === 'printed') && (
@@ -1050,7 +1054,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                           disabled={isActionLoading(item.id, 'stub')}
                           className="text-xs px-2 py-1"
                         >
-                          {isActionLoading(item.id, 'stub') ? '…' : 'Stub'}
+                          {isActionLoading(item.id, 'stub') ? '…' : 'Print stub'}
                         </Button>
                       )}
 
@@ -1215,8 +1219,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       <PdfPreview artifact={statementPreview} onClose={() => setStatementPreview(null)} />
 
       <PdfPreview artifact={checkPreview} onClose={handleClosePreview} actions={previewItem && !previewItem.voided ? <>
-        <Button variant="outline" disabled={isActionLoading(previewItem.id, 'stub')} onClick={() => void handlePrintStubForItem(previewItem)}>Print Stub</Button>
-        <Button variant="outline" disabled={isActionLoading(previewItem.id, 'stub')} onClick={() => void handleDownloadStubForItem(previewItem)}>Download Stub</Button>
+        <Button variant="outline" disabled={isActionLoading(previewItem.id, 'stub')} onClick={() => void handlePrintStubForItem(previewItem)}>Print stub</Button>
+        <Button variant="outline" disabled={isActionLoading(previewItem.id, 'stub')} onClick={() => void handleDownloadStubForItem(previewItem)}>Download stub</Button>
       </> : null} />
     </div>
   );
