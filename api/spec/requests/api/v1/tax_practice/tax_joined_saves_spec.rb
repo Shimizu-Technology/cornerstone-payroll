@@ -643,7 +643,7 @@ RSpec.describe "Tax joined saves", type: :request do
       opened = response.parsed_body.fetch("return")
       send_json("#{returns_path}/#{tax_return.id}/document_requests", requests: [ { label: "Form 1098", category: "other" } ])
       expect(response).to have_http_status(:created), response.body
-      expect(read_again(tax_return, known_version: opened.fetch("version")).dig("return", "papers_version"))
+      expect(read_again(tax_return, known_version: opened.fetch("version")).fetch("return").fetch("papers_version"))
         .not_to eq(opened.fetch("papers_version"))
     end
 
@@ -665,7 +665,7 @@ RSpec.describe "Tax joined saves", type: :request do
       checked.call(second, 1.minute.from_now)
       opened = read_again(tax_return).fetch("return")
       checked.call(first, 30.seconds.from_now)
-      expect(read_again(tax_return, known_version: opened.fetch("version")).dig("return", "papers_version"))
+      expect(read_again(tax_return, known_version: opened.fetch("version")).fetch("return").fetch("papers_version"))
         .not_to eq(opened.fetch("papers_version"))
     end
 
