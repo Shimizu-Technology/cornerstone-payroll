@@ -77,7 +77,7 @@ it('saves an Address for SSA filing from a too-long address issue without touchi
   expect(screen.getByText('15 of 22 characters')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Save address for SSA filing' }));
 
-  await waitFor(() => expect(employeesApi.update).toHaveBeenCalledWith(9, { ssa_address_line1: '777 PSV Rd #305', mask_tax_ids: true }, 42));
+  await waitFor(() => expect(employeesApi.update).toHaveBeenCalledWith(9, { ssa_address_line1: '777 PSV Rd #305' }, 42));
   expect(onSaved).toHaveBeenCalledWith("Saved Ana Cruz's address for SSA filing.");
   expect(screen.queryByLabelText('Street address for SSA filing')).toBeNull();
 });

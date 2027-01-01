@@ -96,6 +96,7 @@ class AuditLogPresenter
     "employee#compensation_changed" => "changed compensation for",
     "employees#destroy" => "terminated",
     "employees#reactivate" => "reactivated",
+    "employees#reveal_tax_id" => "viewed the full Social Security number for",
     "employee_notes#create" => "added a staff note for",
     "employee_notes#hide" => "hid a staff note for",
     "employee_notes#reveal" => "viewed a hidden staff note for",
@@ -364,7 +365,11 @@ class AuditLogPresenter
   end
 
   def verb
-    notice_outcome_verb || VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb
+    notice_outcome_verb || ein_reveal_verb || VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb
+  end
+
+  def ein_reveal_verb
+    "viewed the full EIN for" if log.action == "employees#reveal_tax_id" && log.metadata&.fetch("revealed_field", nil) == "contractor_ein"
   end
 
   def settings_phrase

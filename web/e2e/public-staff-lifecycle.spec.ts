@@ -105,9 +105,8 @@ for (const width of [390, 1440]) {
     await page.getByRole('link', { name: 'Fix & verify' }).click();
     await expect(page.getByText('Changing approved payroll may require client re-approval')).toBeVisible();
     const ssn = page.locator('[name="ssn"]');
-    await expect(ssn).toHaveAttribute('type', 'password');
-    await expect(ssn).toHaveValue('');
-    await expect(page.getByText(/Saved SSN ending in 1234/)).toBeVisible();
+    await expect(ssn).toHaveValue('•••-••-1234');
+    await expect(ssn).not.toBeEditable();
     await page.getByLabel(/^First Name/).fill('Synthetic Corrected');
     await page.getByRole('button', { name: 'Update Employee' }).click();
     const verifyFix = page.getByRole('dialog', { name: 'Mark the saved fix verified?' });

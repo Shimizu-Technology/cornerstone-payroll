@@ -351,7 +351,7 @@ allowed:
     - api/v1/admin/employee_w4_paper_entries
     - api/v1/admin/employee_work_profile_reviews
     - api/v1/admin/employee_work_profiles
-    - api/v1/admin/employees
+    - api/v1/admin/employees # includes reveal_tax_id, whose activity entry names the real person
     - api/v1/admin/w9_intake_contractors
     - api/v1/client/departments
     - api/v1/client/employee_change_requests

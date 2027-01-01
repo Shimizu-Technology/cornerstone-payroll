@@ -22,7 +22,7 @@ const employee = { id: 7, first_name: 'Synthetic', last_name: 'Worker', employme
   pay_frequency: 'biweekly', filing_status: 'single', allowances: 0, additional_withholding: 0, w4_dependent_credit: 0,
   w4_step2_multiple_jobs: false, w4_step4a_other_income: 0, w4_step4b_deductions: 0, w4_form_version: 2026,
   w4_effective_on: '2026-01-01', w4_signed_on: null, w4_source_reference: 'Reviewed default', hire_date: '2025-01-01',
-  ssn: '900-70-1234', address_line1: '100 Synthetic Lane', city: 'Hagatna', state: 'GU', zip: '96910', status: 'active',
+  ssn_last_four: '1234', address_line1: '100 Synthetic Lane', city: 'Hagatna', state: 'GU', zip: '96910', status: 'active',
   current_w4_election: { source: 'default_withholding', effective_on: '2026-01-01' },
   intake_readiness: { profile_incomplete: true, missing_fields: ['withholding_election'], exception: null },
   default_payroll_adjustments: [], default_custom_earnings: [], wage_rates: [] };

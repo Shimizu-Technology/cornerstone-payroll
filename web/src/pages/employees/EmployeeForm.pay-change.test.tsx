@@ -56,7 +56,7 @@ const history: EmployeeCompensationHistory = {
 
 function employee(overrides: Partial<Employee> = {}): Employee {
   return {
-    id: 7, company_id: 1, first_name: 'Synthetic', last_name: 'Hourly', ssn: '900-70-1234',
+    id: 7, company_id: 1, first_name: 'Synthetic', last_name: 'Hourly', ssn_last_four: '1234',
     hire_date: '2024-01-01', employment_type: 'hourly', pay_rate: 15,
     pay_frequency: 'biweekly', filing_status: 'single', allowances: 0, additional_withholding: 0,
     w4_dependent_credit: 0, w4_step2_multiple_jobs: false, w4_step4a_other_income: 0, w4_step4b_deductions: 0,
@@ -313,7 +313,7 @@ it('warns about client re-approval before saving a verification fix and hands of
   const updatedAt = '2026-11-27T12:00:00.000001Z';
   let resolveItem: (value: unknown) => void = () => {};
   mocks.verifyItem.mockReturnValue(new Promise(resolve => { resolveItem = resolve; }));
-  mocks.employeeForFix.mockResolvedValue({ data: employee({ ssn: undefined, ssn_last_four: '1234' }) });
+  mocks.employeeForFix.mockResolvedValue({ data: employee({ ssn_last_four: '1234' }) });
   mocks.updateEmployee.mockResolvedValue({ data: employee(), compensation_warnings: [] });
   render(<MemoryRouter initialEntries={['/companies/1/employees/7/edit?verify_item_id=22']}><Routes>
     <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
@@ -322,10 +322,13 @@ it('warns about client re-approval before saving a verification fix and hands of
   await screen.findByText('Checking for approved payroll before editing…');
   expect((screen.getByRole('button', { name: 'Update Employee' }) as HTMLButtonElement).disabled).toBe(true);
   const ssn = screen.getByLabelText(/^Social Security Number/) as HTMLInputElement;
-  expect(ssn.value).toBe('');
-  expect(ssn.type).toBe('password');
-  expect(ssn.required).toBe(false);
-  expect(ssn.placeholder).toContain('1234');
+  expect(ssn.value).toBe('•••-••-1234');
+  expect(ssn.readOnly).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Change Social Security number' }));
+  const replacement = screen.getByLabelText(/^Social Security Number/) as HTMLInputElement;
+  expect(replacement.value).toBe('');
+  expect(replacement.type).toBe('password');
+  expect(replacement.required).toBe(false);
   expect((screen.getByLabelText(/^Re-enter Social Security Number/) as HTMLInputElement).type).toBe('password');
   expect(screen.getByText(/Saved SSN ending in 1234/)).toBeTruthy();
   resolveItem({ data: { id: 22, company_id: 1, employee_id: 7, can_review: true, updated_at: updatedAt, warnings: { approved_pay_period_ids: [44] } } });
@@ -333,12 +336,11 @@ it('warns about client re-approval before saving a verification fix and hands of
   fireEvent.change(screen.getByLabelText(/^First Name/), { target: { value: 'Synthetic Fix' } });
   submit();
   expect(await screen.findByText(JSON.stringify({ id: 22, companyId: 1, employeeId: 7, revision: updatedAt }))).toBeTruthy();
-  expect(mocks.updateEmployee.mock.calls[0][1].ssn).toBeUndefined();
-  expect(mocks.updateEmployee.mock.calls[0][1].mask_tax_ids).toBe(true);
+  expect(mocks.updateEmployee.mock.calls[0][1]).not.toHaveProperty('ssn');
 });
 
 it.each(['hourly', 'salary', 'contractor'] as const)('saves a verification fix on an incomplete gated %s hire', async (employmentType) => {
-  const data = employee({ readiness_gate_enforced: true, pay_rate: 0, wage_rates: [], ssn: undefined,
+  const data = employee({ readiness_gate_enforced: true, pay_rate: 0, wage_rates: [], ssn_last_four: null,
     employment_type: employmentType, w4_effective_on: null, w4_source_reference: null, hire_date: null,
     address_line1: undefined, city: undefined, state: undefined, zip: undefined, contractor_type: 'business', contractor_pay_type: 'flat_fee' });
   mocks.employeeForFix.mockResolvedValue({ data });
@@ -355,15 +357,15 @@ it.each(['hourly', 'salary', 'contractor'] as const)('saves a verification fix o
   fireEvent.click(update);
   expect(await screen.findByText('Ready to verify saved fix')).toBeTruthy();
   expect(mocks.updateEmployee).toHaveBeenCalledWith(7, expect.objectContaining({
-    first_name: 'Synthetic Corrected', mask_tax_ids: true, pay_rate: undefined, wage_rates: undefined,
-    w4_effective_on: undefined, contractor_ein: undefined,
+    first_name: 'Synthetic Corrected', pay_rate: undefined, wage_rates: undefined,
+    w4_effective_on: undefined,
   }), 1);
-  expect(mocks.updateEmployee.mock.calls[0][1]).not.toHaveProperty('ssn');
+  for (const field of ['ssn', 'contractor_ein']) expect(mocks.updateEmployee.mock.calls[0][1][field]).toBeUndefined();
   expect(mocks.listRates).not.toHaveBeenCalled();
 });
 
 it('still requires a saved pay rate and withholding date in a verification fix', async () => {
-  const data = employee({ readiness_gate_enforced: true, ssn: undefined, ssn_last_four: '1234' });
+  const data = employee({ readiness_gate_enforced: true, ssn_last_four: '1234' });
   mocks.employeeForFix.mockResolvedValue({ data });
   mocks.verifyItem.mockResolvedValue({ data: { id: 22, company_id: 1, employee_id: 7, can_review: true,
     updated_at: '2026-11-27T12:00:00Z', warnings: { approved_pay_period_ids: [] } } });
@@ -381,7 +383,7 @@ it('still requires a saved pay rate and withholding date in a verification fix',
 });
 
 it('keeps the saved EIN and blocks clearing the business name or DOB in a verification fix', async () => {
-  const data = employee({ readiness_gate_enforced: true, ssn: undefined, contractor_ein_last_four: '4321',
+  const data = employee({ readiness_gate_enforced: true, ssn_last_four: null, contractor_ein_last_four: '4321',
     employment_type: 'contractor', contractor_type: 'business', contractor_pay_type: 'flat_fee',
     business_name: 'Synthetic Fixture LLC', date_of_birth: '1985-05-07', wage_rates: [], compensation_history: undefined });
   mocks.employeeForFix.mockResolvedValue({ data });
@@ -395,11 +397,8 @@ it('keeps the saved EIN and blocks clearing the business name or DOB in a verifi
   const update = await screen.findByRole('button', { name: 'Update Contractor' });
   await waitFor(() => expect(update).toHaveProperty('disabled', false));
   const ein = screen.getByLabelText(/^EIN \(Employer Identification Number\)/) as HTMLInputElement;
-  expect(ein.value).toBe('');
-  expect(ein.type).toBe('password');
-  expect(ein.required).toBe(false);
-  expect(ein.placeholder).toContain('4321');
-  expect(screen.getByText('Saved EIN ending in 4321. Enter the full number only to replace it.')).toBeTruthy();
+  expect(ein.value).toBe('••-•••4321');
+  expect(ein.readOnly).toBe(true);
 
   const businessName = screen.getByLabelText(/^Legal Business Name/);
   const dob = screen.getByLabelText('Date of Birth');
@@ -414,7 +413,7 @@ it('keeps the saved EIN and blocks clearing the business name or DOB in a verifi
   fireEvent.change(dob, { target: { value: '1985-05-07' } });
   submit();
   expect(await screen.findByText('Ready to verify saved fix')).toBeTruthy();
-  expect(mocks.updateEmployee.mock.calls[0][1]).toMatchObject({ mask_tax_ids: true, contractor_ein: undefined });
+  expect(mocks.updateEmployee.mock.calls[0][1].contractor_ein).toBeUndefined();
 });
 
 it('keeps ordinary staff validation for an incomplete gated employee', async () => {
