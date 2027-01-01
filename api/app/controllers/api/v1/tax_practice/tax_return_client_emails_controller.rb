@@ -40,6 +40,10 @@ module Api
           end
 
           skipped = TaxPracticeNotification.transaction do
+            if TaxReturns::BillDelivery.notice?(notice) && !TaxReturns::BillDelivery.lock_for_update?(@tax_return)
+              next false
+            end
+
             notice.lock!
             TaxReturns::StageNotice.skip!(notice).tap do |changed|
               next unless changed

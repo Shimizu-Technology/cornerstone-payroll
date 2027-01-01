@@ -235,9 +235,8 @@ module Api
             return -> { render_tax_refused(code: "return_billed_directly", resource_type: "TaxReturn",
               error: "This return already has its own bill. Keep billing it here so the client gets one bill.") }
           end
-          if TaxReturns::BillDelivery.detached_invoice?(@tax_return)
-            return -> { render_tax_refused(code: "bill_invoice_unlinked", resource_type: "TaxReturn",
-              error: TaxReturns::BillDelivery::DETACHED_INVOICE_MESSAGE) }
+          if (message = TaxReturns::BillDelivery.detached_invoice_message(@tax_return))
+            return -> { render_tax_refused(code: "bill_invoice_unlinked", resource_type: "TaxReturn", error: message) }
           end
           if @tax_return.payment_status == "waived"
             return -> { render_tax_refused(code: "invoice_fee_waived", resource_type: "TaxReturn",

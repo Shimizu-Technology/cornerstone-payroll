@@ -447,6 +447,7 @@ export interface TaxClientEmail {
   sent_at: string | null;
   skipped_at: string | null;
   created_at: string;
+  test_capture?: boolean;
 }
 
 export interface TaxClientEmailState {
@@ -550,12 +551,18 @@ export interface TaxBillPreview {
   show_return: boolean;
   balance_cents: number;
   test_capture: boolean;
+  recipient_email: string | null;
+  confirmation_digest: string;
 }
+
+export type TaxBillConfirmation = Omit<TaxBillPreview, 'recipient_email' | 'skip_label'>;
 
 export interface TaxBillDelivery {
   portal_shown: boolean;
+  test_capture?: boolean;
   billed_directly?: boolean;
   blocked_by_invoice?: boolean;
+  invoice_message?: string | null;
   last: {
     id: number;
     method: TaxBillPreview['method'];
@@ -564,6 +571,7 @@ export interface TaxBillDelivery {
     deliver_after: string | null;
     skip_label: string | null;
     changed: boolean;
+    test_capture?: boolean;
   } | null;
 }
 
@@ -1091,10 +1099,11 @@ export const taxPracticeApi = {
     api.get<{ return: TaxReturnDetail }>(returnPath(id), undefined, { signal }).then((response) => response.return),
   previewBill: (id: number, signal?: AbortSignal) =>
     api.get<{ preview: TaxBillPreview }>(`${returnPath(id)}/bill`, undefined, { signal }).then((response) => response.preview),
-  sendBill: (id: number, dueOn: string | null, key: string, preview: TaxBillPreview) =>
+  sendBill: (id: number, dueOn: string | null, key: string, preview: TaxBillConfirmation) =>
     api.post<TaxBillSave>(`${returnPath(id)}/bill`, {
       due_on: dueOn, request_key: key, method: preview.method, skip_reason: preview.skip_reason,
       show_return: preview.show_return, balance_cents: preview.balance_cents, test_capture: preview.test_capture,
+      confirmation_digest: preview.confirmation_digest,
     }),
   billPdf: (id: number, purpose: 'preview' | 'print') =>
     api.getBlobWithParams(`${returnPath(id)}/bill/pdf`, { purpose }),

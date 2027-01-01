@@ -29,6 +29,7 @@ import { useTaxReturnRecord, type TaxReturnRecordState } from '@/hooks/useTaxRet
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import { billResult, isInReviewStage, taxInvoicePath, validationMessage } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
+import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxReturnReview, type TaxWorkflowStage } from '@/services/tax-practice';
 
 /** Two columns from here up, measured on the page itself, so an open sidebar counts. */
@@ -158,14 +159,17 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
         move.say({ tone: 'error', text: 'The linked invoice couldn’t be opened. Check the bill on this return.' });
         refresh();
       } catch (error) {
-        move.say({ tone: 'error', text: validationMessage(error, 'The linked invoice couldn’t be opened.') });
+        const text = error instanceof ApiError && error.status === 403
+          ? 'You need access to firm billing to open the invoice.'
+          : validationMessage(error, 'The linked invoice couldn’t be opened.');
+        move.say({ tone: 'error', text });
       }
       goToInvoice();
     });
   };
   const billSaved = (next: Partial<TaxReturnRecord>) => {
     record.patch(next);
-    refresh();
+    changedElsewhere();
     setSendingBill(false);
     setBillConfirmed(true);
   };
@@ -228,7 +232,7 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
     client: (
       <TaxReturnClientView
         taxReturn={taxReturn} name={name} consentsNow={part === 'consents'}
-        emailsKey={`${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}:${changes}`}
+        emailsKey={`${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}:${changes}:${taxReturn.bill_delivery?.last?.status ?? ''}`}
         onSaved={saved} onChanged={refresh}
       />
     ),

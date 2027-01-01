@@ -65,6 +65,7 @@ module TaxReturns
       "bill_changed" => "The bill changed before the email went out",
       "bill_no_longer_shown" => "The client can no longer see this bill online",
       "bill_email_changed" => "The client’s email address changed before the bill went out",
+      "bill_replaced" => "Replaced by a newer bill",
       "bill_pdf_attachments_off" => "This copy of the app doesn’t send PDF attachments"
     }.freeze
 
@@ -254,7 +255,8 @@ module TaxReturns
         skip_label: SKIP_REASONS[notice.skip_reason], failure_reason: notice.failure_reason, attempts: notice.attempts,
         stage_id: notice.metadata&.dig("to_stage_id"), sent_to_portal: notice.metadata&.dig("portal_link"),
         created_by_id: notice.created_by_id, deliver_after: notice.deliver_after&.iso8601,
-        sent_at: notice.sent_at&.iso8601, skipped_at: notice.skipped_at&.iso8601, created_at: notice.created_at.iso8601
+        sent_at: notice.sent_at&.iso8601, skipped_at: notice.skipped_at&.iso8601, created_at: notice.created_at.iso8601,
+        test_capture: notice.metadata["test_capture"] == true || notice.metadata["captured"] == true
       }
     end
 

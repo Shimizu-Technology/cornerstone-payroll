@@ -374,10 +374,13 @@ module Api
 
         def detail(tax_return)
           tax_return.reload if tax_return.saved_changes?
-          bill_delivery = TaxReturns::BillDelivery.payload(tax_return, TaxReturns::BillDelivery.latest(tax_return), organization: tax_organization)
+          bill = TaxReturns::Bill.for(tax_return)
+          bill_delivery = TaxReturns::BillDelivery.payload(tax_return, TaxReturns::BillDelivery.latest(tax_return),
+            organization: tax_organization, bill: bill)
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,
-            document_count: tax_return.documents.for_organization(tax_organization).live.count, steps: next_steps).merge(review: review(tax_return).payload, bill_delivery: bill_delivery)
+            document_count: tax_return.documents.for_organization(tax_organization).live.count, steps: next_steps,
+            bill: bill).merge(review: review(tax_return).payload, bill_delivery: bill_delivery)
         end
 
         # The returns with their bill, client, stage and people. Preparers and

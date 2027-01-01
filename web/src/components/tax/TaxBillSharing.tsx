@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -7,7 +7,7 @@ import { formatDate } from '@/lib/display-date';
 import { printBlob } from '@/lib/print-blob';
 import { addDays, billClientName, billOf, billResult, errorCode, formatCents, guamToday, readTaxSession, requestKey, taxClientPath, validationMessage, writeTaxSession } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
-import { taxPracticeApi, type TaxBillPreview, type TaxReturnDetail } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxBillConfirmation, type TaxBillPreview, type TaxReturnDetail } from '@/services/tax-practice';
 import { FactRow } from './ReturnCard';
 import { TaxDialog } from './TaxFormParts';
 import { useTaxPractice } from './TaxPracticeContext';
@@ -26,6 +26,20 @@ function billPlan(preview: TaxBillPreview, name: string): string {
   return `${name} can see the bill on their phone.${shared}${email}`;
 }
 
+type PendingBillRequest = { key: string; dueOn: string; plan: TaxBillConfirmation };
+
+function pendingBillRequest(slot: string): PendingBillRequest | undefined {
+  try {
+    const saved: unknown = JSON.parse(readTaxSession(slot) ?? 'null');
+    const request = saved as Partial<PendingBillRequest> | null;
+    if (typeof request?.key === 'string' && typeof request.dueOn === 'string' && request.plan) {
+      return { key: request.key, dueOn: request.dueOn, plan: request.plan };
+    }
+  } catch {
+    // An old or invalid entry can be replaced on confirmation.
+  }
+}
+
 export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
   taxReturn: TaxReturnDetail;
   onSaved: (saved: Partial<TaxReturnDetail>) => void;
@@ -33,14 +47,11 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
 }): ReactElement {
   const { organization_id: organizationId, user_id: userId } = useTaxPractice();
   const keySlot = `tax-practice:bill-request:${organizationId}:${userId}:${taxReturn.id}`;
-  // A reload that already shows a newer receipt has recovered the answer.
-  const lastId = taxReturn.bill_delivery?.last?.id ?? 0;
-  const [storedId, storedKey] = (readTaxSession(keySlot) ?? '').split(':');
-  const request = useRef<string | null>(storedId === String(lastId) ? storedKey ?? null : null);
-  const [dueOn, setDueOn] = useState(taxReturn.bill_due_on ?? addDays(guamToday(), 21));
+  const [pending, setPending] = useState(() => pendingBillRequest(keySlot));
+  const [dueOn, setDueOn] = useState(pending?.dueOn ?? taxReturn.bill_due_on ?? addDays(guamToday(), 21));
   const [attempt, setAttempt] = useState(0);
   const [preview, setPreview] = useState<TaxBillPreview>();
-  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewFailure, setPreviewFailure] = useState<{ message: string; retry: boolean }>();
   const [failure, setFailure] = useState<string>();
   const [busy, run] = useSingleFlight();
   const name = billClientName(taxReturn);
@@ -49,13 +60,22 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
     const controller = new AbortController();
     taxPracticeApi.previewBill(taxReturn.id, controller.signal)
       .then((next) => { if (!controller.signal.aborted) setPreview(next); })
-      .catch(() => { if (!controller.signal.aborted) setPreviewFailed(true); });
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        const archived = errorCode(error) === 'bill_client_archived';
+        setPreviewFailure({
+          message: archived
+            ? validationMessage(error, 'Bring the client back from the archive before sending a bill.')
+            : 'Couldn’t check how the client can get this bill.',
+          retry: !archived,
+        });
+      });
     return () => controller.abort();
   }, [taxReturn.id, attempt]);
 
   function reloadPreview(): void {
     setPreview(undefined);
-    setPreviewFailed(false);
+    setPreviewFailure(undefined);
     setAttempt((n) => n + 1);
   }
 
@@ -64,53 +84,65 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
     if (!preview) return;
     void run(async () => {
       setFailure(undefined);
-      const key = request.current ?? requestKey();
-      request.current = key;
-      writeTaxSession(keySlot, `${lastId}:${key}`);
+      const { recipient_email: _address, skip_label: _label, ...plan } = preview;
+      const request = pendingBillRequest(keySlot) ?? pending ?? { key: requestKey(), dueOn, plan };
+      setPending(request);
+      setDueOn(request.dueOn);
+      writeTaxSession(keySlot, JSON.stringify(request));
       try {
-        const { pdf_base64: pdf, ...saved } = await taxPracticeApi.sendBill(taxReturn.id, dueOn || null, key, preview);
-        request.current = null;
+        const { pdf_base64: pdf, ...saved } = await taxPracticeApi.sendBill(taxReturn.id, request.dueOn || null, request.key, request.plan);
+        setPending(undefined);
         writeTaxSession(keySlot, null);
         if (pdf) printBlob(new Blob([Uint8Array.from(atob(pdf), (char) => char.charCodeAt(0))], { type: 'application/pdf' }));
         onSaved(saved);
       } catch (error) {
         const refused = error instanceof ApiError && error.status >= 400 && error.status < 500;
         if (refused) {
-          request.current = null;
+          setPending(undefined);
           writeTaxSession(keySlot, null);
         }
-        if (errorCode(error) === 'bill_preview_changed') reloadPreview();
+        if (['bill_preview_changed', 'bill_request_conflict', 'bill_client_archived'].includes(errorCode(error) ?? '')) reloadPreview();
         setFailure(refused ? validationMessage(error, 'The bill couldn’t be saved.') : 'We couldn’t confirm what happened. Try again to check the same bill.');
       }
     });
   }
 
-  const printing = preview?.method === 'print';
-  const action = printing ? 'Print the bill'
-    : preview?.skip_reason ? preview.method === 'portal' ? 'Show without email' : 'Save without email' : 'Send the bill';
+  const plan = pending?.plan ?? preview;
+  const printing = plan?.method === 'print';
+  const action = pending ? 'Check the bill'
+    : printing ? 'Print the bill'
+      : plan?.skip_reason ? plan.method === 'portal' ? 'Show without email' : 'Save without email'
+        : plan?.test_capture ? 'Save test bill' : 'Send the bill';
+  const balance = plan?.balance_cents ?? billOf(taxReturn).balance_cents;
 
   return (
     <TaxDialog
       open busy={busy}
       onOpenChange={(open) => { if (!open) onClose(); }}
-      title={printing ? `Print the bill for ${name}` : `Send ${name} the bill`}
+      title={pending ? `Check the bill for ${name}` : printing ? `Print the bill for ${name}` : plan?.test_capture ? `Save a test bill for ${name}` : `Send ${name} the bill`}
       footer={<>
         <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
-        {previewFailed
-          ? <Button type="button" onClick={reloadPreview}>Try again</Button>
+        {previewFailure
+          ? previewFailure.retry && <Button type="button" onClick={reloadPreview}>Try again</Button>
           : <Button type="submit" form="tax-send-bill" disabled={!preview} loading={busy}>{action}</Button>}
       </>}
     >
       <form id="tax-send-bill" className="space-y-4" onSubmit={submit}>
-        <dl><FactRow label="They owe">{formatCents(preview?.balance_cents ?? billOf(taxReturn).balance_cents)}</FactRow></dl>
-        <div className="sm:max-w-60">
-          <Input label="Pay by (optional)" type="date" value={dueOn} disabled={busy} onChange={(event) => setDueOn(event.target.value)} />
-        </div>
-        {preview
-          ? <Alert tone="info">{billPlan(preview, name)} {printing && (
+        <dl><FactRow label="They owe">{formatCents(balance)}</FactRow></dl>
+        {balance > 0 && !previewFailure && taxReturn.payment_status !== 'waived' && (
+          <div className="sm:max-w-60">
+            <Input label="Pay by (optional)" type="date" value={dueOn} disabled={busy || Boolean(pending)} onChange={(event) => setDueOn(event.target.value)} />
+          </div>
+        )}
+        {preview && pending
+          ? <Alert tone="info">Check what happened to the bill you already confirmed.</Alert>
+          : preview
+            ? <Alert tone="info">{billPlan(preview, name)} {preview.recipient_email && !preview.skip_reason && (
+              <span className="mt-1 block break-all">Email address {preview.recipient_email}</span>
+            )} {printing && (
             <Link to={taxClientPath(taxReturn.tax_client_id)} className="font-semibold underline">Add an email on the client’s page.</Link>
           )}</Alert>
-          : <p role="status" className="text-sm text-neutral-700">{previewFailed ? 'Couldn’t check how the client can get this bill.' : 'Checking how the client will get the bill…'}</p>}
+            : <p role="status" className="text-sm text-neutral-700">{previewFailure?.message ?? 'Checking how the client will get the bill…'}</p>}
         {failure && <Alert tone="error">{failure}</Alert>}
       </form>
     </TaxDialog>
@@ -159,10 +191,10 @@ export function TaxBillSharing({ taxReturn, onSaved }: {
   return (
     <section aria-label="Bill" className="space-y-2 border-t border-neutral-200 pt-2">
       {result && <p role="status" className="text-sm font-semibold text-neutral-950">{result}</p>}
-      {bill.due_on && <p className="text-sm text-neutral-700">Pay by {formatDate(bill.due_on)}.</p>}
+      {bill.balance_cents > 0 && bill.due_on && <p className="text-sm text-neutral-700">Pay by {formatDate(bill.due_on)}.</p>}
       {last && !bill.due_on && bill.balance_cents > 0 && <p className="text-sm text-neutral-700">No pay-by date.</p>}
       {shown
-        ? <p className="text-sm text-neutral-700">{billClientName(taxReturn)} can see this bill when they sign in.</p>
+        ? <p className="text-sm text-neutral-700">The client can see this bill online.</p>
         : <p className="text-sm text-neutral-700">The client can’t see this bill online.</p>}
       {last?.changed && bill.balance_cents > 0 && <p className="text-sm text-neutral-700">
         {shown ? 'The client can see the updated bill. Send it again to let them know.' : 'The bill changed. Send it again so the client has the new bill.'}
@@ -178,7 +210,7 @@ export function TaxBillSharing({ taxReturn, onSaved }: {
         {canEditDate && dueDraft === undefined && (
           <Button type="button" variant="ghost" disabled={busy} onClick={() => setDueDraft(taxReturn.bill_due_on ?? '')}>Change pay-by date</Button>
         )}
-        {canPrint && <Button type="button" variant="ghost" disabled={busy} onClick={print}>Print a copy</Button>}
+        {canPrint && <Button type="button" variant="ghost" disabled={busy} onClick={print}>{last?.status === 'printed' ? 'Print it again' : 'Print a copy'}</Button>}
         {taxReturn.bill_shared && <Button type="button" variant="ghost" disabled={busy} onClick={() => save({ bill_shared: false })}>Stop showing the bill</Button>}
       </div>
       {failure && <Alert tone="error">{failure}</Alert>}

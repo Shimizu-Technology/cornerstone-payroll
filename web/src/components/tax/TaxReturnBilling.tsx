@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { Plus, Send } from 'lucide-react';
+import { FileText, Plus, Send } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
@@ -48,6 +48,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
   const hasMoney = hasFee || bill.paid_cents > 0 || bill.overpaid_cents > 0;
   const lines = taxReturn.fee_line_items ?? [];
   const send = billAction(taxReturn);
+  const BillIcon = taxReturn.linked_invoice_id ? FileText : Send;
   const takesPayments = !taxReturn.linked_invoice_id && payments.data?.recorded_on !== 'invoice' && !waived;
 
   useEffect(() => { if (billNow && taxReturn.linked_invoice_id) setInvoiceOpen(true); }, [billNow, taxReturn.linked_invoice_id]);
@@ -103,7 +104,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
       )}
       <div className="mt-2 flex flex-wrap gap-2">
         {send && (
-          <Button type="button" onClick={onSendBill}><Send aria-hidden="true" className="mr-2 h-4 w-4" />{send}</Button>
+          <Button type="button" onClick={onSendBill}><BillIcon aria-hidden="true" className="mr-2 h-4 w-4" />{send}</Button>
         )}
         {takesPayments && (
           <Button type="button" variant="outline" onClick={() => onRecordingChange(true)}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Record a payment</Button>
@@ -132,7 +133,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
         </p>
       )}
       {taxReturn.bill_delivery?.blocked_by_invoice && (
-        <p className="py-2 text-sm text-neutral-700">An invoice from this return is still in Invoices. Keep using it, or void it before sending a new bill.</p>
+        <p className="py-2 text-sm text-neutral-700">{taxReturn.bill_delivery.invoice_message ?? 'An invoice from this return is still in Invoices. Open it there before preparing a new bill.'}</p>
       )}
       {hasInvoices && (taxReturn.linked_invoice_id || (!waived && (bill.balance_cents > 0 || !hasMoney))) && (
         <div className="border-t border-neutral-200 pt-1">

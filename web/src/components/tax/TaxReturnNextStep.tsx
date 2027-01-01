@@ -92,10 +92,9 @@ function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], mov
   const pay: Action = taxReturn.linked_invoice_id
     ? { label: 'Go to the invoice', icon: Banknote, run: forms.openInvoice }
     : { label: 'Record a payment', icon: Banknote, run: forms.recordPayment };
-  const bill = billAction(taxReturn) === 'Send the bill'
-    ? [{ label: 'Send the bill', icon: Send, run: forms.sendBill }]
-    : [];
-  const collect = [...bill, ...(bill.length && taxReturn.linked_invoice_id ? [] : [pay])];
+  const send = billAction(taxReturn);
+  const bill = send === 'Send the bill' || send === 'Prepare the test bill' ? [{ label: send, icon: Send, run: forms.sendBill }] : [];
+  const collect = [...bill, pay];
   const first = ([main, ...others]: Action[], rest: Action[] = []): StepActions => ({ main, others: [...others, ...rest] });
 
   switch (taxReturn.next_step?.key) {
@@ -130,13 +129,13 @@ function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], mov
     case 'record_filing':
       return { main: filing, others: [] };
     case 'pickup_owing':
-      return first(collect, [...catchUp('ready_for_pickup'), ...go('Close it, they’ll pay later', to.done)]);
+      return first([pay, ...bill], [...catchUp('ready_for_pickup'), ...go('Close it, they’ll pay later', to.done)]);
     case 'pickup':
       return first([...go('They picked up, close it', to.done, Check)], catchUp('ready_for_pickup'));
     case 'letter':
       return { main: filing, others: [ask('Ask for a paper')] };
     case 'letter_pickup':
-      return first(billOf(taxReturn).balance_cents > 0 ? [...collect, ...go('Close it, they’ll pay later', to.done)] : go('They picked up, close it', to.done, Check));
+      return first(billOf(taxReturn).balance_cents > 0 ? [pay, ...bill, ...go('Close it, they’ll pay later', to.done)] : go('They picked up, close it', to.done, Check));
     case 'letter_close':
       return first(go('Close it', to.done, Check), billOf(taxReturn).balance_cents > 0 ? collect : []);
     case 'finished':

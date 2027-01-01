@@ -66,6 +66,7 @@ async function mockStaff(page: Page) {
   const state = {
     record, invoice: null as Json | null, payments: [] as Json[], consents: [] as Json[], requests: [] as Json[], invitations: [] as Json[], documents: [] as Json[],
     billMode: 'portal' as TaxBillPreview['method'], billSkip: null as string | null, billSkipLabel: null as string | null,
+    billTestCapture: false, billArchived: false,
     billSends: new Map<string, NonNullable<TaxBillDelivery['last']>>(), billRequests: [] as string[],
     confirmedBill: null as { fee: number; due: unknown } | null, loseNextBillAnswer: false, paymentReads: 0,
     settings: { transmittal_prefix: 'T', number_format: 'T-{year}-{number}', saved: true, payment_instructions: null } as Json,
@@ -88,12 +89,14 @@ async function mockStaff(page: Page) {
   const delivery = (): TaxBillDelivery => {
     const last = Array.from(state.billSends.values()).at(-1);
     const changed = Boolean(state.confirmedBill && (state.confirmedBill.fee !== record.final_fee_cents || state.confirmedBill.due !== record.bill_due_on));
-    return { portal_shown: Boolean(record.bill_shared && record.portal_visible), last: last ? { ...last, changed } : null };
+    return { portal_shown: Boolean(record.bill_shared && record.portal_visible), test_capture: state.billTestCapture,
+      last: last ? { ...last, changed } : null };
   };
   const shown = (): Json => ({ ...record, bill: billed(), bill_delivery: delivery() });
   const plan = (): TaxBillPreview => ({
     method: state.billMode, show_return: state.billMode === 'portal' && !record.portal_visible,
-    skip_reason: state.billSkip, skip_label: state.billSkipLabel, test_capture: false, balance_cents: Number(billed().balance_cents),
+    skip_reason: state.billSkip, skip_label: state.billSkipLabel, test_capture: state.billTestCapture, balance_cents: Number(billed().balance_cents),
+    recipient_email: state.billMode === 'print' ? null : client.email, confirmation_digest: 'example-confirmation',
   });
   const link = () => (state.invoice ? {
     tax_return_id: 71, linked: true, invoice_id: 401, invoice_number: state.invoice.invoice_number, status: state.invoice.status, total: '400.0',
@@ -186,6 +189,7 @@ async function mockStaff(page: Page) {
       return json({ return: shown() });
     }
     if (path === '/tax_practice/returns/71/bill') {
+      if (state.billArchived) return json({ code: 'bill_client_archived', error: 'Bring the client back from the archive before sending a bill.' }, 422);
       if (method === 'GET') return json({ preview: plan() });
       const input = body();
       const key = String(input.request_key);
@@ -194,9 +198,9 @@ async function mockStaff(page: Page) {
         const { method: billMethod, skip_label: skipLabel } = plan();
         record.bill_due_on = input.due_on;
         if (billMethod === 'portal') Object.assign(record, { bill_shared: true, portal_visible: true });
-        const status = billMethod === 'print' ? 'printed' : skipLabel ? 'skipped' : 'sent';
+        const status = billMethod === 'print' ? 'printed' : skipLabel ? 'skipped' : state.billTestCapture ? 'pending' : 'sent';
         state.billSends.set(key, { id: state.billSends.size + 1, method: billMethod, status, at: '2027-01-02T00:00:00Z',
-          deliver_after: null, skip_label: skipLabel, changed: false });
+          deliver_after: null, skip_label: skipLabel, changed: false, test_capture: state.billTestCapture });
         state.confirmedBill = { fee: Number(record.final_fee_cents), due: record.bill_due_on };
       }
       if (state.loseNextBillAnswer) {
@@ -209,6 +213,12 @@ async function mockStaff(page: Page) {
     }
     if (path === '/tax_practice/returns/71/bill/pdf') {
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4' });
+    }
+    if (path === '/tax_practice/returns/71/document_requests') {
+      return json({
+        document_requests: [], email: { will_email: true, subject: null, skip_reason: null, skip_label: null, hold_minutes: 5 },
+        portal: { portal_on: true, return_shown: Boolean(record.portal_visible), uploads_on: true, client_has_login: true, shows_bill: Boolean(record.bill_shared) },
+      });
     }
     if (path === '/tax_practice/returns/71/transition') {
       if (record.signature_status !== 'signed') return json({ error: 'The return needs a signed or waived signature', code: 'signature_required_before_filing' }, 422);
@@ -363,6 +373,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await card.getByRole('button', { name: 'Send the bill' }).click();
         const dialog = page.getByRole('dialog', { name: 'Send Rosa Sample the bill' });
         await expect(dialog.getByText(/They’ll get an email/)).toBeVisible();
+        await expect(dialog.getByText(client.email, { exact: false })).toBeVisible();
         await page.screenshot({ path: `${screenshotDir}/send-bill-dialog-${width}.png`, animations: 'disabled' });
         const bounds = await dialog.getByRole('button', { name: 'Send the bill' }).evaluate((button) => {
           const rect = button.getBoundingClientRect();
@@ -373,6 +384,18 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         expect(bounds.top + bounds.height).toBeLessThanOrEqual(bounds.viewport);
         if (mobile) expect(bounds.height).toBeGreaterThanOrEqual(44);
         console.log(`Send bill ${width}px ${JSON.stringify(bounds)}`);
+        await dialog.getByRole('button', { name: 'Send the bill' }).click();
+        await expect(card.getByText(/Bill sent to Rosa Sample/)).toBeVisible();
+        await expect(page.getByText(/What you asked the client for couldn’t be loaded/)).toHaveCount(0);
+        await shot(page, 'send-bill-portal-confirmed', width, card);
+        await mockPortal(page, {
+          status: 'due', fee_cents: 15_000, paid_cents: 0, credit_cents: 0, overpaid_cents: 0, balance_cents: 15_000,
+          due_on: state.record.bill_due_on, how_to_pay: PAY_AT_OFFICE,
+        });
+        await page.goto(`/returns/71?profile=11&portalHost=${PORTAL_HOST}`);
+        const portalBill = page.getByRole('region', { name: 'Your bill' });
+        await expect(portalBill.getByText('$150.00', { exact: true }).first()).toBeVisible();
+        await shot(page, 'send-bill-portal', width, portalBill.getByRole('heading', { name: 'Your bill' }));
       }
     });
 
@@ -394,6 +417,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
           next_step: { key: 'pickup_owing', text: 'Ready for pickup. Rosa Sample owes $150.00', waiting_on: 'client', detail: null } });
         await page.goto('/tax/returns/71');
         const next = page.getByRole('region', { name: 'Next step' });
+        await expect(next.getByRole('button').first()).toHaveText('Record a payment');
         await next.getByRole('button', { name: 'Send the bill' }).click();
         const dialog = page.getByRole('dialog');
         await expect(dialog.getByText(scenario.cue)).toBeVisible();
@@ -404,7 +428,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         const card = page.getByRole('region', { name: 'Our fee' });
         await expect(card.getByText(scenario.result)).toBeVisible();
         await expect(card.getByText('Pay by Jan 23, 2027.')).toBeVisible();
-        if (scenario.method === 'print') await expect(page.locator('iframe[title=Print]')).toHaveCount(1);
+        if (scenario.method === 'print') {
+          await expect(page.locator('iframe[title=Print]')).toHaveCount(1);
+          await expect(card.getByRole('button', { name: 'Print it again' })).toBeVisible();
+        }
+        if (scenario.method === 'pdf' && !scenario.reason) await shot(page, 'send-bill-pdf-confirmed', width, card);
         expect(state.record.bill_shared).toBe(scenario.method === 'portal');
         expect(state.billSends.size).toBe(1);
         await noSidewaysScroll(page);
@@ -444,11 +472,12 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
     for (const status of ['paid', 'waived']) {
       test(`offers nothing to send if the bill is ${status}`, async ({ page }) => {
         const state = await mockStaff(page);
-        Object.assign(state.record, { amount_paid_cents: status === 'paid' ? 40_000 : 0, payment_status: status, balance_due_cents: 0 });
+        Object.assign(state.record, { amount_paid_cents: status === 'paid' ? 40_000 : 0, payment_status: status, balance_due_cents: 0, bill_due_on: '2027-02-01' });
         await page.goto('/tax/returns/71/fees');
         const card = page.getByRole('region', { name: 'Our fee' });
         await expect(card.getByText(status === 'paid' ? 'Paid' : 'Fee waived', { exact: true }).first()).toBeVisible();
         await expect(card.getByRole('button', { name: /Send the bill|Send it again/ })).toHaveCount(0);
+        await expect(card.getByText(/Pay by Feb/)).toHaveCount(0);
       });
     }
 
@@ -460,14 +489,14 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await card.getByRole('button', { name: 'Bill through Invoices instead' }).click();
       await card.getByRole('button', { name: 'Make the draft invoice' }).click();
       await expect(card.getByText(/has a draft in Invoices/)).toBeVisible();
-      await card.getByRole('button', { name: 'Send the bill' }).click();
+      await card.getByRole('button', { name: 'Open the invoice' }).click();
       const invoice = page.getByRole('dialog', { name: /Rosa Sample/ });
       await expect(invoice.getByText('Next: issue this bill')).toBeVisible();
       await invoice.getByRole('button', { name: 'Issue invoice' }).click();
       await expect(invoice.getByText('Next: send this bill')).toBeVisible();
       await page.goto('/tax/returns/71/fees');
       await expect(card.getByText(/This return is billed through Invoices/)).toBeVisible();
-      await card.getByRole('button', { name: 'Send the bill' }).click();
+      await card.getByRole('button', { name: 'Open the invoice' }).click();
       await expect(invoice.getByText('Next: send this bill')).toBeVisible();
       Object.assign(state.invoice!, { status: 'voided', base_status: 'voided' });
       await page.goto('/tax/returns/71/fees');
@@ -490,11 +519,39 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await confirm.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
       await expect(dialog.getByText(/couldn’t confirm what happened/)).toBeVisible();
       expect(state.billRequests).toHaveLength(1);
-      await confirm.click();
+      await expect(dialog.getByLabel('Pay by (optional)')).toBeDisabled();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('region', { name: 'Our fee' }).getByRole('button', { name: 'Send the bill' }).click();
+      await expect(dialog.getByLabel('Pay by (optional)')).toBeDisabled();
+      await dialog.getByRole('button', { name: 'Check the bill' }).click();
       await expect(dialog).toHaveCount(0);
       await expect(page.getByRole('region', { name: 'Our fee' }).getByText(/Bill sent to Rosa Sample/)).toBeVisible();
       expect(state.billRequests).toEqual([state.billRequests[0], state.billRequests[0]]);
       expect(state.billSends.size).toBe(1);
+    });
+
+    test('test capture offers a test bill and labels the waiting email', async ({ page }) => {
+      const state = await mockStaff(page);
+      state.billTestCapture = true;
+      await page.goto('/tax/returns/71/fees');
+      const card = page.getByRole('region', { name: 'Our fee' });
+      await card.getByRole('button', { name: 'Prepare the test bill' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText(/No email goes to the client/)).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Send the bill' })).toHaveCount(0);
+      await dialog.getByRole('button', { name: 'Save test bill' }).click();
+      await expect(card.getByText(/Test email queued/)).toBeVisible();
+    });
+
+    test('an archived client sees the archive message instead of a print button', async ({ page }) => {
+      const state = await mockStaff(page);
+      state.billArchived = true;
+      state.billMode = 'print';
+      await page.goto('/tax/returns/71/fees');
+      await page.getByRole('region', { name: 'Our fee' }).getByRole('button', { name: 'Send the bill' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText(/Bring the client back from the archive/)).toBeVisible();
+      await expect(dialog.getByRole('button', { name: /Print the bill|Send the bill/ })).toHaveCount(0);
     });
 
     test('the draft made on a return opens, is sent, takes a payment, and the return shows it', async ({ page }) => {
@@ -593,7 +650,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await bill.getByLabel('Pay by (optional)').fill('2027-01-31');
       await shot(page, 'client-sees', width);
       await bill.getByRole('button', { name: 'Send the bill' }).click();
-      await expect(sharing.getByText('Rosa Sample can see this bill when they sign in.')).toBeVisible();
+      await expect(sharing.getByText('The client can see this bill online.')).toBeVisible();
       expect(state.record).toMatchObject({ bill_shared: true, portal_visible: true, bill_due_on: '2027-01-31' });
       await noSidewaysScroll(page);
 

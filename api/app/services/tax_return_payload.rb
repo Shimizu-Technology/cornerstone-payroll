@@ -52,8 +52,7 @@ module TaxReturnPayload
   end
 
   # steps answers for a list of returns (TaxReturns::NextStep).
-  def detail(tax_return, income_sources:, events:, document_count: nil, steps: nil)
-    bill = TaxReturns::Bill.for(tax_return)
+  def detail(tax_return, income_sources:, events:, document_count: nil, steps: nil, bill: TaxReturns::Bill.for(tax_return))
     next_step = steps&.for([ tax_return ], bills: { tax_return.id => bill })&.fetch(tax_return.id)
     payload = summary(tax_return, bill: bill, next_step: next_step).merge(
       edit_fields: edit_fields(tax_return), client: client_contact(tax_return.tax_client), document_count: document_count,

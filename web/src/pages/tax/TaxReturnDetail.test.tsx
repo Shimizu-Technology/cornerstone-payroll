@@ -532,8 +532,8 @@ describe('Return page', () => {
   });
 
   it('sends the bill and shows the return, then can hide just the bill', async () => {
-    const plan = { method: 'portal', show_return: true, skip_reason: null, skip_label: null, balance_cents: 25000, test_capture: false };
-    mocks.api.previewBill.mockResolvedValue(plan);
+    const plan = { method: 'portal', show_return: true, skip_reason: null, balance_cents: 25000, test_capture: false, confirmation_digest: 'bill-preview' };
+    mocks.api.previewBill.mockResolvedValue({ ...plan, skip_label: null, recipient_email: 'taxpayer@example.test' });
     const sent = record({ bill_shared: true, portal_visible: true });
     mocks.api.sendBill.mockImplementation(async () => {
       mocks.api.getReturn.mockResolvedValue(sent);
@@ -544,10 +544,11 @@ describe('Return page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Send the bill' }));
     const dialog = screen.getByRole('dialog');
     expect(await within(dialog).findByText(/This also shows them the return’s progress/)).toBeTruthy();
+    expect(within(dialog).getByText(/taxpayer@example.test/)).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText('Pay by (optional)'), { target: { value: '2027-01-23' } });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send the bill' }));
     await waitFor(() => expect(mocks.api.sendBill).toHaveBeenCalledWith(71, '2027-01-23', expect.any(String), plan));
-    expect(await screen.findByText('Sample Taxpayer can see this bill when they sign in.')).toBeTruthy();
+    expect(await screen.findByText('The client can see this bill online.')).toBeTruthy();
     mocks.api.updateReturn.mockResolvedValue(record({ bill_shared: false, portal_visible: true }));
     await userEvent.click(screen.getByRole('button', { name: 'Stop showing the bill' }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, { bill_shared: false }));

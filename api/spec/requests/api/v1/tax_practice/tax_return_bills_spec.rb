@@ -64,8 +64,9 @@ RSpec.describe "Tax return bill delivery", type: :request do
     response.parsed_body.fetch("preview")
   end
 
-  def send_bill(key: SecureRandom.hex(16), plan: preview, date: due_on)
-    post path, headers: tax_sign_in(preparer), as: :json, params: plan.merge("request_key" => key, "due_on" => date)
+  def send_bill(key: SecureRandom.hex(16), plan: preview, date: due_on, staff: preparer)
+    post path, headers: tax_sign_in(staff), as: :json,
+      params: plan.except("recipient_email", "skip_label").merge("request_key" => key, "due_on" => date)
   end
 
   def notices
@@ -123,12 +124,108 @@ RSpec.describe "Tax return bill delivery", type: :request do
       expect(payload.values_at(:subject, :text, :html).join).not_to include("1040", "Private", "150.00", "2026")
       attachment = payload.fetch(:attachments).sole
       text = pdf_text(attachment.fetch(:content).pack("C*"))
-      expect(text).to include("Sample Office", "671-555-0100", "Sample", "Filer", "2026 tax return",
+      expect(text).to include("Sample Office", "671-555-0100", "Sample Filer", "2026 tax return",
         "Fee: $150.00", "Paid: $0.00", "Still owed: $150.00", "January 23, 2027", "Pay by check at the office.")
       expect(text).not_to include("Private", "1040")
     end
     audit = tax_audit_entries.map { |entry| [ entry.reason, entry.metadata ] }.to_json
     expect(audit).not_to include("sample@example.test", "1040", "Private", "15000", "150.00", due_on, "Your bill is ready")
+  end
+
+  it "reuses a waiting email across staff and keeps that receipt after the email goes out" do
+    own_login!
+    first_tab = preview
+    send_bill(plan: first_tab)
+    first_id = response.parsed_body.dig("bill_delivery", "last", "id")
+    second_staff = staff_for(organization)
+    second_key = SecureRandom.hex(16)
+    send_bill(plan: first_tab, key: second_key, staff: second_staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("bill_delivery", "last", "id")).to eq(first_id)
+    expect(notices.sole.id).to eq(first_id)
+    expect(TaxReturns::StageNotice).to have_received(:schedule_deliveries).once
+    expect(deliver(notices.sole)).to eq(:sent)
+
+    send_bill(plan: first_tab, key: second_key, staff: second_staff)
+    expect(response.parsed_body.dig("bill_delivery", "last")).to include("id" => first_id, "status" => "sent")
+    send_bill
+    expect(response.parsed_body.dig("bill_delivery", "last", "id")).not_to eq(first_id)
+    expect(notices.map(&:status)).to eq(%w[sent pending])
+  end
+
+  it "replaces pending emails even when the date changes back, or the fee and paid change without changing the balance" do
+    send_bill
+    send_bill(date: "2027-02-01")
+    send_bill
+    as_tax_staff(organization) { tax_return.update!(base_fee_cents: 15_000, amount_paid_cents: 1_000) }
+    send_bill
+
+    expect(notices.map(&:status)).to eq(%w[skipped skipped skipped pending])
+    notices.first(3).each do |notice|
+      expect(notice.skip_reason).to eq("bill_replaced")
+      expect(deliver(notice)).to eq(:gone)
+    end
+    expect(TaxReturns::StageNotice.payload(notices.first)[:skip_label]).to eq("Replaced by a newer bill")
+    expect(deliver(notices.last)).to eq(:sent)
+    expect(PortalNotifications::Transport).to have_received(:deliver).once
+  end
+
+  it "rejects a reused request key with new details and leaves the first bill alone" do
+    key = SecureRandom.hex(16)
+    plan = preview
+    send_bill(key: key, plan: plan)
+    send_bill(key: key, plan: plan, date: "2027-02-01")
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "bill_request_conflict", "error" => /already used for a different bill/)
+    expect(notices.sole.metadata["due_on"]).to eq(due_on)
+    expect(TaxReturns::StageNotice).to have_received(:schedule_deliveries).once
+  end
+
+  it "won’t replace an email while its provider call is in progress" do
+    send_bill
+    locked = Queue.new
+    finish = Queue.new
+    return_id = tax_return.id
+    thread = Thread.new do
+      TaxReturns::BillDelivery.with_delivery_lock(return_id) { locked << true; finish.pop }
+    end
+    expect(locked.pop(timeout: 5)).to be(true)
+    send_bill(date: "2027-02-01")
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "bill_delivery_in_progress")
+    expect(notices.sole).to have_attributes(status: "pending")
+  ensure
+    finish&.push(true)
+    thread&.value
+  end
+
+  it "requires another confirmation for a new email address and checks the address again before sending" do
+    old_plan = preview
+    expect(old_plan).to include("recipient_email" => "sample@example.test")
+    as_tax_staff(organization) { tax_client.update!(email: "changed@example.test") }
+    send_bill(plan: old_plan)
+    expect(response.parsed_body).to include("code" => "bill_preview_changed")
+    expect(notices).to be_empty
+    new_plan = preview
+    expect(new_plan.fetch("confirmation_digest")).not_to eq(old_plan.fetch("confirmation_digest"))
+    send_bill(plan: new_plan)
+    as_tax_staff(organization) { tax_client.update!(email: "third@example.test") }
+    expect(deliver(notices.sole)).to eq(:skipped)
+    expect(notices.sole.skip_reason).to eq("bill_email_changed")
+    expect(PortalNotifications::Transport).not_to have_received(:deliver)
+    expect(tax_audit_entries.map(&:attributes).to_json).not_to match(/(?:sample|changed|third)@example\.test/)
+  end
+
+  it "replaces a waiting email when the address or delivery method changes" do
+    send_bill
+    as_tax_staff(organization) { tax_client.update!(email: "new@example.test") }
+    send_bill
+    own_login!
+    send_bill
+    expect(notices.map { |notice| [ notice.status, notice.metadata["method"] ] }).to eq([
+      %w[skipped pdf], %w[skipped pdf], %w[pending portal]
+    ])
+    expect(notices.last.recipient_email).to eq("new@example.test")
   end
 
   it "prepares a print with no email or portal publication, and audits preview and print" do
@@ -142,6 +239,7 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(notices.sole.channel).to eq("manual")
     get "#{path}/pdf", headers: tax_sign_in(preparer)
     expect(response.media_type).to eq("application/pdf")
+    expect(response.headers).to include("Cache-Control" => "private, no-store", "X-Content-Type-Options" => "nosniff")
     get "#{path}/pdf", headers: tax_sign_in(preparer), params: { purpose: "print" }
     expect(response.media_type).to eq("application/pdf")
     audits = tax_audit_entries.select { |entry| entry.event_category == "download" }
@@ -170,6 +268,13 @@ RSpec.describe "Tax return bill delivery", type: :request do
       expect(notices.sole.skip_reason).to eq("email_on_hold")
       expect(TaxReturns::StageNotice).not_to have_received(:schedule_deliveries)
     end
+
+    it "keeps a bill from going to an unapproved address when the hold is off" do
+      expect(preview).to include("skip_reason" => "demo_address_refused")
+      send_bill
+      expect(notices.sole).to have_attributes(status: "skipped", skip_reason: "demo_address_refused")
+      expect(TaxReturns::StageNotice).not_to have_received(:schedule_deliveries)
+    end
   end
 
   it "warns before saving if email isn't set up" do
@@ -186,6 +291,81 @@ RSpec.describe "Tax return bill delivery", type: :request do
         relationship: "authorized_representative", authorization_basis: "form_8821", status: "active", accepted_at: Time.current)
     end
     expect(preview).to include("method" => "pdf", "show_return" => false)
+  end
+
+  [
+    { relationship: "spouse", basis: "joint_return_spouse", client: { filing_status: "married_filing_jointly" } },
+    { relationship: "business_owner", basis: "entity_officer", client: { client_type: "business", business_name: "Sample Shop" } }
+  ].each do |scenario|
+    it "lets the #{scenario.fetch(:relationship)} see the same bill the portal presents" do
+      portal_on!
+      link = as_tax_staff(organization) do
+        tax_client.update!(scenario.fetch(:client))
+        TaxClientAccountLink.create!(organization: organization, tax_client: tax_client, user: portal_user,
+          relationship: scenario.fetch(:relationship), authorization_basis: scenario.fetch(:basis),
+          invited_email: "different@example.test", status: "active", accepted_at: Time.current)
+      end
+      expect(preview).to include("method" => "portal", "show_return" => true)
+      send_bill
+      expect(response.parsed_body.dig("bill_delivery", "portal_shown")).to be(true)
+      expect(as_tax_staff(organization) do
+        TaxPortal::BillPresenter.new(link: link, tax_client: tax_client, returns: [ tax_return ]).bill(tax_return.reload)
+      end).to include(balance_cents: 15_000, status: "due")
+    end
+  end
+
+  it "refuses archived clients before displaying a print option" do
+    plan = preview
+    as_tax_staff(organization) { tax_client.update!(archived_at: Time.current, email: nil) }
+    get path, headers: tax_sign_in(preparer)
+    expect(response.parsed_body).to include("code" => "bill_client_archived", "error" => /back from the archive/)
+    send_bill(plan: plan)
+    expect(response.parsed_body).to include("code" => "bill_client_archived")
+    expect(notices).to be_empty
+  end
+
+  it "warns about an unusable address on an older record" do
+    as_tax_staff(organization) { tax_client.update_column(:email, "unusable") }
+    expect(preview).to include("method" => "pdf", "recipient_email" => nil, "skip_reason" => "email_address_unusable")
+    send_bill
+    expect(notices.sole).to have_attributes(status: "skipped", recipient_email: nil)
+    expect(TaxReturns::StageNotice).not_to have_received(:schedule_deliveries)
+  end
+
+  it "records a staged email as skipped when the delivery would include a PDF" do
+    allow(StagingOutboundPolicy).to receive(:staging?).and_return(true)
+    expect(preview).to include("skip_reason" => "bill_pdf_attachments_off")
+    send_bill
+    expect(notices.sole.skip_reason).to eq("bill_pdf_attachments_off")
+    expect(PortalNotifications::Transport).not_to have_received(:deliver)
+  end
+
+  it "labels test capture before confirmation, while waiting and after capture" do
+    allow(PortalNotifications::Transport).to receive(:capture?).and_return(true)
+    allow(PortalNotifications::Transport).to receive(:deliver).and_return({ "captured" => true })
+    expect(preview).to include("test_capture" => true)
+    send_bill
+    expect(response.parsed_body.dig("bill_delivery", "last")).to include("status" => "pending", "test_capture" => true)
+    expect(TaxReturns::StageNotice.payload(notices.sole)[:test_capture]).to be(true)
+    expect(deliver(notices.sole)).to eq(:sent)
+    expect(TaxReturns::BillDelivery.outcome(notices.sole, TaxReturns::Bill.for(tax_return))[:status]).to eq("captured")
+  end
+
+  it "recovers a missing job in the sweep and retries a failed PDF email with the attachment and same provider key" do
+    allow(PortalNotifications::Transport).to receive(:deliver).and_invoke(
+      ->(*) { raise IOError }, ->(*) { { "id" => "accepted" } }
+    )
+    send_bill
+    notice = notices.sole
+    after_grace = notice.deliver_after + TaxStageNoticeSweepJob::GRACE + 1.second
+    expect { TaxStageNoticeSweepJob.perform_now(now: after_grace) }.to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      .with(organization.id, notice.id)
+    expect(deliver(notice)).to eq(:retry)
+    retry_at = notices.sole.next_attempt_at + 1.second
+    expect(TaxReturns::StageNoticeDelivery.run!(organization_id: organization.id, notice_id: notice.id, now: retry_at)).to eq(:sent)
+    expect(PortalNotifications::Transport).to have_received(:deliver).with(
+      hash_including(attachments: [ hash_including(filename: "tax-bill.pdf") ]), idempotency_key: "tax-stage-notice-#{notice.id}"
+    ).twice
   end
 
   it "checks portal access again before delivery and never falls back to an attachment" do
@@ -212,6 +392,17 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(as_tax_staff(organization) { tax_return.reload }).to have_attributes(bill_shared: false, portal_visible: false, bill_due_on: nil)
   end
 
+  it "rolls back the bill and notices and schedules no job if the staff audit fails" do
+    own_login!
+    plan = preview
+    allow(TaxAuditLog).to receive(:append!).and_call_original
+    allow(TaxAuditLog).to receive(:append!).with(hash_including(event_category: "mutation")).and_raise(ActiveRecord::StatementInvalid)
+    expect { send_bill(plan: plan) }.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+    expect(response).to have_http_status(:service_unavailable)
+    expect(notices).to be_empty
+    expect(as_tax_staff(organization) { tax_return.reload }).to have_attributes(bill_shared: false, portal_visible: false, bill_due_on: nil)
+  end
+
   it "records changes against the sent bill and won't send when the balance is zero" do
     send_bill
     notice = notices.sole
@@ -229,6 +420,47 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(notices.size).to eq(1)
   end
 
+  it "flows long, multilingual bill details to a second page and uses the letter subject" do
+    as_tax_staff(organization) do
+      tax_client.update!(first_name: "美咲", last_name: "Wiśniewska")
+      tax_return.update!(return_type: "notice", form_type: "Earlier subject · #{"e" * 32}", letter_subject: "Income tax letter")
+      TaxPracticeSetting.current_for(organization).update!(
+        firm_address: Array.new(8, "100 Example Road, Hagåtña").join("\n"), firm_hours: "Monday to Friday",
+        payment_instructions: ([ "お支払い" ] + (1..53).map { |n| "Payment step #{n}." }).join("\n")
+      )
+    end
+    get "#{path}/pdf", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:ok), response.body.first(100)
+    pages = PDF::Reader.new(StringIO.new(response.body)).pages
+    expect(pages.size).to eq(2)
+    text = pages.map(&:text).join("\n")
+    expect(text).to include("美咲", "Wiśniewska", "Hagåtña", "Monday to Friday", "Income tax letter", "お支払い", "Payment step 53.")
+    expect(text).not_to include("Earlier subject", "Pay by", "e" * 32)
+  end
+
+  it "omits missing contact details and pay-by dates and labels a waived fee" do
+    as_tax_staff(organization) do
+      tax_return.update!(payment_status: "waived", bill_due_on: due_on)
+      TaxPracticeSetting.current_for(organization).update!(firm_phone: nil, firm_email: nil, payment_instructions: nil)
+    end
+    get "#{path}/pdf", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:ok)
+    text = pdf_text(response.body)
+    expect(text).to include("Sample Office", "Sample Filer", "Fee waived")
+    expect(text).not_to include("Pay by", "How to pay", "$150.00")
+  end
+
+  it "gives a plain response to a PDF failure and rolls back a print confirmation" do
+    as_tax_staff(organization) { tax_client.update!(email: nil) }
+    allow(PdfUnicodeFont).to receive(:document).and_raise(Prawn::Errors::CannotFit)
+    get "#{path}/pdf", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("error" => "The bill couldn’t be opened as a PDF. Try again.")
+    send_bill
+    expect(response.parsed_body).to include("code" => "bill_pdf_unrenderable")
+    expect(notices).to be_empty
+  end
+
   it "keeps direct billing and Invoices exclusive, including a live invoice left behind by unlinking" do
     admin = create(:user, organization: organization, company: create(:company, organization: organization), role: :org_admin, clerk_id: "user_bill_admin")
     tax_grant!(admin, organization)
@@ -243,8 +475,13 @@ RSpec.describe "Tax return bill delivery", type: :request do
     delete link_path, headers: tax_sign_in(admin)
     expect(response).to have_http_status(:ok)
     send_bill
-    expect(response.parsed_body).to include("code" => "bill_invoice_unlinked")
+    expect(response.parsed_body).to include("code" => "bill_invoice_unlinked", "error" => /delete the draft/)
+    draft.archive!(actor: admin)
+    expect(as_tax_staff(organization) { TaxReturns::BillDelivery.detached_invoice_message(tax_return) }).to be_nil
+    draft.restore!(actor: admin)
     draft.issue!(actor: admin)
+    send_bill
+    expect(response.parsed_body).to include("code" => "bill_invoice_unlinked", "error" => /void the invoice/)
     draft.void!(actor: admin, reason: "Billing from the return")
     send_bill
     expect(response).to have_http_status(:ok), response.body
