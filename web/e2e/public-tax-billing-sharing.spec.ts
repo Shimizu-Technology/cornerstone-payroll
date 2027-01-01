@@ -298,6 +298,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const panel = page.getByRole('region', { name: 'Invoice', exact: true });
       await panel.getByRole('button', { name: 'Make the draft invoice' }).click();
       await expect(panel.getByText(/The draft invoice is made. Nothing has been sent yet/)).toBeVisible();
+      await page.getByRole('button', { name: 'Show payments' }).click();
       await expect(page.getByText(/its payments are recorded on the invoice, in one place/)).toBeVisible();
       await expect(page.getByRole('button', { name: 'Record a payment' })).toHaveCount(0);
       await shot(page, 'draft-made', width, panel);
