@@ -217,7 +217,7 @@ for (const viewport of [PHONE, { width: 1280, height: 800 }]) {
     await expect(page.getByRole('button', { name: /Sample Taxpayer.*Tax client/ })).toBeVisible();
     await page.getByRole('button', { name: /Sample Taxpayer.*Tax return/ }).click();
     await expect(page).toHaveURL(/\/tax\/returns\/71$/);
-    await expect(page.getByRole('heading', { level: 1, name: /Sample Taxpayer/ })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: /2026.*Form 1040/ })).toBeVisible();
 
     await find.click();
     await input.fill('DRT-EXAMPLE-143');
