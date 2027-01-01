@@ -17,7 +17,7 @@ const CAPABILITIES: Record<Role, string[]> = {
 
 const CLIENTS = ['Harbor Finch Kitchen', 'Coral Path Bakery', 'Latte Stone Coffee', 'Reef Line Charters', 'Sunset Point Grill', 'Banyan Hardware'];
 
-async function mockApi(page: Page, role: Role, firstCompany: Record<string, unknown> = {}) {
+async function mockApi(page: Page, role: Role, firstCompany: Record<string, unknown> = {}, clientCompanyCount = 1) {
   const isClient = role === 'client';
   const companies = CLIENTS.map((name, index) => ({
     id: 14 + index,
@@ -45,18 +45,26 @@ async function mockApi(page: Page, role: Role, firstCompany: Record<string, unkn
           role,
           organization_id: 1,
           company_id: 14,
-          client_access_level: isClient ? 'manager' : null,
+          client_access_level: isClient ? (clientCompanyCount > 1 ? 'viewer' : 'manager') : null,
           capabilities: CAPABILITIES[role],
           assigned_company_ids: companies.map((company) => company.id),
         },
       };
     } else if (path.endsWith('/companies')) {
       body = {
-        companies: isClient ? companies.slice(0, 1) : companies,
+        companies: isClient ? companies.slice(0, clientCompanyCount) : companies,
         current_company_id: 14,
         can_manage_clients: !isClient,
-        can_switch_company: !isClient,
+        can_switch_company: !isClient || clientCompanyCount > 1,
       };
+    } else if (path.endsWith('/client/reports/dashboard')) {
+      body = { stats: { active_employees: 6, total_employees: 6, recent_payrolls: [] } };
+    } else if (path.endsWith('/client/documents')) {
+      body = { data: [], meta: { total_count: 0 } };
+    } else if (path.endsWith('/client/pay_periods')) {
+      body = { pay_periods: [], open_period: null };
+    } else if (path.endsWith('/client/dashboard_summary')) {
+      body = { data: { enabled: false } };
     } else if (path.endsWith('/remittance_queue/availability')) {
       body = { available: false };
     }
@@ -123,6 +131,7 @@ test.describe('Payroll menu on a computer', () => {
     await page.getByRole('button', { name: 'Find a page or client…' }).click();
     const dialog = page.getByRole('dialog', { name: 'Find a page or client' });
     const input = dialog.getByRole('textbox', { name: 'Find a page or client' });
+    await expect(input).toHaveAttribute('placeholder', 'Type a page, a client, or a word like “printer”');
     await input.fill('printer');
     await expect(dialog.getByRole('button', { name: /^Check printing setup/ })).toBeVisible();
     await input.fill('Standing Changes');
@@ -164,6 +173,57 @@ test.describe('Payroll menu on a computer', () => {
     await expect(page.locator('[data-nav-fold]')).toHaveCount(0);
   });
 });
+
+for (const width of [390, 1280]) {
+  test(`a client viewer can find pages and choose between two companies at ${width}px`, async ({ page }) => {
+    const prefix = process.env.CAPTURE_PREFIX ?? 'after-';
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await mockApi(page, 'client', {}, 2);
+    await page.goto('/app');
+    const openMenu = page.getByRole('button', { name: 'Open navigation', exact: true });
+    await expect(page.getByText('No payroll needs your approval right now.')).toBeVisible();
+    if (width === 390) {
+      if (prefix !== 'before-') await expect(page.getByRole('button', { name: 'Find a page', exact: true })).toBeVisible();
+      await openMenu.click();
+    }
+
+    const nav = page.getByRole('navigation', { name: 'Main menu' });
+    const trigger = nav.getByRole('button', { name: /^Your compan.*Harbor Finch Kitchen/ });
+    await expect(trigger).toBeVisible();
+    const screenshot = async (state: 'closed' | 'open') => {
+      if (process.env.CAPTURE_EVIDENCE === '1') {
+        const dir = process.env.EVIDENCE_DIR ?? 'test-results/evidence';
+        await page.screenshot({ path: `${dir}/${prefix}${width}-company-switcher-${state}.png`, animations: 'disabled' });
+      }
+    };
+    await screenshot('closed');
+    await trigger.press('Enter');
+    await expect(nav.getByRole('button', { name: 'Coral Path Bakery', exact: true })).toBeVisible();
+    await screenshot('open');
+    if (prefix === 'before-') return;
+
+    await expect(trigger).toContainText('Your companies (2)');
+    await expect(trigger.getByText('Switch', { exact: true })).toBeVisible();
+    const list = nav.getByRole('group', { name: 'Your companies' });
+    await expect(list.getByText('Production clients')).toHaveCount(0);
+    await expect(list.getByRole('searchbox')).toHaveCount(0);
+    await expect(list.getByRole('button', { name: 'Harbor Finch Kitchen', exact: true })).toBeFocused();
+    await expect(list.getByRole('button', { name: 'Coral Path Bakery', exact: true })).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
+
+    await page.keyboard.press('Escape');
+    await expect(list).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    const find = page.getByRole('button', { name: 'Find a page…', exact: true });
+    await find.click();
+    const dialog = page.getByRole('dialog', { name: 'Find a page', exact: true });
+    await expect(dialog.getByRole('textbox', { name: 'Find a page', exact: true })).toHaveAttribute('placeholder', 'Find a page…');
+    await expect(page.getByRole('button', { name: /Find a page or client/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    if (width === 390) await expect(openMenu).toBeVisible();
+  });
+}
 
 test.describe('Time & shifts for a client without time tracking', () => {
   // A restaurant that sends hours in a file: no phone clock, no AIRE connection.

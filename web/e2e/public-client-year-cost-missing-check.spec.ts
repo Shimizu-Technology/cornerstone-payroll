@@ -238,8 +238,8 @@ for (const viewport of VIEWPORTS) {
         await expect.poll(() => scrolled(page)).toBe(0);
       }
 
-      await page.getByRole('button', { name: 'Find a page or client' }).first().click();
-      await page.getByRole('textbox', { name: 'Find a page or client' }).fill('check');
+      await page.getByRole('button', { name: /^Find a page…?$/ }).first().click();
+      await page.getByRole('textbox', { name: 'Find a page' }).fill('check');
       await shot(page, 'find-check', viewport.width);
       if (!after) return;
       await page.getByRole('button', { name: /A check didn't arrive\?/ }).click();

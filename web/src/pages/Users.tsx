@@ -8,13 +8,14 @@ import { useState, useEffect, useCallback, useId, useRef, type Dispatch, type Se
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
-import { Plus, Check, X, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown, MoreHorizontal } from 'lucide-react';
+import { Plus, Check, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown, MoreHorizontal } from 'lucide-react';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
-import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import {
@@ -267,6 +268,7 @@ export function Users() {
 
   // Edit user
   const [editingId, setEditingId] = useState<number | null>(null);
+  const editOpener = useRef<HTMLButtonElement | null>(null);
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('employee');
   const [editClientAccess, setEditClientAccess] = useState<ClientAccessLevel>('manager');
@@ -287,7 +289,8 @@ export function Users() {
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   // A time supervisor's role is fixed (invited from Roles & access): its option
   // comes from the saved account, not the editor's draft, so it always shows.
-  const editOriginalRole = users.find((candidate) => candidate.id === editingId)?.role;
+  const editingUser = users.find((candidate) => candidate.id === editingId);
+  const editOriginalRole = editingUser?.role;
   const editRoleOptions = roleOptions.filter((role) =>
     (role.value !== 'website_editor' && !role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value))
     || editRole === role.value || editOriginalRole === role.value);
@@ -313,8 +316,8 @@ export function Users() {
 
   // keepFeedback refreshes the list without touching a result the caller just
   // showed; a failure is returned so the caller can add it to that result.
-  const fetchUsers = useCallback(async ({ keepFeedback = false }: { keepFeedback?: boolean } = {}): Promise<string | null> => {
-    setIsLoading(true);
+  const fetchUsers = useCallback(async ({ keepFeedback = false, showLoading = true }: { keepFeedback?: boolean; showLoading?: boolean } = {}): Promise<string | null> => {
+    if (showLoading) setIsLoading(true);
     if (!keepFeedback) setError(null);
     try {
       const response = await usersApi.list();
@@ -325,7 +328,7 @@ export function Users() {
       if (!keepFeedback) setError(message);
       return message;
     } finally {
-      setIsLoading(false);
+      if (showLoading) setIsLoading(false);
     }
   }, [setError]);
 
@@ -502,7 +505,8 @@ export function Users() {
   };
 
   // --- Edit user ---
-  const handleStartEdit = (user: User): void => {
+  const handleStartEdit = (user: User, opener: HTMLButtonElement): void => {
+    editOpener.current = opener;
     const activeGrant = user.active_tax_staff_access_grant ?? null;
     setEditingId(user.id);
     setEditName(user.name);
@@ -522,7 +526,6 @@ export function Users() {
 
   const handleSaveEdit = async (): Promise<void> => {
     if (!editingId || !editName.trim()) { setEditError('Name is required'); return; }
-    const editingUser = users.find(user => user.id === editingId);
 
     let nextGrantTaxUserId: number | null = editOpenedTaxUserId;
     let grantChanged = false;
@@ -602,7 +605,8 @@ export function Users() {
       setEditOpenedTaxUserId(null);
       setEditOpenedGrantUpdatedAt(null);
       notify({ tone: 'success', message: 'User access saved.' });
-      fetchUsers();
+      // Keep the Edit button mounted while the saved list refreshes so focus returns to it.
+      void fetchUsers({ showLoading: false });
     } catch (err) {
       if (isReverificationCancelledError(err)) {
         setEditError(STEP_UP_CANCELLED_MESSAGE);
@@ -893,7 +897,8 @@ export function Users() {
     selectedIds: number[],
     setSelectedIds: Dispatch<SetStateAction<number[]>>,
     role: UserRole,
-    summaryLabel?: string
+    summaryLabel?: string,
+    singleColumn = false,
   ) => {
     if (companiesLoadError && availableCompanies.length === 0) {
       return (
@@ -916,20 +921,20 @@ export function Users() {
     if (groups.production.length + groups.practice.length + groups.unavailable.length === 0) {
       return <p className="text-sm text-neutral-500">No payroll clients available.</p>;
     }
-    const grid = 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3';
+    const grid = singleColumn ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3';
     const refreshing = isLoadingCompanies && availableCompanies.length > 0;
 
     return (
       <div className="space-y-4" aria-busy={refreshing || undefined}>
         {groups.production.length > 0 && (
           <section>
-            <h4 className="mb-2 text-xs font-bold text-neutral-600">Production clients</h4>
+            <h4 className="mb-2 text-xs font-bold text-neutral-600">Clients</h4>
             <div className={grid}>{groups.production.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
           </section>
         )}
         {role !== 'website_editor' && <section>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-xs font-bold text-neutral-600">Test / practice workspaces</h4>
+            <h4 className="text-xs font-bold text-neutral-600">Practice copies</h4>
             <div className="flex items-center gap-2">
               <span role="status" className="text-xs text-neutral-500">{refreshing ? 'Checking for updates…' : ''}</span>
               <Button size="sm" variant="ghost" onClick={() => void loadCompanies()} disabled={isLoadingCompanies} aria-label="Refresh test and practice workspaces">
@@ -1137,82 +1142,54 @@ export function Users() {
                       <UserCircle className="h-5 w-5" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      {editingId === user.id ? (
-                        <div className="space-y-3">
-                          <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor' || user.role === 'website_editor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
-                            {editRoleOptions.map((role) => (
-                              <option key={role.value} value={role.value}>{role.label}</option>
-                            ))}
-                          </Select>
-                          {editRole === 'client' && <ClientAccessField value={editClientAccess} onChange={setEditClientAccess} disabled={isSavingEdit} />}
-                          {renderTaxGrantEditPanel(user)}
-                          {user.practice_company_id ? renderPracticeLoginPanel(user) : needsClientAssignment(editRole) ? renderClientAssignmentPicker(editClientIds, setEditClientIds, editRole) : (
-                            <p className="rounded-xl bg-neutral-50 p-3 text-sm text-neutral-500">
-                              This role does not use payroll client assignments. Saving will clear any existing client assignments.
-                            </p>
-                          )}
-                          {editError && <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />}
-                          <MobileCardActions className="mt-0 grid grid-cols-2">
-                            <Button size="sm" onClick={handleSaveEdit} disabled={isSavingEdit}>
-                              <Check className="mr-1 h-4 w-4" />
-                              {isSavingEdit ? 'Saving...' : 'Save'}
-                            </Button>
-                            <Button size="sm" variant="outline" aria-label={`Cancel editing ${user.name} (${user.email})`} onClick={handleCancelEdit} disabled={isSavingEdit}>Cancel</Button>
-                          </MobileCardActions>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="flex flex-wrap items-center gap-2 break-words font-semibold text-neutral-950">
+                            {user.name}
+                            {user.platform_owner && <OwnerBadge />}
+                          </p>
+                          <p className="break-all text-sm text-neutral-500">{user.email}</p>
                         </div>
-                      ) : (
-                        <>
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="flex flex-wrap items-center gap-2 break-words font-semibold text-neutral-950">
-                                {user.name}
-                                {user.platform_owner && <OwnerBadge />}
-                              </p>
-                              <p className="break-all text-sm text-neutral-500">{user.email}</p>
-                            </div>
-                            <StatusBadges user={user} />
-                          </div>
-                          <div className="mt-4 grid grid-cols-2 gap-3">
-                            <MobileField label="Role" value={userRoleLabel(user)} />
-                            <MobileField label="Last active" value={user.last_active_at ? formatGuamDateTime(user.last_active_at, { second: undefined }) : '—'} />
-                          </div>
-                          <div className="mt-3">{renderAssignedCompanies(user)}</div>
-                          {/* On a phone, Edit and Resend stay out; the rarer actions sit under More, a
-                              <details> that opens in place so keyboards and screen readers reach every button by name. */}
-                          <div role="group" aria-label={`Actions for ${user.name}`} className="mt-4 grid grid-cols-2 gap-2">
-                            {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
-                              <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
-                                <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
-                                Resend
-                              </Button>
+                        <StatusBadges user={user} />
+                      </div>
+                      <div className="mt-4 grid grid-cols-2 gap-3">
+                        <MobileField label="Role" value={userRoleLabel(user)} />
+                        <MobileField label="Last active" value={user.last_active_at ? formatGuamDateTime(user.last_active_at, { second: undefined }) : '—'} />
+                      </div>
+                      <div className="mt-3">{renderAssignedCompanies(user)}</div>
+                      {/* On a phone, Edit and Resend stay out; the rarer actions sit under More, a
+                          <details> that opens in place so keyboards and screen readers reach every button by name. */}
+                      <div role="group" aria-label={`Actions for ${user.name}`} className="mt-4 grid grid-cols-2 gap-2">
+                        {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={event => handleStartEdit(user, event.currentTarget)}>Edit</Button>}
+                        {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
+                          <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
+                            <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
+                            Resend
+                          </Button>
+                        )}
+                        <details data-user-more className="group col-span-2" onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
+                          <summary aria-label={`More actions for ${user.name}`} className="inline-flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-lg border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 [&::-webkit-details-marker]:hidden">
+                            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />More
+                          </summary>
+                          <div className="mt-2 grid grid-cols-1 gap-2">
+                            <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
+                            {managementAction(user)}
+                            {recoveryAction(user)}
+                            {twoStepAction(user)}
+                            {moveAction(user, 'compact')}
+                            {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
+                              <>
+                                <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
+                                  {user.active === false ? 'Activate' : 'Deactivate'}
+                                </Button>
+                                <Button size="sm" variant="ghost" className="text-danger-700" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
+                                  Delete
+                                </Button>
+                              </>
                             )}
-                            <details data-user-more className="group col-span-2" onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
-                              <summary aria-label={`More actions for ${user.name}`} className="inline-flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-lg border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 [&::-webkit-details-marker]:hidden">
-                                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />More
-                              </summary>
-                              <div className="mt-2 grid grid-cols-1 gap-2">
-                                <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
-                                {managementAction(user)}
-                                {recoveryAction(user)}
-                                {twoStepAction(user)}
-                                {moveAction(user, 'compact')}
-                                {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
-                                  <>
-                                    <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
-                                      {user.active === false ? 'Activate' : 'Deactivate'}
-                                    </Button>
-                                    <Button size="sm" variant="ghost" className="text-danger-700" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
-                                      Delete
-                                    </Button>
-                                  </>
-                                )}
-                              </div>
-                            </details>
                           </div>
-                        </>
-                      )}
+                        </details>
+                      </div>
                     </div>
                   </div>
                 </MobileRecordCard>
@@ -1234,34 +1211,19 @@ export function Users() {
                   <TableBody key={user.id} aria-label={user.name} className="divide-y-0 border-b border-neutral-200 last:border-b-0">
                     <TableRow id={`user-row-${user.id}`} tabIndex={-1} className={`border-b-0 ${personInView === user.id ? 'bg-primary-50 outline-none ring-2 ring-inset ring-primary-500' : 'outline-none'}`}>
                       <TableCell className="min-w-[11rem] whitespace-normal">
-                        {editingId === user.id ? (
-                          <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                        ) : (
-                          <span className="flex flex-wrap items-center gap-2 font-medium text-neutral-900">
-                            {user.name}
-                            {user.platform_owner && <OwnerBadge />}
-                          </span>
-                        )}
+                        <span className="flex flex-wrap items-center gap-2 font-medium text-neutral-900">
+                          {user.name}
+                          {user.platform_owner && <OwnerBadge />}
+                        </span>
                         <span className="mt-0.5 block break-all text-xs text-neutral-600">{user.email}</span>
                       </TableCell>
                       <TableCell className="min-w-[10rem] whitespace-normal">
-                        {editingId === user.id ? (
-                          <div className="space-y-2">
-                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor' || user.role === 'website_editor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
-                              {editRoleOptions.map((role) => (
-                                <option key={role.value} value={role.value}>{role.label}</option>
-                              ))}
-                            </Select>
-                            {editRole === 'client' && <ClientAccessField value={editClientAccess} onChange={setEditClientAccess} disabled={isSavingEdit} />}
-                          </div>
-                        ) : (
-                          <div>
-                            <span className="inline-flex items-center gap-1.5">
-                              {userRoleLabel(user)}
-                            </span>
-                            {renderAssignedCompanies(user)}
-                          </div>
-                        )}
+                        <div>
+                          <span className="inline-flex items-center gap-1.5">
+                            {userRoleLabel(user)}
+                          </span>
+                          {renderAssignedCompanies(user)}
+                        </div>
                       </TableCell>
                       <TableCell>
                         <StatusBadges user={user} />
@@ -1277,91 +1239,48 @@ export function Users() {
                     {/* Row actions get the row's full width, so none is cut off at 1280 (Dec 29 blind test). */}
                     <TableRow className={personInView === user.id ? 'bg-primary-50' : 'hover:bg-transparent'}>
                       <TableCell colSpan={4} className="whitespace-normal pt-0">
-                        {editingId === user.id ? (
-                          <div className="flex flex-wrap gap-2">
-                            <Button size="sm" onClick={handleSaveEdit} disabled={isSavingEdit}>
-                              <Check className="w-4 h-4 mr-1" />
-                              {isSavingEdit ? 'Saving...' : 'Save'}
+                        <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap gap-1.5 [&_button]:text-xs">
+                          <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
+                          {managementAction(user)}
+                          {recoveryAction(user)}
+                          {twoStepAction(user)}
+                          {moveAction(user, 'compact')}
+                          {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={event => handleStartEdit(user, event.currentTarget)}>Edit</Button>}
+                          {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleResendInvitation(user)}
+                              disabled={resendingId === user.id}
+                            >
+                              <RefreshCw className={`w-4 h-4 mr-1 ${resendingId === user.id ? 'animate-spin' : ''}`} />
+                              Resend
                             </Button>
-                            <Button size="sm" variant="ghost" aria-label={`Cancel editing ${user.name} (${user.email})`} onClick={handleCancelEdit} disabled={isSavingEdit}>
-                              <X className="w-4 h-4 mr-1" />Cancel
-                            </Button>
-                          </div>
-                        ) : (
-                          <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap gap-1.5 [&_button]:text-xs">
-                            <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
-                            {managementAction(user)}
-                            {recoveryAction(user)}
-                            {twoStepAction(user)}
-                            {moveAction(user, 'compact')}
-                            {!supportSession && !user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {!supportSession && user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleResendInvitation(user)}
-                                disabled={resendingId === user.id}
-                              >
-                                <RefreshCw className={`w-4 h-4 mr-1 ${resendingId === user.id ? 'animate-spin' : ''}`} />
-                                Resend
+                          )}
+                          {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
+                            <>
+                              <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
+                                {togglingId === user.id ? (
+                                  <span className="flex items-center"><div className="w-4 h-4 mr-1 animate-spin rounded-full border-2 border-neutral-300 border-t-neutral-600" />{user.active === false ? 'Activating...' : 'Deactivating...'}</span>
+                                ) : user.active === false ? (
+                                  <span className="flex items-center"><UserCheck className="w-4 h-4 mr-1" />Activate</span>
+                                ) : (
+                                  <span className="flex items-center text-danger-700"><UserX className="w-4 h-4 mr-1" />Deactivate</span>
+                                )}
                               </Button>
-                            )}
-                            {!supportSession && user.id !== currentUser?.id && !user.platform_owner && (
-                              <>
-                                <Button size="sm" variant="ghost" onClick={() => handleToggleActive(user)} disabled={togglingId === user.id || deletingId === user.id}>
-                                  {togglingId === user.id ? (
-                                    <span className="flex items-center"><div className="w-4 h-4 mr-1 animate-spin rounded-full border-2 border-neutral-300 border-t-neutral-600" />{user.active === false ? 'Activating...' : 'Deactivating...'}</span>
-                                  ) : user.active === false ? (
-                                    <span className="flex items-center"><UserCheck className="w-4 h-4 mr-1" />Activate</span>
-                                  ) : (
-                                    <span className="flex items-center text-danger-700"><UserX className="w-4 h-4 mr-1" />Deactivate</span>
-                                  )}
-                                </Button>
-                                <Button size="sm" variant="ghost" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
-                                  {deletingId === user.id ? (
-                                    <div className="w-4 h-4 animate-spin rounded-full border-2 border-red-300 border-t-red-600" />
-                                  ) : (
-                                    <span className="flex items-center text-danger-700"><Trash2 className="w-4 h-4 mr-1" />Delete</span>
-                                  )}
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                        {editingId === user.id && editError && (
-                          <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />
-                        )}
+                              <Button size="sm" variant="ghost" aria-label={`Delete user ${user.name} (${user.email})`} onClick={() => handleDeleteUser(user)} disabled={deletingId === user.id || togglingId === user.id}>
+                                {deletingId === user.id ? (
+                                  <div className="w-4 h-4 animate-spin rounded-full border-2 border-red-300 border-t-red-600" />
+                                ) : (
+                                  <span className="flex items-center text-danger-700"><Trash2 className="w-4 h-4 mr-1" />Delete</span>
+                                )}
+                              </Button>
+                            </>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
 
-                    {/* Inline edit details row */}
-                    {editingId === user.id && (
-                      <TableRow>
-                        <TableCell colSpan={4} className="bg-neutral-50 p-0">
-                          <div className="space-y-4 px-6 py-4">
-                            {renderTaxGrantEditPanel(user)}
-                            {user.practice_company_id ? renderPracticeLoginPanel(user) : needsClientAssignment(editRole) ? (
-                              <>
-                                <div className="mb-3 flex items-center justify-between">
-                                  <p className="text-sm font-medium text-neutral-700">
-                                    Payroll clients for <strong>{editName || user.name}</strong>
-                                  </p>
-                                  <span className="text-xs text-neutral-600">
-                                    {editClientIds.length} selected
-                                  </span>
-                                </div>
-
-                                {renderClientAssignmentPicker(editClientIds, setEditClientIds, editRole)}
-                              </>
-                            ) : (
-                              <p className="text-sm text-neutral-500">
-                                This role does not use payroll client assignments. Saving will clear any existing client assignments.
-                              </p>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )}
                   </TableBody>
                 ))}
               </Table>
@@ -1369,6 +1288,47 @@ export function Users() {
           </>
         )}
       </div>
+      {editingUser && (
+        <Dialog open returnFocusRef={editOpener} onOpenChange={open => { if (!open && !isSavingEdit) handleCancelEdit(); }}>
+          <DialogContent className="dialog-center-mobile flex max-h-[calc(100dvh-2rem)]! flex-col overflow-hidden! p-0! sm:max-h-[calc(100dvh-5rem)]!">
+            <DialogHeader className="shrink-0 border-b border-neutral-200 px-4 py-4 text-left sm:px-6">
+              <DialogTitle className="break-words">Edit access for {editingUser.name}</DialogTitle>
+              <DialogDescription className="break-all">{editingUser.email}</DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+              <Input label="Name" value={editName} onChange={e => setEditName(e.target.value)} />
+              <Select label="Role" value={editRole} disabled={Boolean(editingUser.practice_company_id) || !roleAssignable(editingUser.role) || editingUser.role === 'time_supervisor' || editingUser.role === 'website_editor'} onChange={e => handleEditRoleChange(e.target.value as UserRole)}>
+                {editRoleOptions.map(role => <option key={role.value} value={role.value}>{role.label}</option>)}
+              </Select>
+              {editRole === 'client' && <ClientAccessField value={editClientAccess} onChange={setEditClientAccess} disabled={isSavingEdit} />}
+              {renderTaxGrantEditPanel(editingUser)}
+              {editingUser.practice_company_id ? renderPracticeLoginPanel(editingUser) : needsClientAssignment(editRole) ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 break-words text-sm font-medium text-neutral-700">
+                      Payroll clients for <strong>{editName || editingUser.name}</strong>
+                    </p>
+                    <span className="text-xs text-neutral-600">{editClientIds.length} selected</span>
+                  </div>
+                  {renderClientAssignmentPicker(editClientIds, setEditClientIds, editRole, undefined, true)}
+                </>
+              ) : (
+                <p className="rounded-xl bg-neutral-50 p-3 text-sm text-neutral-500">
+                  This role does not use payroll client assignments. Saving will clear any existing client assignments.
+                </p>
+              )}
+            </div>
+            {editError && <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />}
+            <DialogFooter className="shrink-0 flex-row justify-end gap-2 space-x-0 border-t border-neutral-200 px-4 py-3 sm:px-6">
+              <Button variant="outline" onClick={handleCancelEdit} disabled={isSavingEdit}>Cancel</Button>
+              <Button onClick={handleSaveEdit} disabled={isSavingEdit}>
+                <Check className="mr-1 h-4 w-4" aria-hidden="true" />
+                {isSavingEdit ? 'Saving...' : 'Save'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {managementUser && <ClientManagementDialog key={managementUser.id} accountant={managementUser} onClose={() => setManagementUser(null)} />}
       {moveUser && (
         <MovePracticeLoginDialog

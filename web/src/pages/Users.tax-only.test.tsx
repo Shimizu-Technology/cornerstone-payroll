@@ -158,13 +158,14 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const table = screen.getByRole('table');
     const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Taylor Tax' }));
 
-    const taxRoleSelect = within(table).getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement;
-    const taxUserIdInput = within(table).getByLabelText('Tax User ID') as HTMLInputElement;
+    const taxRoleSelect = editor.getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement;
+    const taxUserIdInput = editor.getByLabelText('Tax User ID') as HTMLInputElement;
     expect(taxRoleSelect.value).toBe('admin');
     expect(taxUserIdInput.value).toBe('901');
     expect(
-      within(table).getByText(
+      editor.getByText(
         'Changing this after the staff member has signed in to Cornerstone Tax requires an administrator to unlink their Tax account first.',
       ),
     ).toBeTruthy();
@@ -172,7 +173,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     // Invalid Tax User ID is refused before calling the API.
     await user.clear(taxUserIdInput);
     await user.type(taxUserIdInput, 'abc');
-    await user.click(within(table).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: /Save/ }));
     expect(mocks.taxStaffAccessGrants.update).not.toHaveBeenCalled();
     expect(mocks.users.updateWithToken).not.toHaveBeenCalled();
 
@@ -180,7 +181,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     await user.selectOptions(taxRoleSelect, 'employee');
     await user.clear(taxUserIdInput);
     await user.type(taxUserIdInput, '955');
-    await user.click(within(table).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: /Save/ }));
 
     expect(mocks.users.update).not.toHaveBeenCalled();
     expect(mocks.users.updateWithToken).toHaveBeenCalledWith('', 9, {
@@ -206,11 +207,12 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const table = screen.getByRole('table');
     const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Taylor Tax' }));
 
-    const nameInput = within(table).getByDisplayValue('Taylor Tax');
+    const nameInput = editor.getByDisplayValue('Taylor Tax');
     await user.clear(nameInput);
     await user.type(nameInput, 'Taylor Updated');
-    await user.click(within(table).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: /Save/ }));
 
     expect(mocks.users.update).toHaveBeenCalledWith(9, {
       name: 'Taylor Updated',
@@ -273,22 +275,23 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const table = screen.getByRole('table');
     const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Taylor Tax' }));
 
-    const taxRoleSelect = within(table).getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement;
+    const taxRoleSelect = editor.getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement;
     await user.selectOptions(taxRoleSelect, 'employee');
-    await user.click(within(table).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: /Save/ }));
 
     expect(
-      await within(table).findByText(
+      await editor.findByText(
         'Tax staff access grant was modified by another administrator. The latest values have been loaded—review them and save again.',
       ),
     ).toBeTruthy();
-    expect((within(table).getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement).value).toBe('employee');
-    expect((within(table).getByLabelText('Tax User ID') as HTMLInputElement).value).toBe('977');
+    expect((editor.getByRole('combobox', { name: 'Tax staff role' }) as HTMLSelectElement).value).toBe('employee');
+    expect((editor.getByLabelText('Tax User ID') as HTMLInputElement).value).toBe('977');
 
     // Review and save again with the refreshed snapshot timestamp.
-    await user.selectOptions(within(table).getByRole('combobox', { name: 'Tax staff role' }), 'admin');
-    await user.click(within(table).getByRole('button', { name: /Save/ }));
+    await user.selectOptions(editor.getByRole('combobox', { name: 'Tax staff role' }), 'admin');
+    await user.click(editor.getByRole('button', { name: /Save/ }));
 
     expect(mocks.users.updateWithToken).toHaveBeenNthCalledWith(2, '', 9, {
       name: 'Taylor Tax',
@@ -333,10 +336,11 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const table = screen.getByRole('table');
     const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
-    await user.selectOptions(within(table).getByRole('combobox', { name: 'Tax staff role' }), 'employee');
-    await user.click(within(table).getByRole('button', { name: /Save/ }));
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Taylor Tax' }));
+    await user.selectOptions(editor.getByRole('combobox', { name: 'Tax staff role' }), 'employee');
+    await user.click(editor.getByRole('button', { name: /Save/ }));
 
-    expect(await within(table).findByText(/fresh sign-in check, and it wasn't completed/)).toBeTruthy();
+    expect(await editor.findByText(/fresh sign-in check, and it wasn't completed/)).toBeTruthy();
   });
 
   it('hides Tax-Only Staff invitations and Tax grant controls from a plain Payroll admin', async () => {
@@ -354,13 +358,14 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const table = screen.getByRole('table');
     const row = within(table).getAllByRole('rowgroup').find((candidate) => within(candidate).queryByText('tax-only@example.test')) as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
-    expect(within(table).queryByRole('combobox', { name: 'Tax staff role' })).toBeNull();
-    expect(within(table).queryByLabelText('Tax User ID')).toBeNull();
+    const editor = within(screen.getByRole('dialog', { name: 'Edit access for Taylor Tax' }));
+    expect(editor.queryByRole('combobox', { name: 'Tax staff role' })).toBeNull();
+    expect(editor.queryByLabelText('Tax User ID')).toBeNull();
 
-    const nameInput = within(table).getByDisplayValue('Taylor Tax');
+    const nameInput = editor.getByDisplayValue('Taylor Tax');
     await user.clear(nameInput);
     await user.type(nameInput, 'Taylor Renamed');
-    await user.click(within(table).getByRole('button', { name: /Save/ }));
+    await user.click(editor.getByRole('button', { name: /Save/ }));
     expect(mocks.users.update).toHaveBeenCalledWith(9, { name: 'Taylor Renamed', role: 'tax_only', company_ids: [] });
     expect(mocks.users.updateWithToken).not.toHaveBeenCalled();
   });

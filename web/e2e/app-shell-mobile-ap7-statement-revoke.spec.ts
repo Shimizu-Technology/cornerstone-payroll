@@ -69,7 +69,7 @@ for (const viewport of VIEWPORTS) {
       await page.setViewportSize(viewport);
     });
 
-    test('turns off an active link with a reason and shows it Revoked at once', async ({ page }) => {
+    test('turns off an active link with a reason and shows it as turned off at once', async ({ page }) => {
       const revokes: unknown[] = [];
       await mockPhoneLayoutApi(page);
       await page.route('**/api/v1/admin/timekeeping_statements', (route) =>
@@ -90,8 +90,8 @@ for (const viewport of VIEWPORTS) {
       await expect(links.getByText('Active')).toBeVisible();
       await expect(links.getByText('Expired')).toBeVisible();
       await expect(links.getByText('Used up')).toBeVisible();
-      await expect(links.getByRole('button', { name: /Revoke the/ })).toHaveCount(1);
-      const revokeButton = links.getByRole('button', { name: 'Revoke the Nov 27, 2026 link' });
+      await expect(links.getByRole('button', { name: /Turn off this link for/ })).toHaveCount(1);
+      const revokeButton = links.getByRole('button', { name: 'Turn off this link for Nov 27, 2026' });
       await revokeButton.scrollIntoViewIfNeeded();
       if (viewport.width === 390) expect((await revokeButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
       await expectNoSidewaysScroll(page);
@@ -101,25 +101,25 @@ for (const viewport of VIEWPORTS) {
       await revokeButton.click();
       const reason = dialog.getByLabel('Why turn it off?');
       await expect(reason).toBeVisible();
-      await dialog.getByRole('button', { name: 'Revoke link' }).click();
+      await dialog.getByRole('button', { name: 'Turn off this link' }).click();
       await expect(dialog.getByText("Say why you're turning off this link.")).toBeVisible();
       expect(revokes).toHaveLength(0);
       await reason.fill('Sent to the wrong worker');
       if (viewport.width === 390) {
-        for (const name of ['Keep link', 'Revoke link']) {
+        for (const name of ['Keep link', 'Turn off this link']) {
           expect((await dialog.getByRole('button', { name }).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
         }
       }
-      await dialog.getByRole('button', { name: 'Revoke link' }).scrollIntoViewIfNeeded();
+      await dialog.getByRole('button', { name: 'Turn off this link' }).scrollIntoViewIfNeeded();
       await expectNoSidewaysScroll(page);
       await capture(page, '02-revoke-reason-form', viewport.width);
 
-      await dialog.getByRole('button', { name: 'Revoke link' }).click();
-      await expect(links.getByText('Revoked')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Turn off this link' }).click();
+      await expect(links.getByText('Turned off', { exact: true })).toBeVisible();
       expect(revokes).toEqual([{ reason: 'Sent to the wrong worker' }]);
-      await expect(links.getByRole('button', { name: /Revoke/ })).toHaveCount(0);
+      await expect(links.getByRole('button', { name: /Turn off this link/ })).toHaveCount(0);
       await expect(dialog.getByText('Turned off the Nov 27, 2026 link for Kai Reyes. It no longer opens.')).toBeVisible();
-      await links.getByText('Revoked').scrollIntoViewIfNeeded();
+      await links.getByText('Turned off', { exact: true }).scrollIntoViewIfNeeded();
       await expectNoSidewaysScroll(page);
       await expectBlind(page);
       await capture(page, '03-link-revoked', viewport.width);
