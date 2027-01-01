@@ -160,11 +160,11 @@ def render_body(collected, instants, run_url):
     lines = [
         AUTOMATION_MARKER,
         '',
-        f'The nightly time-shift run moves the Ruby clock forward and re-runs the backend suite. '
+        f'The nightly time-shift run moves the Ruby and PostgreSQL clocks forward and re-runs the backend suite. '
         f'{total} example failure(s) across {sum(1 for f, _ in collected.values() if f)} of {len(collected)} shifted date(s).',
         '',
-        'A failure here is either a spec or code that quietly depends on today\'s date (a time bomb) or a '
-        'Ruby/database clock mismatch, because only the Ruby clock is shifted. Compare with a normal run first. '
+        'A failure here may come from a spec or app code that depends on today\'s date. '
+        'Compare with a normal run first. A spec that overrides the Ruby clock can still disagree with PostgreSQL. '
         'This issue is report-only and never blocks a pull request.',
         '',
     ]

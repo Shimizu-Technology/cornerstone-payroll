@@ -1,9 +1,9 @@
 name: Time shift
 run-name: Time shift ${{ github.event_name }}
 
-# Report-only nightly run: the backend suite with the Ruby clock moved to the next
-# Jan 6, the next Mar 1 and Jan 1 of next year, to find specs and code that quietly
-# depend on today's date. Failures open or update one `time-bomb` issue. This
+# Report-only nightly run: the backend suite with the Ruby and PostgreSQL clocks
+# moved to the next Jan 6, the next Mar 1 and Jan 1 of next year, to find specs and
+# code that depend on today's date. Failures open or update one `time-bomb` issue. This
 # workflow has no pull_request or merge_group trigger, is not a required check,
 # and keeps its jobs green on spec failures so it can never block a PR.
 on:
@@ -48,28 +48,11 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.clock.outputs.matrix) }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 40
+    timeout-minutes: 60  # Match regular backend CI. Recent nightly groups reached 39 minutes.
     permissions:
       contents: read
       # Pulls the CI postgres mirror from this repo's GHCR.
       packages: read
-    services:
-      postgres:
-        # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
-        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-          POSTGRES_INITDB_ARGS: "--nosync"
-        ports: ["127.0.0.1:5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s --health-timeout 5s --health-retries 5
-          --mount type=tmpfs,destination=/var/lib/postgresql/data
     defaults:
       run:
         working-directory: api
@@ -87,6 +70,7 @@ jobs:
       # the instant it really installed next to its results; the reporter compares them.
       SPEC_FUTURE_CLOCK_AT: ${{ matrix.at }}
       SPEC_FUTURE_CLOCK_REPORT: ${{ github.workspace }}/tmp/quality-rspec/results/future-clock
+      POSTGRES_CID_NAME: time-shift-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}.cid
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -101,10 +85,39 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
           sudo apt-get install -y --no-install-recommends libvips-tools
-      - name: Show the assigned clock instant
+      - name: Start PostgreSQL with the assigned clock offset
         env:
-          TARGET: ${{ matrix.target }}
-        run: echo "Shifting the Ruby clock to $SPEC_FUTURE_CLOCK_AT for target $TARGET"
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          docker_config=$(mktemp -d)
+          trap 'rm -rf "$docker_config"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker --config "$docker_config" login ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin
+          image_id_file="$docker_config/image"
+          docker --config "$docker_config" build --iidfile "$image_id_file" \
+            "$GITHUB_WORKSPACE/.github/scripts/time-shift-postgres"
+
+          target_epoch=$(date -u -d "$SPEC_FUTURE_CLOCK_AT" +%s)
+          offset=$((target_epoch - $(date +%s)))
+          printf -v signed_offset '%+d' "$offset"
+          echo "Shifting Ruby and PostgreSQL by ${signed_offset}s from the $SPEC_FUTURE_CLOCK_AT anchor"
+          docker run --detach --cidfile "$RUNNER_TEMP/$POSTGRES_CID_NAME" \
+            --publish 127.0.0.1:5432:5432 \
+            --mount type=tmpfs,destination=/var/lib/postgresql/data \
+            --env POSTGRES_PASSWORD=postgres --env POSTGRES_INITDB_ARGS=--nosync \
+            --env FAKETIME="$signed_offset" "$(cat "$image_id_file")"
+
+          # TCP is ready only after the image's temporary init server has stopped.
+          timeout 90 bash -c 'until pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done'
+          before_probe=$(date +%s)
+          db_epoch=$(PGCONNECT_TIMEOUT=5 timeout 10 psql -h 127.0.0.1 -U postgres -d postgres \
+            -XAt -v ON_ERROR_STOP=1 -c "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+          after_probe=$(date +%s)
+          if (( db_epoch < before_probe + offset || db_epoch > after_probe + offset )); then
+            echo "::error::PostgreSQL clock epoch $db_epoch is outside the expected shifted interval"
+            exit 1
+          fi
+          echo "SPEC_FUTURE_CLOCK_OFFSET_SECONDS=$offset" >> "$GITHUB_ENV"
       # Spec failures are the report, not a CI failure: the `report` job decides what
       # to say, and a lost shard (no results file) is what turns it red.
       - name: Run three isolated RSpec workers with the clock shifted
@@ -117,6 +130,18 @@ jobs:
           path: tmp/quality-rspec/results
           if-no-files-found: warn
           retention-days: 7
+      - name: Remove the shifted PostgreSQL container
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          cid_file="$RUNNER_TEMP/$POSTGRES_CID_NAME"
+          if [[ -s "$cid_file" ]]; then
+            container_id=$(cat "$cid_file")
+            if [[ "$JOB_STATUS" == failure ]]; then docker logs "$container_id" || true; fi
+            docker rm --force "$container_id"
+            rm "$cid_file"
+          fi
 
   report:
     name: Open or update the time-bomb issue

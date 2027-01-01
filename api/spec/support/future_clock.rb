@@ -18,10 +18,10 @@ require "timeout"
 # move, and ActiveSupport's travel_to still wins inside its block because it
 # replaces these same methods and restores them afterwards.
 #
-# Not shifted: Time.new with no arguments, Process.clock_gettime(CLOCK_REALTIME),
-# and the database clock (now(), CURRENT_DATE in SQL). A failure that only appears
-# at a shifted date can therefore be a real time bomb or a Ruby/database clock
-# mismatch; read the failing spec before fixing the app.
+# SPEC_FUTURE_CLOCK_OFFSET_SECONDS makes every process use the same running
+# offset as PostgreSQL, instead of starting individually at the target instant.
+# This helper does not alter Time.new with no arguments or CLOCK_REALTIME.
+# A spec's travel_to still changes just its Ruby clock.
 #
 # SPEC_FUTURE_CLOCK_REPORT (a path prefix) makes each process record the instant it really
 # installed as <prefix>-<pid>.json, so the nightly reporter can prove every runner group
@@ -39,11 +39,11 @@ module FutureClock
       !offset.nil?
     end
 
-    def install!(target_iso8601)
+    def install!(target_iso8601, offset_seconds: nil)
       return if installed?
 
       target = Time.iso8601(target_iso8601)
-      @offset = target.to_r - Time.now.to_r
+      @offset = offset_seconds.nil? ? target.to_r - Time.now.to_r : Integer(offset_seconds, 10)
       shift = @offset
 
       Time.singleton_class.class_eval do
@@ -79,7 +79,9 @@ module FutureClock
 end
 
 future_clock_at = ENV["SPEC_FUTURE_CLOCK_AT"].to_s.strip
-FutureClock.install!(future_clock_at) unless future_clock_at.empty?
+unless future_clock_at.empty?
+  FutureClock.install!(future_clock_at, offset_seconds: ENV["SPEC_FUTURE_CLOCK_OFFSET_SECONDS"])
+end
 
 example_timeout = ENV["SPEC_EXAMPLE_TIMEOUT"].to_s.strip
 unless example_timeout.empty?

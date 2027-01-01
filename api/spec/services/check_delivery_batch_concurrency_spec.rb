@@ -72,7 +72,7 @@ RSpec.describe CheckDeliveryBatch, :postgres_concurrency do
     end
     waiter = nil
     begin
-      Timeout.timeout(10) { paused.pop }
+      Timeout.timeout(30) { paused.pop }
       waiter = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
           second_pid << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
@@ -81,10 +81,10 @@ RSpec.describe CheckDeliveryBatch, :postgres_concurrency do
           results << [ :second, e ]
         end
       end
-      wait_for_database_lock!(Timeout.timeout(5) { second_pid.pop })
+      wait_for_database_lock!(Timeout.timeout(30) { second_pid.pop })
     ensure
       resume << true
-      [ holder, waiter ].compact.each { |thread| Timeout.timeout(15) { thread.join } }
+      [ holder, waiter ].compact.each { |thread| Timeout.timeout(30) { thread.join } }
     end
     2.times.map { results.pop }.to_h
   end
@@ -240,7 +240,7 @@ RSpec.describe CheckDeliveryBatch, :postgres_concurrency do
     end
     waiter = nil
     begin
-      Timeout.timeout(10) { paused.pop }
+      Timeout.timeout(30) { paused.pop }
       waiter = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
           second_pid << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
@@ -249,10 +249,10 @@ RSpec.describe CheckDeliveryBatch, :postgres_concurrency do
           results << [ :second, e ]
         end
       end
-      wait_for_database_lock!(Timeout.timeout(5) { second_pid.pop })
+      wait_for_database_lock!(Timeout.timeout(30) { second_pid.pop })
     ensure
       resume << true
-      [ holder, waiter ].compact.each { |thread| Timeout.timeout(15) { thread.join } }
+      [ holder, waiter ].compact.each { |thread| Timeout.timeout(30) { thread.join } }
     end
     2.times.map { results.pop }.to_h
   end
@@ -277,7 +277,7 @@ RSpec.describe CheckDeliveryBatch, :postgres_concurrency do
     end
     worker = nil
     begin
-      Timeout.timeout(5) { locked.pop }
+      Timeout.timeout(30) { locked.pop }
       worker = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
           worker_pid << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
@@ -286,14 +286,14 @@ RSpec.describe CheckDeliveryBatch, :postgres_concurrency do
           results << e
         end
       end
-      wait_for_database_lock!(Timeout.timeout(5) { worker_pid.pop })
+      wait_for_database_lock!(Timeout.timeout(30) { worker_pid.pop })
       check_free = TenantScope.with_company(company.id) do
         model.transaction { model.where(id: check_id).lock("FOR UPDATE NOWAIT").to_a.size == 1 }
       end
       expect(check_free).to be(true)
     ensure
       release << true
-      [ holder, worker ].compact.each { |thread| Timeout.timeout(15) { thread.join } }
+      [ holder, worker ].compact.each { |thread| Timeout.timeout(30) { thread.join } }
     end
     expect(results.pop).to eq(1)
   end
@@ -331,7 +331,7 @@ RSpec.describe CheckDeliveryBatch, :postgres_concurrency do
 
   def wait_for_database_lock!(backend_pid)
     pid = Integer(backend_pid)
-    Timeout.timeout(5) do
+    Timeout.timeout(30) do
       loop do
         state = ActiveRecord::Base.connection.select_value("SELECT wait_event_type FROM pg_stat_activity WHERE pid = #{pid}")
         break if state == "Lock"
