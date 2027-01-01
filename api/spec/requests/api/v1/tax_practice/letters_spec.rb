@@ -369,6 +369,22 @@ RSpec.describe "Tax Practice Letters", type: :request do
     expect(response.parsed_body.dig("return", "form_type")).to eq("My edit")
   end
 
+  it "returns a conflict for an edited notice number after the letter became a return" do
+    headers = tax_sign_in(tax_user)
+    letter = tax_letter
+    letter_path = "/api/v1/tax_practice/returns/#{letter.id}"
+    get letter_path, headers: headers
+    baseline = response.parsed_body.dig("return", "edit_fields")
+
+    patch letter_path, headers: headers, params: { tax_return: { return_type: "individual" } }, as: :json
+    expect(response).to have_http_status(:ok)
+
+    patch letter_path, headers: headers, params: { tax_return: { notice_number: "NEW-2" }, expected_fields: baseline }, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("changed_fields")).to include("return_type")
+    expect(response.parsed_body.fetch("return")).to include("return_type" => "individual", "notice_number" => nil)
+  end
+
   it "clears letter details when changing to a return and does not revive the old details" do
     headers = tax_sign_in(tax_user)
     created = tax_letter(form_type: "Old subject", letter_subject: "Old subject", letter_agency: "ssa", letter_printed_on: today)

@@ -360,7 +360,7 @@ module Api
 
           fields = @tax_return.changed & baseline.keys
           # A letter edit cannot follow a change to the type of this record.
-          fields |= [ "return_type" ] if letter_edit
+          fields |= [ "return_type" ] if letter_edit || fields.intersect?(TaxReturn::NOTICE_FIELDS)
           fields.select { |field| !expected.respond_to?(:key?) || !expected.key?(field) || expected[field] != baseline[field] }
         end
 

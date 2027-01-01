@@ -293,6 +293,20 @@ describe('Notice Responses', () => {
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, expect.objectContaining({ signature_status: 'waived', filing_status: 'filed_drt' })));
   });
 
+  it.each([
+    ['tax_return_duplicate', /This client already has a 2026 individual return on Form 1040/, { tax_year: ['has already been taken'] }],
+    ['tax_client_archived', /This client is archived/, { tax_year: ['has already been taken'] }],
+    ['tax_return_invalid', /Check the agency and save again/, { letter_agency: ['is not included in the list'] }],
+    ['tax_return_invalid', /Check the notice number and save again/, { notice_number: ['is only for Notice Responses'] }],
+  ] as const)('explains a refused edit in plain words (%s)', async (code, message, fields) => {
+    mocks.api.updateReturn.mockRejectedValue(new ApiError('Validation failed', 422, undefined, { code, field_errors: fields }));
+    renderDetail('/tax/returns/71?edit=1');
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toMatch(message);
+    expect(dialog.textContent).not.toMatch(/has already been taken|is not included in the list|is only for Notice Responses/);
+  });
+
   it('shows no routing cue on an ordinary return', async () => {
     renderDetail();
     await screen.findByRole('heading', { level: 1, name: 'Sample Taxpayer' });

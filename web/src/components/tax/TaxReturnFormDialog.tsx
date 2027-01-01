@@ -86,7 +86,7 @@ const FIELD_LABELS: Record<string, string> = {
   notice_category: 'kind of notice', notice_number: 'notice number', notice_received_on: 'date received',
   payroll_notice_reference: 'payroll notice reference',
 };
-const DRAFT_FIELDS: Record<string, keyof ReturnDraft> = { letter_subject: 'subject', letter_printed_on: 'printedOn', letter_agency: 'agency' };
+const DATE_FIELDS: Record<string, keyof ReturnDraft> = { due_on: 'due_on', notice_received_on: 'notice_received_on', letter_printed_on: 'printedOn' };
 
 function changedValues<T extends object>(current: T, previous: Partial<T>): Partial<T> {
   return Object.fromEntries(Object.entries(current).filter(([key, value]) => value !== previous[key as keyof T])) as Partial<T>;
@@ -188,17 +188,29 @@ export function TaxReturnFormDialog({ open, taxReturn, focusDueDate = false, peo
         setFailure(`Someone changed ${names.length ? names.join(', ') : 'the return details'}. The latest details are loaded and your edits are still here. Review them and save again.`);
         return;
       }
-      if (data?.field_errors) {
-        const placed = Object.entries(data.field_errors).map(([field, messages]) => [DRAFT_FIELDS[field] ?? field, messages[0]]);
-        const fieldNames = ['tax_year', 'subject', 'printedOn', 'agency', 'due_on', 'notice_received_on'];
-        setErrors(Object.fromEntries(placed.filter(([field]) => fieldNames.includes(field))));
-        if (placed.length > 0 && placed.every(([field]) => fieldNames.includes(field))) return;
+      if (code === 'tax_return_duplicate') {
+        setFailure(`This client already has a ${draft.tax_year} ${RETURN_TYPE_LABELS[draft.return_type].toLowerCase()} return${draft.form_type.trim() ? ` on Form ${draft.form_type.trim()}` : ''}. Open that one, or change the year, type or form.`);
+        return;
       }
-      setFailure(code === 'tax_return_duplicate'
-        ? `This client already has a ${draft.tax_year} ${RETURN_TYPE_LABELS[draft.return_type].toLowerCase()} return${draft.form_type.trim() ? ` on Form ${draft.form_type.trim()}` : ''}. Open that one, or change the year, type or form.`
-        : code === 'tax_client_archived'
-          ? 'This client is archived. Make them active on their page before adding a return.'
-          : `${validationMessage(error, 'The return couldn’t be saved.')} Nothing was saved.`);
+      if (code === 'tax_client_archived') {
+        setFailure('This client is archived. Make them active on their page before adding a return.');
+        return;
+      }
+      const reported = Object.entries(data?.field_errors ?? {});
+      if (reported.length) {
+        const inline: FieldErrors = {};
+        const otherFields: string[] = [];
+        for (const [field, messages] of reported) {
+          if (DATE_FIELDS[field] && messages.includes(TAX_DATE_ERROR)) inline[DATE_FIELDS[field]] = TAX_DATE_ERROR;
+          else otherFields.push(field);
+        }
+        setErrors(inline);
+        const names = Array.from(new Set(otherFields.map((field) => FIELD_LABELS[field]).filter(Boolean)));
+        if (otherFields.length) setFailure(names.length ? `Check the ${names.join(', ')} and save again.` : 'Check the return details and save again.');
+        return;
+      }
+      setFailure(code === 'tax_return_invalid' ? 'Check the return details and save again.'
+        : `${validationMessage(error, 'The return couldn’t be saved.')} Nothing was saved.`);
     } finally {
       savingRef.current = false;
       setSaving(false);
