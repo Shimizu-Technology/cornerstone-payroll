@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -17,10 +17,12 @@ export const ANNUAL_TOTALS_ANCHOR = 'annual-payroll-totals';
  * server's payroll clock picks the year), the same number the home page shows.
  * It only shows the server's figure; it adds nothing up.
  */
-export function ClientYearPayrollCost({ years, currentYear, failed }: {
+export function ClientYearPayrollCost({ years, currentYear, failed, download }: {
   years: AnnualPayrollSummaryRow[] | null;
   currentYear: number;
   failed: boolean;
+  /** The yearly file, kept beside the total it's for. */
+  download?: ReactNode;
 }): ReactElement {
   const row = years?.find(candidate => candidate.year === currentYear) ?? null;
   const earlierRecords = row ? row.quickbooks_record_count + row.adjustment_count > 0 : false;
@@ -65,6 +67,7 @@ export function ClientYearPayrollCost({ years, currentYear, failed }: {
                 It leaves out {leftOut === 1 ? '1 earlier paycheck' : `${leftOut} earlier paychecks`} not matched to a person. See every year for {leftOut === 1 ? 'it' : 'them'}.
               </p>
             )}
+            {download}
             {/* A router link: a plain #link gives the section the page's own history key, so Back would stay at the section. */}
             <Link to={{ search, hash: ANNUAL_TOTALS_ANCHOR }} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2">See every year</Link>
           </>

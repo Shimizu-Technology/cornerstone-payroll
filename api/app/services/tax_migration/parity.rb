@@ -194,10 +194,16 @@ module TaxMigration
     end
 
     def cents
-      native = native_ids("tax_return", @source.rows("tax_returns").map { |row| row["id"] })
-      migrated = TaxReturn.for_organization(@organization).where(id: native).to_a
+      source_rows = @source.rows("tax_returns")
+      native = TaxReturn.for_organization(@organization).where(id: native_ids("tax_return", source_rows.map { |row| row["id"] }))
+      acted_on = TaxReturnWorkflowEvent.for_organization(@organization).staff_review_actions.select(:tax_return_id)
+      preserved_ids = native.where(id: acted_on).or(native.where.not(review_approval_event_id: nil)).pluck(:id).to_set
+      # Payroll-reviewed returns still count toward row parity. Their current
+      # figures and the matching legacy figures are both outside this comparison.
+      source_rows = source_rows.reject { |row| preserved_ids.include?(crosswalk("tax_return")[Integer(row["id"])]) }
+      migrated = native.where.not(id: preserved_ids.to_a).to_a
       CENT_FIELDS.index_with do |field|
-        { "source" => @source.rows("tax_returns").sum { |row| cents_of(row, field) },
+        { "source" => source_rows.sum { |row| cents_of(row, field) },
           "migrated" => migrated.sum { |tax_return| cents_of(tax_return.attributes, field) } }
       end
     end

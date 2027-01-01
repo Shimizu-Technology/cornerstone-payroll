@@ -822,7 +822,7 @@ describe('TimekeepingShiftReview', () => {
     expect(within(dialog).getByText('Hours alert', { selector: 'p' })).toBeTruthy();
     expect(within(dialog).getByText(/Day \(2026-12-05\): 8\.50 h of 8\.00 h alert — passed/)).toBeTruthy();
     expect(within(dialog).getByText(/doesn't change pay, overtime or the decision/)).toBeTruthy();
-    expect(within(dialog).getByText(/Hours shown count only the review groups you are assigned to/)).toBeTruthy();
+    expect(within(dialog).getByText(/Some totals only include shifts you can review/)).toBeTruthy();
     expect(within(dialog).getByText('Work categories')).toBeTruthy();
     expect(within(dialog).getByText(/Rita Reviewer recorded the switch to Prep: Moved to prep/)).toBeTruthy();
   });

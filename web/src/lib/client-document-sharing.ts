@@ -18,7 +18,7 @@ export function clientSharing(category: string, sensitiveVisible?: boolean): Cli
   }
   if (!SETTING_PRIVATE.includes(category)) return { canShare: true, startsShared: true, reason: null };
   if (sensitiveVisible) {
-    return { canShare: true, startsShared: false, reason: 'Tick this only if the client needs this file.' };
+    return { canShare: true, startsShared: false, reason: 'Share it only if the client needs this file.' };
   }
   return {
     canShare: false, startsShared: false,

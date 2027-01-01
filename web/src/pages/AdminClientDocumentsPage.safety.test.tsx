@@ -9,7 +9,7 @@ import type { ClientDocument } from '@/services/api';
 const mocks = vi.hoisted(() => ({ prepare: vi.fn(), get: vi.fn(), preview: vi.fn(), review: vi.fn(), list: vi.fn(), employees: vi.fn(), upload: vi.fn(), delete: vi.fn(), unarchive: vi.fn(), capabilities: [] as string[], recipientCount: 0 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { role: 'admin' }, isLoading: false }) }));
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ activeCompany: { id: 1, client_capabilities: mocks.capabilities }, activeCompanyId: 1, loading: false }),
+  useCompany: () => ({ activeCompany: { id: 1, name: 'Starfruit Lane Kitchen', client_capabilities: mocks.capabilities }, activeCompanyId: 1, loading: false }),
 }));
 vi.mock('@/components/client-portal/PortalAlertRecipientsPanel', async () => {
   const { useEffect } = await import('react');
@@ -21,7 +21,8 @@ vi.mock('@/components/client-portal/PortalAlertRecipientsPanel', async () => {
   };
 });
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
-vi.mock('@/components/client-portal/PortalMessagesPanel', () => ({ PortalMessagesPanel: () => null }));
+vi.mock('@/components/client-portal/PortalMessagesPanel', () => ({ PortalMessagesPanel: ({ initialThreadId }: { initialThreadId: number }) => <section aria-label={`Conversation ${initialThreadId}`} /> }));
+vi.mock('@/components/documents/FilesStillNeeded', () => ({ FilesStillNeeded: () => <section aria-label="What we still need" /> }));
 vi.mock('@/components/documents/DocumentPreviewModal', () => ({ DocumentPreviewModal: ({ open, onOpenChange, document, payload }: { open: boolean; onOpenChange: (open: boolean) => void; document: ClientDocument | null; payload: { message?: string } | null }) => open ? <section aria-label="Preview"><output>{document?.title}: {payload?.message}</output><button onClick={() => onOpenChange(false)}>Close preview</button></section> : null }));
 vi.mock('@/lib/documentPreview', () => ({ prepareDocumentPreview: mocks.prepare }));
 vi.mock('@/services/api', () => ({
@@ -41,13 +42,23 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+/** Opens the upload form and says who can see the file. */
+function startUpload(who: 'client' | 'team' = 'client'): HTMLFormElement {
+  fireEvent.click(screen.getByRole('button', { name: 'Add a file' }));
+  const form = screen.getByRole('form', { name: 'Add a file' }) as HTMLFormElement;
+  fireEvent.click(within(form).getByRole('radio', { name: who === 'client' ? 'Starfruit Lane Kitchen and our team' : 'Only our team' }));
+  return form;
+}
+const SHARE = 'Share with Starfruit Lane Kitchen';
+
 it('keeps the chosen upload and shows its plain server error', async () => {
   const user = userEvent.setup();
   mocks.upload.mockRejectedValue(new Error('File notice.pdf does not match its file extension. Please export it again.'));
   const { container } = render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
+  startUpload();
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, new File(['synthetic'], 'notice.pdf', { type: 'application/pdf' }));
-  await user.click(screen.getByRole('button', { name: 'Share Document' }));
+  await user.click(screen.getByRole('button', { name: SHARE }));
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('does not match'));
   expect(screen.getByText('notice.pdf')).toBeTruthy();
 });
@@ -80,8 +91,9 @@ it('uploads 30 images in three sequential requests and shows progress', async ()
   const { container } = render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
   const files = Array.from({ length: 30 }, (_, i) => new File(['image'], `timesheet-${i}.jpg`, { type: 'image/jpeg' }));
+  startUpload();
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, files);
-  await user.click(screen.getByRole('button', { name: 'Share Document' }));
+  await user.click(screen.getByRole('button', { name: SHARE }));
   expect(mocks.upload).toHaveBeenCalledTimes(1);
   expect((mocks.upload.mock.calls[0][0] as FormData).getAll('files[]')).toHaveLength(10);
   expect(screen.getByRole('status').textContent).toContain('0 of 30');
@@ -101,9 +113,10 @@ it('reports the failed filename and retains only that file after a mixed batch',
   });
   const { container } = render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
+  startUpload();
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement,
     [new File(['good'], 'good.jpg', { type: 'image/jpeg' }), new File(['bad'], 'bad.jpg', { type: 'image/jpeg' })]);
-  await user.click(screen.getByRole('button', { name: 'Share Document' }));
+  await user.click(screen.getByRole('button', { name: SHARE }));
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('bad.jpg: File does not match'));
   expect(screen.getByText('Document shared successfully')).toBeTruthy();
   expect(screen.getByText('bad.jpg')).toBeTruthy();
@@ -119,25 +132,25 @@ it.each([false, true])('resets metadata only after complete success (failure: %s
   });
   const { container } = render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
-  const title = screen.getByPlaceholderText('Optional document title') as HTMLInputElement;
-  const notes = screen.getByPlaceholderText('Optional note shown with the document') as HTMLTextAreaElement;
-  const form = title.closest('form')!;
+  const form = startUpload('team');
+  const title = within(form).getByLabelText('Title (optional)') as HTMLInputElement;
+  const notes = within(form).getByLabelText('Note (optional)') as HTMLTextAreaElement;
   const selects = form.querySelectorAll('select');
   fireEvent.change(title, { target: { value: 'Previous title' } });
   fireEvent.change(notes, { target: { value: 'Previous notes' } });
   fireEvent.change(selects[0], { target: { value: 'payroll_source' } });
   fireEvent.change(selects[1], { target: { value: '7' } });
-  const visibility = form.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
-  if (visibility) fireEvent.click(visibility);
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, new File(['synthetic'], 'test.pdf', { type: 'application/pdf' }));
-  await user.click(screen.getByRole('button', { name: 'Share Document' }));
+  await user.click(screen.getByRole('button', { name: 'Save for our team only' }));
   if (fails) await screen.findByRole('alert');
   else await screen.findByText('Document saved. Client users can’t see it.');
   expect(title.value).toBe(fails ? 'Previous title' : '');
   expect(notes.value).toBe(fails ? 'Previous notes' : '');
   expect(selects[0].value).toBe(fails ? 'payroll_source' : 'misc');
   expect(selects[1].value).toBe(fails ? '7' : '');
-  if (visibility) expect(visibility.checked).toBe(!fails);
+  // Nobody is chosen for the next file.
+  expect([...form.querySelectorAll<HTMLInputElement>('input[type="radio"]')].map(radio => radio.checked)).toEqual([false, fails]);
+  expect(form.hidden).toBe(!fails);
   expect(screen.queryByText('test.pdf') !== null).toBe(fails);
 });
 
@@ -225,7 +238,7 @@ it('blocks stale pagination while a new first-page document search is pending', 
   mocks.list.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findByRole('button', { name: 'Load more files' });
-  fireEvent.change(screen.getByPlaceholderText('Find older files by title or filename'), { target: { value: 'Second' } });
+  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'Second' } });
   expect(screen.queryByRole('button', { name: 'Load more files' })).toBeNull();
   await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
   expect(mocks.list.mock.calls.map(([params]) => params.page)).toEqual([1, 1]);
@@ -239,58 +252,109 @@ it('clears previous file results when the new search fails', async () => {
   mocks.list.mockResolvedValueOnce({ data: [document] }).mockRejectedValueOnce(new Error('Search unavailable'));
   render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
-  fireEvent.change(screen.getByPlaceholderText('Find older files by title or filename'), { target: { value: 'Different files' } });
+  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'Different files' } });
   await screen.findByText('Search unavailable');
   expect(screen.queryByText('Payroll hours')).toBeNull();
-  expect(screen.getByText('No client uploads found')).toBeTruthy();
+  // A failed load never reads as "no files".
+  expect(screen.queryByText('No files match.')).toBeNull();
+  mocks.list.mockResolvedValue({ data: [document] });
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect((await screen.findAllByText('Payroll hours')).length).toBeGreaterThan(0);
 });
 
-it('names every share field by its label', async () => {
+it('names every upload field by its label', async () => {
   render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
-  const form = within(screen.getByRole('button', { name: 'Share Document' }).closest('form') as HTMLFormElement);
+  const form = within(startUpload());
 
-  expect(form.getByRole('textbox', { name: 'Title' })).toBeTruthy();
-  expect(form.getByRole('combobox', { name: 'Category' })).toBeTruthy();
+  expect(form.getByRole('textbox', { name: 'Title (optional)' })).toBeTruthy();
+  expect(form.getByRole('combobox', { name: 'Kind of file' })).toBeTruthy();
   expect(form.getByRole('combobox', { name: 'Employee' })).toBeTruthy();
-  expect(form.getByRole('textbox', { name: 'Notes' })).toBeTruthy();
+  expect(form.getByRole('textbox', { name: 'Note (optional)' })).toBeTruthy();
+  expect(form.getByRole('radiogroup', { name: 'Who can see it?' })).toBeTruthy();
   const files = form.getByLabelText('Files');
   expect(files.getAttribute('type')).toBe('file');
   expect(files.getAttribute('aria-describedby')).toBeTruthy();
 });
 
-it('never offers to share an Identity file, and says why', async () => {
+it('chooses nobody for staff, and adds nothing until they say who can see the file', async () => {
+  const user = userEvent.setup();
+  render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  await screen.findAllByText('Payroll hours');
+  await user.click(screen.getByRole('button', { name: 'Add a file' }));
+  const form = screen.getByRole('form', { name: 'Add a file' });
+  for (const radio of within(form).getAllByRole('radio')) expect((radio as HTMLInputElement).checked).toBe(false);
+  await user.upload(within(form).getByLabelText('Files'), new File(['synthetic'], 'memo.pdf', { type: 'application/pdf' }));
+  await user.click(within(form).getByRole('button', { name: 'Add file' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Choose who can see this file.');
+  expect(mocks.upload).not.toHaveBeenCalled();
+});
+
+it('never offers to share an ID, and says why', async () => {
   const user = userEvent.setup();
   mocks.list.mockResolvedValue({ data: [document], meta: { total_count: 1, total_pages: 1, current_page: 1, per_page: 50, sensitive_documents_visible: true } });
   mocks.upload.mockResolvedValue({ data: [] });
-  const { container } = render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
-  const form = screen.getByPlaceholderText('Optional document title').closest('form')!;
-  const visible = screen.getByRole('checkbox', { name: 'Visible to client' }) as HTMLInputElement;
-  expect(visible.checked).toBe(true);
-  fireEvent.change(form.querySelectorAll('select')[0], { target: { value: 'identity' } });
-  expect(visible.disabled).toBe(true);
-  expect(visible.checked).toBe(false);
-  expect(screen.getByText('Identity and I-9 files can’t be shared with client users.')).toBeTruthy();
-  await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, new File(['synthetic'], 'passport.pdf', { type: 'application/pdf' }));
-  await user.click(screen.getByRole('button', { name: 'Share Document' }));
+  const form = within(startUpload('client'));
+  fireEvent.change(form.getByRole('combobox', { name: 'Kind of file' }), { target: { value: 'identity' } });
+  const shared = form.getByRole('radio', { name: 'Starfruit Lane Kitchen and our team' }) as HTMLInputElement;
+  expect(shared.disabled).toBe(true);
+  expect(shared.checked).toBe(false);
+  expect((form.getByRole('radio', { name: 'Only our team' }) as HTMLInputElement).checked).toBe(true);
+  expect(form.getByText('Identity and I-9 files can’t be shared with client users.')).toBeTruthy();
+  await user.upload(form.getByLabelText('Files'), new File(['synthetic'], 'passport.pdf', { type: 'application/pdf' }));
+  await user.click(form.getByRole('button', { name: 'Save for our team only' }));
   expect(await screen.findByText('Document saved. Client users can’t see it.')).toBeTruthy();
   expect((mocks.upload.mock.calls[0][0] as FormData).get('visible_to_client')).toBe('false');
 });
 
-it.each([false, true])('starts onboarding files unshared and follows the sensitive documents setting (on: %s)', async (on) => {
+it.each([false, true])('asks again for onboarding files and follows the sensitive documents setting (on: %s)', async (on) => {
   mocks.list.mockResolvedValue({ data: [document], meta: { total_count: 1, total_pages: 1, current_page: 1, per_page: 50, sensitive_documents_visible: on } });
   render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
   await screen.findAllByText('Payroll hours');
-  const category = screen.getByPlaceholderText('Optional document title').closest('form')!.querySelectorAll('select')[0];
-  const visible = screen.getByRole('checkbox', { name: 'Visible to client' }) as HTMLInputElement;
+  const form = within(startUpload('client'));
+  const shared = form.getByRole('radio', { name: 'Starfruit Lane Kitchen and our team' }) as HTMLInputElement;
   for (const value of ['employee_onboarding', 'direct_deposit']) {
-    fireEvent.change(category, { target: { value } });
-    expect(visible.checked).toBe(false);
-    expect(visible.disabled).toBe(!on);
+    fireEvent.change(form.getByRole('combobox', { name: 'Kind of file' }), { target: { value } });
+    expect(shared.checked).toBe(false);
+    expect(shared.disabled).toBe(!on);
   }
-  fireEvent.change(category, { target: { value: 'misc' } });
-  expect(visible.checked).toBe(true);
+});
+
+it('opens on what the client sent, and keeps what our team added apart', async () => {
+  const ours = { ...document, id: 2, title: 'Payroll schedule', shared_by_staff: true };
+  const meta = { current_page: 1, per_page: 50, total_pages: 1, total_count: 1, from_client_count: 1, from_firm_count: 1 };
+  mocks.list.mockImplementation(async ({ sent_by }: { sent_by: string }) => ({ data: sent_by === 'firm' ? [ours] : [document], meta }));
+  render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  await screen.findAllByText('Payroll hours');
+  expect(screen.getByRole('button', { name: 'From the client (1)' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByText('Payroll schedule')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'From our team (1)' }));
+  await screen.findAllByText('Payroll schedule');
+  expect(screen.queryByText('Payroll hours')).toBeNull();
+  expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ sent_by: 'firm', page: 1 }));
+});
+
+it('shows each payroll file in the list with the pay period it was sent for, once', async () => {
+  mocks.list.mockResolvedValue({ data: [{ ...document, submission_groups: [
+    { id: 8, label: 'Pay period files · Nov 2 – Nov 15, 2026 · revision 2' }, { id: 7, label: 'Pay period files · Nov 2 – Nov 15, 2026 · revision 1' },
+  ] }] });
+  render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  const table = await screen.findByRole('table');
+  expect(within(table).getAllByText('Payroll hours')).toHaveLength(1);
+  expect(within(table).getByText('Sent for pay period Nov 2 – Nov 15, 2026')).toBeTruthy();
+  expect(screen.queryByText(/revision/)).toBeNull();
+});
+
+it('links to Messages, and opens a conversation here only from a link to it', async () => {
+  const view = render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  await screen.findAllByText('Payroll hours');
+  expect(screen.getByRole('link', { name: 'Messages with Starfruit Lane Kitchen' }).getAttribute('href')).toBe('/companies/1/client-messages');
+  expect(screen.queryByRole('region', { name: /Conversation/ })).toBeNull();
+  view.unmount();
+  render(<MemoryRouter initialEntries={['/companies/1/client-documents?thread_id=12']}><AdminClientDocumentsPage /></MemoryRouter>);
+  expect(await screen.findByRole('region', { name: 'Conversation 12' })).toBeTruthy();
 });
 
 it('puts Preview and Download beside the file name, so a wide row never hides them', async () => {

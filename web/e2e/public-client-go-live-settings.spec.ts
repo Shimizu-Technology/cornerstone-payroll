@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 
 // Going live with a restaurant that uses no time tracking and no W-4: How this
 // client runs confirms a save in view, and the employee app pages agree with it.
@@ -85,17 +86,19 @@ for (const width of [390, 1280]) {
     await mockApi(page);
     await page.goto(`/companies/${companyId}/operating-profile`);
 
+    await openPart(page, 'Employee app');
     const webAddress = page.getByRole('link', { name: 'Change on Turn employee app on or off' });
     await expect(webAddress).toBeVisible();
     await expect(webAddress.locator('..')).toContainText('On ·');
     await expect(webAddress).toHaveAttribute('href', `/companies/${companyId}/employee-app/switch`);
 
+    await openPart(page, 'Payroll files you import', { edit: true });
     await page.getByRole('combobox', { name: 'Tips default' }).selectOption('already_paid_out');
-    await page.getByLabel('Effective date').selectOption('2026-12-06');
+    await page.getByLabel('Starts on').selectOption('2026-12-06');
     await page.getByLabel('Reason for change').fill('Tips are paid out each night');
-    await page.getByRole('button', { name: 'Save operating profile' }).click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
 
-    const saved = page.getByText('Version 2 saved, effective Dec 6, 2026.');
+    const saved = page.getByText('Saved. Starts Dec 6, 2026.');
     await expect(saved).toBeInViewport();
     await expect(saved.locator('xpath=ancestor::div[@tabindex="-1"]')).toBeFocused();
     // With nothing left to save, no draft-period note sits next to Save looking like an error.

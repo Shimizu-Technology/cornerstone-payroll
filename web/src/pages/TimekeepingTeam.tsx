@@ -139,13 +139,9 @@ function defaultBreakWindow(shiftStart: string, shiftEnd: string): { startLocal:
 
 // A live punch a reviewer makes for a worker (p2.09): clock in, or clock out
 // of the open shift now or at the corrected time they actually stopped.
-interface PunchTarget {
-  kind: 'in' | 'out';
-  employeeId: number;
-  name: string;
-  shiftId?: string;
-  clockedInAt?: string;
-}
+type PunchTarget =
+  | { kind: 'in'; employeeId: number; name: string }
+  | { kind: 'out'; employeeId: number; name: string; shiftId: string; workingSince: string };
 
 // A work category switch the worker missed on their open shift (p3.02).
 interface SwitchTarget {
@@ -650,7 +646,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
           employee_id: punchTarget.employeeId, action_key: actionKeyRef.current, clocked_in_at: at, reason: punchReason.trim(),
         })
         : await workspaceApi.staffClockOut({
-          employee_id: punchTarget.employeeId, shift_id: punchTarget.shiftId ?? '', action_key: actionKeyRef.current,
+          employee_id: punchTarget.employeeId, shift_id: punchTarget.shiftId, action_key: actionKeyRef.current,
           clocked_out_at: at, reason: punchReason.trim(),
         });
       setFeedback(punchTarget.kind === 'in'
@@ -981,7 +977,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     {!row.view_only && <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => openPunch({ kind: 'out', employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at })}
+                      onClick={() => openPunch({
+                        kind: 'out',
+                        employeeId: row.employee_id,
+                        name: row.full_name,
+                        shiftId: row.shift_id,
+                        workingSince: formatWorkingSince(row.clocked_in_at, working.as_of),
+                      })}
                     >
                       Clock out
                     </Button>}
@@ -1508,9 +1510,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
           <DialogHeader>
             <DialogTitle>{punchTarget?.kind === 'in' ? 'Clock in' : 'Clock out'} {punchTarget?.name}</DialogTitle>
             <DialogDescription>
-              {punchTarget?.kind === 'in'
-                ? 'Clock the worker in now, or earlier today if they forgot. The punch is saved under your name with your reason.'
-                : `Clocked in at ${punchTarget?.clockedInAt ? formatGuamTime(punchTarget.clockedInAt) : 'their start'}. Clock them out now, or at the time they actually stopped. The punch is saved under your name with your reason.`}
+              {punchTarget?.kind === 'out'
+                ? `In since ${punchTarget.workingSince}. Clock them out now, or at the time they actually stopped. The punch is saved under your name with your reason.`
+                : 'Clock the worker in now, or earlier today if they forgot. The punch is saved under your name with your reason.'}
             </DialogDescription>
           </DialogHeader>
           <form

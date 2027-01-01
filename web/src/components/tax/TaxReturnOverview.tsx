@@ -68,10 +68,10 @@ function SignatureNeeded({ status, onMark, busy }: { status?: TaxSignatureStatus
   );
 }
 
-interface EmailPreviewState { stageId: number; preview?: TaxClientEmailPreview; failed?: boolean }
+export interface EmailPreviewState { stageId: number; preview?: TaxClientEmailPreview; failed?: boolean }
 
 /** Before a move to a stage that emails the client: what goes out, and a way to skip this one. */
-function ClientEmailNotice({ state, emailClient, onChange, disabled }: {
+export function ClientEmailNotice({ state, emailClient, onChange, disabled }: {
   state?: EmailPreviewState; emailClient: boolean; onChange: (value: boolean) => void; disabled: boolean;
 }): ReactElement {
   const box = 'mt-3 rounded-xl border px-3.5 py-3 text-sm';

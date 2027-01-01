@@ -359,7 +359,10 @@ export interface TaxComplianceRuntimeRegions {
   };
 }
 
+export type TaxSelfApprovalPolicy = 'nobody' | 'admins_with_reason' | 'anyone_with_reason';
+
 export interface TaxPracticeSettings {
+  self_approval_policy?: TaxSelfApprovalPolicy;
   transmittal_prefix: string;
   firm_name: string | null;
   firm_address: string | null;

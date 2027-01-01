@@ -61,7 +61,10 @@ function taxReturn(id: number, client: typeof individual, overrides: Json = {}):
   };
 }
 
+type ReviewViewer = { id: number; name: string; taxRole: 'admin' | 'employee' };
+
 interface MockState {
+  reviewViewer?: ReviewViewer;
   stages: Json[];
   returns: Json[];
   consents: Json[];
@@ -72,8 +75,9 @@ interface MockState {
   paymentsFor: (record: Json) => Json;
 }
 
-async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise<MockState> {
+async function mockApi(page: Page, options: { firmOps?: boolean; reviewViewer?: ReviewViewer } = {}): Promise<MockState> {
   const state: MockState = {
+    reviewViewer: options.reviewViewer,
     stages: [
       stage(1, 'In Preparation', 'in_preparation', 0),
       stage(2, 'Filing', 'filing', 10, { requires_signature_before_entry: true }),
@@ -109,7 +113,8 @@ async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise
     if (path === '/auth/me') {
       return json({
         user: {
-          id: 3, email: 'preparer@example.test', name: 'Example Preparer', role: 'org_admin', organization_id: 1, organization_name: 'Example Firm',
+          id: state.reviewViewer?.id ?? 3, email: 'preparer@example.test', name: state.reviewViewer?.name ?? 'Example Preparer',
+          role: 'org_admin', organization_id: 1, organization_name: 'Example Firm',
           company_id: 7, company_name: 'Example Client', home_company_id: null, assigned_company_ids: [7],
           capabilities: ['payroll_operations', 'manage_organization'], company_capabilities: {},
         },
@@ -141,7 +146,8 @@ async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise
     if (path === '/admin/invoice_recurrences') return json({ invoice_recurrences: [] });
     if (path === '/admin/invoice_send_schedules') return json({ invoice_send_schedules: [] });
     if (path === '/tax_practice/context') {
-      return json({ organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' });
+      return json({ organization_id: 1, organization_name: 'Example Firm', demo: true,
+        user_id: state.reviewViewer?.id ?? 3, grant_id: 4, tax_role: state.reviewViewer?.taxRole ?? 'admin' });
     }
     if (path === '/tax_practice/clients') {
       return json({ clients: [individual, business], meta: { page: 1, per_page: 50, total: 2 } });
@@ -314,6 +320,68 @@ async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise
   return state;
 }
 
+const reviewVersion = '2026-12-02T00:00:00.000000Z';
+const approvalStage = { id: 5, name: 'Ready to Sign', notify_client: true };
+const signatureWaitMessage = 'Return approved. It will stay here until it’s signed or the signature is waived.';
+
+async function reviewFixture(
+  page: Page,
+  reviewViewer: ReviewViewer = { id: 3, name: 'Demo Reviewer', taxRole: 'employee' },
+): Promise<MockState> {
+  const state = await mockApi(page, { reviewViewer });
+  const reviewStage = stage(4, 'In Review', 'in_review', 4);
+  const readyStage = stage(5, approvalStage.name, 'ready_to_sign', 5, { notify_client: true, requires_review_before_entry: true });
+  state.stages.push(reviewStage, readyStage);
+  await page.route('**/tax_practice/returns/71/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const record = state.returns[0];
+    const review = record.review as Json;
+    const input = request.postDataJSON() as Json | null;
+    if (path.endsWith('/client_emails')) return route.fulfill({ json: {
+      client_emails: [], client_emails_off: false, client_wants_email: true, client_has_email: true,
+    } });
+    if (path.endsWith('/preview')) return route.fulfill({ json: { preview: { will_email: true, hold_minutes: 5, subject: 'Your return is ready to sign' } } });
+    if (path.endsWith('/transition') && input?.tax_workflow_stage_id === readyStage.id) {
+      return route.fulfill({ status: 422, json: { error: 'A reviewer needs to approve this first.', code: 'tax_review_required' } });
+    }
+    if (path.endsWith('/approve')) {
+      if (review.signature_needed_to_move) {
+        expect(input).toMatchObject({ expected_updated_at: reviewVersion, expected_next_stage_id: 5, skip_client_email: true });
+        record.review = { ...review, can_approve: false, approved_by: 'Demo Reviewer', approved_at: reviewVersion };
+        return route.fulfill({ json: { return: record, message: signatureWaitMessage } });
+      }
+      expect(input).toMatchObject({ expected_updated_at: reviewVersion, expected_next_stage_id: 5, skip_client_email: true,
+        ...(review.requires_reason ? { review_reason: 'The other reviewer is away.' } : {}) });
+      Object.assign(record, { stage: readyStage, review: { ...review, in_review: false, can_approve: false,
+        approved_by: 'Demo Reviewer', approved_at: reviewVersion } });
+      return route.fulfill({ json: { return: record } });
+    }
+    if (path.endsWith('/send_back')) {
+      expect(input).toEqual({ expected_updated_at: reviewVersion, send_back_note: 'Check the year on the form.' });
+      Object.assign(record, { stage: state.stages[0], review: { ...review, in_review: false, can_send_back: false } });
+      (record.events as Json[]).push({ id: 2, event_type: 'sent_back', description: 'Sent back: Check the year on the form.',
+        actor_type: 'staff', actor_name: 'Demo Reviewer', occurred_at: reviewVersion, metadata: {} });
+      return route.fulfill({ json: { return: record } });
+    }
+    return route.fallback();
+  });
+  Object.assign(state.returns[0], {
+    stage: reviewStage,
+    assigned_to: { id: 10, name: 'Demo Preparer' },
+    reviewed_by: { id: 3, name: 'Demo Reviewer' },
+    review: { expected_updated_at: reviewVersion, approved_by: null, approved_at: null, before_rule: false,
+      in_review: true, can_approve: true, can_send_back: true, next_stage: approvalStage },
+  });
+  return state;
+}
+
+async function reviewEvidence(page: Page, name: string, width: number): Promise<void> {
+  if (process.env.E2E_EVIDENCE_DIR) {
+    await page.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/${name}-${width}.png`, animations: 'disabled' });
+  }
+}
+
 async function horizontalOverflow(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 }
@@ -343,6 +411,92 @@ for (const viewport of VIEWPORTS) {
   test.describe(`Tax returns at ${viewport.width}px`, () => {
     test.beforeEach(async ({ page }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    });
+
+    test('reviewer can approve with email off or send back with a staff note', async ({ page }) => {
+      const state = await reviewFixture(page);
+      await page.goto('/tax/returns/71');
+      await expect(page.getByRole('heading', { name: 'Ready for your review' })).toBeVisible();
+      if (process.env.E2E_EVIDENCE_DIR) await page.getByRole('region', { name: 'Return review' }).scrollIntoViewIfNeeded();
+      await reviewEvidence(page, 'reviewer', viewport.width);
+      await page.getByRole('button', { name: 'Send back', exact: true }).click();
+      await page.getByLabel('What needs fixing?').fill('Check the year on the form.');
+      await page.getByRole('dialog').getByRole('button', { name: 'Send back', exact: true }).click();
+      await expect(page.getByRole('status').filter({ hasText: 'Sent back to In Preparation.' })).toBeVisible();
+      await page.getByRole('navigation', { name: 'Return sections' }).getByRole('link', { name: 'History' }).click();
+      await expect(page.getByText('Sent back: Check the year on the form.')).toBeVisible();
+
+      Object.assign(state.returns[0], { stage: state.stages[3], review: { ...(state.returns[0].review as Json),
+        in_review: true, can_approve: true, can_send_back: true } });
+      await page.goto('/tax/returns/71');
+      await page.getByRole('button', { name: 'Approve', exact: true }).click();
+      await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
+      await page.getByRole('button', { name: 'Approve and move to Ready to Sign' }).click();
+      await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+      await expect(page.getByText('Return approved.')).toBeVisible();
+      expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('preparer sees who is reviewing and cannot move around approval', async ({ page }) => {
+      const state = await reviewFixture(page, { id: 10, name: 'Demo Preparer', taxRole: 'employee' });
+      Object.assign(state.returns[0].review as Json, { can_approve: false, can_send_back: false, next_stage: null });
+      await page.goto('/tax/returns/71');
+      await expect(page.getByRole('heading', { name: 'Waiting for Demo Reviewer to review' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+      if (process.env.E2E_EVIDENCE_DIR) await page.getByRole('region', { name: 'Return review' }).scrollIntoViewIfNeeded();
+      await reviewEvidence(page, 'preparer', viewport.width);
+      await page.getByLabel('Move to', { exact: true }).selectOption('5');
+      await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
+      await page.getByRole('button', { name: 'Move return' }).click();
+      await expect(page.getByRole('alert').filter({ hasText: 'A reviewer needs to approve this first.' })).toBeVisible();
+      await reviewEvidence(page, 'refused-move', viewport.width);
+      if (!phone) {
+        await page.goto('/tax/returns?state=all');
+        const stage = page.getByLabel('Stage for Sample Taxpayer 2026');
+        await stage.selectOption('5');
+        await expect(page.getByText(/A reviewer needs to approve this first/)).toBeVisible();
+        await expect(stage).toHaveValue('4');
+      }
+    });
+
+    test('an allowed self-approval asks for a reason', async ({ page }) => {
+      const state = await reviewFixture(page, { id: 3, name: 'Demo Reviewer', taxRole: 'admin' });
+      state.returns[0].assigned_to = state.returns[0].reviewed_by;
+      Object.assign(state.returns[0].review as Json, { is_own_work: true, requires_reason: true });
+      await page.goto('/tax/returns/71');
+      await page.getByRole('button', { name: 'Approve', exact: true }).click();
+      await expect(page.getByLabel('Why are you approving your own work?')).toBeVisible();
+      const approve = page.getByRole('button', { name: 'Approve and move to Ready to Sign' });
+      await approve.click();
+      await expect(page.getByText('Enter a reason of at least 3 characters.')).toBeVisible();
+      await page.getByLabel('Why are you approving your own work?').fill('The other reviewer is away.');
+      await page.getByRole('checkbox', { name: /Email the client/ }).uncheck();
+      await reviewEvidence(page, 'own-work-reason', viewport.width);
+      await approve.click();
+      await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+    });
+
+    test('approval can be saved while waiting for a signature', async ({ page }) => {
+      const state = await reviewFixture(page);
+      Object.assign(state.returns[0].review as Json, { next_stage: { ...approvalStage, name: 'Filing' }, signature_needed_to_move: true });
+      await page.goto('/tax/returns/71');
+      await page.getByRole('button', { name: 'Approve', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Approve return' });
+      await expect(dialog.getByText('The return will stay here until it’s signed or the signature is waived.')).toBeVisible();
+      await expect(dialog.getByRole('checkbox', { name: /Email the client/ })).toHaveCount(0);
+      await reviewEvidence(page, 'signature-wait', viewport.width);
+      await dialog.getByRole('button', { name: 'Approve return', exact: true }).click();
+      await expect(page.getByRole('status').filter({ hasText: signatureWaitMessage })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Approved by Demo Reviewer' })).toBeVisible();
+    });
+
+    test('historical letters do not show the before-review card', async ({ page }) => {
+      const state = await reviewFixture(page, { id: 10, name: 'Demo Preparer', taxRole: 'employee' });
+      state.returns[0].return_type = 'notice';
+      Object.assign(state.returns[0].review as Json, { before_rule: true, in_review: false, can_approve: false, can_send_back: false });
+      await page.goto('/tax/returns/71');
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Return review' })).toHaveCount(0);
     });
 
     test('J1b: Tax Home shows the server counts past 1,000 returns', async ({ page }) => {

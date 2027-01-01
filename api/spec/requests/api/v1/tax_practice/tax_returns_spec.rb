@@ -99,7 +99,10 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
   end
 
   it "refuses moving into a signature-required stage by its flag, even after the slug is renamed, until signed or waived" do
-    tax_return = create_return!(tax_workflow_stage_id: stages.fetch("in_review").id)
+    tax_return = create_return!(tax_workflow_stage_id: stages.fetch("in_review").id, assigned_to_id: preparer.id, reviewed_by_id: reviewer.id)
+    post "#{returns_path}/#{tax_return.fetch('id')}/approve", headers: tax_sign_in(reviewer), as: :json,
+      params: { expected_updated_at: tax_return.dig("review", "expected_updated_at"), move_to_next_stage: false }
+    expect(response).to have_http_status(:ok), response.body
     filing = stages.fetch("filing")
     as_tax_staff(organization) { filing.update!(slug: "step_six", name: "Paperwork", position: 0) }
 
@@ -152,13 +155,14 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
     expect(tax_audit_entries.last.metadata).to include("already_in_stage" => true)
 
     types = events_for(tax_return.fetch("id")).map(&:event_type)
-    expect(types).to eq(%w[return_created status_changed signature_updated signature_updated status_changed status_changed])
+    expect(types).to eq(%w[return_created approved status_changed signature_updated signature_updated status_changed status_changed])
     stage_event = events_for(tax_return.fetch("id")).find { |event| event.new_value == "Paperwork" }
     expect(stage_event).to have_attributes(event_type: "status_changed", old_value: "Ready to Sign")
   end
 
   it "refuses a filed status or filed_at without a signature and accepts it once waived" do
-    tax_return = create_return!
+    # A letter is exempt from the review rule but still needs a signature or waiver to file.
+    tax_return = create_return!(return_type: "notice")
     [ { filing_status: "filed_drt" }, { filed_at: Time.current.iso8601 } ].each do |change|
       patch "#{returns_path}/#{tax_return.fetch('id')}", headers: tax_sign_in(preparer), as: :json, params: { tax_return: change }
       expect(response).to have_http_status(:unprocessable_content)

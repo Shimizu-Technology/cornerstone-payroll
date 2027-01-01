@@ -347,6 +347,8 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
   end
 
   describe "all 7 Today attention categories, capability links, and self-review exclusion" do
+    let(:ana_leave_start_date) { Date.new(2026, 12, 16) }
+
     before do
       # 1. Open clock: Ana clocked in 13 hours before now_guam (overdue >= 12h auto-close risk!)
       travel_to(now_guam - 13.hours)
@@ -396,11 +398,12 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         [ [ ana, worker_ana ], [ ben, worker_ben ], [ sam_emp, supervisor ] ].each_with_index do |(emp, usr), idx|
           subj = ensure_subject(emp)
           date = [ Date.new(2026, 12, 16), Date.new(2026, 12, 20), Date.new(2026, 12, 21) ].fetch(idx)
+          start_date = emp == ana ? ana_leave_start_date : date
           TimekeepingLeaveRequest.create!(
             company: company, clock_subject: subj, employee: emp, requested_by_user: usr,
-            leave_type: "vacation", start_date: date, end_date: date,
+            leave_type: "vacation", start_date: start_date, end_date: date,
             partial_day: false, timezone: PayrollBusinessClock::TIME_ZONE,
-            starts_at: guam.local(date.year, date.month, date.day),
+            starts_at: guam.local(start_date.year, start_date.month, start_date.day),
             ends_at: guam.local(date.next_day.year, date.next_day.month, date.next_day.day),
             status: "pending", version: 0
           )
@@ -466,7 +469,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       # Leave (p3.05): Ana + Ben + Sam
       expect(by_cat["leave"]["count"]).to eq(3)
       expect(by_cat["leave"]["details"]).to include("upcoming_soon_count" => 2)
-      expect(by_cat["leave"]["summary"]).to include("This day has passed")
+      expect(by_cat["leave"]["summary"]).to eq("3 leave requests waiting for a decision (2 starting within 7 days). 1 is for a day that has passed.")
       expect(by_cat["leave"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-leave")
 
       # Locked PINs (p3.04): Ana + Sam
@@ -480,6 +483,16 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
       # Privacy: never expose pay rates, emails, or other company workers
       expect(response.body).not_to include("24.50", "31.75", "ana.secret@demo-clock.example", "ben.secret@demo-clock.example", other_emp.full_name)
+    end
+
+    context "when one pending request spans several past days" do
+      let(:ana_leave_start_date) { Date.new(2026, 12, 15) }
+
+      it "uses days for that request" do
+        get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+        leave = response.parsed_body.fetch("attention_items").find { |row| row["category"] == "leave" }
+        expect(leave.fetch("summary")).to end_with("1 is for days that have passed.")
+      end
     end
 
     it "omits admin-only locked_pins and kiosk link for staff who lack manage_client_administration" do

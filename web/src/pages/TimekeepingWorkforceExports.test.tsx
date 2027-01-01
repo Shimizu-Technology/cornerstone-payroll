@@ -72,6 +72,31 @@ describe('TimekeepingWorkforceExports', () => {
     expect(screen.getByText('Worked hours').parentElement?.textContent).toContain('62.17');
   });
 
+  it('shows a denied shift is missing a clock-out without asking for approval or showing estimated hours', async () => {
+    const api = fakeApi();
+    const deniedTotals = { ...totals('0.00'), shift_count: 0, denied_seconds: 43_200, denied_hours: '12.00' };
+    const worker = { ...preview().workers[0], totals: deniedTotals };
+    vi.mocked(api.preview).mockResolvedValue(preview({
+      totals: deniedTotals,
+      workers: [worker],
+      rows: [{
+        shift_id: 10, clock_subject_id: 21, employee_id: 1, worker_name: 'Ana Cruz',
+        review_group: { id: 3, name: 'North Group' }, work_category: null, site: null,
+        work_date: '2026-12-19', clocked_in_at: '2026-12-19T06:00:00+10:00', clocked_out_at: '2026-12-19T18:00:00+10:00',
+        corrected: false, clock_out_missing: true, review_status: 'denied', counted: false,
+        worked_seconds: 43_200, regular_seconds: 0, overtime_seconds: 0,
+        paid_break_seconds: 0, unpaid_break_seconds: 0, exceptions: [], notes: [],
+      }],
+    }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+
+    const workerRow = await screen.findByRole('row', { name: /Ana Cruz/ });
+    expect(within(workerRow).getByText(/Clock-out missing · Denied, not counted/)).toBeTruthy();
+    expect(within(workerRow).getByText('Worked').parentElement?.textContent).toContain('0.00');
+    expect(screen.queryByText(/before approving|12.00 h estimated|unconfirmed time/)).toBeNull();
+    expect(screen.getByText('Worked hours').parentElement?.textContent).toContain('0.00');
+  });
+
   it('loads the last 14 days, shows totals by worker and downloads each file for the same scope', async () => {
     const api = fakeApi();
     vi.mocked(api.preview).mockResolvedValue(preview());

@@ -110,6 +110,14 @@ RSpec.describe "Api::V1::TaxPractice::IntakeSubmissions", type: :request do
     review(submission["id"], :reject)
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body).to include("code" => "tax_intake_already_reviewed")
+
+    ready = as_tax_staff(organization) do
+      TaxWorkflowStage.seed_defaults!(organization).find { |stage| stage.platform_default_key == "ready_to_sign" }
+    end
+    post "/api/v1/tax_practice/returns/#{tax_return.id}/transition", headers: tax_sign_in(preparer), as: :json,
+      params: { tax_workflow_stage_id: ready.id }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_review_required")
   end
 
   it "queues the practice company's choices refresh after a review commits once the Tax Practice timekeeping master is on, not after a rejection" do

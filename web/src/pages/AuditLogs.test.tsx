@@ -205,7 +205,7 @@ describe('AuditLogs pagination', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Load more activity' }));
     await waitFor(() => expect(apiMocks.list).toHaveBeenCalledWith(expect.objectContaining({ page: 2 })));
 
-    fireEvent.change(screen.getByLabelText('Action'), { target: { value: 'employees' } });
+    fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'employees' } });
     expect(await screen.findAllByText('Morgan Manager updated Ada Payroll')).toHaveLength(2);
 
     await act(async () => {

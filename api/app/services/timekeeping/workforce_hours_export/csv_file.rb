@@ -67,7 +67,7 @@ module Timekeeping
           "Worker", "Review group", "Work date", "Clock in", "Clock out", "Recorded clock in", "Recorded clock out", "Corrected",
           "Work category", "Site", "Review status", "Counted", "Worked hours", "Regular hours", "Overtime hours",
           "Worked seconds", "Regular seconds", "Overtime seconds", "Paid break seconds", "Unpaid break seconds",
-          "Exceptions", "Notes", "Shift reference"
+          "Exceptions", "Notes", "Shift reference", "Clock-out note"
         ]
         @payload.fetch("rows").each do |row|
           csv << [
@@ -78,7 +78,8 @@ module Timekeeping
             row["counted"] ? "Yes" : "No",
             hours(row["worked_seconds"]), hours(row["regular_seconds"]), hours(row["overtime_seconds"]),
             row["worked_seconds"], row["regular_seconds"], row["overtime_seconds"], row["paid_break_seconds"], row["unpaid_break_seconds"],
-            text(row["exceptions"].join("; ")), text(row_notes(row)), row["shift_id"]
+            text(row["exceptions"].join("; ")), text(row_notes(row)), row["shift_id"],
+            (MISSING_CLOCK_OUT_LABEL if row["clock_out_missing"])
           ]
         end
         totals = @payload.fetch("totals")
@@ -86,7 +87,8 @@ module Timekeeping
           "Total counted", "", "", "", "", "", "", "", "", "", "", totals["shift_count"],
           totals["worked_hours"], totals["regular_hours"], totals["overtime_hours"],
           totals["worked_seconds"], totals["regular_seconds"], totals["overtime_seconds"],
-          totals["paid_break_seconds"], totals["unpaid_break_seconds"], "", "", ""
+          totals["paid_break_seconds"], totals["unpaid_break_seconds"], "", "", "",
+          WorkforceHoursExport.clock_out_total_note(@payload.fetch("rows"))
         ]
         open_shifts(csv)
       end
@@ -95,12 +97,19 @@ module Timekeeping
         csv << [
           "Worker", "Review groups", "Shifts counted", "Worked hours", "Regular hours", "Overtime hours", "Paid break hours",
           "Unpaid break hours", "Approved hours", "Waiting for review hours", "Needs correction hours", "Denied hours (not counted)",
-          "Denied shifts", "Open shifts", "Worked seconds", "Regular seconds", "Overtime seconds", "Paid break seconds", "Unpaid break seconds"
+          "Denied shifts", "Open shifts", "Worked seconds", "Regular seconds", "Overtime seconds", "Paid break seconds", "Unpaid break seconds",
+          "Clock-out note"
         ]
+        rows = @payload.fetch("rows")
+        rows_by_worker = rows.group_by { |row| row["clock_subject_id"] }
         @payload.fetch("workers").each do |worker|
-          csv << [ text(worker["name"]), text(worker["review_groups"].join("; ")), *figures(worker["totals"], worker["open_shift_count"]) ]
+          note = WorkforceHoursExport.clock_out_total_note(rows_by_worker.fetch(worker["clock_subject_id"], []), include_denied: true)
+          csv << [ text(worker["name"]), text(worker["review_groups"].join("; ")), *figures(worker["totals"], worker["open_shift_count"]), note ]
         end
-        csv << [ "Total", "", *figures(@payload.fetch("totals"), @payload.fetch("open_shifts").size) ]
+        csv << [
+          "Total", "", *figures(@payload.fetch("totals"), @payload.fetch("open_shifts").size),
+          WorkforceHoursExport.clock_out_total_note(rows, include_denied: true)
+        ]
       end
 
       def figures(totals, open_count)

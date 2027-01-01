@@ -461,10 +461,18 @@ describe('Return page', () => {
     const day = within(offer).getByLabelText('Day they signed');
     await userEvent.clear(day);
     await userEvent.type(day, '2026-12-01');
-    mocks.api.updateReturn.mockResolvedValue(record({ signature_status: 'signed', signed_at: '2026-12-01T00:00:00+10:00' }));
+    mocks.api.updateReturn.mockResolvedValue(record({
+      signature_status: 'signed',
+      signed_at: '2026-12-01T00:00:00+10:00',
+      review: {
+        expected_updated_at: '2026-12-05T00:00:00.000000Z', approved_at: null, approved_by: null,
+        before_rule: false, in_review: false, can_send_back: false, next_stage: null,
+      },
+    }));
     await userEvent.click(within(offer).getByRole('button', { name: /Mark the return signed on Dec 1, 2026/ }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed', signed_at: expect.stringMatching(/^2026-12-01T00:00:00/) }));
     expect(await screen.findByText(/marked signed on Dec 1, 2026/)).toBeTruthy();
+    expect(screen.getByText(/A reviewer needs to approve it before filing/)).toBeTruthy();
   });
 
   it('keeps unsaved filing edits when another panel saves', async () => {

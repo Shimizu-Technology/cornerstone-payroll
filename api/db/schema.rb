@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_090200) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -8884,6 +8884,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_090200) do
     t.timestamptz "contractor_notice_acknowledged_at"
     t.string "firm_hours"
     t.text "payment_instructions"
+    t.string "self_approval_policy", default: "admins_with_reason", null: false
     t.index ["organization_id"], name: "index_tax_practice_settings_on_organization_id", unique: true
     t.check_constraint "archive_retention_years >= 3 AND archive_retention_years <= 15", name: "tax_practice_settings_archive_retention_years_check"
     t.check_constraint "audit_log_retention_years >= 6 AND audit_log_retention_years <= 15", name: "tax_practice_settings_audit_log_retention_years_check"
@@ -8913,6 +8914,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_090200) do
     t.check_constraint "transmittal_prefix::text ~ '^[A-Z][A-Z0-9]{0,9}$'::text", name: "tax_practice_settings_prefix_check"
     t.check_constraint "transmittal_sequence_last >= 0 AND transmittal_sequence_last <= 999999", name: "tax_practice_settings_sequence_last_check"
     t.check_constraint "transmittal_sequence_year IS NULL OR transmittal_sequence_year >= 1990 AND transmittal_sequence_year <= 2100", name: "tax_practice_settings_sequence_year_check"
+    t.check_constraint "self_approval_policy::text = ANY (ARRAY['nobody'::character varying, 'admins_with_reason'::character varying, 'anyone_with_reason'::character varying]::text[])", name: "tax_practice_settings_self_approval_policy_check"
   end
 
   create_table "tax_return_bulk_runs", force: :cascade do |t|
@@ -9209,6 +9211,9 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_090200) do
     t.boolean "bill_shared", default: false, null: false
     t.date "bill_due_on"
     t.timestamptz "stage_changed_at"
+    t.bigint "review_approval_event_id"
+    t.boolean "review_rule_exempt", default: false, null: false
+    t.bigint "review_preparer_ids", default: [], null: false, array: true
     t.index ["id", "organization_id"], name: "idx_tax_returns_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index ["linked_invoice_id"], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
@@ -9253,6 +9258,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_090200) do
     t.check_constraint "tax_outcome_notes IS NULL OR char_length(tax_outcome_notes) <= 2000", name: "tax_returns_tax_outcome_notes_length"
     t.check_constraint "tax_outcome_status::text = ANY (ARRAY['unknown'::character varying::text, 'refund'::character varying::text, 'tax_due'::character varying::text, 'no_balance'::character varying::text])", name: "tax_returns_tax_outcome_status_check"
     t.check_constraint "tax_year >= 1990 AND tax_year <= 2100", name: "tax_returns_tax_year_check"
+    t.check_constraint "return_type::text = 'notice'::text OR review_rule_exempt OR review_approval_event_id IS NOT NULL OR filed_at IS NULL AND (filing_status::text <> ALL (ARRAY['filed_drt'::character varying, 'filed_irs'::character varying, 'paper_filed'::character varying, 'accepted'::character varying, 'rejected'::character varying]::text[]))", name: "tax_returns_review_before_filing"
   end
 
   create_table "tax_staff_access_grants", force: :cascade do |t|
@@ -9359,6 +9365,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_090200) do
     t.string "platform_default_key"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "requires_review_before_entry", default: false, null: false
     t.index ["id", "organization_id"], name: "idx_tax_workflow_stages_tenant_key", unique: true
     t.index ["organization_id", "is_active", "position"], name: "idx_tax_workflow_stages_org_active"
     t.index ["organization_id", "platform_default_key"], name: "idx_tax_workflow_stages_org_default_key", unique: true, where: "(platform_default_key IS NOT NULL)"

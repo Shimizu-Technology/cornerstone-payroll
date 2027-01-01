@@ -20,21 +20,10 @@ it('lists every file of a revision once, with who sent it, and keeps preview for
   expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
 });
 
-it('shows archived files and the staff actions passed in', () => {
-  render(<SubmissionDocumentGroups allowArchived documents={[ file(3, 'hours.pdf', { archived_at: '2026-11-16T00:00:00Z' }) ]} onPreview={vi.fn()} onDownload={vi.fn()}
-    extraActions={document => <button type="button">Unarchive {document.file_name}</button>} />);
+it('shows an archived file without letting it be opened', () => {
+  render(<SubmissionDocumentGroups documents={[ file(3, 'hours.pdf', { archived_at: '2026-11-16T00:00:00Z' }) ]} onPreview={vi.fn()} onDownload={vi.fn()} />);
   expect(screen.getByText('File archived · kept as evidence')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Unarchive hours.pdf' })).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Download hours.pdf' }) as HTMLButtonElement).disabled).toBe(false);
-});
-
-it('keeps a group the page has marked open expanded when it remounts after a reload', () => {
-  const onToggleGroup = vi.fn();
-  const view = () => <SubmissionDocumentGroups openGroups={new Set([ group.id ])} onToggleGroup={onToggleGroup} documents={[ file(1, 'hours.pdf') ]} onPreview={vi.fn()} onDownload={vi.fn()} />;
-  const first = render(view());
-  first.unmount();
-  const { container } = render(view());
-  expect(container.querySelector('details')?.open).toBe(true);
+  expect((screen.getByRole('button', { name: 'Download hours.pdf' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it('dates a group by when the revision was sent, not when a retained file was first uploaded', () => {
