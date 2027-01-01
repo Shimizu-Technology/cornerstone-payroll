@@ -20,6 +20,7 @@ import { NonEmployeeCheckHistory } from './NonEmployeeCheckHistory';
 import { Form500EditorModal } from '@/components/form500/Form500EditorModal';
 import { formatGuamDate, formatCurrency } from '@/lib/utils';
 import { InlineCheckNumberField } from './InlineCheckNumberField';
+import { PAYMENT_TYPES, paymentTypeName } from './savedPayeeLabels';
 import { checkNumberValidationError } from './checkNumberDrafts';
 import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
@@ -90,20 +91,6 @@ function getTaxQuarter(dateStr?: string): { year: number; quarter: number } | nu
   const month = d.getMonth();
   return { year: d.getFullYear(), quarter: Math.floor(month / 3) + 1 };
 }
-
-const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
-  contractor: 'Contractor',
-  tax_deposit: 'FIT / Tax Deposit',
-  grt: 'GRT',
-  estimated_tax: 'Estimated Tax',
-  w1_balance: 'W-1 Balance',
-  swica: 'SWICA',
-  child_support: 'Child Support',
-  garnishment: 'Garnishment',
-  vendor: 'Vendor',
-  reimbursement: 'Reimbursement',
-  other: 'Other',
-};
 
 // Generate FIT Check refuses a FIT check already paid without a number
 // (422, outcome paid_without_number). Its message, or null.
@@ -443,7 +430,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       if (request !== previewRequest.current || scope !== currentPreviewScope.current) return;
       setPreview({ blob, filename: `ne_check_${check.check_number || check.id}.pdf`,
         title: `${check.payable_to}${check.check_number ? ` — Check #${check.check_number}` : ''}`,
-        note: `${CHECK_TYPE_LABELS[check.check_type as NonEmployeeCheckType] || check.check_type} · ${fmt(check.amount)}` });
+        note: `${paymentTypeName(check.check_type, check.payable_to)} · ${fmt(check.amount)}` });
     } catch (err) {
       if (request === previewRequest.current && scope === currentPreviewScope.current) refuseChangedOr(err, 'Failed to load check PDF');
     } finally {
@@ -776,8 +763,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
             <div className="space-y-1.5">
               <label htmlFor={`${formId}-check-type`} className="block text-sm font-medium text-neutral-700">Check Type</label>
               <select id={`${formId}-check-type`} className={controlClassName()} value={formData.check_type} onChange={e => editFormData(p => ({ ...p, check_type: e.target.value as NonEmployeeCheckType }))}>
-                {Object.entries(CHECK_TYPE_LABELS).map(([val, label]) => (
-                  <option key={val} value={val}>{label}</option>
+                {PAYMENT_TYPES.map((type) => (
+                  <option key={type} value={type}>{paymentTypeName(type, formData.payable_to)}</option>
                 ))}
               </select>
             </div>
@@ -938,7 +925,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-sm">{check.payable_to}</span>
-                        <Badge variant="outline">{CHECK_TYPE_LABELS[check.check_type as NonEmployeeCheckType] || check.check_type}</Badge>
+                        <Badge variant="outline">{paymentTypeName(check.check_type, check.payable_to)}</Badge>
                         {check.list_status === 'cleared' && <Badge variant="success">Cleared</Badge>}
                         {check.auto_generated_type === 'fit_deposit' && (
                           <Badge className="bg-amber-100 text-amber-800">Auto FIT</Badge>

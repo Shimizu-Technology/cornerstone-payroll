@@ -11,7 +11,7 @@ import {
   type CheckPayee,
   type CheckPaymentTemplate,
 } from '@/services/check-payees';
-import { PERIOD_KIND_LABELS, paymentTypeLabel, renderMemoPattern } from './savedPayeeLabels';
+import { PERIOD_KIND_LABELS, paymentTypeName, renderMemoPattern } from './savedPayeeLabels';
 import type { SavedPick } from './savedPaymentPrefill';
 
 export interface SavedPaymentPickerProps {
@@ -155,7 +155,7 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
   const options = useMemo<Option[]>(() => {
     if (!lists) return [];
     const q = searching ? key(query) : '';
-    const templates = lists.templates.filter((template) => !q || [template.name, template.payee_name, paymentTypeLabel(template.check_type)].some((text) => key(text).includes(q)));
+    const templates = lists.templates.filter((template) => !q || [template.name, template.payee_name, paymentTypeName(template.check_type, template.payee_name)].some((text) => key(text).includes(q)));
     const payees = lists.payees.filter((payee) => !q || key(payee.name).includes(q));
     return [
       ...templates.map((template): Option => ({ kind: 'template', template })),
@@ -304,7 +304,7 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
         <>
           <span className="break-words font-medium">{option.template.name}</span>
           <span className="break-words text-xs text-neutral-600">
-            {option.template.payee_name} · {paymentTypeLabel(option.template.check_type)}
+            {option.template.payee_name} · {paymentTypeName(option.template.check_type, option.template.payee_name)}
             {option.template.payment_period_type !== 'none' && <> · {PERIOD_KIND_LABELS[option.template.payment_period_type]}</>}
             {option.template.memo_example && <> · Memo “{option.template.memo_example}”</>}
           </span>
@@ -313,7 +313,7 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
         <>
           <span className="break-words font-medium">{option.payee.name}</span>
           <span className="text-xs text-neutral-600">
-            {option.payee.default_check_type ? `Payee · ${paymentTypeLabel(option.payee.default_check_type)}` : 'Payee'}
+            {option.payee.default_check_type ? `Payee · ${paymentTypeName(option.payee.default_check_type, option.payee.name)}` : 'Payee'}
           </span>
         </>
       )}

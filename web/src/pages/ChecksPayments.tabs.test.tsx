@@ -79,7 +79,7 @@ it('opens on Payments, keeps the tab in the URL and says what each tab is for', 
   expect(screen.getByLabelText('Location').textContent).toBe('/checks-payments?tab=taxes-owed');
   expect(screen.getByText('Taxes owed body')).toBeTruthy();
   expect(screen.getByText(/Payroll taxes and withholdings owed to each agency/)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'New Payment' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'New payment' })).toBeNull();
 
   // Arrow keys move between tabs.
   await user.keyboard('{ArrowRight}');
@@ -114,7 +114,7 @@ it('asks the server for each page and filter, and shows the server’s count and
   // The banner is the server's figure for all 27, not this page's one payment.
   expect(screen.getByText('$41,234.50')).toBeTruthy();
   expect(screen.getByText(/27 payments/)).toBeTruthy();
-  expect(screen.getByText(/1 voided or superseded not counted/)).toBeTruthy();
+  expect(screen.getByText(/1 voided or duplicate not counted/)).toBeTruthy();
   expect(screen.getByText('Page 1 of 2')).toBeTruthy();
 
   await user.click(screen.getByRole('button', { name: /Older/ }));
@@ -170,7 +170,7 @@ it('opens a row to show why it exists, who printed it and who recorded it paid',
   await user.click(screen.getByRole('button', { name: /Older/ }));
   const paid = await waitFor(() => { const found = document.querySelector<HTMLElement>('[data-payment-id="52"]'); expect(found).toBeTruthy(); return found!; });
   await user.click(within(paid).getByRole('button', { name: /^Details/ }));
-  const why = within(paid).getByRole('link', { name: 'Pay run PPE 11/30/2026, payday 12/05/2026' });
+  const why = within(paid).getByRole('link', { name: /^Pay period ending Nov 30, payday Dec 5, 2026$|^Pay period ending Nov 30, 2026, payday Dec 5, 2026$/ });
   expect(why.getAttribute('href')).toBe('/pay-periods/9');
   expect(within(paid).getByText(/by Demo Printer$/)).toBeTruthy();
   expect(within(paid).getByText(/^Demo Recorder,/)).toBeTruthy();
@@ -181,7 +181,9 @@ it('keeps the GRT reminder in the create form', async () => {
   const user = userEvent.setup();
   renderPage();
   await screen.findByText('Treasurer of Guam');
-  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.click(screen.getByRole('button', { name: 'New payment' }));
+  expect(screen.queryByText('GRT / Business Privilege Tax workflow')).toBeNull();
+  await user.selectOptions(screen.getByRole('combobox', { name: 'What is this payment for?' }), 'grt');
   expect(screen.getByText('GRT / Business Privilege Tax workflow')).toBeTruthy();
 });
 
@@ -189,8 +191,8 @@ it('explains every status word in one legend', async () => {
   renderPage();
   await screen.findByText('Treasurer of Guam');
   const legend = screen.getByText('What the statuses mean').closest('details')!;
-  for (const word of ['Draft', 'Prepared', 'Printed', 'Paid', 'Issued', 'Cleared', 'Replacement needed', 'Superseded', 'Voided', 'Issued outside the app',
-    'Not started', 'Partly prepared', 'Partly paid', 'Overdue', 'Credit']) {
+  for (const word of ['Draft', 'Prepared', 'Printed', 'Paid', 'Issued', 'Cleared', 'Replacement needed', 'Duplicate of a paycheck', 'Voided', 'Issued outside the app',
+    'Not started', 'Partly prepared', 'Partly paid', 'Late', 'Credit']) {
     expect(within(legend).getAllByText(word).length).toBeGreaterThan(0);
   }
 });
@@ -207,5 +209,5 @@ it('offers More only on the Payments tab', async () => {
 
 it('says the Payments total includes drafts and unpaid payments', async () => {
   renderPage();
-  expect(await screen.findByText(/total, drafts and unpaid payments included; 1 voided or superseded not counted/)).toBeTruthy();
+  expect(await screen.findByText(/total, drafts and unpaid payments included; 1 voided or duplicate not counted/)).toBeTruthy();
 });

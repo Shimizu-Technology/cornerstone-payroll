@@ -102,21 +102,28 @@ async function mockApi(page: Page) {
   return listRequests;
 }
 
-// At desktop widths every filter is on screen; narrower, they scroll on one line.
+// On a computer every filter is on screen. On a phone the search and export
+// are, and the rest wait behind one Filter button; nothing sits off screen.
 async function expectFiltersFit(page: Page, label: string) {
   const row = page.getByRole('group', { name: label });
-  await expect(row).toHaveAttribute('data-scroll-row');
   const width = page.viewportSize()?.width ?? 0;
-  const controls = row.locator('input, select, button');
+  const filter = row.getByRole('button', { name: 'Filter', exact: true });
+  await expect(row.getByRole('searchbox')).toBeVisible();
+  if (width < 1024) {
+    await expect(row.getByRole('combobox')).toHaveCount(0);
+    await filter.click();
+    await expect(filter).toHaveAttribute('aria-expanded', 'true');
+  } else await expect(filter).toBeHidden();
+  const controls = row.locator('input, select, button').filter({ visible: true });
   const count = await controls.count();
   expect(count).toBeGreaterThan(3);
-  if (width < 1024) return;
   const rowBox = (await row.boundingBox())!;
   for (let index = 0; index < count; index += 1) {
     const box = (await controls.nth(index).boundingBox())!;
     expect(box.x + box.width, `control ${index} inside the filter row`).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
     expect(box.x + box.width, `control ${index} on screen`).toBeLessThanOrEqual(width);
   }
+  if (width < 1024) await filter.click();
 }
 
 async function shot(page: Page, name: string) {

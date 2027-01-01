@@ -19,7 +19,8 @@ import {
   MEMO_TOKENS,
   defaultTemplatePeriod,
   memoPatternProblem,
-  paymentTypeLabel,
+  defaultTypeName,
+  paymentTypeName,
   renderMemoPattern,
 } from '@/components/checks/savedPayeeLabels';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -699,7 +700,7 @@ function SavedPayeesPage() {
                       <div className="min-w-0 space-y-1">
                         <p className="break-words font-semibold text-neutral-950">{payee.name}</p>
                         <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
-                          <Badge variant={payee.default_check_type ? 'info' : 'default'}>{paymentTypeLabel(payee.default_check_type)}</Badge>
+                          <Badge variant={payee.default_check_type ? 'info' : 'default'}>{defaultTypeName(payee.default_check_type, payee.name)}</Badge>
                           {(payee.active_template_count ?? 0) > 0 ? (
                             <button
                               type="button"
@@ -746,7 +747,7 @@ function SavedPayeesPage() {
                             {!template.active && <Badge variant="warning">Deactivated</Badge>}
                           </div>
                           <div className="flex flex-wrap gap-2">
-                            <Badge variant="info">{paymentTypeLabel(template.check_type)}</Badge>
+                            <Badge variant="info">{paymentTypeName(template.check_type, template.payee_name)}</Badge>
                             <Badge>{PERIOD_KIND_LABELS[template.payment_period_type]}</Badge>
                           </div>
                           <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
@@ -1144,7 +1145,7 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
           <Input label="Name" value={name} maxLength={255} autoFocus onChange={(event) => setName(event.target.value)} error={errors.name} disabled={locked} />
           <Select label="Default payment type" value={type} onChange={(event) => setType(event.target.value as NonEmployeeCheckType | '')} error={errors.default_check_type} disabled={locked}>
             <option value="">No default</option>
-            {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
+            {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeName(item, name)}</option>)}
           </Select>
           {!allowed && <NoLongerAllowed kind="payee" unconfirmed={unconfirmed} />}
           {refreshCheck && (
@@ -1156,7 +1157,7 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
                       “{match.name}” is already saved in Payees{match.active ? '' : ' (deactivated)'}.
                     </p>
                     <p className="text-primary-900">
-                      Default payment type: {paymentTypeLabel(match.default_check_type)}.
+                      Default payment type: {defaultTypeName(match.default_check_type, match.name)}.
                     </p>
                   </div>
                   <Button
@@ -1397,12 +1398,12 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
           )}
           {addedPayeeTypeDiffers && (
             <p className="text-sm text-neutral-600">
-              {payee!.name} keeps the default type it was added with ({addedPayee!.type ? paymentTypeLabel(addedPayee!.type) : 'none'}). Change it on the Payees tab if needed.
+              {payee!.name} keeps the default type it was added with ({addedPayee!.type ? paymentTypeName(addedPayee!.type, payee!.name) : 'none'}). Change it on the Payees tab if needed.
             </p>
           )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Select label="Payment type" value={type} error={errors.check_type} disabled={locked} onChange={(event) => { setType(event.target.value as NonEmployeeCheckType); typeTouched.current = true; }}>
-              {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
+              {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeName(item, payee?.name)}</option>)}
             </Select>
             <Select label="Period" value={kind} error={errors.payment_period_type} disabled={locked} onChange={(event) => setKind(event.target.value as TemplatePeriodKind)}>
               {PERIOD_KINDS.map((item) => <option key={item} value={item}>{PERIOD_KIND_LABELS[item]}</option>)}
@@ -1466,7 +1467,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
                       “{match.name}” is already saved in Templates{match.active ? '' : ' (deactivated)'}.
                     </p>
                     <p className="text-primary-900">
-                      Payee: {match.payee_name} · {paymentTypeLabel(match.check_type)} · {PERIOD_KIND_LABELS[match.payment_period_type]}
+                      Payee: {match.payee_name} · {paymentTypeName(match.check_type, match.payee_name)} · {PERIOD_KIND_LABELS[match.payment_period_type]}
                       {match.memo_pattern ? ` · Memo: ${match.memo_pattern}` : ''}
                     </p>
                     {match.default_description && (

@@ -26,3 +26,10 @@ if (typeof window !== 'undefined') {
     }
   });
 }
+
+// jsdom hides a closed `popover`, as browsers do, but has no way to open one, so every
+// "More" menu would stay invisible to role queries. Show it the way showPopover() does.
+if (typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover !== 'function') {
+  HTMLElement.prototype.showPopover = function showPopover(this: HTMLElement) { this.style.display = 'block'; };
+  HTMLElement.prototype.hidePopover = function hidePopover(this: HTMLElement) { this.style.display = ''; };
+}

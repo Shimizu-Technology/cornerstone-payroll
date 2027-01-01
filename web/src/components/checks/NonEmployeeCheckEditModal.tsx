@@ -1,4 +1,4 @@
-import { formatGuamDate } from '@/lib/utils';
+import { formatCurrency, formatGuamDate } from '@/lib/utils';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -11,6 +11,7 @@ import { nonEmployeeChecksApi, type PaymentSaveOptions } from '@/services/api';
 import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
 import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
+import { PAYMENT_TYPES, paymentTypeName } from './savedPayeeLabels';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 import { changedChecksFromError, checkChangedMessage } from './checkChanged';
 import type { NonEmployeeCheck, NonEmployeeCheckType, PaymentPeriodType } from '@/types';
@@ -23,20 +24,6 @@ interface NonEmployeeCheckEditModalProps {
   onClose: () => void;
   onSaved: (updated: NonEmployeeCheck) => void;
 }
-
-const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
-  contractor: 'Contractor',
-  tax_deposit: 'FIT / Tax Deposit',
-  grt: 'GRT',
-  estimated_tax: 'Estimated Tax',
-  w1_balance: 'W-1 Balance',
-  swica: 'SWICA',
-  child_support: 'Child Support',
-  garnishment: 'Garnishment',
-  vendor: 'Vendor',
-  reimbursement: 'Reimbursement',
-  other: 'Other',
-};
 
 const PERIOD_LABELS: Record<PaymentPeriodType, string> = {
   none: 'No tax period',
@@ -241,6 +228,11 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
   if (!check || !form) return null;
 
   const isPrinted = !!check.printed_at;
+  // The server refuses a change to a paid payment's amount, payee, type,
+  // method, period, dates paid or numbers (PAID_LOCKED_FIELDS), so the form
+  // offers and sends only the rest.
+  const isPaid = !!check.paid_at;
+  const isCleared = check.list_status === 'cleared';
   const isFitDeposit = check.auto_generated_type === 'fit_deposit';
   // Only a paper check has a check number; an electronic payment shows none.
   const isPaperCheck = check.payment_method === 'check';
@@ -263,7 +255,7 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
     // Asked in place, not with a browser prompt.
     const warnings: string[] = [];
     if (changedSummary.amountChanged && isFitDeposit) {
-      warnings.push('You are changing the amount of the auto-generated FIT deposit. The new amount will not be recalculated from payroll if you re-run the FIT generator.');
+      warnings.push('You are changing an income tax amount that came from payroll. Payroll will not work it out again after this.');
     }
     if (isPrinted) {
       warnings.push('This check has already been marked printed. Editing it will not reprint or void the physical check. For a new physical check, void this one and create a replacement.');
@@ -291,7 +283,14 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
       // keeps audit-log diffs clean ("" → null no-ops, not "no-op edits").
       const checkNumberValue = form.check_number.trim() === '' ? null : form.check_number;
 
-      const payload: Parameters<typeof nonEmployeeChecksApi.update>[1] = {
+      const notes = {
+        due_date: check.pay_period_id ? undefined : form.due_date || null,
+        reference_number: form.reference_number,
+        memo: form.memo,
+        description: form.description,
+      };
+      const payload: Parameters<typeof nonEmployeeChecksApi.update>[1] = isPaid ? notes : {
+        ...notes,
         payable_to: form.payable_to,
         amount: amountNum,
         check_type: form.check_type,
@@ -299,12 +298,8 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
         // edit leaves the number out (the server refuses one).
         ...(isPaperCheck ? { check_number: checkNumberValue } : {}),
         ...(check.pay_period_id ? {} : periodPayload(form)),
-        due_date: check.pay_period_id ? undefined : form.due_date || null,
         payment_date: check.pay_period_id ? undefined : form.payment_date || null,
         confirmation_number: check.pay_period_id ? undefined : form.confirmation_number.trim() || null,
-        reference_number: form.reference_number,
-        memo: form.memo,
-        description: form.description,
       };
       const lineItems = normalizeVoucherLineItems(form.line_items);
       if (form.line_items.length > 0 && lineItems.length !== form.line_items.length) {
@@ -383,12 +378,12 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
           <div>
             <DialogTitle id="non-employee-check-edit-title" className="text-lg font-semibold text-neutral-900">Edit payment</DialogTitle>
             <DialogDescription className="mt-1 text-sm text-neutral-600">
-              {check.payable_to}
+              {check.payable_to} · {formatCurrency(Number(check.amount))}
               {check.check_number && ` · #${check.check_number}`}
             </DialogDescription>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {isFitDeposit && (
-                <Badge className="bg-amber-100 text-amber-800">Auto-generated FIT</Badge>
+                <Badge className="bg-amber-100 text-amber-800">Made from payroll</Badge>
               )}
               {isPrinted && (
                 <Badge className="bg-green-100 text-green-800">
@@ -409,7 +404,12 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
         </DialogHeader>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
-          {isPrinted && (
+          {isPaid && (
+            <p className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">
+              {isCleared ? 'Paid, and the bank shows it cleared, so the amount can’t change.' : 'Paid. Void it to change the amount.'} You can still change {check.pay_period_id ? '' : 'the due date, '}the memo, reference, description and detail lines.
+            </p>
+          )}
+          {isPrinted && !isPaid && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
               This check has been printed. Edits update the record and downstream reports
               but do <strong>not</strong> affect the physical check that already went out.
@@ -423,6 +423,7 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
           )}
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {!isPaid && <>
             <Field label="Payable To" required>
               <input
                 className={controlClassName()}
@@ -452,8 +453,8 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
                 value={form.check_type}
                 onChange={e => setForm(p => p && { ...p, check_type: e.target.value as NonEmployeeCheckType })}
               >
-                {Object.entries(CHECK_TYPE_LABELS).map(([val, label]) => (
-                  <option key={val} value={val}>{label}</option>
+                {PAYMENT_TYPES.map((type) => (
+                  <option key={type} value={type}>{paymentTypeName(type, form.payable_to)}</option>
                 ))}
               </select>
             </Field>
@@ -469,8 +470,11 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
               />
             )}
 
+            </>}
+
             {!check.pay_period_id && (
               <>
+                {!isPaid && <>
                 <Field label="Tax/reporting period">
                   <select
                     className={controlClassName()}
@@ -534,6 +538,8 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
                   />
                 </Field>
 
+                </>}
+
                 <Field label="Due date" hint="Deadline for the tax bill or obligation.">
                   <input
                     className={controlClassName()}
@@ -543,14 +549,14 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
                   />
                 </Field>
 
-                <Field label="Confirmation Number">
+                {!isPaid && <Field label="Confirmation Number">
                   <input
                     className={controlClassName()}
                     placeholder="e.g., GRT-2026-05"
                     value={form.confirmation_number}
                     onChange={e => setForm(p => p && { ...p, confirmation_number: e.target.value })}
                   />
-                </Field>
+                </Field>}
               </>
             )}
 
@@ -582,7 +588,7 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
               />
             </Field>
 
-            {form.check_type === 'grt' && (
+            {form.check_type === 'grt' && !isPaid && (
               <div className="md:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-semibold">GRT / Business Privilege Tax workflow</p>
