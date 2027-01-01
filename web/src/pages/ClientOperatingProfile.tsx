@@ -965,7 +965,8 @@ function useOpenSection() {
   useEffect(() => {
     if (!location.hash) return;
     const button = header(sectionFromHash(location.hash));
-    button?.scrollIntoView?.({ block: 'start' });
+    // The section, not the button: its scroll margin keeps the title clear of the sticky page header.
+    button?.closest('section')?.scrollIntoView?.({ block: 'start' });
     button?.focus({ preventScroll: true });
   }, [location.hash, location.key]);
 

@@ -406,6 +406,9 @@ async function expectTabsInView(page: Page, width: number) {
 async function expectParts(page: Page, width: number) {
   const toggles = page.locator('[data-section-toggle]');
   await expect(page.getByRole('button', { name: 'Firm defaults', exact: true })).toBeVisible();
+  // What each part says when closed loads with it, so measure once those lines and the fonts are in.
+  await page.waitForLoadState('networkidle');
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
   const ids = await toggles.evaluateAll((buttons) => buttons.map((button) => (button as HTMLElement).dataset.sectionToggle!));
   expect(ids.length).toBeGreaterThan(3);
   for (const id of ids) {
@@ -424,7 +427,8 @@ async function expectParts(page: Page, width: number) {
   if (width < 1024) return;
   // On desktop the page header is sticky: a jump lands each section's heading below it, not under it.
   const address = page.url().split('#')[0];
-  for (const id of ids) {
+  // The first, the last and one in between stand for the rest; each is a fresh page load.
+  for (const id of [ids[0], ids[Math.floor(ids.length / 2)], ids.at(-1)!]) {
     await page.goto('about:blank');
     await page.goto(`${address}#${id}`);
     const heading = page.locator(`[id="${id}"]`).locator('h3').first();

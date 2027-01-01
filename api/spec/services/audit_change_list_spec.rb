@@ -56,7 +56,7 @@ RSpec.describe AuditChangeList do
 
   it "gives an import, a source of hours and a feature their own names, never their keys" do
     expect(lines({ before_values: { payroll_intake_source_types: [] }, after_values: { payroll_intake_source_types: %w[mosa_revel cornerstone_workbook] } }))
-      .to eq([ "Payroll intake source types: none → Revel hours + change workbook, Cornerstone payroll workbook" ])
+      .to eq([ "Payroll file formats: none → Revel hours + change workbook, Cornerstone payroll workbook" ])
     expect(lines({ before_values: { primary_hours_source: "manual", import_source: "time_tracking:custom:4" }, after_values: { primary_hours_source: "mosa_revel", import_source: "timecard_ocr" } }))
       .to eq([ "Primary hours source: Manual entry → Revel hours + change workbook", "Import source: Connected time tracking → Timecard import" ])
 

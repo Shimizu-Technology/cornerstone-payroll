@@ -78,6 +78,8 @@ for (const width of [390, 1280]) {
     await page.getByRole('button', { name: /^From our team/ }).click();
     await expect(page.getByText('Signed W-4').filter({ visible: true })).toBeVisible();
     await expect(page.getByText('Action needs attention')).toHaveCount(0);
+    await expect(page.getByText('Nothing. There is no open request for a file.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^What we still need/ })).toHaveCount(1);
 
     await page.getByRole('button', { name: 'Add a file' }).click();
     const visible = page.getByRole('radio', { name: 'Starfruit Lane Kitchen and our team' });

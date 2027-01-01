@@ -67,9 +67,9 @@ for (const width of [390, 1280]) {
     await openPart(page, 'Employee app', { edit: true });
     await page.getByRole('combobox', { name: phoneLabel }).selectOption('on');
 
-    const date = page.getByLabel('Starts on');
+    const date = page.getByLabel('Starts on').filter({ visible: true });
     const help = page.getByText('These settings don’t affect pay, so they can start today.');
-    const save = page.getByRole('button', { name: 'Save changes' });
+    const save = page.getByRole('button', { name: 'Save changes' }).filter({ visible: true });
     await expect(date).toHaveValue(today);
     await expect(help).toBeVisible();
     await page.getByLabel('Reason for change').fill('Restaurant staff have no email');

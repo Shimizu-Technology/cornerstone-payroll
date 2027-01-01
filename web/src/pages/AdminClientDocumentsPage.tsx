@@ -369,7 +369,7 @@ export function AdminClientDocumentsPage() {
           </Link>
         )}
 
-        {activeCompanyId && <FilesStillNeeded key={activeCompanyId} companyId={activeCompanyId} />}
+        {activeCompanyId && <FilesStillNeeded key={`needed-${activeCompanyId}`} companyId={activeCompanyId} />}
 
         <Card role="region" aria-labelledby={`${fieldId}-files-heading`}>
           <CardContent className="space-y-4 pt-5 sm:pt-6">
@@ -616,7 +616,7 @@ export function AdminClientDocumentsPage() {
 
         {canAdministerClient && activeCompanyId && (
           <PortalAlertRecipientsPanel
-            key={activeCompanyId}
+            key={`alerts-${activeCompanyId}`}
             companyId={activeCompanyId}
             readOnly={!canWriteCompany(activeCompany, 'manage_client_administration')}
             onRecipientCountChange={setAlertRecipientCount}

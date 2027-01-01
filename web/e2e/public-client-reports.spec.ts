@@ -70,6 +70,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(payrollScope.last()).toBeVisible();
     await page.getByRole('combobox', { name: 'Quarter' }).selectOption('1');
     await expect(payrollScope).toHaveCount(0);
+    await page.getByRole('tab', { name: /^One payday/ }).click();
     await expect(page.getByText('Deductions & Contributions', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Download Payroll Summary by Employee' }).click();
     const download = page.waitForEvent('download');

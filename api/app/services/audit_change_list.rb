@@ -41,7 +41,8 @@ class AuditChangeList
     "paid_break_seconds" => "Paid break", "wage_rates" => "Pay rates", "before_values" => "Previously reported",
     "after_values" => "Correct amounts", "requested_clocked_in_at" => "Clock in asked for", "requested_clocked_out_at" => "Clock out asked for",
     "requested_unpaid_break_seconds" => "Unpaid break asked for", "starts_on_weekday" => "Week starts on",
-    "irc_3509_applicable" => "IRC 3509 applies", "payload" => "Answers", "body" => "Text", "payroll_field_definition_id" => "Pay item"
+    "irc_3509_applicable" => "IRC 3509 applies", "payload" => "Answers", "body" => "Text", "payroll_field_definition_id" => "Pay item",
+    "payroll_intake_source_types" => "Payroll file formats"
   }.freeze
   # A name that means something more exact on one kind of record.
   RECORD_FIELD_LABELS = {
