@@ -59,7 +59,7 @@ export function PayChangeEffectiveDate({ dates, canCorrect, value, onChange, err
     <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="pay-change-effective-date">
       <fieldset aria-describedby="pay-change-effective-help">
         <legend className="text-sm font-semibold text-amber-950">
-          When does this pay change take effect? <span className="text-danger-600">*</span>
+          Starting when? <span className="text-danger-600">*</span>
         </legend>
         <p id="pay-change-effective-help" className="mt-1 text-xs leading-5 text-amber-800">
           Each payroll uses the rate in effect on its pay period end date. Approved and committed payroll keeps the rate it was paid at.

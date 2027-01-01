@@ -24,7 +24,13 @@ type PeopleDialog = { kind: 'add' } | { kind: 'remove'; grant: SelfApprovalGrant
  * approver. Each named approver can approve, send back and fix their own shifts; each of those is
  * marked "Approved own time" (or similar) in review history and reports. Every change asks to confirm it's you.
  */
-export function SelfApprovalSettings({ onForbidden }: { onForbidden?: () => void } = {}): ReactElement {
+export function SelfApprovalSettings({ onForbidden, embedded = false, onSummary }: {
+  onForbidden?: () => void;
+  /** Inside a section that already has the title and the border. */
+  embedded?: boolean;
+  /** What's set now, in one line. */
+  onSummary?: (summary: string) => void;
+} = {}): ReactElement {
   const post = useStepUpPost();
   const [workspace, setWorkspace] = useState<SelfApprovalWorkspace | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -58,6 +64,9 @@ export function SelfApprovalSettings({ onForbidden }: { onForbidden?: () => void
   const current = workspace?.grants.filter((grant) => grant.status === 'active') ?? [];
   const past = workspace?.grants.filter((grant) => grant.status !== 'active') ?? [];
   const candidates = workspace?.candidates ?? [];
+  // Only a loaded answer says On or Off: a failed load never claims Off.
+  const summary = !workspace || loadFailed ? null : workspace.enabled ? 'On for some approvers.' : 'Off. Every approver’s shifts need someone else to approve them.';
+  useEffect(() => { if (summary) onSummary?.(summary); }, [summary, onSummary]);
 
   function open(next: PeopleDialog) {
     setUserId('');
@@ -105,9 +114,15 @@ export function SelfApprovalSettings({ onForbidden }: { onForbidden?: () => void
 
   if (forbidden) return <></>;
 
+  const Frame = embedded ? 'div' : Card;
+  const Body = embedded ? 'div' : CardContent;
   return (
-    <Card>
-      <CardHeader>
+    <Frame>
+      {embedded ? (
+        <p className="mb-3 max-w-2xl text-sm text-neutral-700">
+          Off unless you name someone. Use it when an approver also clocks in and nobody else can approve their time, such as an owner who rarely clocks in.
+        </p>
+      ) : <CardHeader>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 space-y-1">
             <CardTitle id={headingId}>Approvers can approve their own time</CardTitle>
@@ -120,8 +135,8 @@ export function SelfApprovalSettings({ onForbidden }: { onForbidden?: () => void
             <Badge variant={workspace.enabled ? 'warning' : 'default'} className="self-start shrink-0">{workspace.enabled ? 'On for some approvers' : 'Off'}</Badge>
           )}
         </div>
-      </CardHeader>
-      <CardContent className="space-y-3">
+      </CardHeader>}
+      <Body className="space-y-3">
         <Alert tone="info">
           The trade-off: nobody else checks that person’s hours before payroll. Each time they approve, send back or fix their own shift,
           it’s saved in the audit trail and marked “Approved own time” in review history and reports. Everyone you don’t name still needs a second approver.
@@ -210,7 +225,7 @@ export function SelfApprovalSettings({ onForbidden }: { onForbidden?: () => void
             </form>
           </DialogContent>
         </Dialog>
-      </CardContent>
-    </Card>
+      </Body>
+    </Frame>
   );
 }

@@ -147,14 +147,14 @@ test.describe('app shell on an iPhone', () => {
     })).toBe(true);
   });
 
-  test('editing an employee keeps the documents and notes cards above the fixed save bar', async ({ page }) => {
+  test('editing an employee keeps the profile save bar out of the pay items, documents and notes', async ({ page }) => {
     await mockStaff(page);
     await page.goto('/companies/1/employees/31/edit');
     await expect(page.getByRole('region', { name: 'Employee form actions' })).toBeVisible();
     await expect(page.locator('#employee-documents')).toBeVisible();
     await expectDocumentScrolls(page, page.locator('main'));
     await expectLastControlReachable(page, page.locator('main'), '[aria-label="Employee form actions"]');
-    await expectNothingUnderSaveBar(page);
+    await expect(page.getByRole('region', { name: 'Employee form actions' })).not.toBeInViewport();
   });
 
   test('a legacy custom modal holds the page still while it is open', async ({ page }) => {

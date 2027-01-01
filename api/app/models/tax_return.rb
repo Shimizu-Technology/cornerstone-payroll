@@ -19,7 +19,7 @@ class TaxReturn < ApplicationRecord
   JURISDICTIONS = %w[guam federal both other].freeze
   SOURCES = %w[admin_created public_intake spreadsheet_import portal legacy_import].freeze
   PRIORITIES = %w[normal high urgent].freeze
-  FILED_STATUSES = %w[filed_drt filed_irs paper_filed accepted rejected].freeze
+  FILED_STATUSES = TaxReturnReviewGuards::FILED_STATUSES
   FILING_STATUSES = (%w[not_filed ready_to_file] + FILED_STATUSES).freeze
   SIGNATURE_STATUSES = %w[not_needed requested signed waived].freeze
   SIGNATURE_COMPLETE_STATUSES = %w[signed waived].freeze
@@ -31,6 +31,13 @@ class TaxReturn < ApplicationRecord
   MAX_CENTS = 99_999_999_999
   MAX_FEE_LINES = 50
   SIGNATURE_REQUIRED = :signature_required
+  REVIEWED_FIELDS = %w[tax_year form_type return_type jurisdiction tax_outcome_status tax_outcome_amount_cents].freeze
+  REVIEW_REQUIRED = :tax_review_required
+  REVIEW_EDIT_BLOCKED = :tax_review_edit_blocked
+  REVIEW_MESSAGES = {
+    REVIEW_REQUIRED => "A reviewer needs to approve this first.",
+    REVIEW_EDIT_BLOCKED => "Send it back first, then change it."
+  }.freeze
   # Shown on every Notice Response so a notice is logged once, in the right
   # module. A combined letter is cross-referenced by text, never linked to a
   # Payroll record.
@@ -49,6 +56,7 @@ class TaxReturn < ApplicationRecord
     inverse_of: :tax_returns
   belongs_to :assigned_to, class_name: "User", optional: true
   belongs_to :reviewed_by, class_name: "User", optional: true
+  belongs_to :review_approval_event, class_name: "TaxReturnWorkflowEvent", optional: true
   belongs_to :related_tax_return, class_name: "TaxReturn", optional: true
   # The optional Invoice Center invoice (#976), set and cleared only by
   # TaxReturnInvoiceLinksController; require_tax_practice_linked_invoice keeps
@@ -66,6 +74,7 @@ class TaxReturn < ApplicationRecord
   before_validation :normalize_fields
   before_validation :apply_stage_entry
   before_validation :apply_status_timestamps
+  before_validation :clear_review_if_invalidated
 
   validates :tax_year, numericality: { only_integer: true, in: 1990..2100 }
   validates :return_type, inclusion: { in: RETURN_TYPES }
@@ -95,6 +104,7 @@ class TaxReturn < ApplicationRecord
   validate :references_exist
   validate :stage_assignable, if: :will_save_change_to_tax_workflow_stage_id?
   validate :signature_complete_before_entry_or_filing
+  validate :review_complete_before_entry_or_filing
   validate :staff_hold_tax_grants
   validate :fee_line_items_valid
   validate :discount_within_fee
@@ -102,17 +112,16 @@ class TaxReturn < ApplicationRecord
   validate :related_return_is_another
 
   scope :ordered, -> { order(tax_year: :desc, id: :desc) }
+  attr_accessor :suppress_stage_signature_request
 
   def self.search(query)
     term = query.to_s.strip.first(100)
     return all if term.empty?
 
     like = "%#{sanitize_sql_like(term)}%"
-    joins(:tax_client).where(<<~SQL.squish, like: like)
-      tax_clients.first_name ILIKE :like OR tax_clients.last_name ILIKE :like OR tax_clients.business_name ILIKE :like
-      OR concat_ws(' ', tax_clients.first_name, tax_clients.last_name) ILIKE :like
-      OR tax_returns.form_type ILIKE :like OR tax_returns.notice_number ILIKE :like
-    SQL
+    scope = joins(:tax_client)
+    scope.where("tax_returns.form_type ILIKE :like OR tax_returns.notice_number ILIKE :like", like: like)
+      .or(scope.merge(TaxClient.matching_name_or_phone(term)))
   end
 
   def notice?
@@ -129,6 +138,19 @@ class TaxReturn < ApplicationRecord
 
   def signature_refused?
     errors.of_kind?(:signature_status, SIGNATURE_REQUIRED)
+  end
+
+  def review_refusal
+    REVIEW_MESSAGES.keys.find { |code| errors.of_kind?(:base, code) }
+  end
+
+  def tax_review_version
+    updated_at.utc.iso8601(6)
+  end
+
+  def own_work_for_review?(user)
+    preparers = (review_preparer_ids + [ assigned_to_id ]).compact
+    preparers.empty? || preparers.include?(user.id)
   end
 
   def fee_line_items_total_cents
@@ -157,7 +179,10 @@ class TaxReturn < ApplicationRecord
   private
 
   def normalize_fields
-    self.form_type = form_type.to_s.squish.presence || "general"
+    # Keep imported form names intact when staff change other fields.
+    if new_record? || will_save_change_to_form_type?
+      self.form_type = form_type.to_s.squish.presence || "general"
+    end
     %i[drt_confirmation irs_confirmation notice_number payroll_notice_reference].each do |field|
       self[field] = self[field].to_s.squish.presence
     end
@@ -191,7 +216,7 @@ class TaxReturn < ApplicationRecord
   def apply_stage_entry
     return unless will_save_change_to_tax_workflow_stage_id?
 
-    if stage&.requests_signature_on_entry && signature_status == "not_needed"
+    if stage&.requests_signature_on_entry && signature_status == "not_needed" && !suppress_stage_signature_request
       self.signature_status = "requested"
     end
     # Empty until the first move: what came in since counts (TaxReturns::DocumentsIn).
@@ -228,6 +253,26 @@ class TaxReturn < ApplicationRecord
     elsif stage&.requires_signature_before_entry &&
         (new_record? || will_save_change_to_tax_workflow_stage_id? || will_save_change_to_signature_status?)
       errors.add(:signature_status, SIGNATURE_REQUIRED, message: "must be signed or waived before the return enters this stage")
+    end
+  end
+
+  def reviewed_fields_changed?
+    persisted? && REVIEWED_FIELDS.any? { |field| will_save_change_to_attribute?(field) }
+  end
+
+  def clear_review_if_invalidated
+    returning_to_unflagged_stage = persisted? && will_save_change_to_tax_workflow_stage_id? && !stage&.requires_review_before_entry
+    return unless reviewed_fields_changed? || returning_to_unflagged_stage
+
+    self.review_approval_event = nil
+    self.review_rule_exempt = false
+  end
+
+  def review_complete_before_entry_or_filing
+    if reviewed_fields_changed? && stage&.requires_review_before_entry && !(notice? && return_type_in_database == "notice")
+      errors.add(:base, REVIEW_EDIT_BLOCKED, message: REVIEW_MESSAGES.fetch(REVIEW_EDIT_BLOCKED))
+    elsif !notice? && !review_rule_exempt && !review_approval_event_id && (filed? || stage&.requires_review_before_entry)
+      errors.add(:base, REVIEW_REQUIRED, message: REVIEW_MESSAGES.fetch(REVIEW_REQUIRED))
     end
   end
 

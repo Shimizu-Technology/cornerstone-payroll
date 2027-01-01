@@ -32,8 +32,14 @@ module Api
           # The message file picker: only files the client can already see.
           documents = client_access.scope(documents).attachable if ActiveModel::Type::Boolean.new.cast(params[:attachable])
 
+          # Counted before the sender filter, so each side's count stays right
+          # whichever one is open.
+          by_sender = documents.unscope(:order).group(:shared_by_staff).count
+          documents = documents.where(shared_by_staff: params[:sent_by] == "firm") if params[:sent_by].in?(%w[client firm])
+
           stats = { employee_linked_count: documents.where.not(employee_id: nil).count,
-                    unique_uploaders_count: documents.unscope(:order).distinct.count(:uploaded_by_id) }
+                    unique_uploaders_count: documents.unscope(:order).distinct.count(:uploaded_by_id),
+                    from_client_count: by_sender.fetch(false, 0), from_firm_count: by_sender.fetch(true, 0) }
           documents = bounded_page(documents)
           render json: { data: documents.map { |document| serialize_document(document) }, meta: bounded_page_meta(documents).merge(stats, sensitive_documents_visible: client_access.sensitive_documents_visible?) }
         end

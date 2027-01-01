@@ -88,6 +88,24 @@ describe('the W-4 request prompt on Home', () => {
     expect(await screen.findByRole('link', { name: 'Open Withholding' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: PROMPT })).toBeNull();
   });
+
+  it.each([
+    ['2026-12-04', 'This was due Dec 4, 2026. Complete it as soon as you can.'],
+    ['2027-01-02', 'Please complete it by Jan 2, 2027.'],
+    [null, 'Your employer asked you to fill out this form.'],
+  ])('describes the due date for an open W-4 task (%s)', async (dueOn, message) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-01T00:00:00+10:00'));
+    try {
+      contextApi({ w4_task: { state: 'open', due_on: dueOn } });
+      render(<EmployeeApp />);
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.queryByText(/before your first payday/i)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('parseContext w4_request', () => {

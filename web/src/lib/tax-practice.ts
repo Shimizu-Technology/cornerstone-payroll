@@ -497,7 +497,7 @@ export function taxAccessProblem(error: unknown): TaxAccessProblem {
       return {
         state: 'unavailable',
         title: 'Tax Practice is briefly unavailable',
-        detail: 'Tax records are protected separately from payroll, and that protection couldn’t be confirmed just now. Nothing is lost. Try again in a few minutes.',
+        detail: 'We couldn’t confirm the safeguards for Tax records just now. Nothing is lost. Try again in a few minutes.',
         retry: true,
       };
     case 'tax_admin_required':

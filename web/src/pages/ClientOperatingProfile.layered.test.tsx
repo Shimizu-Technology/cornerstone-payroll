@@ -98,8 +98,20 @@ function open() {
 }
 const field = (label: string) => screen.getByLabelText(label, { selector: 'select, input' });
 
+/** Opens one part of the page, and its form when it can be edited. */
+async function part(title: string): Promise<HTMLElement> {
+  const toggle = await screen.findByRole('button', { name: title });
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+  const body = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+  const edit = within(body).queryByRole('button', { name: /^Edit / });
+  if (edit) fireEvent.click(edit);
+  return body;
+}
+const FILES = 'Payroll files you import';
+
 beforeEach(() => {
   vi.resetAllMocks();
+  window.history.replaceState(null, '', '/');
   actor.orgAdmin = true;
   actor.clientConfiguration = true;
   selfApproval.forbidden = false;
@@ -114,9 +126,9 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
   it('leaves out Time lock settings in a support view and on a practice copy, where the server refuses them', async () => {
     const shown = async () => {
       open();
-      await screen.findByRole('navigation', { name: 'Sections on this page' });
+      await screen.findByRole('button', { name: FILES });
       const found = screen.queryByText('Time lock settings') !== null;
-      expect(screen.queryByRole('link', { name: 'Time lock' }) !== null).toBe(found);
+      expect(screen.queryByRole('button', { name: 'Time lock' }) !== null).toBe(found);
       cleanup();
       return found;
     };
@@ -131,15 +143,17 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     expect(await shown()).toBe(false);
   });
 
-  it('links each section from the top of the page, in page order', async () => {
+  it('lists every part in page order, all closed', async () => {
     open();
-    const nav = within(await screen.findByRole('navigation', { name: 'Sections on this page' }));
-    const links = nav.getAllByRole('link');
-    expect(links.map((link) => link.textContent)).toEqual(['What this client can do', 'Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Own time approval', 'Version history']);
-    for (const link of links) expect(document.getElementById(link.getAttribute('href')!.slice(1))).toBeTruthy();
+    await screen.findByRole('button', { name: FILES });
+    const parts = [...document.querySelectorAll<HTMLElement>('[data-section-toggle]')];
+    expect(parts.map((button) => document.getElementById(button.getAttribute('aria-labelledby')!)!.textContent)).toEqual([
+      FILES, 'Client portal', 'Employee app', 'Modules', 'Time lock', 'Approvers can approve their own time', 'Firm defaults', 'Past changes',
+    ]);
+    expect(parts.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true);
   });
 
-  it('drops the Own time approval link and section when the grants endpoint refuses, and brings them back for another company', async () => {
+  it('drops the Own time approval part when the grants endpoint refuses, and brings them back for another company', async () => {
     function SwitchCompany() {
       const navigate = useNavigate();
       return <button type="button" onClick={() => navigate('/companies/35/operating-profile')}>Switch company</button>;
@@ -151,16 +165,14 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
         <Routes><Route path="/companies/:companyId/operating-profile" element={<ClientOperatingProfile />} /></Routes>
       </MemoryRouter>,
     );
-    const nav = await screen.findByRole('navigation', { name: 'Sections on this page' });
-    await vi.waitFor(() => expect(within(nav).queryByRole('link', { name: 'Own time approval' })).toBeNull());
-    expect(within(nav).getByRole('link', { name: 'Time lock' })).toBeTruthy();
+    await screen.findByRole('button', { name: 'Time lock' });
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Approvers can approve their own time' })).toBeNull());
     expect(document.getElementById('profile-self-approval')).toBeNull();
 
     selfApproval.forbidden = false;
     fireEvent.click(screen.getByRole('button', { name: 'Switch company' }));
     expect(await screen.findByText('Self-approval settings')).toBeTruthy();
-    const after = screen.getByRole('navigation', { name: 'Sections on this page' });
-    expect(within(after).getByRole('link', { name: 'Own time approval' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Approvers can approve their own time' })).toBeTruthy();
     expect(document.getElementById('profile-self-approval')).toBeTruthy();
   });
 
@@ -169,6 +181,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
       type: 'enum', default: 'N', allowed: ['N', 'F', 'S', 'T', 'Y'] };
     vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture({ catalog: [...catalog, kind], editable_keys: [...catalog.map((item) => item.id), kind.id] }));
     open();
+    await part('Year-end contact');
     const select = await screen.findByRole('combobox', { name: 'Year-end kind of employer (W-3SS / EFW2)' });
     expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual([
       'N — None apply (most private employers)', 'F — Federal government', 'S — State or local government',
@@ -179,18 +192,21 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
   it('starts inherited settings from layered_settings and sends only real edits', async () => {
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture(), saved: version });
     open();
+    await part(FILES);
     const user = userEvent.setup();
     // The stored options don't have the pair; layered_settings does, so nothing falls back to the platform default.
     expect(await screen.findByRole('combobox', { name: 'Overtime calculation mode' })).toHaveProperty('value', 'source_reports');
     expect(field('Workweek alignment policy')).toHaveProperty('value', 'warn_if_offset');
-    expect(field('Former employee portal access window (years)')).toHaveProperty('value', '5');
     expect(screen.queryByText(/Warn if offset requires Source reports/)).toBeNull();
 
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await part('Employee app');
+    expect(field('Former employee portal access window (years)')).toHaveProperty('value', '5');
     fireEvent.change(field('Former employee portal access window (years)'), { target: { value: '7' } });
     expect(screen.getByText('Saving makes this a client override; it then stays put when the firm default changes.')).toBeTruthy();
-    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-12-14');
+    await user.selectOptions(screen.getByLabelText('Starts on'), '2026-12-14');
     fireEvent.change(screen.getByLabelText('Reason for change'), { target: { value: 'Client asked for a longer window' } });
-    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, {
       effective_on: '2026-12-14', reason: 'Client asked for a longer window', lock_version: 3, changes: { 'employee_portal.former_access_years': 7 },
     });
@@ -216,17 +232,21 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture(), saved: scheduled });
     open();
     const user = userEvent.setup();
-    expect(await screen.findByText('Editing scheduled version 3')).toBeTruthy();
+    await part(FILES);
+    expect(within(document.getElementById('profile-section-intake-body')!).getByText(/A change is already set to start Dec 14, 2026/)).toBeTruthy();
     // Inherited on Dec 14 (the firm's, from its version 5), not the stored paid_in_check, nor today's client override.
     expect(field('Default tip treatment')).toHaveProperty('value', 'already_paid_out');
     expect(field('Overtime calculation mode')).toHaveProperty('value', 'weekly_split');
+    expect(screen.queryByRole('button', { name: 'Reset Default tip treatment to inherited' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: `Edit ${FILES}` }));
+    await part('Employee app');
     // The version's own overrides keep their stored values.
     expect(field('Former employee portal access window (years)')).toHaveProperty('value', '4');
     // Each setting's layer, inherited value and Reset describe version 3, not today's version 2.
     const meta = (key: string) => within(document.querySelector<HTMLElement>(`[data-setting-meta="${key}"]`)!);
     expect(meta('tips.default').getByText('Firm default')).toBeTruthy();
     expect(meta('tips.default').queryByText('Client override')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Reset Default tip treatment to inherited' })).toBeNull();
     expect(meta('employee_portal.former_access_years').getByText('Client override')).toBeTruthy();
     expect(meta('employee_portal.former_access_years').getByText(/Inherited value: 6 years\./)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Reset Former employee portal access window (years) to inherited' }));
@@ -236,9 +256,10 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     await user.click(within(reset).getByRole('button', { name: 'Cancel' }));
 
     fireEvent.change(field('Former employee portal access window (years)'), { target: { value: '8' } });
-    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-12-14');
-    fireEvent.change(screen.getByLabelText('Reason for change'), { target: { value: 'Longer window' } });
-    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+    const app = within(await part('Employee app'));
+    await user.selectOptions(app.getByLabelText('Starts on'), '2026-12-14');
+    fireEvent.change(app.getByLabelText('Reason for change'), { target: { value: 'Longer window' } });
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
     // The reset setting isn't sent back, so it keeps inheriting.
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, {
       effective_on: '2026-12-14', reason: 'Longer window', lock_version: 3, changes: { 'employee_portal.former_access_years': 8 },
@@ -264,6 +285,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     }));
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture(), saved: scheduled });
     open();
+    await part(FILES);
     const user = userEvent.setup();
     expect(await screen.findByRole('combobox', { name: 'Overtime calculation mode' })).toHaveProperty('value', 'source_reports');
     expect(field('Workweek alignment policy')).toHaveProperty('value', 'warn_if_offset');
@@ -272,15 +294,15 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     await user.selectOptions(field('Overtime calculation mode'), 'weekly_split');
     expect(screen.getByText(/Warn if offset requires Source reports/)).toBeTruthy();
     expect(field('Workweek alignment policy')).toHaveProperty('value', 'warn_if_offset');
-    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-12-14');
+    await user.selectOptions(screen.getByLabelText('Starts on'), '2026-12-14');
     fireEvent.change(screen.getByLabelText('Reason for change'), { target: { value: 'Align workweeks' } });
-    expect((screen.getByRole('button', { name: 'Save operating profile' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true);
 
     // Alignment alone sends only the alignment; overtime still shows the inherited Source reports.
     await user.selectOptions(field('Overtime calculation mode'), 'source_reports');
     await user.selectOptions(field('Workweek alignment policy'), 'aligned');
     expect(field('Overtime calculation mode')).toHaveProperty('value', 'source_reports');
-    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, {
       effective_on: '2026-12-14', reason: 'Align workweeks', lock_version: 3, changes: { 'workweek.alignment': 'aligned' },
     });
@@ -335,6 +357,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     vi.mocked(operatingProfileApi.get).mockResolvedValue(withWorkbook);
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...withWorkbook, saved: version });
     open();
+    await part(FILES);
     const user = userEvent.setup();
     // Switching to the hours workbook starts the pair from the workbook's defaults; then the user changes the mode.
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
@@ -353,16 +376,19 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
 
   it('lets a dormant portal preference be edited while its portal is off, saying when it applies', async () => {
     open();
+    await part('Client portal');
+    expect(field('Sensitive documents visible to client users')).toHaveProperty('disabled', false);
+    await part('Employee app');
     expect(await screen.findByText('The employee app is off. You can still set this now; it takes effect once the employee app is turned on.')).toBeTruthy();
     expect(screen.getByText('The client portal is off. You can still set this now; it takes effect once the client portal is turned on.')).toBeTruthy();
     expect(field('Former employee portal access window (years)')).toHaveProperty('disabled', false);
-    expect(field('Sensitive documents visible to client users')).toHaveProperty('disabled', false);
   });
 
   it('resets a pay setting to inherited at the next draft pay period and says so', async () => {
     const after = fixture({ lock_version: 4, layered_settings: { ...fixture().layered_settings!, settings: [layered('tips.default', 'already_paid_out', 'client', { inherited_value: 'paid_in_check' }), ...settings.slice(1)] } });
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...after, saved: { ...version, version: 3, effective_on: '2026-12-14' } });
     open();
+    await part(FILES);
     const user = userEvent.setup();
     expect(await screen.findByText(/Inherited value: Paid on the check\. Resetting changes pay, so it starts at a draft pay period\./)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Reset Default tip treatment to inherited' }));
@@ -387,6 +413,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
       .mockRejectedValueOnce(new ApiError('This would change pay settings payroll already uses from today. Choose the start of the next draft pay period (2026-12-14).', 422))
       .mockResolvedValueOnce({ ...fixture({ layered_settings: { ...fixture().layered_settings!, settings: reset } }), saved: version });
     open();
+    await part('Client portal');
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Reset Sensitive documents visible to client users to inherited' }));
     const dialog = screen.getByRole('dialog');
@@ -408,6 +435,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     vi.mocked(operatingProfileApi.get).mockResolvedValue(pinned);
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture(), saved: version });
     open();
+    await part('Firm defaults');
     const user = userEvent.setup();
     expect(await screen.findByText(/This client is kept at its earlier values \(Pinned to client\)/)).toBeTruthy();
     const card = within(document.getElementById('profile-firm-defaults')!);
@@ -426,12 +454,14 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
   it('tells staff who can’t manage firm defaults who does, and links the checklist only with this client’s grant', async () => {
     actor.orgAdmin = false;
     open();
+    await part('Firm defaults');
     expect(await screen.findByText('An organization admin manages the firm defaults.')).toBeTruthy();
     expect(within(document.getElementById('profile-firm-defaults')!).queryByRole('link', { name: 'Firm defaults' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Close-out checklist' })).toBeTruthy();
     cleanup();
     actor.clientConfiguration = false;
     open();
+    await part('Firm defaults');
     await screen.findByText('An organization admin manages the firm defaults.');
     expect(screen.queryByRole('link', { name: 'Close-out checklist' })).toBeNull();
   });
@@ -444,6 +474,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
       ...settings.slice(3).map((setting) => ({ ...setting, provenance: 'Pinned to client', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false })),
     ] } }));
     open();
+    await part(FILES);
     expect(await screen.findByRole('button', { name: 'Reset Overtime calculation mode to inherited' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Reset Default tip treatment to inherited' })).toBeTruthy();
   });

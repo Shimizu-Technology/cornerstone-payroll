@@ -204,7 +204,7 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
               <p className="text-sm text-neutral-600 lg:hidden">Nobody is clocked in right now.</p>
             )}
             {data.whole_team && showsNotIn && (
-              <p className="text-sm text-neutral-600">Late or not in counts your review groups only.</p>
+              <p className="text-sm text-neutral-600">Late or not in only counts people whose time you review.</p>
             )}
             <div className={cn('grid grid-cols-1 gap-4 lg:gap-6', showsNotIn ? 'lg:grid-cols-3' : 'lg:grid-cols-2')}>
               <BoardGroup

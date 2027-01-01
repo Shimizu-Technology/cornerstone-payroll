@@ -199,7 +199,7 @@ for (const viewport of VIEWPORTS) {
     test("Reports starts with this year's payroll cost; Find knows A check didn't arrive?", async ({ page }) => {
       await mockClient(page);
       await page.goto('/reports');
-      await expect(page.getByText('Report catalog')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Reports', level: 1 })).toBeVisible();
       if (after) {
         const card = page.locator('#this-years-payroll-cost');
         await expect(card).toContainText('$157,726.40');

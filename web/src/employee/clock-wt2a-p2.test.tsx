@@ -300,7 +300,7 @@ describe('#4 and #10 Log completed work keeps the job on another date and confir
   it('keeps Prep line at Harbor Finch Kitchen when the date moves to yesterday, and confirms right under the card', async () => {
     const posts: Array<Record<string, unknown> | null> = [];
     const { user, form } = await openForm('2026-12-01T00:00:00.000000+10:00', posts);
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-06' } });
     await user.type(within(form).getByLabelText('Start time'), '09:00');
     await user.type(within(form).getByLabelText('End time'), '12:00');
     expect((within(form).getByLabelText('Completed work site') as HTMLSelectElement).value).toBe('102');
@@ -325,13 +325,13 @@ describe('#4 and #10 Log completed work keeps the job on another date and confir
     const { user, form } = await openForm('2026-12-07T00:00:00.000000+10:00', posts);
     await user.type(within(form).getByLabelText('Start time'), '09:00');
     await user.type(within(form).getByLabelText('End time'), '12:00');
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-06' } });
     const warning = await within(form).findByTestId('recovery-choices-refresh-warning');
     expect(warning.textContent).toContain("The job and site you picked aren't listed for that date.");
     await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     expect(posts).toHaveLength(0);
 
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-07' } });
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-07' } });
     await waitFor(() => expect(within(form).queryByTestId('recovery-choices-refresh-warning')).toBeNull());
     expect((within(form).getByLabelText('Completed work site') as HTMLSelectElement).value).toBe('102');
     expect((within(form).getByLabelText('Completed work category') as HTMLSelectElement).value).toBe('201');
@@ -342,7 +342,7 @@ describe('#4 and #10 Log completed work keeps the job on another date and confir
     const { user, form } = await openForm('2026-12-07T00:00:00.000000+10:00', posts);
     await user.type(within(form).getByLabelText('Start time'), '09:00');
     await user.type(within(form).getByLabelText('End time'), '12:00');
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-06' } });
     await user.click(await within(form).findByRole('button', { name: /Continue without site & category/ }));
     await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -503,23 +503,23 @@ describe('review follow-ups', () => {
     await user.type(within(form).getByLabelText('End time'), '08:00');
 
     // Dec 6 offers the site but not Prep line: only the category is set aside.
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-06' } });
     expect(await within(form).findByTestId('recovery-choices-refresh-warning')).toBeTruthy();
     expect(siteSelect().value).toBe('102');
     expect(categorySelect().value).toBe('');
 
     // Back to Dec 7: Prep line comes back beside the site that stayed.
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-07' } });
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-07' } });
     await waitFor(() => expect(categorySelect().value).toBe('201'));
     expect(siteSelect().value).toBe('102');
     expect(within(form).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
 
     // Dropped again, then the worker picks "no category" themselves: going back keeps their pick.
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-06' } });
     await waitFor(() => expect(categorySelect().value).toBe(''));
     await user.selectOptions(categorySelect(), '');
-    fireEvent.change(within(form).getByLabelText('Date (ChST)'), { target: { value: '2026-12-07' } });
-    await waitFor(() => expect(within(form).getByLabelText('Date (ChST)')).toHaveProperty('value', '2026-12-07'));
+    fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-07' } });
+    await waitFor(() => expect(within(form).getByLabelText('Date (Guam time)')).toHaveProperty('value', '2026-12-07'));
     expect(categorySelect().value).toBe('');
     expect(siteSelect().value).toBe('102');
   });

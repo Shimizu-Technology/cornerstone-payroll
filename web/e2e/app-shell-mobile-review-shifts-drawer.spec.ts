@@ -134,19 +134,19 @@ for (const viewport of MOBILE_VIEWPORTS) {
       await page.getByRole('button', { name: "Approve Ben Santos's shift" }).click();
       await expect(page.getByText(/Approved Ben Santos's shift/).first()).toBeVisible();
 
-      // Two-tab switcher stays single-line with data-scroll-row and switches cleanly to ?tab=report with zero sideways overflow
+      // Two-tab switcher shows both tabs and switches cleanly to ?tab=report with zero sideways overflow
       const tabRow = page.getByTestId('review-workspace-tabs');
       await expect(tabRow).toBeVisible();
       const tabMetrics = await tabRow.evaluate((row) => {
         const tabs = Array.from(row.querySelectorAll('[role="tab"]'));
         const tops = tabs.map((tab) => tab.getBoundingClientRect().top);
         return {
-          hasDataScrollRow: row.hasAttribute('data-scroll-row'),
+          overflow: row.scrollWidth - row.clientWidth,
           count: tabs.length,
           spread: tops.length > 0 ? Math.max(...tops) - Math.min(...tops) : 0,
         };
       });
-      expect(tabMetrics.hasDataScrollRow).toBe(true);
+      expect(tabMetrics.overflow).toBe(0);
       expect(tabMetrics.count).toBe(2);
       expect(tabMetrics.spread).toBeLessThanOrEqual(1.5);
 

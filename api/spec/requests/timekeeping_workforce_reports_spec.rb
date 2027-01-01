@@ -288,6 +288,15 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
     PDF::Reader.new(StringIO.new(body)).pages.map(&:text).join("\n")
   end
 
+  def add_auto_closure!(shift)
+    TenantScope.with_company(company.id) do
+      TimekeepingShiftAutoClosure.create!(company: company, clock_subject: shift.clock_subject, shift: shift,
+        prior_status: "working", threshold_seconds: 43_200, original_clocked_in_at: shift.clocked_in_at,
+        closed_at: shift.clocked_out_at, detected_at: Time.current, worked_seconds: shift.worked_seconds,
+        reason: "No clock-out after 12 hours")
+    end
+  end
+
   def hours(seconds)
     format("%.2f", (seconds.to_d / 3600).round(2))
   end
@@ -299,6 +308,90 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
   end
 
   describe "four agreeing downloads" do
+    it "keeps the system estimate in totals and marks it until the clock-out is corrected" do
+      # The estimated end falls on both a new calendar day and a new workweek.
+      shift = create_shift!(subject: @subject_a, in_at: ts("2026-12-12", "18:00"), out_at: ts("2026-12-13", "06:00"))
+      path = export_path("supervisor")
+      range = { from_date: from_date, to_date: to_date }
+      get path, params: range, headers: headers_for(supervisor)
+      reference = response.parsed_body.fetch("reference")
+
+      add_auto_closure!(shift)
+
+      get path, params: range, headers: headers_for(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      report = response.parsed_body
+      expect(report.fetch("rows").sole).to include("clock_out_missing" => true, "worked_seconds" => 43_200, "counted" => true)
+      expect(report.fetch("totals")).to include("worked_hours" => "12.00", "pending_hours" => "12.00")
+      expect(report.fetch("reference")).to eq(reference)
+
+      label = "Clock-out missing, estimated"
+      files = Timekeeping::WorkforceHoursExport::FORMATS.to_h do |kind|
+        [ kind, download(kind, user: supervisor, prefix: "supervisor") ]
+      end
+      aggregate_failures "marks the estimate in every format" do
+        expect(files["detailed_csv"]).to include(reference)
+        header, rows = csv_table(files["detailed_csv"], "Worker")
+        expect(header.last(2)).to eq([ "Shift reference", "Clock-out note" ])
+        expect(rows.map(&:last)).to eq([ label, label ])
+        expect(rows.first.values_at(header.index("Clock out"), header.index("Worked hours")))
+          .to eq([ "2026-12-13 06:00:00", "12.00" ])
+
+        expect(files["summary_csv"]).to include(reference)
+        header, rows = csv_table(files["summary_csv"], "Worker")
+        expect(header.last(2)).to eq([ "Unpaid break seconds", "Clock-out note" ])
+        expect(rows.map(&:last)).to eq([ label, label ])
+
+        summary = pdf_text(files["hours_summary_pdf"]).squish
+        expect(summary).to include(reference)
+        expect(summary).to match(/Ana Cruz .*?#{label}.*?Total .*?#{label}/)
+        timesheet = pdf_text(files["timesheet_pdf"]).squish
+        expect(timesheet).to include(reference)
+        expect(timesheet).to include("Regular Overtime Worked Category Review status")
+        expect(timesheet).to match(/Dec 12.*?#{label}.*?Total.*?#{label}.*?Worker signature/)
+      end
+
+      correct!(shift, in_at: shift.clocked_in_at, out_at: ts("2026-12-13", "02:00"), reason: "Checked the closing roster")
+      get path, params: range, headers: headers_for(supervisor)
+      expect(response.parsed_body.fetch("rows").sole).to include("clock_out_missing" => false, "worked_seconds" => 28_800)
+      Timekeeping::WorkforceHoursExport::FORMATS.each do |kind|
+        body = download(kind, user: supervisor, prefix: "supervisor")
+        expect(kind.end_with?("_pdf") ? pdf_text(body).squish : body).not_to include(label)
+      end
+    end
+
+    it "labels denied estimates without suggesting the counted hours include them" do
+      shift = create_shift!(subject: @subject_a, in_at: ts("2026-12-10", "06:00"), out_at: ts("2026-12-10", "18:00"))
+      add_auto_closure!(shift)
+      decide!(shift, "denied")
+
+      label = "Clock-out missing, estimated"
+      header, rows = csv_table(download("detailed_csv"), "Worker")
+      worked = header.index("Worked hours")
+      expect(rows.map { |row| row.values_at(worked, -1) }).to eq([ [ "12.00", label ], [ "0.00", nil ] ])
+
+      header, rows = csv_table(download("summary_csv"), "Worker")
+      expect(rows.map { |row| row.values_at(header.index("Worked hours"), header.index("Denied hours (not counted)"), -1) })
+        .to eq(Array.new(2, [ "0.00", "12.00", "Denied hours: #{label}" ]))
+
+      timesheet = pdf_text(download("timesheet_pdf")).squish
+      expect(timesheet).to match(/Denied \(not counted\).*?#{label}.*?Total .*?0 counted/)
+      expect(timesheet).not_to include("Check the actual time before signing")
+
+      summary = pdf_text(download("hours_summary_pdf")).squish
+      expect(summary).to include("Denied shifts, not counted: 1 (12.00 hours) · #{label}")
+      expect(summary.scan(label).size).to eq(1)
+    end
+
+    it "keeps every heading and figure of the summary PDF whole beside a long name with an estimate" do
+      employee_a.update!(first_name: "Maria Concepcion", last_name: "Santos")
+      add_auto_closure!(create_shift!(subject: @subject_a, in_at: ts("2026-12-10", "06:00"), out_at: ts("2026-12-10", "18:00")))
+
+      page = pdf_text(download("hours_summary_pdf"))
+      expect(page).to match(/^ *Worker +Shifts +Regular +Overtime +Worked +Paid +Unpaid +Approved +Waiting +Needs *$/)
+      expect(page).to match(/^ *Maria Concepcion Santos +1 +12\.00 +0\.00 +12\.00 +0\.00 +0\.00 +0\.00 +12\.00 +0\.00 *$/)
+    end
+
     it "gives the same totals in the summary PDF, timesheets PDF, summary CSV and the sum of the detailed CSV" do
       shifts = build_team!
 

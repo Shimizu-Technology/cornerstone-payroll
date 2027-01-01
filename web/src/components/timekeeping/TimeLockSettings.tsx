@@ -41,7 +41,19 @@ function message(error: unknown, fallback: string): string {
  * Time lock settings for the selected company (W-D): how it uses the cutoff, and who besides
  * organization admins may lock time. Every change asks the admin to confirm it's them.
  */
-export function TimeLockSettings(): ReactElement {
+export function TimeLockSettings({ embedded = false, onSummary }: {
+  /** Inside a section that already has the title and the border. */
+  embedded?: boolean;
+  /** What's set now, in one line. */
+  onSummary?: (summary: string) => void;
+} = {}): ReactElement {
+  if (embedded) return (
+    <div className="divide-y divide-neutral-200 *:py-5 *:first:pt-0 *:last:pb-0">
+      <p className="text-sm text-neutral-700">How this client uses the time cutoff, and who may lock its time. Each change asks you to confirm it’s you.</p>
+      <CutoffModeSection onSummary={onSummary} />
+      <LockPeopleSection />
+    </div>
+  );
   return (
     <Card>
       <CardHeader>
@@ -65,7 +77,13 @@ function LoadFailure({ text, onRetry }: { text: string; onRetry: () => void }): 
   );
 }
 
-function CutoffModeSection(): ReactElement {
+const MODE_SUMMARY: Record<TimeCutoffMode, string> = {
+  off: 'Off. There’s no cutoff for approving time.',
+  remind: 'Remind. People see the cutoff, and late approvals still count.',
+  lock: 'Lock. Time has to be approved by the cutoff.',
+};
+
+function CutoffModeSection({ onSummary }: { onSummary?: (summary: string) => void }): ReactElement {
   const post = useStepUpPost();
   const [settings, setSettings] = useState<TimeCutoffModeSettings | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -86,6 +104,9 @@ function CutoffModeSection(): ReactElement {
     );
     return () => { stale = true; };
   }, [attempt]);
+
+  const mode = settings?.mode;
+  useEffect(() => { if (mode) onSummary?.(MODE_SUMMARY[mode]); }, [mode, onSummary]);
 
   const selected = choice ?? settings?.mode;
   const changed = settings !== null && selected !== settings.mode;

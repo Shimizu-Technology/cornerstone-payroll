@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openPart } from './helpers/operating-profile';
 import type { CompanyModule } from '../src/services/module-switches';
 
 // W-F PR 4: the Phone clock go-live blocker links to each pay run it names,
@@ -54,6 +55,7 @@ for (const width of [390, 1280]) {
     });
 
     await page.goto(`/companies/${companyId}/operating-profile`);
+    await openPart(page, 'Modules');
     await expect(page.getByText(blocker)).toBeVisible();
     const link = page.getByRole('link', { name: "Review regular payroll paid Nov 13, 2026 (committed, time needs an admin's review)" });
     await expect(link).toHaveAttribute('href', `/companies/${companyId}/pay-runs/42/overview`);

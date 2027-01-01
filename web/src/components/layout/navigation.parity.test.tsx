@@ -1949,7 +1949,7 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
 
 describe('Tax Practice navigation stays merge-dark per role (shared navigation.ts entries)', () => {
   const ALL_ROLES = ['super_admin', 'org_admin', 'manager', 'accountant', 'client', 'employee'] as const;
-  const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Tax Practice', href: '/tax', icon: 'lucide-landmark' };
+  const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Home', href: '/tax', icon: 'lucide-landmark' };
   const TAX_SETUP_ITEM: RenderedSidebarItem = { label: 'Tax Practice setup', href: '/settings/tax-practice', icon: 'lucide-settings2' };
 
   function taxSection(): RenderedSidebarSection | undefined {
@@ -2012,14 +2012,13 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     { role: 'accountant', opens: true, setup: false },
     { role: 'client', opens: false, setup: false },
     { role: 'employee', opens: false, setup: false },
-  ] as const)('opens Tax Practice with the all-clients links for granted staff once the workspace is on ($role)', ({ role, opens, setup }) => {
+  ] as const)('shows the Tax group above Payroll for granted staff once the workspace is on ($role)', ({ role, opens, setup }) => {
     configureScenario(role, 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
     renderSidebar();
     const found = workspaceLink();
     if (opens) {
       const sections = readSidebarSections().map((section) => section.section ?? undefined);
-      const work = readSidebarSections().find((section) => section.items.some((item) => item.label === 'Inbox'));
-      expect(found?.section).toBe(work?.section ?? undefined);
+      expect(found?.section).toBe('Tax');
       expect(sections.findIndex((section) => section === found?.section)).toBeLessThanOrEqual(1);
     } else {
       expect(found).toBeUndefined();
@@ -2060,7 +2059,7 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
 
     await user.clear(input);
     await user.type(input, 'Tax Practice');
-    await user.click(within(dialog).getByRole('button', { name: /^Tax Practice(?! setup)/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Tax Home/ }));
     expect(screen.getByTestId('tax-cmd-location').textContent).toBe('/tax');
     onView.unmount();
 
@@ -2072,7 +2071,7 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     );
     const offDialog = screen.getByRole('dialog', { name: 'Find a page or client' });
     await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Tax Practice');
-    expect(within(offDialog).queryByRole('button', { name: /^Tax Practice/ })).toBeNull();
+    expect(within(offDialog).queryByRole('button', { name: /^Tax (Home|Practice setup)/ })).toBeNull();
   });
 });
 

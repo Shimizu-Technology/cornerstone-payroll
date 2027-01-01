@@ -279,9 +279,12 @@ it.each(['salary', 'hourly'])('preserves a zero variable-salary draft and valida
   expect(mocks.deleteRate).not.toHaveBeenCalled();
 });
 
-it('keeps a brand-new hourly profile at an explicit zero default rather than inventing a saved rate', () => {
+it('starts a new hourly profile with a blank required rate', () => {
   view(false);
-  expect(hourlyValues()).toEqual({ labels: ['Regular'], rates: ['0.00'] });
+  expect(hourlyValues()).toEqual({ labels: ['Regular'], rates: [''] });
+  expect((screen.getByLabelText(/^Hourly Rate/) as HTMLInputElement).required).toBe(true);
+  fireEvent.submit(document.getElementById('employee-form')!);
+  expect(screen.getByText('Each hourly pay rate must be greater than 0')).toBeTruthy();
   expect(mocks.get).not.toHaveBeenCalled();
   assertNoWrites();
 });

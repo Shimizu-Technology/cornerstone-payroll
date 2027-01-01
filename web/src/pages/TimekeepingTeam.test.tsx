@@ -209,7 +209,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     await user.click((await screen.findAllByRole('button', { name: 'Clock out' }))[0]);
 
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/Clocked in at 8:56 AM/)).toBeTruthy();
+    expect(within(dialog).getByText(/^In since 8:56 AM\./)).toBeTruthy();
     const stopped = within(dialog).getByLabelText('Stopped (Guam time)') as HTMLInputElement;
     await user.clear(stopped);
     await user.type(stopped, '2026-12-07T10:00');

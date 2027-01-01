@@ -200,7 +200,7 @@ module Api
             rows << [ "Override reason", nil, nil, review[:override_reason] ] if review[:override_reason]
           end
           evidence[:source_packages].each do |package|
-            rows << [ "Payroll source package", package[:package_id], package[:import_hash], package[:source_type].to_s.humanize ]
+            rows << [ "Payroll source package", package[:package_id], package[:import_hash], PayrollIntake::Registry.label_for(package[:source_type]) || package[:source_type].to_s.humanize ]
             package[:documents].each do |document|
               rows << [ "Source document", document["filename"], document["sha256"], document["source_role"].to_s.humanize ]
             end

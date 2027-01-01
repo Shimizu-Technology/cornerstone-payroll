@@ -447,7 +447,7 @@ function AppRoutes() {
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/callback" element={<CallbackRedirect />} />
 
-      {/* Tax Practice: its own shell, apart from Payroll's navigation. */}
+      {/* Tax Practice uses the shared layout after checking Tax access. */}
       <Route path="/tax" element={<ProtectedRoute><TaxPracticeShell /></ProtectedRoute>}>
         {taxPracticeRoutes}
       </Route>
@@ -670,8 +670,9 @@ function AppFeedback({ children }: { children: ReactNode }) {
   const { activeCompanyId, activeOrganizationId, loading: companyLoading } = useCompany();
   const { pathname } = useLocation();
   if (!isPublicPath(pathname) && (authLoading || companyLoading)) return <AppShellLoader />;
+  const taxPage = pathname === '/tax' || pathname.startsWith('/tax/');
   const financePage = pathname.startsWith('/tools/invoices') || pathname.startsWith('/tools/expenses') || pathname.startsWith('/tools/finance');
-  const scope = `${user?.id ?? 'signed-out'}:${activeOrganizationId ?? 'none'}:${financePage ? 'finance' : activeCompanyId ?? 'none'}`;
+  const scope = `${user?.id ?? 'signed-out'}:${activeOrganizationId ?? 'none'}:${taxPage ? 'tax' : financePage ? 'finance' : activeCompanyId ?? 'none'}`;
   return <FeedbackProvider key={scope} scopeKey={scope}>{children}<HoursSourceConflictDialog /><WorksheetDraftPromptDialog /></FeedbackProvider>;
 }
 

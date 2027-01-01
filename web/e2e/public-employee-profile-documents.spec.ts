@@ -206,7 +206,7 @@ for (const width of [390, 1440]) {
           await files.getByRole('button', { name: `Delete ${ownTitle}` }).click();
           await expect(files.getByText(ownTitle)).toHaveCount(0);
           await page.getByRole('link', { name: 'Edit employee' }).click();
-          await expect(page.getByRole('heading', { name: 'Edit Employee' })).toBeVisible();
+          await expect(page.getByRole('heading', { name: 'Edit Harbor Finch Demo Worker' })).toBeVisible();
           await page.getByRole('button', { name: 'Back', exact: true }).click();
           await expect(nav.getByRole('link', { name: 'Documents', exact: true })).toHaveAttribute('aria-current', 'page');
         }

@@ -37,6 +37,7 @@ class TaxReturnBulkUpdate
   MESSAGES = {
     "not_found" => "This return isn’t in your practice any more.",
     "signature_required_before_filing" => "Needs the taxpayer’s signature marked Signed or Waived first.",
+    "tax_review_required" => TaxReturn::REVIEW_MESSAGES.fetch(TaxReturn::REVIEW_REQUIRED),
     "already_signed" => "Already signed or waived.",
     "invalid" => "This return couldn’t be changed."
   }.freeze
@@ -210,10 +211,16 @@ class TaxReturnBulkUpdate
     else Result.new(id: id, outcome: "changed")
     end
   rescue ActiveRecord::RecordInvalid
-    tax_return&.signature_refused? ? failed(id, "signature_required_before_filing") : failed(id, "invalid", tax_return)
+    return failed(id, "signature_required_before_filing") if tax_return&.signature_refused?
+    return failed(id, "tax_review_required") if tax_return&.review_refusal == TaxReturn::REVIEW_REQUIRED
+
+    failed(id, "invalid", tax_return)
   rescue ActiveRecord::RecordNotUnique
     failed(id, "invalid")
   rescue ActiveRecord::StatementInvalid => error
+    if error.message.include?(TaxReturnReviewGuards::REVIEW_ERROR) || error.message.include?(TaxReturnReviewGuards::FILING_CHECK)
+      return failed(id, "tax_review_required")
+    end
     raise unless signature_violation?(error)
 
     failed(id, "signature_required_before_filing")

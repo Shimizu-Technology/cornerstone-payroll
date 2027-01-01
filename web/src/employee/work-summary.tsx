@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ArrowLeft, ChartColumn, FileSpreadsheet, FileText, LoaderCircle } from 'lucide-react';
+import { workDurationParts } from '@/lib/work-duration';
 import { EmployeeApiError, type EmployeeApi, type WorkSummaryFormat } from './api';
 import { useReadySession } from './contexts';
 import { saveAttachment } from './download';
@@ -13,9 +14,8 @@ import { workSummaryFilename, type WorkSummaryAmount, type WorkSummaryState } fr
 export const WORK_SUMMARY_PATH = '/clock/summary';
 
 function durationLabel(minutes: number): string {
-  const sign = minutes < 0 ? '−' : '';
-  const hours = Math.floor(Math.abs(minutes) / 60);
-  const rest = Math.abs(minutes) % 60;
+  const { negative, hours, minutes: rest } = workDurationParts(minutes * 60);
+  const sign = negative ? '−' : '';
   if (hours === 0) return `${sign}${rest} min`;
   return rest === 0 ? `${sign}${hours} h` : `${sign}${hours} h ${rest} min`;
 }
@@ -179,7 +179,7 @@ function WorkSummaryView({ state, period, onSelectPeriod, onRetry, download, onS
               ))}
               {data.sources.length > 1 && data.sources.map((source) => (
                 <div key={source.key}>
-                  <dt>{source.label}</dt>
+                  <dt>{source.key === 'clock' ? 'Time clock shifts' : source.label}</dt>
                   <dd>{data.totals.bySource[source.key].hours} h</dd>
                 </div>
               ))}

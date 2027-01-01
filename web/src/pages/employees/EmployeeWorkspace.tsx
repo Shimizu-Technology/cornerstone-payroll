@@ -462,6 +462,7 @@ export function EmployeeWorkspace(): ReactElement {
               companyId={companyId}
               employee={employee}
               latestPay={latestPay}
+              earliestPayDate={history.at(-1)?.pay_date}
               summary={summary}
               returnTo={currentPath}
             />
@@ -527,6 +528,7 @@ interface EmployeeOverviewProps {
   companyId: number;
   employee: Employee;
   latestPay: PayHistoryReport['history'][number] | undefined;
+  earliestPayDate: string | undefined;
   summary: Record<string, number>;
   returnTo: string;
 }
@@ -535,20 +537,26 @@ function EmployeeOverview({
   companyId,
   employee,
   latestPay,
+  earliestPayDate,
   summary,
   returnTo,
 }: EmployeeOverviewProps): ReactElement {
   const variableSalary = employee.employment_type === 'salary' && employee.salary_type === 'variable';
   const dates = employee.compensation_history?.effective_dates;
   const openPayroll = differingOpenPayroll(dates);
+  const totalsDates = latestPay && earliestPayDate
+    ? earliestPayDate === latestPay.pay_date
+      ? `Paid ${formatDate(earliestPayDate)}`
+      : `Paid ${formatDate(earliestPayDate)} – ${formatDate(latestPay.pay_date)}`
+    : 'No payroll dates on record';
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Metric icon={BadgeDollarSign} label="Current rate" value={variableSalary ? 'Set each pay period' : formatCurrency(Number(dates?.current_rate ?? employee.pay_rate) || 0)} detail={variableSalary ? 'Variable salary' : employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly') ? 'per hour' : employee.salary_type === 'per_period' || employee.employment_type === 'contractor' ? 'per pay period' : 'annual salary'} />
         {openPayroll && <Metric icon={BadgeDollarSign} label="Open payroll rate" value={openPayrollRateText(openPayroll)} detail={`${payrollDateRange(openPayroll)} payroll`} />}
         <Metric icon={Banknote} label="Recent gross" value={latestPay ? formatCurrency(latestPay.gross_pay) : 'No payroll yet'} detail={latestPay ? `Pay date ${formatDate(latestPay.pay_date)}` : 'No committed payroll records'} />
-        <Metric icon={ReceiptText} label="Recorded gross" value={formatCurrency(numericValue(summary, 'gross_pay'))} detail={`${numericValue(summary, 'payroll_count')} payroll record${numericValue(summary, 'payroll_count') === 1 ? '' : 's'}`} />
-        <Metric icon={CalendarDays} label="Recorded net" value={formatCurrency(numericValue(summary, 'net_pay'))} detail="Across imported and Cornerstone payroll" />
+        <Metric icon={ReceiptText} label="Recorded gross" value={formatCurrency(numericValue(summary, 'gross_pay'))} detail={totalsDates} />
+        <Metric icon={CalendarDays} label="Recorded net" value={formatCurrency(numericValue(summary, 'net_pay'))} detail={totalsDates} />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.75fr)]">
@@ -619,6 +627,8 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
   const wageRateCount = (employee.wage_rates || []).filter((item) => item.active !== false).length;
   const currentW4 = employee.current_w4_election;
   const upcomingW4 = employee.upcoming_w4_election;
+  const hourly = employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly');
+  const payRate = `${formatCurrency(Number(employee.pay_rate) || 0)}${hourly ? ' an hour' : ''}`;
   return (
     <div className="space-y-6">
       <EmployeePaymentMethodPanel key={employee.id} employee={employee} onEmployeeReload={onEmployeeReload} />
@@ -701,10 +711,10 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
         <CardHeader><CardTitle>Payroll setup</CardTitle><p className="mt-2 text-sm text-neutral-500">A readable summary of the values used when this employee enters a pay run.</p></CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2">
           <ContextRow label="Worker type" value={employmentTypeLabels[employee.employment_type] || employee.employment_type} />
-          <ContextRow label="Pay rate" value={employee.employment_type === 'salary' && employee.salary_type === 'variable' ? 'Set each pay period' : formatCurrency(Number(employee.pay_rate) || 0)} />
+          <ContextRow label="Pay rate" capitalize={false} value={employee.employment_type === 'salary' && employee.salary_type === 'variable' ? 'Set each pay period' : payRate} />
           <ContextRow label="Pay frequency" value={payFrequencyLabels[employee.pay_frequency] || employee.pay_frequency} />
           <ContextRow label="Paid by" value={employeePaymentDelivery(employee).label} />
-          <ContextRow label="Salary treatment" value={employee.salary_type?.replace('_', ' ') || 'Not applicable'} />
+          {employee.employment_type === 'salary' && <ContextRow label="Salary treatment" value={employee.salary_type?.replace('_', ' ') || 'Not applicable'} />}
           <ContextRow label="Active wage rates" value={String(wageRateCount || 1)} />
           <ContextRow label="Recurring adjustments" value={String(adjustmentCount)} />
           <ContextRow label="Traditional retirement" value={retirementContributionSummary(employee.current_retirement_election, 'traditional', employee.retirement_rate)} />
@@ -889,7 +899,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
           </div>
         )}
       </CardHeader>
-      <CardContent className="p-0">
+      <CardContent className="@container p-0">
         {stubError && <p role="alert" className="px-6 py-3 text-sm text-danger-700">{stubError}</p>}
         {!report ? (
           <p className="px-6 py-10 text-center text-sm text-amber-800">Pay history could not be loaded. Use Try again above without leaving this employee.</p>
@@ -899,7 +909,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
           <p className="px-6 py-10 text-center text-sm text-neutral-500">No payroll records match these filters.</p>
         ) : (
           <>
-          <div className="divide-y divide-neutral-200 sm:hidden">
+          <div className="divide-y divide-neutral-200 @min-[50rem]:hidden">
             {visibleHistory.map((item) => (
               <div key={item.key} className="space-y-3 px-4 py-4" role="group" aria-label={`Pay history for ${formatDate(item.pay_date)}`}>
                 <div className="flex items-start justify-between gap-3">
@@ -911,9 +921,9 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
                   <div className="text-right"><Badge variant={item.record_type === 'native' ? 'default' : 'warning'}>{item.source.label}</Badge>{item.basis_label && <p className="mt-1 text-xs text-neutral-600">{item.basis_label}</p>}</div>
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
-                  <div><p className="text-xs text-neutral-500">Gross</p><p className="font-medium tabular-nums">{formatCurrency(item.gross_pay)}</p></div>
-                  <div><p className="text-xs text-neutral-500">Net</p><p className="font-semibold tabular-nums text-emerald-700">{formatCurrency(item.net_pay)}</p></div>
-                  <div><p className="text-xs text-neutral-500">Deductions</p><p className="tabular-nums">{formatCurrency(item.total_deductions)}</p></div>
+                  <div><p className="text-xs text-neutral-500">Gross</p><p className="font-medium whitespace-nowrap tabular-nums">{formatCurrency(item.gross_pay)}</p></div>
+                  <div><p className="text-xs text-neutral-500">Net</p><p className="font-semibold whitespace-nowrap tabular-nums text-emerald-700">{formatCurrency(item.net_pay)}</p></div>
+                  <div><p className="text-xs text-neutral-500">Deductions</p><p className="whitespace-nowrap tabular-nums">{formatCurrency(item.total_deductions)}</p></div>
                   <div><p className="text-xs text-neutral-500">Payment</p><p>{payrollPaymentLabel(item)}</p>{item.check_number && <p className="text-xs text-neutral-500">Check #{item.check_number}</p>}<PayHistoryLostCheckLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></div>
                 </div>
                 <SavedHours item={item} />
@@ -929,27 +939,28 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
               </div>
             ))}
           </div>
-          <div className="hidden sm:block">
-          <Table>
-            <TableHeader><TableRow><TableHead>Pay date</TableHead><TableHead>Pay run</TableHead><TableHead>Source</TableHead><TableHead>Saved hours</TableHead><TableHead>Gross</TableHead><TableHead>Deductions</TableHead><TableHead>Net</TableHead><TableHead>Payment</TableHead><TableHead className="text-right">Record</TableHead></TableRow></TableHeader>
+          <div className="hidden @min-[50rem]:block">
+          <Table className="[&_td]:align-top [&_td]:px-2 [&_th]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4">
+            <TableHeader><TableRow><TableHead>Pay date</TableHead><TableHead>Hours</TableHead><TableHead className="text-right">Gross</TableHead><TableHead className="text-right">Deductions</TableHead><TableHead className="text-right">Net</TableHead><TableHead>Payment</TableHead><TableHead className="text-right">Record</TableHead></TableRow></TableHeader>
             <TableBody striped>
               {visibleHistory.map((item) => (
                 <TableRow key={item.key}>
                   <TableCell className="font-semibold text-neutral-950">
                     <span className="block whitespace-nowrap">{formatDate(item.pay_date)}</span>
                     {item.stub_corrected && <Badge variant="warning" className="mt-1">Corrected</Badge>}
+                    <Link className="mt-1 block text-xs text-primary-700 hover:text-primary-900" to={payHistoryRunPath(companyId, item, returnTo)}>{item.period_description}</Link>
+                    <div className="mt-1"><Badge variant={item.record_type === 'native' ? 'default' : 'warning'} wrap>{item.source.label}</Badge></div>
+                    {item.basis_label && <span className="mt-1 block text-xs font-normal text-neutral-600">{item.basis_label}</span>}
                     {item.record_type === 'native' && item.pay_period_id && item.payroll_item_id && (item.check_number || item.gross_pay > 0 || item.net_pay > 0) && (
                       <Button variant="outline" size="sm" className="mt-2 whitespace-nowrap" disabled={stubLoadingId !== null} onClick={() => void viewStub(item)} aria-label={`View stub for ${formatDate(item.pay_date)}`}>
                         {stubLoadingId === item.payroll_item_id ? 'Loading…' : 'View stub'}
                       </Button>
                     )}
                   </TableCell>
-                  <TableCell><Link className="font-semibold text-primary-700 hover:text-primary-900" to={payHistoryRunPath(companyId, item, returnTo)}>{item.period_description}</Link></TableCell>
-                  <TableCell><Badge variant={item.record_type === 'native' ? 'default' : 'warning'}>{item.source.label}</Badge>{item.basis_label && <span className="mt-1 block text-xs text-neutral-600">{item.basis_label}</span>}</TableCell>
                   <TableCell><SavedHours item={item} /></TableCell>
-                  <TableCell>{formatCurrency(item.gross_pay)}</TableCell>
-                  <TableCell>{formatCurrency(item.total_deductions)}</TableCell>
-                  <TableCell className="font-semibold text-emerald-700">{formatCurrency(item.net_pay)}</TableCell>
+                  <TableCell className="text-right whitespace-nowrap tabular-nums">{formatCurrency(item.gross_pay)}</TableCell>
+                  <TableCell className="text-right whitespace-nowrap tabular-nums">{formatCurrency(item.total_deductions)}</TableCell>
+                  <TableCell className="text-right font-semibold whitespace-nowrap tabular-nums text-emerald-700">{formatCurrency(item.net_pay)}</TableCell>
                   <TableCell>{item.net_pay > 0 && <p className="text-xs text-neutral-500">{paymentEvidenceLabel(item)}<ConfirmBankPaymentLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></p>}{payrollPaymentLabel(item)}{item.check_number && <span className="block text-xs text-neutral-500">Check #{item.check_number}</span>}<PayHistoryLostCheckLink companyId={companyId} item={item} readOnly={readOnly} returnTo={returnTo} /></TableCell>
                   <TableCell className="text-right"><div className="flex flex-wrap items-center justify-end gap-3">
                     <Link aria-label={`Open ${item.record_type === 'native' ? 'payroll item' : 'imported pay run'} for ${formatDate(item.pay_date)}`} className="inline-flex min-h-11 items-center gap-1 font-bold text-primary-700 hover:text-primary-900" to={item.record_type === 'native' && item.pay_period_id && item.payroll_item_id ? payrollItemPath(companyId, item.pay_period_id, item.payroll_item_id, { returnTo }) : payHistoryRunPath(companyId, item, returnTo)}>Open <ArrowRight className="h-4 w-4" /></Link>
@@ -1044,6 +1055,7 @@ function Metric({ icon: Icon, label, value, detail }: MetricProps): ReactElement
 interface ContextRowProps {
   label: string;
   value: string;
+  capitalize?: boolean;
 }
 
 /**
@@ -1073,7 +1085,7 @@ function TaxFilingRow({ companyId, employee }: { companyId: number; employee: Em
   );
 }
 
-function ContextRow({ label, value }: ContextRowProps): ReactElement {
-  return <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-neutral-400">{label}</p><p className="mt-2 text-sm font-semibold capitalize text-neutral-800">{value}</p></div>;
+function ContextRow({ label, value, capitalize = true }: ContextRowProps): ReactElement {
+  return <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-neutral-400">{label}</p><p className={`mt-2 text-sm font-semibold text-neutral-800${capitalize ? ' capitalize' : ''}`}>{value}</p></div>;
 }
 import { differingOpenPayroll, openPayrollRateText, payrollDateRange } from '@/lib/pay-change';

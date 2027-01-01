@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Briefcase, Clock, LogOut, RefreshCw, Timer, Wallet } from 'lucide-react';
+import { durationLabel } from '@/lib/work-lines';
 import { createEmployeeApi, EmployeeApiError, problemFor, type EmployeeApi } from './api';
 import { API_BASE_URL } from './config';
 import { employerBrand } from './brand';
@@ -20,13 +21,6 @@ type LoadState =
   | { status: 'ready'; destinations: WorkspaceDestinations; time: TimeOnlyState };
 
 const NO_LONGER_AVAILABLE = "Time entry isn't available for this sign-in anymore.";
-
-function durationLabel(minutes: number): string {
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours === 0) return `${rest} min`;
-  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
-}
 
 function dateLabel(isoDay: string): string {
   const [year, month, day] = isoDay.split('-').map(Number);

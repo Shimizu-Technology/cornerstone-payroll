@@ -99,7 +99,10 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
   end
 
   it "refuses moving into a signature-required stage by its flag, even after the slug is renamed, until signed or waived" do
-    tax_return = create_return!(tax_workflow_stage_id: stages.fetch("in_review").id)
+    tax_return = create_return!(tax_workflow_stage_id: stages.fetch("in_review").id, assigned_to_id: preparer.id, reviewed_by_id: reviewer.id)
+    post "#{returns_path}/#{tax_return.fetch('id')}/approve", headers: tax_sign_in(reviewer), as: :json,
+      params: { expected_updated_at: tax_return.dig("review", "expected_updated_at"), move_to_next_stage: false }
+    expect(response).to have_http_status(:ok), response.body
     filing = stages.fetch("filing")
     as_tax_staff(organization) { filing.update!(slug: "step_six", name: "Paperwork", position: 0) }
 
@@ -152,13 +155,14 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
     expect(tax_audit_entries.last.metadata).to include("already_in_stage" => true)
 
     types = events_for(tax_return.fetch("id")).map(&:event_type)
-    expect(types).to eq(%w[return_created status_changed signature_updated signature_updated status_changed status_changed])
+    expect(types).to eq(%w[return_created approved status_changed signature_updated signature_updated status_changed status_changed])
     stage_event = events_for(tax_return.fetch("id")).find { |event| event.new_value == "Paperwork" }
     expect(stage_event).to have_attributes(event_type: "status_changed", old_value: "Ready to Sign")
   end
 
   it "refuses a filed status or filed_at without a signature and accepts it once waived" do
-    tax_return = create_return!
+    # A letter is exempt from the review rule but still needs a signature or waiver to file.
+    tax_return = create_return!(return_type: "notice")
     [ { filing_status: "filed_drt" }, { filed_at: Time.current.iso8601 } ].each do |change|
       patch "#{returns_path}/#{tax_return.fetch('id')}", headers: tax_sign_in(preparer), as: :json, params: { tax_return: change }
       expect(response).to have_http_status(:unprocessable_content)
@@ -336,6 +340,65 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns", type: :request do
     reads = tax_audit_entries.select { |entry| entry.action.end_with?("tax_returns#index") }
     expect(reads.first.metadata).to include("searched" => true)
     expect(reads.map(&:metadata).to_json).not_to include("Avery")
+  end
+
+  it "finds returns by the client's name or formatted phone and letters by number" do
+    as_tax_staff(organization) { client.update!(phone: "671-555-0100") }
+    tax_return = create_return!(form_type: "1040")
+    letter = create_return!(return_type: "notice", form_type: "CP2000", notice_category: "income_tax",
+      notice_number: "DRT-EXAMPLE-143")
+    headers = tax_sign_in(preparer)
+
+    [ "Avery Sample", "Sample Avery", "6715550100", "(671) 555-0100" ].each do |query|
+      get returns_path, headers: headers, params: { q: query }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("returns").pluck("id")).to match_array([ tax_return.fetch("id"), letter.fetch("id") ])
+    end
+
+    get returns_path, headers: headers, params: { q: "DRT-EXAMPLE-143" }
+    expect(response).to have_http_status(:ok)
+    match = response.parsed_body.fetch("returns").sole
+    expect(match).to include("id" => letter.fetch("id"), "notice_number" => "DRT-EXAMPLE-143")
+    expect(tax_audit_entries.last.metadata.to_json).not_to include("DRT-EXAMPLE-143")
+  end
+
+  it "keeps both searches behind the Tax grant and inside the Tax staff member's firm" do
+    create_return!(form_type: "1040")
+    outsider = create(:user, organization: other_org, company: nil, role: :tax_only, clerk_id: "user_tr_outsider")
+    portal_client = create(:user, organization: organization, company: company, role: :client, clerk_id: "user_tr_client")
+    employee = create(:user, organization: organization, company: company, role: :employee, clerk_id: "user_tr_employee")
+    tax_workspace_on!(other_org)
+    tax_grant!(outsider, other_org)
+
+    paths = [ [ "/api/v1/tax_practice/clients", "clients" ], [ returns_path, "returns" ] ]
+    query = { q: "Sample Avery" }
+    paths.each do |path, key|
+      get path, headers: tax_sign_in(outsider).merge("X-Organization-Id" => organization.id.to_s), params: query
+      expect(response).to have_http_status(:forbidden)
+      get path, headers: tax_sign_in(outsider), params: query
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch(key)).to be_empty
+
+      [ payroll_only, portal_client, employee ].each do |user|
+        get path, headers: tax_sign_in(user), params: query
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).not_to have_key(key)
+      end
+
+      get path, params: query
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    TenantScope.as_system(reason: "Spec revoke") do
+      TaxStaffAccessGrant.find_by!(user: preparer).update!(status: "revoked", revoked_at: Time.current, revoked_by: reviewer)
+    end
+    headers = tax_sign_in(preparer)
+    paths.each do |path, key|
+      get path, headers: headers, params: query
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "tax_grant_required")
+      expect(response.parsed_body).not_to have_key(key)
+    end
   end
 
   it "returns a logged 404 for another organization's return and refuses Payroll-only staff" do

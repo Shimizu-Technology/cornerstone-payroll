@@ -430,7 +430,7 @@ describe('switching work on the phone clock with one other job', () => {
     await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
     const question = switcher.getByRole('heading', { name: 'Switch to Prep?' });
     expect(document.activeElement).toBe(question);
-    expect(switcher.getByText('Kitchen ends at 10:00 AM ChST and Prep starts now.')).toBeTruthy();
+    expect(switcher.getByText('Kitchen ends at 10:00 AM Guam time and Prep starts now.')).toBeTruthy();
     expect(switcher.getAllByRole('button').map((button) => button.textContent)).toEqual(['Switch', 'Cancel']);
     expect(bodies).toHaveLength(0);
 
@@ -508,7 +508,7 @@ describe('switching work on the phone clock with one other job', () => {
       choices: { ...workChoices, allowed_work_categories: [{ id: '2', name: 'Prep', code: 'PR' }] }, currentName: '   ',
     });
     await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
-    expect(switcher.getByText('Prep starts at 10:00 AM ChST.')).toBeTruthy();
+    expect(switcher.getByText('Prep starts at 10:00 AM Guam time.')).toBeTruthy();
   });
 
   it('shows a refusal under the question', async () => {

@@ -87,7 +87,7 @@ describe('Review shifts for someone outside every review group (WG-Fix-2)', () =
     renderAt('/companies/7/timekeeping-lock');
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Review shifts' })).toBeTruthy();
-    const notice = await screen.findByText(/You aren’t in a review group for this client, so its shifts don’t show here/);
+    const notice = await screen.findByText(/You aren’t assigned to review this client’s teams, so its shifts don’t show here/);
     expect(notice.textContent).toContain('You can still lock its time below.');
     expect(notice.closest('[role="alert"]')).toBeNull();
     const card = await screen.findByTestId('time-lock-panel');

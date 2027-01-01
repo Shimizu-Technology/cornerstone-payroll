@@ -39,6 +39,7 @@ export interface WorkforceHoursRow {
   clocked_in_at: string;
   clocked_out_at: string | null;
   corrected: boolean;
+  clock_out_missing?: boolean;
   review_status: WorkforceReviewStatus;
   counted: boolean;
   worked_seconds: number;

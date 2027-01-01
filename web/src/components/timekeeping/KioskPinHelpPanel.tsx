@@ -175,7 +175,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0, supportSe
   const pinOnly = help?.identification_mode === 'pin_only';
   const pauseText = help ? pauseMessage(help.kiosk_pauses, audience) : null;
   const intro = audience === 'supervisor'
-    ? 'Help your team at the time clock. You see only workers in your review groups, never your own PIN.'
+    ? 'Help your team at the time clock. You can only help workers assigned to you. Your own PIN is never shown.'
     : 'Unlock a worker who typed too many wrong PINs, or give them a new PIN they can use right away.';
 
   return (
@@ -208,7 +208,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0, supportSe
       {!help && !loadError && <p role="status" className="text-sm text-neutral-600">Loading time clock PINs…</p>}
 
       {help && !help.review_groups_assigned && (
-        <Alert tone="info">You aren&apos;t a reviewer on any review group here yet, so no workers are listed. Your firm administrator adds you.</Alert>
+        <Alert tone="info">No workers are listed yet. Your firm administrator can assign you a team to help.</Alert>
       )}
       {help && help.review_groups_assigned && help.workers.length === 0 && (
         <p className="text-sm text-neutral-600">No workers have a time clock number yet.</p>

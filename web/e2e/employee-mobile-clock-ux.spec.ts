@@ -133,7 +133,7 @@ for (const width of [390, 1280]) {
       await expectNoSidewaysScroll(page);
       await snap(page, 'clock-03-short-shift-check');
       await check.getByRole('button', { name: 'I stopped earlier' }).click();
-      await expect(page.getByLabel('Clock-out time (ChST)')).toBeFocused();
+      await expect(page.getByLabel('Clock-out time (Guam time)')).toBeFocused();
       await snap(page, 'clock-04-stopped-earlier');
     });
 

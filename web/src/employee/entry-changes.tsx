@@ -3,6 +3,7 @@
 // entries stay listed, read-only, so nothing they recorded disappears.
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { PencilLine, Undo2 } from 'lucide-react';
+import { workDurationParts } from '@/lib/work-duration';
 import { EmployeeApiError } from './api';
 import { useReadySession } from './contexts';
 import { changeRequestChip, guamIso, guamParts, unpaidBreakWholeMinutes, type EntryChangeRequest, type ShiftEntryChanges, type WithdrawnEntry } from './entry-changes-contracts';
@@ -185,7 +186,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
     <form onSubmit={submit} className="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-label="Request a change">
       <p className="text-sm font-semibold text-neutral-900">Request a change</p>
       <p className="text-xs text-neutral-600">
-        Your shift stays as it is until a reviewer approves the change. Times are Guam time (ChST).
+        Your shift stays as it is until a reviewer approves the change. Times are in Guam time.
       </p>
       <div className="grid grid-cols-2 gap-2">
         <label className="block text-xs font-medium text-neutral-700">
@@ -317,10 +318,8 @@ export function ShiftEntryChangeControls({
 
 function withdrawnDuration(entry: WithdrawnEntry): string | null {
   if (entry.workedSeconds == null) return null;
-  const minutes = Math.round(entry.workedSeconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return hours > 0 ? `${hours}h ${rest}m` : `${rest}m`;
+  const { hours, minutes } = workDurationParts(entry.workedSeconds);
+  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
 /** Entries the worker withdrew: read-only, so their record stays visible. */

@@ -8,6 +8,7 @@ import { useDownload } from './download';
 import { DeliveryNotice } from './deliveryNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { formatMoney, longDate, pdfDownloadLabel } from './format';
+import { HideAmountsToggle } from './HideAmounts';
 import { Card, Chip, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
 import { keepFormNames } from './formNames';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
@@ -127,7 +128,8 @@ function W4HistoryCards(): ReactElement {
   }
 
   return <>
-    <Card title="Current withholding">
+    <Card title="Current withholding" action={election && !election.withholding_exempt &&
+      Object.keys(moneyFields).some((field) => Boolean(election[field])) ? <HideAmountsToggle /> : undefined}>
       <div className="space-y-3">
         {summary.locked_by_tax_agency && <p className="font-semibold">Locked by tax agency</p>}
         {election ? <>

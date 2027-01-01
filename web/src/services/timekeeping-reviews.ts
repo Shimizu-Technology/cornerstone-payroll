@@ -368,7 +368,11 @@ export interface TimekeepingShiftReviewItem {
     weekly_worked_seconds: number;
     weekly_overtime_threshold_seconds: number | null;
     weekly_overtime_seconds: number;
-    workweek_breakdown?: Record<string, { worked_seconds: number; overtime_seconds: number }>;
+    workweek_breakdown?: Record<string, {
+      worked_seconds: number;
+      overtime_seconds: number | null;
+      weekly_overtime_seconds?: number | null;
+    }>;
     weekly_totals_scope?: 'complete' | 'review_group_scoped';
     includes_out_of_scope_shifts?: boolean;
     daily_over_8h: boolean;

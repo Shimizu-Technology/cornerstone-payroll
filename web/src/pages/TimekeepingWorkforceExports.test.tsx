@@ -53,6 +53,50 @@ describe('TimekeepingWorkforceExports', () => {
   beforeEach(() => { vi.resetAllMocks(); company.id = 14; });
   afterEach(cleanup);
 
+  it('marks individual missing clock-outs and the estimate included in the worked total', async () => {
+    const api = fakeApi();
+    vi.mocked(api.preview).mockResolvedValue(preview({
+      rows: [{
+        shift_id: 10, clock_subject_id: 21, employee_id: 1, worker_name: 'Ana Cruz',
+        review_group: { id: 3, name: 'North Group' }, work_category: null, site: null,
+        work_date: '2026-12-19', clocked_in_at: '2026-12-19T06:00:00+10:00', clocked_out_at: '2026-12-19T18:00:00+10:00',
+        corrected: false, clock_out_missing: true, review_status: 'pending', counted: true,
+        worked_seconds: 43_200, regular_seconds: 43_200, overtime_seconds: 0,
+        paid_break_seconds: 0, unpaid_break_seconds: 0, exceptions: [], notes: [],
+      }],
+    }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+
+    expect(await screen.findByText(/Clock-out missing · 12.00 h estimated/)).toBeTruthy();
+    expect(screen.getByText('Includes 12.00 h of unconfirmed time')).toBeTruthy();
+    expect(screen.getByText('Worked hours').parentElement?.textContent).toContain('62.17');
+  });
+
+  it('shows a denied shift is missing a clock-out without asking for approval or showing estimated hours', async () => {
+    const api = fakeApi();
+    const deniedTotals = { ...totals('0.00'), shift_count: 0, denied_seconds: 43_200, denied_hours: '12.00' };
+    const worker = { ...preview().workers[0], totals: deniedTotals };
+    vi.mocked(api.preview).mockResolvedValue(preview({
+      totals: deniedTotals,
+      workers: [worker],
+      rows: [{
+        shift_id: 10, clock_subject_id: 21, employee_id: 1, worker_name: 'Ana Cruz',
+        review_group: { id: 3, name: 'North Group' }, work_category: null, site: null,
+        work_date: '2026-12-19', clocked_in_at: '2026-12-19T06:00:00+10:00', clocked_out_at: '2026-12-19T18:00:00+10:00',
+        corrected: false, clock_out_missing: true, review_status: 'denied', counted: false,
+        worked_seconds: 43_200, regular_seconds: 0, overtime_seconds: 0,
+        paid_break_seconds: 0, unpaid_break_seconds: 0, exceptions: [], notes: [],
+      }],
+    }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+
+    const workerRow = await screen.findByRole('row', { name: /Ana Cruz/ });
+    expect(within(workerRow).getByText(/Clock-out missing · Denied, not counted/)).toBeTruthy();
+    expect(within(workerRow).getByText('Worked').parentElement?.textContent).toContain('0.00');
+    expect(screen.queryByText(/before approving|12.00 h estimated|unconfirmed time/)).toBeNull();
+    expect(screen.getByText('Worked hours').parentElement?.textContent).toContain('0.00');
+  });
+
   it('loads the last 14 days, shows totals by worker and downloads each file for the same scope', async () => {
     const api = fakeApi();
     vi.mocked(api.preview).mockResolvedValue(preview());
@@ -79,7 +123,7 @@ describe('TimekeepingWorkforceExports', () => {
     render(<TimekeepingWorkforceExports exportsApi={api} />);
     await screen.findByRole('table');
 
-    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: '4' } });
     await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ review_group_id: 4 })));
     fireEvent.change(screen.getByLabelText('Worker'), { target: { value: '1' } });
     await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ employee_id: 1 })));
@@ -181,7 +225,7 @@ describe('TimekeepingWorkforceExports', () => {
     const summary = (): HTMLButtonElement => screen.getByRole('button', { name: /Summary by worker/ });
     expect(summary().disabled).toBe(false);
 
-    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: '4' } });
     await waitFor(() => expect(summary().disabled).toBe(true));
     expect(screen.getByText('Updating hours…')).toBeTruthy();
     resolveReload(preview());
@@ -201,7 +245,7 @@ describe('TimekeepingWorkforceExports', () => {
     render(<TimekeepingWorkforceExports exportsApi={api} />);
     await screen.findByRole('table');
 
-    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: '4' } });
     await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
     fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-25' } });
     resolveReload(preview({ reference: 'late00000000' }));
@@ -218,7 +262,7 @@ describe('TimekeepingWorkforceExports', () => {
 
     fireEvent.change(screen.getByLabelText('Worker'), { target: { value: '1' } });
     await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ employee_id: 1 })));
-    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: '4' } });
     await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ review_group_id: 4, employee_id: undefined })));
     expect((screen.getByLabelText('Worker') as HTMLSelectElement).value).toBe('');
     await waitFor(() => expect(within(screen.getByLabelText('Worker')).getByText('Ana Cruz')).toBeTruthy());
@@ -229,14 +273,14 @@ describe('TimekeepingWorkforceExports', () => {
     vi.mocked(api.preview).mockResolvedValue(preview());
     const { rerender } = render(<TimekeepingWorkforceExports exportsApi={api} />);
     await screen.findByRole('table');
-    fireEvent.change(screen.getByLabelText('Review group'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Team'), { target: { value: '4' } });
     await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ review_group_id: 4 })));
 
     company.id = 15;
     rerender(<TimekeepingWorkforceExports exportsApi={api} />);
     await waitFor(() => expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ review_group_id: undefined })));
     await screen.findByRole('table');
-    expect((screen.getByLabelText('Review group') as HTMLSelectElement).value).toBe('');
+    expect((screen.getByLabelText('Team') as HTMLSelectElement).value).toBe('');
   });
 
   it('renders embedded inside Review shifts without a duplicate h1 while keeping totals, Approved vs Paid clarity, and downloads', async () => {
@@ -246,7 +290,7 @@ describe('TimekeepingWorkforceExports', () => {
 
     expect(await screen.findByRole('heading', { level: 2, name: /Period hours & payroll readiness/ })).toBeTruthy();
     expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
-    expect(screen.getByText(/Approved hours are ready for payroll; paid hours are finalized when you run and commit the pay period/)).toBeTruthy();
+    expect(screen.getByText(/Approved hours are ready for payroll. Paid hours are set when payroll is final/)).toBeTruthy();
     const table = await screen.findByRole('table');
     expect(within(table).getByText('Ana Cruz')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Hours summary/ })).toBeTruthy();

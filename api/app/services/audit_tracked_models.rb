@@ -482,7 +482,7 @@ class AuditTrackedModels
       default_tax_year notify_on_transmittal_sent notify_on_transmittal_acknowledged hosting_region_policy
       default_consent_expiry_days return_retention_years archive_retention_years consent_retention_years
       audit_log_retention_years intake_unconverted_retention_days intake_rejected_retention_days
-      public_intake_abandon_hours infected_file_policy
+      public_intake_abandon_hours infected_file_policy self_approval_policy
     ].freeze,
     "TaxReturn" => %w[
       priority due_on tax_workflow_stage_id assigned_to_id signature_status filed_at received_at completed_at
@@ -494,7 +494,7 @@ class AuditTrackedModels
     "TaxReturnPayment" => %w[].freeze,
     "TaxTransmittal" => %w[status transmittal_date sent_at acknowledged_at].freeze,
     "TaxWorkflowStage" => %w[
-      notify_client is_active requires_signature_before_entry requests_signature_on_entry is_terminal portal_action_kind
+      notify_client is_active requires_review_before_entry requires_signature_before_entry requests_signature_on_entry is_terminal portal_action_kind
     ].freeze
   }.freeze
 
