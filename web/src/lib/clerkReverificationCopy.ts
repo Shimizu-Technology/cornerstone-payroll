@@ -41,20 +41,20 @@ export const reverificationCopy: Localization['reverification'] = {
 
 /**
  * Plain words for the first sign-in from an invitation: choosing a password
- * (Clerk says "Fill in missing fields"), then adding the second step. Clerk
+ * or Google (Clerk says "Fill in missing fields"), then adding the second step. Clerk
  * asks for one code to add the phone and another to finish signing in.
  */
 export const firstSignInCopy: Pick<Localization, 'signUp' | 'taskSetupMfa'> = {
   signUp: {
     continue: {
       title: 'Set up your sign-in',
-      subtitle: 'Choose a password you’ll remember.',
+      subtitle: 'Choose how you’ll sign in.',
     },
   },
   taskSetupMfa: {
     start: {
       title: 'Add a code to your sign-in',
-      subtitle: 'It keeps payroll safe. This first time you’ll enter two codes. After that, it’s one each time you sign in.',
+      subtitle: 'It keeps your account safe. This first time you’ll enter two codes. After that, it’s one each time you sign in.',
       methodSelection: {
         phoneCode: 'Text codes to my phone',
         totp: 'Use an authenticator app',

@@ -651,7 +651,7 @@ const staffClerkLocalization = {
 // (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
 // Clerk's own windows ("Verify it's you", account settings) use 13px fields; iPhones
 // zoom into anything under 16px and stay zoomed.
-const CLERK_APPEARANCE = { elements: { profileSection__phoneNumbers: { display: 'none' }, formFieldInput: { fontSize: '16px' } } };
+const CLERK_APPEARANCE = { elements: { profileSection__phoneNumbers: { display: 'none' }, formFieldInput: { fontSize: 'max(16px, 1rem)' } } };
 
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
