@@ -439,6 +439,10 @@ RSpec.describe "Staff Client Inbox", type: :request do
       expect(response.parsed_body.fetch("data").values).to all(be_an(Integer))
       expect(counts(company_id: second.id)).to include("w4_forms_waiting" => 1, "waiting_count" => 1)
       expect(counts(company_id: foreign.id)).to include("waiting_count" => 0)
+      # Looking at one kind, or at handled work, counts only what that list shows.
+      expect(counts(kind: "message", status: "all")).to include("w4_forms_waiting" => 3, "waiting_count" => 0)
+      expect(counts(status: "handled")).to include("waiting_count" => 0)
+      expect(counts(status: "all")).to include("waiting_count" => 3)
 
       # An accountant sees only the clients assigned to them.
       staff.update!(role: "accountant")

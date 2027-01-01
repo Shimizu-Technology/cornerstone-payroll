@@ -608,12 +608,21 @@ describe('Payroll runs tab (C-03)', () => {
   });
 
   it('opens a client’s W-4 reviews from the first tab', async () => {
-    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0, pending_changes: 0,
+    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 2, pending_changes: 0,
       w4_forms_waiting: 2 }, w4_forms_waiting_by_company: [{ company_id: 2, company_name: 'Second client', count: 2 }] });
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Second client: 2' }));
     expect(mocks.switchCompany).toHaveBeenCalledWith(2);
     expect(screen.getByTestId('destination').textContent).toBe('/companies/2/employees/w4-reviews');
+  });
+
+  it.each([ [ '', true ], [ '?kind=message', false ] ])('names W-4s in the total only when it counts every kind (%s)', async (search, named) => {
+    mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: named ? 2 : 0, pending_changes: 0,
+      w4_forms_waiting: 2 }, w4_forms_waiting_by_company: [{ company_id: 2, company_name: 'Second client', count: 2 }] });
+    render(<MemoryRouter initialEntries={[`/app/client-inbox${search}`]}><ClientInbox /></MemoryRouter>);
+    const total = await screen.findByText('Inbox items waiting on staff (live clients)');
+    await waitFor(() => expect(total.textContent).toMatch(named ? /^2 Inbox items/ : /^0 Inbox items/));
+    expect(total.textContent?.includes('2 W-4s to review')).toBe(named);
   });
 
   it('says plainly what the Inbox covers for clients without the firm payroll tools', async () => {
@@ -735,7 +744,7 @@ describe('Payroll runs tab (C-03)', () => {
 
   it('says when the W-4 count is still loading or didn’t load, and clears the last client’s count when the filter changes', async () => {
     mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
-    const w4Counts = (companyId: number, name: string) => ({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0, pending_changes: 0,
+    const w4Counts = (companyId: number, name: string) => ({ data: { unread_count: 0, unread_messages: 0, unread_documents: 0, waiting_count: 1, pending_changes: 0,
       w4_forms_waiting: 1 }, w4_forms_waiting_by_company: [{ company_id: companyId, company_name: name, count: 1 }] });
     mocks.counts.mockResolvedValueOnce(w4Counts(2, 'Second client'));
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);

@@ -410,7 +410,7 @@ export function ClientInbox(): ReactElement {
                 <strong className="tabular-nums">{shownCounts?.waiting_count ?? '—'}</strong> Inbox {shownCounts?.waiting_count === 1 ? 'item' : 'items'} waiting on staff (live clients)
                 <span className="block text-xs text-neutral-600">
                   {shownCounts ? `${shownCounts.waiting_payroll ?? 0} pay periods · ${shownCounts.waiting_file_requests ?? 0} requested files · ${shownCounts.pending_changes} pending employee changes · ` : ''}
-                  {!!shownCounts?.w4_forms_waiting && `${shownCounts.w4_forms_waiting} W-4 to review · `}
+                  {!rawKind && !!shownCounts?.w4_forms_waiting && `${shownCounts.w4_forms_waiting} ${shownCounts.w4_forms_waiting === 1 ? 'W-4' : 'W-4s'} to review · `}
                   {shownCounts?.pending_verifications !== undefined ? `${shownCounts.pending_verifications} to verify · ` : ''}
                   {shownCounts?.hr_tasks_overdue !== undefined ? `${shownCounts.hr_tasks_overdue} HR overdue · ${shownCounts.hr_tasks_due_this_week ?? 0} ${HR_DUE_WINDOW_LABEL.toLowerCase()} · ${shownCounts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}
                   Reading does not complete the work

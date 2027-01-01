@@ -173,7 +173,7 @@ export function ClientRaises({ periodRef, companyId, onWaitingChange, onDecided,
         : canDecide ? 'Approve or decline each one. Importing waits until they’re all decided, then uses the new pay.'
           : `${whoDecides(data.deciders)} Importing waits until they do.`}</p>
     </div>
-    {data.rows.length > 1 && <div className="px-3 pb-3 sm:max-w-sm sm:px-4">
+    {(data.rows.length > 1 || Boolean(search)) && <div className="px-3 pb-3 sm:max-w-sm sm:px-4">
       <Input label="Find a person" type="search" className="min-h-11" value={search} onChange={event => setSearch(event.target.value)} />
     </div>}
     {shownRows.length === 0 && <p role="status" className="border-t border-neutral-200 p-3 text-sm text-neutral-600 sm:px-4">No names match.</p>}
@@ -230,8 +230,10 @@ function RaiseItem({ raise, canDecide, busy, checking, checkFailed, ready, ticke
   const link = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline';
   return <li aria-label={`Raise for ${name}`} className="flex gap-3 p-3 text-sm sm:px-4">
     {/* The same width whether or not there's a box, so names line up. */}
-    <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">{waiting && canDecide && <input type="checkbox" className="h-5 w-5" checked={ticked} disabled={!ready} aria-disabled={busy}
-      aria-label={`Approve the raise for ${name}`} onChange={event => { if (!busy) onTick(event.target.checked); }} />}</label>
+    {waiting && canDecide
+      ? <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center"><input type="checkbox" className="h-5 w-5" checked={ticked} disabled={!ready} aria-disabled={busy}
+      aria-label={`Approve the raise for ${name}`} onChange={event => { if (!busy) onTick(event.target.checked); }} /></label>
+      : <span className="flex size-11 shrink-0 items-center justify-center" />}
     <div className="min-w-0 flex-1 space-y-1">
       <div className="flex min-h-11 flex-col justify-center sm:flex-row sm:items-center sm:justify-between sm:gap-4">
         <p className="min-w-0 break-words font-medium text-neutral-950">{name}</p>

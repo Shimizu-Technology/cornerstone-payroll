@@ -59,7 +59,8 @@ class ClientInboxQuery
     @w4_forms_waiting_by_company = w4_forms_waiting(scoped_companies)
     if @w4_forms_waiting_by_company
       totals["w4_forms_waiting"] = @w4_forms_waiting_by_company.sum { |entry| entry[:count] }
-      totals["waiting_count"] += totals["w4_forms_waiting"]
+      # W-4s aren't inbox rows, so a count for one kind or status leaves them out like the list does.
+      totals["waiting_count"] += totals["w4_forms_waiting"] if @params[:kind].blank? && !@params[:status].in?(%w[unread handled])
     end
     totals
   end
