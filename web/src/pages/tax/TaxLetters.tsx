@@ -115,12 +115,14 @@ export function TaxLetters(): ReactElement {
   }, [client, currentScope, tab]);
 
   useEffect(() => {
+    const nextQuery = search.trim();
+    if (nextQuery === query) return;
     const timer = window.setTimeout(() => {
       setCursors([]);
-      setQuery(search.trim());
+      setQuery(nextQuery);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [search]);
+  }, [query, search]);
 
   useEffect(() => {
     const controller = new AbortController();
