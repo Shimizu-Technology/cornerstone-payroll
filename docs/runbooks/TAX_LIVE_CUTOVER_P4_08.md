@@ -36,6 +36,9 @@ not confer the Tax grant.
 Check each gate before its dependent step and again before 11A.
 **Any unchecked box means no window.**
 
+- [ ] Finish the year-end filings due Feb 1 before moving Tax. Choose the
+  first quiet window that meets these gates and falls outside the weekend
+  when AIRE starts its time clock. D-3 means three days before the move day.
 - [ ] The `p4.07` real-snapshot rehearsal passed history, both migration passes,
   all 23 tables, document verification, backfill and invitation preview. The
   fence rollback drill restored service in **< 5 minutes**. Budget the mandatory
@@ -53,8 +56,11 @@ Check each gate before its dependent step and again before 11A.
   build includes #1300 (`p2.18`, merged), which adds audited bulk `accept_as_is`
   for open `unassigned_time` items (#841): the Staff Time History bulk action
   (`POST /api/v1/admin/timekeeping_staff_time_history/items/bulk_accept_unassigned`)
-  or the dry-run-first `staff_time_history:bulk_accept_unassigned` task. Stop if
-  bulk is needed and the deployed build lacks it.
+  or the dry-run-first `staff_time_history:bulk_accept_unassigned` task. For the
+  task, privately supply `COMPANY_ID`, `EXPECTED_COMPANY_NAME`, `EXPECTED_COUNT`
+  and `REASON`. Run without `APPLY` first. Match the database target and open
+  item count before rerunning with `APPLY=true` and `ACTOR_USER_ID` for an
+  authorized firm admin. Stop if bulk is needed and the deployed build lacks it.
 - [ ] Both apps have the rehearsed changes and all required migrations. In
   production, `DatabaseIntegrity.verify!` and
   `RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)` pass
@@ -94,12 +100,14 @@ firm's Tax email is held until it is fixed. While held,
 onboarding campaign's send refuses before converting any link, and each is
 recorded in `tax_audit_logs` as a denied `security` entry
 (`tax_portal_email#held` or `tax_portal_onboarding_campaign#held`) with IDs
-and a reason code only. The campaign's dry run still works and reports
-`email_held: true`.
+and a reason code only. After the portal is on, the campaign's dry run
+reports `email_held: true` while the email hold is active.
 
-## Days ahead · dark staging, no downtime
+## D-3 · dark staging, no downtime
 
 Keep legacy traffic in place. Save prior settings privately for reversal.
+Keep the portal off. Leave the invitation preview for Step 11D, after the
+links are migrated.
 **Dark means access is held externally.** Enabled switches can accept real
 traffic. Keep staff, clock users, public intake, portal users and automated
 business writers off the new paths until release. Verify those holds before
@@ -113,9 +121,10 @@ immediately.
   `TAX_PORTAL_BASE_DOMAIN` and the site at `<site_host_label>.sites.<base_domain>`
   using `TENANT_SITES_BASE_DOMAIN`. Check routing and certificates without
   moving the old hostname. Prepare its switch to the published site.
-- Configure `WEBSITE_PUBLISHER=netlify`, provider access and plain HTTPS
-  origins for `WEBSITE_PUBLIC_API_ORIGIN` and `FRONTEND_URL`. Require
-  `WebsitePublisher.configured?` and a working publish worker.
+- Configure `WEBSITE_PUBLISHER=netlify`, `NETLIFY_API_URL`,
+  `NETLIFY_API_TOKEN`, `NETLIFY_SITE_NAME_PREFIX` and plain HTTPS origins for
+  `WEBSITE_PUBLIC_API_ORIGIN` and `FRONTEND_URL` on the web and publish
+  workers. Require `WebsitePublisher.configured?` and a working publish worker.
 - Verify [private Tax storage and scanning](TAX_STORAGE_AND_MALWARE_SCANNING.md)
   on the API and workers. Use a dedicated `TAX_DOCUMENTS_BUCKET` with separate
   quarantine and vault prefixes, a separate `TAX_BACKUP_S3_BUCKET` and a
@@ -140,6 +149,11 @@ immediately.
   email hold, #1313) from before Step 10 through Step 11. Keep legacy read
   access, the signed choices and history feeds, and the protected migration
   inputs ready.
+- Verify the expected active legacy staff bindings and historical exclusions.
+  The migrator needs each active legacy staff member's exact `payroll_user_id`
+  and `payroll_grant_id` for this organization. Missing, stale or unlinked
+  bindings leave historical attribution only. Review the expected counts
+  before the window so table parity alone cannot hide a missing staff binding.
 
 To unwind, remove only the staged routes and restore prior configuration.
 Preserve stored objects, backups and the existing production routes.
@@ -149,6 +163,8 @@ Preserve stored objects, backups and the existing production routes.
 **Check for pre-existing clearance first.** Before staging Step 2 entitlements
 and the Step 6 portal host label, check
 `OrganizationComplianceClearance.active_for?(organization, "tax_practice_counsel")`.
+Read the clearance through Platform Admin or in a Payroll
+`TenantScope.as_system` block with a cutover reason.
 If a valid clearance already exists, the clearance-only activation lock below
 will not be in effect once Steps 2 and 6 are staged: confirm
 `TaxPortal::EmailHold.status_for(organization)` reports `held: true` and all
@@ -208,9 +224,9 @@ raise unless TaxDocumentScanner.readiness_failure.nil?
 The lookup returns defaults if there is no row. Check the retention settings and
 each approved §7216 text version in the firm's audited Tax scope. Versions
 belong to `TaxComplianceTemplate`, separate from the settings row. Bind
-`approved_versions` to the approved map of consent keys to version IDs and
-`approved_retention` to the approved map of retention field names to counts.
-Use string keys for both.
+`approved_versions` to the approved map of consent keys to template version
+strings and `approved_retention` to the approved map of retention field names
+to counts. Use string keys for both.
 
 ```ruby
 TenantScope.as_tax_system(reason: "Review cutover policy", actor: actor, organization_id: organization.id) do
@@ -238,13 +254,15 @@ if a different published version is needed.
 ### Step 6 · Set the branded portal label
 
 Use `:manage_organization_modules` (a `super_admin` or the firm's `org_admin`,
-with Payroll access) and
-`OrganizationPortalHostService.update!(organization, portal_host_label: "<portal_host_label>", actor: actor)`.
+with Payroll access). Send
+`PATCH /api/v1/admin/organizations/<org_id>/portal_host` with
+`portal_host_label: "<portal_host_label>"`. The request runs
+`OrganizationPortalHostService.update!` in the Payroll system scope.
 Check `organizations.portal_host_label`, DNS and the resolved portal origin
 together with the reviewer.
 
 **Last chance to change the label.** Restore the previous label or `nil`
-through the same service **before the first** `org.tax_practice.client_portal`
+through the same endpoint **before the first** `org.tax_practice.client_portal`
 activation. After that, `portal_host_label_locked?` checks activation history
 and permanently locks the label, even if the switch is turned off.
 
@@ -271,8 +289,11 @@ In the practice company's Timekeeping policy, confirm the rules and current
 worker wording with the client. The page uses `:manage_client_administration`.
 **Recording or withdrawing approval requires `:manage_organization`**
 (`super_admin`, `org_admin` or `admin`) under the `wording_approval` action
-override in `StaffRolePolicy`. Submit the loaded `expected_version` and
-`approved: true`. On the `TimekeepingPolicySetting` row, verify
+override in `StaffRolePolicy`. Use
+`POST /api/v1/admin/timekeeping_policy_settings/wording_approval` with the
+practice company selected. Submit the loaded `expected_version` and
+`expected_wording_revision` with `approved: true`. On the
+`TimekeepingPolicySetting` row, verify
 `kiosk_wording_approved_at` is present and `kiosk_wording_approved_revision` matches the deployed
 `Timekeeping::PolicySettings::KIOSK_WORDING_REVISION`. Reconfirm stale wording.
 
@@ -298,6 +319,7 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
    - the client's recorded approval of the **current** wording revision
      (Step 7);
    - no active external timekeeping source on the company (single clock);
+   - no AIRE history or held-run blocker reported by the preflight;
    - written results for both readiness checks, `workweek_and_breaks` and
      `walkthrough`, as the GA document describes;
    - the admin's own second factor verified within the last 10 minutes
@@ -347,7 +369,18 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
 
 ## Before the window · dark organization switches
 
-### Step 5 · Record clearance (held until cutover, immediately before Step 9)
+After Steps 1–4 and 6–8, run the read-only preflight from the Payroll API
+directory. Require `ok: true` and empty `blockers` in the JSON. The task exits
+successfully even if a check fails. Check Clerk MFA enrollment in the
+organization module screen and verify external holds and infrastructure
+separately.
+
+```bash
+ORGANIZATION_ID=<org_id> PRACTICE_COMPANY_ID=<practice_company_id> \
+  MODE=pre_cutover bundle exec rails operations:tax_cutover:preflight
+```
+
+### Step 5 · Record clearance (on the move day, immediately before Step 9)
 
 Run this step only after Steps 1–4 and 6–8 are done, the Tax email hold
 reports `held: true` for the firm (see the hard gates) and the access holds are
@@ -367,14 +400,17 @@ Verify the firm's approval reference. If a valid active
 `tax_practice_counsel` clearance already exists, preserve it, record its ID and
 skip `grant!` (the service rejects duplicate active grants for the same kind).
 Otherwise, an active `super_admin` with `:manage_platform` records the
-`OrganizationComplianceClearance` through
-`OrganizationComplianceClearanceService.grant!(organization, kind: "tax_practice_counsel", actor: actor, reason: reason, session_claims: claims)`.
+`OrganizationComplianceClearance` via
+`POST /api/v1/admin/organizations/<org_id>/compliance_clearances` with
+`kind: "tax_practice_counsel"`, a `reason` and the approved reference in
+`reference_note` when applicable.
 Both grant and revoke require the admin's own fresh MFA, with no Clerk `act`
 or View-As. Let the admin controller supply the verified claims. Confirm an
 active record and save its ID.
 
 **Undo** only the new grant after closing the Tax switches, using
-`OrganizationComplianceClearanceService.revoke!(organization, clearance_id: clearance_id, actor: actor, reason: reason, session_claims: claims)`.
+`POST /api/v1/admin/organizations/<org_id>/compliance_clearances/<clearance_id>/revoke`
+with a `reason`.
 
 ### Step 9 · Open the workspace under the access hold
 
@@ -427,30 +463,21 @@ work and rollback. On any failure, follow the [rollback decision](#rollback-deci
 Deploy `TAX_WRITE_FENCE_STAGE=drain` on **cornerstone-tax** across all writers.
 Record `drain_started_at` when the last instance is serving that stage. Confirm
 new upload URL requests and ordinary writes return `503` with
-`tax_write_fence_active` and stage `drain`. Confirm reads work. Only existing
+`tax_write_fence_active` and stage `drain`. Confirm read-only requests work.
+Report GETs that save export rows also receive the refusal. Only existing
 upload confirmations may finish. Suspend manual writer tasks. Skipped jobs
 and notifications do not replay.
 
 Wait **65 full minutes** from `drain_started_at`. This exceeds the **3,600 s**
 presigned S3 upload TTL by five minutes. Restart the timer if any instance
-could issue a new URL. During the wait run the counts-only preview in Payroll.
-
-```ruby
-preview = TaxMigration::PortalOnboardingCampaign.new(
-  organization: organization, actor: tax_admin, dry_run: true
-).run!
-p preview.counts
-```
-
-Zero staged links can be expected before migration. Repeat after smoke for
-the final population. The preview never sends.
+could issue a new URL.
 
 ### 11B · Hard lock
 
 After the timer expires, deploy `TAX_WRITE_FENCE_STAGE=locked` on
-**cornerstone-tax**. Record `locked_at` after rollout. Confirm reads still work
-and all writes, including staff, portal and intake upload confirmations, now
-return the fence refusal with stage `locked`. Check for in-flight writers.
+**cornerstone-tax**. Record `locked_at` after rollout. Confirm read-only
+requests still work and all writes, including staff, portal and intake upload
+confirmations, now return the fence refusal with stage `locked`. Check for in-flight writers.
 Only then seal the final read-only snapshot and identify its matching legacy
 object source.
 
@@ -516,6 +543,7 @@ Reconcile encrypted bank rows against the locked source. `report.bank` counts
 **values** by legacy format (`encrypted` and `plaintext`). Verify both tallies
 against the source and confirm Payroll encryption is active for routing and
 account fields. Never display bank values. Stop on unexplained differences.
+Compare `parity.users` with the approved staff bindings and client exclusions.
 
 Only after reviewer confirmation run the backfill separately.
 
@@ -536,8 +564,8 @@ a missing entry, a conflict or an unexplained staff difference.
 ### 11D · Switch readers, smoke-test, then publish
 
 1. Verify `org.tax_practice.workspace` is on. The settings UI hides
-   `org.tax_practice.native_clock_master` while off. Use Step 9's authenticated
-   PATCH for that exact key, with fresh MFA. It runs
+   `org.tax_practice.native_clock_master` until the native master itself is on.
+   Use Step 9's authenticated PATCH for that exact key, with fresh MFA. It runs
    `OrganizationModuleSwitchService.turn_on!` with the additional
    `tax_practice_workspace_on` check. Require
    `TaxPracticeNativeMaster.enabled?(organization)` to be true.
@@ -560,6 +588,24 @@ and branded portal hosts. Keep the Tax email hold on and public traffic held.
 Record both results. If either fails or cannot run, stop before publishing
 and follow the [rollback decision](#rollback-decision). The pre-write
 rollback target is **< 5 minutes**.
+
+**Preview invitations under the email hold.** Verify the portal is on,
+Step 11C migrated the links, and the Tax email hold reports `held: true`
+for a valid reason. Run this preview before enabling public intake or
+publishing anything.
+
+```ruby
+preview = TaxMigration::PortalOnboardingCampaign.new(
+  organization: organization, actor: tax_admin, dry_run: true
+).run!
+raise "Tax email hold is off" unless preview.email_held
+p preview.counts
+```
+
+Compare `staged`, `ready`, and each other outcome with the approved migrated
+audience. An omitted outcome means zero. A count taken before migration can
+be zero because there are no staged links yet. Record the migrated counts
+for Step 12. Stop before publication if the population differs.
 
 **Prepare the draft after both checks pass.** Bind `profile` to the privately
 approved public site details. Check the planned label and existing draft
@@ -635,8 +681,9 @@ resolve its outcome before considering rollback.
    `org.tax_practice.native_clock_master` is off and while Phone clock is
    still on. If Phone clock is already off, refresh at the next Step 8
    before importing history. Keep live clock use held.
-   Disable the newly enabled Phone clock with
-   `ModuleSwitch.turn_off!(company, "timekeeping.phone_clock", actor: actor, expected_id: latest_id, reason: reason)`.
+   Disable the newly enabled Phone clock using the company PATCH from Step 8
+   with `key: "timekeeping.phone_clock"`, `on: false`, the latest switch ID as
+   `expected_id`, and a `reason`.
    Verify closure and legacy reader selection. Keep prior services intact.
 3. Only after Payroll is closed to new work, deploy `TAX_WRITE_FENCE_STAGE=off`
    on `cornerstone-tax`. Verify reads, a controlled write and upload issuance
@@ -694,15 +741,20 @@ recorded step; nothing else releases it.
    changed, the operator's and approving reviewer's user IDs, and the
    `status_for` result. IDs, booleans and timestamps only.
 
-**Preview, then send.** Run the preview again against the migrated links.
+**Preview, then send.** Rerun the campaign in dry-run mode against the
+migrated links after verifying release on each sender. Expect
+`email_held: false` this time.
 
 ```ruby
-p TaxMigration::PortalOnboardingCampaign.new(
+preview = TaxMigration::PortalOnboardingCampaign.new(
   organization: organization, actor: tax_admin, dry_run: true
-).run!.counts
+).run!
+raise "Tax email hold is still on" if preview.email_held
+p preview.counts
 ```
 
-Compare `staged`, `ready` and `no_email` with the approved population.
+Compare `staged`, `ready` and every other outcome with the approved
+population recorded in Step 11D.
 The send below processes **all ready staged links**. Stop if
 the audience differs. With the reviewer's go-ahead, run once.
 
@@ -714,8 +766,8 @@ p TaxMigration::PortalOnboardingCampaign.new(
 ```
 
 Record **counts only**. Compare `invited` with `email_sent`. Investigate
-`no_email`, `invite_refused`, `invite_failed` and any delivery shortfall in
-the private staff workflow. A failed or skipped delivery can leave an issued
+`no_email`, `recipient_refused`, `invite_refused`, `invite_failed` and any
+delivery shortfall in the private staff workflow. A failed or skipped delivery can leave an issued
 invitation. Use Portal Access to resend after correction. A rerun selects
 only still-staged links. Never assume a rerun resends issued invitations.
 
@@ -786,8 +838,6 @@ ORGANIZATION_ID=<org_id> PRACTICE_COMPANY_ID=<practice_company_id> \
 Until shared login is retired in p4.09, `tax_staff_shared_login_retired`,
 `shared_login_dependent_organizations` and `legacy_env_retired` are the only
 expected blockers, plus `legacy_feed_organizations` while another
-organization still reads the legacy feed (it lists their IDs). Before the
-window, the same task with `MODE=pre_cutover` (used when `MODE` is unset)
-checks dark staging: Steps 1–8 and the Step 11D publishing settings, with
-every Tax Practice switch still off. Run it before Step 5; once Step 9 opens
-the workspace, `dark_switches_off` is expected to fail.
+organization still reads the legacy feed (it lists their IDs). The
+`MODE=pre_cutover` report belongs before Step 5. Once Step 9 opens the
+workspace, `dark_switches_off` is expected to fail in that mode.
