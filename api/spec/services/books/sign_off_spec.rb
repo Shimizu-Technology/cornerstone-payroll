@@ -143,6 +143,27 @@ RSpec.describe Books::SignOff do
     expect(withdraw(payday)).to be_withdrawn
   end
 
+  it "stops counting a signed reversal while it can't reverse the signed payday, but not for a retired account" do
+    sign_books_entry!(period)
+    void_books_run!(period)
+    sign_books_entry!(period, entry: books_entries(period).last)
+    Books::Accounts.update!(user: actor, company: company, id: accounts[:cash].id, attrs: { active: false }, expected_lock_version: accounts[:cash].lock_version)
+    expect(books_entries(period).map(&:status)).to eq(%w[signed signed])
+
+    failing = true
+    allow(Books::TieOuts).to receive(:new).and_wrap_original do |original, *args|
+      original.call(*args).tap do |ties|
+        allow(ties).to receive(:register).and_wrap_original { |check| failing ? [ check.call.first.with(payroll_cents: 1) ] : check.call }
+      end
+    end
+    entries = books_entries(period)
+    expect(entries.map(&:status)).to eq(%w[payroll_changed payroll_changed])
+    expect(entries.last.missing.pluck(:message).sole).to start_with("Withdraw the payday entry and sign it again first.")
+
+    failing = false
+    expect(books_entries(period).map(&:status)).to eq(%w[signed signed])
+  end
+
   it "asks for a changed payday to be signed again before its void" do
     sign_books_entry!(period)
     void_books_run!(period)

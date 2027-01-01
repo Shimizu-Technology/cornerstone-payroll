@@ -9,7 +9,8 @@ module Books
   #
   # A key names its fixed parts first and a saved label last, so a label can
   # never be read as another key's treatment or category. A payee comes before
-  # the label, as letters, digits and spaces only.
+  # the label, as letters, digits and spaces only. A key too long to save keeps
+  # its fixed parts, and a digest of the whole key replaces the rest.
   module ChoiceRules
     # treatment => account types it may use (nil: any).
     TREATMENTS = {
@@ -24,6 +25,17 @@ module Books
     EXPENSE = %w[expense].freeze
     LOAN = %w[company_advance owed_to_lender].freeze
     ACCOUNT = %w[use_account].freeze
+
+    # Well inside what PostgreSQL can index (about 2,700 bytes with the other
+    # columns), and never more characters than the column holds.
+    MAX_KEY_BYTES = 1000
+    DIGEST = /sha256:[0-9a-f]{64}/
+    # The parts before any payee or label, for every key that can have one.
+    FIXED_PARTS = /\A(?:contractor:)?(?:
+      earning|custom_deductions:\d+|payroll_adjustments:\d+:[a-z_]+|
+      employer_contribution:payroll_field:snapshot:\d+:[a-z_]+|employer_contribution:(?:payroll_field|deduction_type):\d+:[a-z_]+|
+      payroll_field:snapshot:\d+:[a-z_]+:[a-z_]+|(?:payroll_field|deduction_type):\d+:[a-z_]+:[a-z_]+
+    ):/x
 
     WAGES = (PayrollItemEarning::CATEGORIES - PayrollEarningsRounding::NON_TAXABLE_CATEGORIES - %w[tips other] + %w[rounding]).freeze
     LIABILITIES = PayrollLiabilityPostingService::CORE_COMPONENTS.except("insurance_employee").values.map(&:second).uniq.freeze
@@ -64,6 +76,14 @@ module Books
       [ "category", category, side ].compact.join(":")
     end
 
+    # The key to save for a question. Two long labels never share one, and a
+    # label typed to look like a digest gets its own.
+    def bounded_key(key)
+      return key if key.bytesize <= MAX_KEY_BYTES && !key.match?(/:#{DIGEST}\z/)
+
+      "#{key[FIXED_PARTS]}sha256:#{Digest::SHA256.hexdigest(key)}"
+    end
+
     # The treatments a key may be answered with, or nil for a key payroll never makes.
     def treatments_for(key)
       case key.to_s.delete_prefix("contractor:")
@@ -74,9 +94,9 @@ module Books
         ACCOUNT
       when /\Auntaxed_earning:\d+\z/ then %w[reimbursement_claim new_expense]
       when /\Aloan:(?:loan_deduction:|loan_payment:)?\d+\z/ then LOAN
-      when /\A(?:payroll_field|deduction_type):\d+:[a-z_]+:([a-z_]+)(?::[[:alnum:] ]+)?\z/, /\Apayroll_field:snapshot:\d+:[a-z_]+:([a-z_]+):.+\z/m
+      when /\A(?:payroll_field|deduction_type):\d+:[a-z_]+:([a-z_]+)(?::(?:[[:alnum:] ]+|#{DIGEST}))?\z/, /\Apayroll_field:snapshot:\d+:[a-z_]+:([a-z_]+):.+\z/m
         $1 == "loan" ? LOAN : ACCOUNT
-      when /\Aemployer_contribution:(?:payroll_field|deduction_type):\d+:[a-z_]+:[[:alnum:] ]+\z/,
+      when /\Aemployer_contribution:(?:payroll_field|deduction_type):\d+:[a-z_]+:(?:[[:alnum:] ]+|#{DIGEST})\z/,
           /\Aemployer_contribution:payroll_field:snapshot:\d+:[a-z_]+:[[:alnum:] ]+:.+\z/m
         %w[employer_contribution]
       end

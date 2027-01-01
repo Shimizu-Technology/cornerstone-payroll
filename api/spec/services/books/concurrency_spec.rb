@@ -14,6 +14,7 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
   let(:actor) { @actor }
 
   before do
+    @rows = row_counts
     @baseline = %w[companies organizations].index_with { |table| ActiveRecord::Base.connection.select_value("SELECT coalesce(max(id), 0) FROM #{table}").to_i }
     @company = create(:company, demo: true, auto_create_fit_check: false)
     @actor = create(:user, company: @company, name: "First Person")
@@ -22,22 +23,31 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     @accounts = match_simple_accounts!
   end
 
+  def row_counts
+    connection = ActiveRecord::Base.connection
+    counts = connection.tables.map { |table| "SELECT #{connection.quote(table)} AS name, count(*) AS total FROM #{connection.quote_table_name(table)}" }
+    connection.select_rows(counts.join(" UNION ALL ")).to_h
+  end
+
   # The employee factory adds its own department, company and firm, so this
-  # removes everything newer than the baseline.
+  # removes everything newer than the baseline, and checks nothing is left.
   after do
     connection = ActiveRecord::Base.connection
     connection.transaction do
       connection.execute("SET LOCAL session_replication_role = replica")
       companies = connection.select_values("SELECT id FROM companies WHERE id > #{@baseline.fetch("companies")}").join(",")
-      connection.select_values(<<~SQL).each do |table|
-        SELECT table_name FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
-        WHERE table_schema = current_schema() AND column_name = 'company_id' AND table_type = 'BASE TABLE'
-      SQL
-        connection.execute("DELETE FROM #{connection.quote_table_name(table)} WHERE company_id IN (#{companies})")
+      { "company_id" => "IN (#{companies})", "organization_id" => "> #{@baseline.fetch("organizations")}" }.each do |column, newer|
+        connection.select_values(<<~SQL).each do |table|
+          SELECT table_name FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+          WHERE table_schema = current_schema() AND column_name = '#{column}' AND table_type = 'BASE TABLE'
+        SQL
+          connection.execute("DELETE FROM #{connection.quote_table_name(table)} WHERE #{column} #{newer}")
+        end
       end
       connection.execute("DELETE FROM companies WHERE id > #{@baseline.fetch("companies")}")
       connection.execute("DELETE FROM organizations WHERE id > #{@baseline.fetch("organizations")}")
     end
+    expect(row_counts.select { |table, total| total > @rows.fetch(table) }).to be_empty
   end
 
   # Runs both, released together, and returns what each got back or raised.

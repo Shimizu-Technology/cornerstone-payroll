@@ -13,7 +13,7 @@ module Books
     def save!(user:, company:, key:, treatment:, account_id:, expense_account_id: nil, expected_id: nil)
       key = key.to_s
       treatment = treatment.to_s
-      raise Write::Invalid, "That isn't part of a payroll entry." if key.length > 1000 || key.include?("\0") || !(allowed = ChoiceRules.treatments_for(key))
+      raise Write::Invalid, "That isn't part of a payroll entry." if key.bytesize > ChoiceRules::MAX_KEY_BYTES || key.include?("\0") || !(allowed = ChoiceRules.treatments_for(key))
       raise Write::Invalid, "Choose how to treat this amount." unless allowed.include?(treatment)
 
       Write.call(user: user, company: company) do |actor, locked, switch|

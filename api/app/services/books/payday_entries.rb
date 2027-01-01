@@ -16,7 +16,8 @@ module Books
     Entry = Data.define(:kind, :source_id, :date, :lines, :missing, :debit_cents, :credit_cents, :payroll_fingerprint, :loans, :ties, :signed) do
       # Lines are nil when payroll no longer makes this entry at all. Payroll's
       # other records can change while the lines stay the same, so a signed entry
-      # also stops counting while a tie-out fails.
+      # also stops counting while a tie-out fails, and a signed reversal while it
+      # can't reverse the signed payday.
       def payroll_changed?
         !signed.nil? && (signed.payroll_fingerprint != payroll_fingerprint || !ties)
       end
@@ -115,7 +116,7 @@ module Books
       missing << note("This payroll has no amounts to book.") if lines.empty?
       Entry.new(kind: journal.kind.to_s, source_id: journal.source_id, date: journal.date.iso8601, lines: lines, missing: missing,
         debit_cents: journal.debit_cents, credit_cents: journal.credit_cents, payroll_fingerprint: Fingerprint.payroll(journal),
-        loans: loans, ties: untied.empty?, signed: copy)
+        loans: loans, ties: problem.nil? && untied.empty?, signed: copy)
     end
 
     def gone(copy)

@@ -124,6 +124,28 @@ RSpec.describe "Books accounts and choices" do
       expect(described_class.treatments_for("contractor:category:net_pay")).to be_nil
     end
 
+    it "shortens a key too long to save, keeping its fixed parts and never sharing an answer" do
+      long = "\u8077" * 400
+      {
+        "earning:custom_earnings:1:%s" => "earning:", "custom_deductions:1:%s" => "custom_deductions:1:",
+        "contractor:payroll_adjustments:1:pre_tax_deduction:%s" => "contractor:payroll_adjustments:1:pre_tax_deduction:",
+        "payroll_field:snapshot:1:post_tax_deduction:loan:%s" => "payroll_field:snapshot:1:post_tax_deduction:loan:",
+        "payroll_field:snapshot:1:post_tax_deduction:benefit:plan:%s" => "payroll_field:snapshot:1:post_tax_deduction:benefit:",
+        "deduction_type:1:post_tax:garnishment:%s" => "deduction_type:1:post_tax:garnishment:",
+        "employer_contribution:payroll_field:1:benefit:%s" => "employer_contribution:payroll_field:1:benefit:",
+        "employer_contribution:payroll_field:snapshot:1:benefit:plan:%s" => "employer_contribution:payroll_field:snapshot:1:benefit:"
+      }.each do |pattern, start|
+        short, *keys = [ "a", "#{long}a", "#{long}b" ].map { |label| described_class.bounded_key(pattern % label) }
+        expect(short).to eq(pattern % "a")
+        expect(keys.uniq.size).to eq(2)
+        expect(keys).to all(match(/\A#{Regexp.escape(start)}sha256:[0-9a-f]{64}\z/))
+        expect(described_class.treatments_for(short)).to be_present
+        expect(keys.map { |key| described_class.treatments_for(key) }).to all(eq(described_class.treatments_for(short)))
+        expect(described_class.bounded_key(keys.first)).not_to eq(keys.first)
+      end
+      expect("custom_deductions:1:#{"a" * 980}".then { |key| described_class.bounded_key(key) == key }).to be(true)
+    end
+
     # Every line Part A can make either has a category to match or a question
     # this module knows how to answer.
     it "covers every line of a payroll with every kind of earning and deduction" do

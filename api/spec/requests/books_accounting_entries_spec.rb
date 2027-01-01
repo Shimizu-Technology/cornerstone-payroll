@@ -135,6 +135,16 @@ RSpec.describe "Books accounting entries", type: :request do
     expect(call(:get, "entries/#{run.id}")["entries"].sole).to include("status" => "signed", "message" => nil, "missing" => [])
   end
 
+  it "answers 422 to a key too large to save" do
+    open_books_switch!
+    account = books_account("Dues", "liability")
+    random = Random.new(1)
+    key = "custom_deductions:1:" + Array.new(980) { random.rand(0x4E00..0x9FFF) }.pack("U*")
+    expect(key.length).to eq(1_000)
+    expect { call(:post, "choices", key: key, treatment: "use_account", account_id: account.id) }.not_to change(BooksAccountChoice, :count)
+    expect([ response.status, response.parsed_body["error"] ]).to eq([ 422, "That isn't part of a payroll entry." ])
+  end
+
   it "answers 403 module_off everywhere while the switch is off, as it is for every client" do
     endpoints.each do |method, path, params|
       expect { call(method, path, **params) }.not_to change { books_rows }

@@ -85,7 +85,7 @@ module Books
               category = @item.contractor? ? "contractor_rounding" : "wages_rounding"
             else
               sources = earning_sources(row)
-              decision = choice("earning:#{sources.map(&:key).uniq.sort.join("+").presence || "unlinked"}:#{row.label}", earning_question(sources))
+              decision = choice("earning:#{sources.map(&:key).uniq.sort.join("+").presence || "unlinked:#{@item.employee_id}"}:#{row.label}", earning_question(sources))
             end
           end
           add(category, :debit, row.amount, label: row.label, choice: decision, source_ids: { earning_id: row.id })
@@ -104,7 +104,8 @@ module Books
       # label, and a paycheck can't hold two rows with one exact label, so
       # "Stipend" and "stipend" are told apart here. If one row ever covers two
       # sources with one label, it keeps one combined key, and its question
-      # says so.
+      # says so. Without a field definition only a typed label names the source,
+      # so the key carries the person and the answer covers only them.
       def earning_sources(row)
         exact, others = other_earnings.partition { |source| source.label == row.label }
         return exact if exact.any?
@@ -116,13 +117,14 @@ module Books
       def other_earnings
         @other_earnings ||= begin
           typed = Array(@item.custom_earnings).select { |entry| entry.is_a?(Hash) && entry["amount"].to_f.nonzero? }.map do |entry|
-            EarningSource.new(key: "custom_earnings", kind: "an earning typed on the paycheck", label: entry["label"].presence || "Other Earning")
+            EarningSource.new(key: "custom_earnings:#{@item.employee_id}", kind: "an earning typed on the paycheck", label: entry["label"].presence || "Other Earning")
           end
           adjusted = adjustments("taxable_addition").reject { |entry| decimal(entry["amount"]).zero? }.map do |entry|
-            EarningSource.new(key: "payroll_adjustments", kind: "a payroll adjustment", label: entry["label"])
+            EarningSource.new(key: "payroll_adjustments:#{@item.employee_id}", kind: "a payroll adjustment", label: entry["label"])
           end
           fields = @fields.select { |field| field.taxable_addition? && field.amount.nonzero? }.map do |field|
-            EarningSource.new(key: "payroll_field:#{field.payroll_field_definition_id || 'snapshot'}:#{field.category}", kind: "a payroll field", label: field.label)
+            identity = field.payroll_field_definition_id || "snapshot:#{@item.employee_id}"
+            EarningSource.new(key: "payroll_field:#{identity}:#{field.category}", kind: "a payroll field", label: field.label)
           end
           typed + adjusted + fields
         end
@@ -378,7 +380,7 @@ module Books
 
       def choice(key, question)
         key = "contractor:#{key}" if @item.contractor?
-        Choice.new(key: key, question: question)
+        Choice.new(key: ChoiceRules.bounded_key(key), question: question)
       end
 
       def add(category, side, amount, label: nil, choice: nil, source_ids: {})

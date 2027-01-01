@@ -82,6 +82,22 @@ RSpec.describe Books::PaydayEntries do
     expect(line(entry, "benefit_employer")["account"]["name"]).to eq("Benefits owed")
   end
 
+  it "can answer a question about a very long typed label" do
+    period = books_run
+    labels = %w[a b].map { |last| "#{"Dues " * 200}#{last}" }
+    books_paycheck(period, total_deductions: 10, net_pay: 90, custom_deductions: labels.map { |label| { label: label, amount: 5 } })
+    post_books_run!(period)
+    match_simple_accounts!
+    accounts = labels.map { |label| books_account("Dues #{label.last}", "liability") }
+
+    missing = books_entries(period).sole.missing
+    expect(missing.size).to eq(2)
+    accounts.each { |account| choose_books_account(missing.find { |row| row[:message].include?("Dues #{account.name.last}:") }[:key], account) }
+    entry = books_entries(period).sole
+    expect(entry.status).to eq("ready")
+    expect(entry.lines.select { |row| row["label"].in?(labels) }.to_h { |row| [ row["label"], row["account"]["id"] ] }).to eq(labels.zip(accounts.map(&:id)).to_h)
+  end
+
   it "says so when a matched account was retired" do
     period = simple_books_run
     cash = match_simple_accounts![:cash]

@@ -285,7 +285,7 @@ RSpec.describe Books::PayrollJournal, type: :request do
     entry = result(period)
     expect(entry.status).to eq(:needs_choices)
     expect(entry.choices.map(&:key)).to contain_exactly(
-      "earning:unlinked:Other", "contractor:earning:unlinked:Other",
+      "earning:unlinked:#{item.employee_id}:Other", "contractor:earning:unlinked:#{contractor.id}:Other",
       "payroll_adjustments:#{item.employee_id}:pre_tax_deduction:Uniform", "payroll_adjustments:#{item.employee_id}:post_tax_deduction:Uniform",
       "contractor:payroll_adjustments:#{contractor.id}:post_tax_deduction:Uniform"
     )
@@ -326,13 +326,36 @@ RSpec.describe Books::PayrollJournal, type: :request do
     post(period)
 
     expect(typed.reload.custom_earnings).to be_present
-    expect(result(period).choices.map(&:key)).to contain_exactly("earning:custom_earnings:Other", "earning:payroll_field:snapshot:phone:Other")
+    expect(result(period).choices.map(&:key)).to contain_exactly("earning:custom_earnings:#{typed.employee_id}:Other",
+      "earning:payroll_field:snapshot:#{field.employee_id}:phone:Other")
+  end
+
+  it "asks about each person's earning when only a label names it" do
+    period = run_for
+    typed, adjusted, deleted = %w[typed adjusted deleted].map do |source|
+      Array.new(2) do
+        item = paycheck(period, earnings: {}, custom_earnings: source == "typed" ? [ { label: "Stipend", amount: 100 } ] : [],
+          payroll_adjustments: source == "adjusted" ? [ { label: "Stipend", treatment: "taxable_addition", amount: 100 } ] : [])
+        item.payroll_item_earnings.create!(category: "other", label: "Stipend", amount: 100)
+        if source == "deleted"
+          item.payroll_item_field_entries.create!(label: "Stipend", kind: "addition", category: "phone", tax_treatment: "taxable_addition", amount: 100)
+        end
+        item.employee_id
+      end
+    end
+    post(period)
+
+    keys = result(period).choices.map(&:key)
+    expect(keys).to match_array(typed.map { |id| "earning:custom_earnings:#{id}:Stipend" } + adjusted.map { |id| "earning:payroll_adjustments:#{id}:Stipend" } +
+      deleted.map { |id| "earning:payroll_field:snapshot:#{id}:phone:Stipend" })
+    expect(keys.map { |key| Books::ChoiceRules.treatments_for(key) }).to all(eq(%w[use_account]))
   end
 
   it "keeps two earnings with nearly one label apart, whether or not both are paid" do
+    employee = create(:employee, company: company)
     keys = [ %w[typed field], %w[typed], %w[field] ].each_with_index.map do |sources, index|
       period = run_for(index * 7)
-      item = paycheck(period, earnings: {}, gross_pay: 50 * sources.size, net_pay: 50 * sources.size,
+      item = paycheck(period, employee: employee, earnings: {}, gross_pay: 50 * sources.size, net_pay: 50 * sources.size,
         custom_earnings: sources.include?("typed") ? [ { label: "Stipend", amount: 50 } ] : [])
       item.payroll_item_earnings.create!(category: "other", label: "Stipend", amount: 50) if sources.include?("typed")
       if sources.include?("field")
@@ -342,7 +365,7 @@ RSpec.describe Books::PayrollJournal, type: :request do
       post(period)
       result(period).choices.map(&:key)
     end
-    typed, field = "earning:custom_earnings:Stipend", "earning:payroll_field:snapshot:phone:stipend"
+    typed, field = "earning:custom_earnings:#{employee.id}:Stipend", "earning:payroll_field:snapshot:#{employee.id}:phone:stipend"
     expect(keys).to eq([ [ typed, field ], [ typed ], [ field ] ])
   end
 
@@ -353,7 +376,7 @@ RSpec.describe Books::PayrollJournal, type: :request do
     item.payroll_item_field_entries.create!(label: "Other", kind: "addition", category: "phone", tax_treatment: "taxable_addition", amount: 40)
     post(period)
 
-    expect(result(period).choices.sole).to have_attributes(key: "earning:custom_earnings+payroll_field:snapshot:phone:Other",
+    expect(result(period).choices.sole).to have_attributes(key: "earning:custom_earnings:#{item.employee_id}+payroll_field:snapshot:#{item.employee_id}:phone:Other",
       question: "This one amount covers an earning typed on the paycheck and a payroll field with the same name. Which account should it use?")
   end
 
