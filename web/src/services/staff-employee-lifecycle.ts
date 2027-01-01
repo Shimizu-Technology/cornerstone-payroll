@@ -95,7 +95,7 @@ const profilePath = (companyId: number) => `/admin/companies/${companyId}/operat
 
 export const staffEmployeeLifecycleApi = {
   employeeForFix: (companyId: number, employeeId: number) =>
-    employeesApi.get(employeeId, companyId, undefined, { maskTaxIds: true }),
+    employeesApi.get(employeeId, companyId),
   list: (companyId: number, { search, ...filters }: VerificationFilters, signal: AbortSignal) => search
     ? api.post<VerificationList>(`${queuePath}/search`, { ...filters, employee_search: search }, { companyId, signal })
     : api.get<VerificationList>(queuePath, filters, { companyId, signal }),

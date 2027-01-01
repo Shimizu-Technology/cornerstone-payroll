@@ -1271,6 +1271,7 @@ Rails.application.routes.draw do
             post :reactivate
             post :transition_tax_classification
             post :resolve_configuration_review_item
+            post :reveal_tax_id
           end
           resource :hours_evidence, only: :show, controller: :employee_hours_evidence
           resource :separation_preview, only: :show, controller: :employee_separation_previews

@@ -184,11 +184,7 @@ export function EmployeeWorkspace(): ReactElement {
   const hasValidRouteIds = [companyId, employeeId].every((value) => Number.isInteger(value) && value > 0);
   const employeeListFallback = companyId > 0 ? employeesPath(companyId) : '/employees';
   const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeeListFallback);
-  const maskTaxIds = activeCompany?.staff_employee_lifecycle_available === true
-    || returnTo.split('?')[0] === `/companies/${companyId}/verifications`;
-  const getEmployeeProfile = useCallback((id: number) => maskTaxIds
-    ? employeesApi.get(id, companyId, undefined, { maskTaxIds: true })
-    : employeesApi.get(id), [companyId, maskTaxIds]);
+  const getEmployeeProfile = useCallback((id: number) => employeesApi.get(id, companyId), [companyId]);
 
   // A contact save returns only contact fields. Intake readiness (a missing
   // address, for one) is read again so its panel updates without a reload.

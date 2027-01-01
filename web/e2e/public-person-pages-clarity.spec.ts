@@ -33,7 +33,7 @@ const field = { id: 123, company_id: companyId, owner_employee_id: employeeId, n
   category: 'other', amount_type: 'fixed', default_amount: 25, tax_treatment: 'taxable_addition', active: true };
 const assignment = { id: 99, employee_id: employeeId, payroll_field_definition_id: field.id, payroll_field: field, active: true };
 
-async function mockStaff(page: Page, viewer = false) {
+async function mockStaff(page: Page, viewer = false, reveals: unknown[] = []) {
   const writes: { kind: 'employee' | 'pay-item'; payload: unknown }[] = [];
   await page.clock.setFixedTime(new Date('2027-01-05T02:00:00Z'));
   await page.route('**/api/v1/**', async (route) => {
@@ -49,7 +49,11 @@ async function mockStaff(page: Page, viewer = false) {
     if (path === '/admin/employee_intake_settings') return json({ data: { enabled: false } });
     if (path === `/admin/employees/${employeeId}`) {
       if (request.method() === 'PATCH') writes.push({ kind: 'employee', payload: request.postDataJSON() });
-      return json({ data: { ...person, ssn } });
+      return json({ data: before ? { ...person, ssn } : person });
+    }
+    if (path === `/admin/employees/${employeeId}/reveal_tax_id`) {
+      reveals.push(request.postDataJSON());
+      return json({ data: { field: 'ssn', tax_id: ssn.replace(/\D/g, '') } });
     }
     if (path === `/client/employees/${employeeId}`) return json({ data: person });
     if (path === '/admin/reports/employee_pay_history') return json({ report: {
@@ -139,7 +143,8 @@ for (const width of [390, 1280]) {
     });
 
     test('employee details wait for Update and pay items save in their own section', async ({ page }) => {
-      const writes = await mockStaff(page);
+      const reveals: unknown[] = [];
+      const writes = await mockStaff(page, false, reveals);
       await page.goto(`${employeePath}/edit`);
       const taxId = page.locator('#employee-field-4');
       await expect(taxId).toBeVisible();
@@ -148,10 +153,15 @@ for (const width of [390, 1280]) {
         await expect(page.getByRole('heading', { level: 1, name: `Edit ${displayName}` })).toBeVisible();
         await expect(taxId).toHaveValue('•••-••-0144');
         await page.getByRole('button', { name: 'Show Social Security number' }).focus();
+        expect(reveals).toEqual([]);
         await page.keyboard.press('Enter');
         await expect(taxId).toHaveValue(ssn);
-        await page.getByRole('button', { name: 'Hide Social Security number' }).press('Enter');
+        const hide = page.getByRole('button', { name: 'Hide Social Security number' });
+        await expect(hide).toBeFocused();
+        await shot(page, 'staff-edit-number-shown');
+        await hide.press('Enter');
         await expect(taxId).toHaveValue('•••-••-0144');
+        expect(reveals).toEqual([{ field: 'ssn' }]);
       }
       const rate = page.getByLabel('Hourly Rate', { exact: false }).first();
       await rate.fill('18');
@@ -181,23 +191,50 @@ for (const width of [390, 1280]) {
       expect(writes[1]).toMatchObject({ kind: 'employee', payload: { employee: { pay_rate: 18, compensation_effective_on: '2027-01-04' } } });
     });
 
-    test('a Social Security number being changed stays in view until it is the saved one again', async ({ page }) => {
+    test('a business contractor who is really an individual can lose the saved EIN', async ({ page }) => {
       test.skip(before, 'The before run only captures evidence');
-      const writes = await mockStaff(page);
+      await mockStaff(page);
+      const contractor = { ...person, employment_type: 'contractor', contractor_type: 'business', contractor_pay_type: 'flat_fee',
+        business_name: 'Synthetic Fixture LLC', contractor_ein_last_four: '4321' };
+      let saved: unknown;
+      await page.route((url) => url.pathname.endsWith(`/admin/employees/${employeeId}`), async (route) => {
+        if (route.request().method() === 'PATCH') saved = route.request().postDataJSON();
+        await route.fulfill({ json: { data: contractor } });
+      });
+      await page.goto(`${employeePath}/edit`);
+      await expect(page.locator('#employee-field-15')).toHaveValue('••-•••4321');
+      await page.locator('[name="contractor_type"]').selectOption('individual');
+      const remove = page.getByRole('checkbox', { name: 'Remove the saved EIN ending in 4321' });
+      await expect(remove).not.toBeChecked();
+      await remove.press('Space');
+      await shot(page, 'staff-edit-remove-ein');
+      await noSidewaysScroll(page);
+      await page.locator('form#employee-form').evaluate((form: HTMLFormElement) => form.requestSubmit());
+      await expect.poll(() => saved).toMatchObject({ employee: { contractor_type: 'individual', remove_contractor_ein: true } });
+    });
+
+    test('a Social Security number being changed stays in view until someone keeps the saved one', async ({ page }) => {
+      test.skip(before, 'The before run only captures evidence');
+      const reveals: unknown[] = [];
+      const writes = await mockStaff(page, false, reveals);
       await page.goto(`${employeePath}/edit`);
       const taxId = page.locator('#employee-field-4');
-      const hide = page.getByRole('button', { name: 'Hide Social Security number' });
-      await page.getByRole('button', { name: 'Show Social Security number' }).click();
+      await page.getByRole('button', { name: 'Change Social Security number' }).press('Enter');
+      await expect(taxId).toBeFocused();
       for (const typed of ['900-70', '', '900-70-0155']) {
         await taxId.fill(typed);
-        await expect(hide).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /(Show|Hide) Social Security number/ })).toHaveCount(0);
         await expect(taxId).toHaveValue(typed);
         await expect(taxId).toBeEditable();
       }
-      await taxId.fill(ssn);
-      await hide.click();
+      await expect(page.locator('[name="ssn_confirmation"]')).toHaveAttribute('required', '');
+      await shot(page, 'staff-edit-number-change');
+      await noSidewaysScroll(page);
+      await page.getByRole('button', { name: 'Keep the saved number' }).press('Enter');
+      await expect(taxId).toBeFocused();
       await expect(taxId).toHaveValue('•••-••-0144');
       await expect(taxId).not.toBeEditable();
+      expect(reveals).toEqual([]);
       const sections = page.getByRole('navigation', { name: 'Employee form sections' }).getByRole('link');
       await expect(sections).toHaveText(['Personal', 'Employment', 'W-4', 'Address', 'Pay items', 'Documents']);
       expect(writes).toEqual([]);
