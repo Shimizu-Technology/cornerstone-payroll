@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,14 +11,14 @@ interface Props {
   companyId: number;
   obligation: PayrollLiabilityCenterObligation;
   displayEstimate?: RemittanceEstimateRow;
-  settingsPath?: string;
-  firm: string;
+  /** View-only people read the date; they aren't offered the field. */
+  readOnly?: boolean;
   saving: boolean;
   disabled: boolean;
   onSave: (date: string, reason?: string, estimateShown?: string) => Promise<boolean>;
 }
 
-export function LiabilityDueDateEditor({ companyId, obligation, displayEstimate, settingsPath, firm, saving, disabled, onSave }: Props) {
+export function LiabilityDueDateEditor({ companyId, obligation, displayEstimate, readOnly = false, saving, disabled, onSave }: Props) {
   const { pay_period_id: periodId, authority, due_date: savedDate, period_end: periodEnd } = obligation;
   const [draft, setDraft] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<string | null | undefined>(undefined);
@@ -52,6 +51,15 @@ export function LiabilityDueDateEditor({ companyId, obligation, displayEstimate,
     }
   };
 
+  // Who sets the date, and where estimates are set up, is said once for the agency.
+  const estimateNote = !savedDate && displayedDate && <p className="text-xs leading-5 text-neutral-600">
+    {proposal?.draft ? 'Draft deposit estimate' : 'Estimated due date'} {formatDate(displayedDate)}
+  </p>;
+  if (readOnly) return <div className="space-y-1 text-sm text-neutral-700">
+    <p>{savedDate ? `Due ${formatDate(savedDate)}` : 'No due date entered'}</p>
+    {estimateNote}
+  </div>;
+
   return <div className="space-y-2">
     <div className="flex flex-wrap items-end gap-2">
       <Input aria-label={`Due date for ${authority} ${periodEnd}`} label="Due date" type="date"
@@ -64,12 +72,7 @@ export function LiabilityDueDateEditor({ companyId, obligation, displayEstimate,
         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
       </Button>
     </div>
-    {!savedDate && <p className="text-xs leading-5 text-neutral-600">
-      {displayedDate
-        ? <>{proposal?.draft ? 'Draft deposit estimate' : 'Estimated due date'} {formatDate(displayedDate)}. {firm} staff confirm and enter the due date.</>
-        : <>No due date entered. {firm} staff set it.</>}
-      {settingsPath && <> <Link to={settingsPath} className="font-semibold text-primary-700 underline">Set up Remittance estimates in Modules</Link>.</>}
-    </p>}
+    {estimateNote}
     {savedDate && obligation.firm_date_from_draft_drt && <p className="text-xs text-warning-900">From draft DRT rule</p>}
     {canExplain && <Input label="Reason (optional)" value={reason} disabled={saving} maxLength={500}
       onChange={event => setReason(event.target.value)}

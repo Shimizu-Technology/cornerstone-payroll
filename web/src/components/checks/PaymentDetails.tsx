@@ -10,12 +10,6 @@ const METHOD_LABELS: Record<string, string> = {
   check: 'Paper check', ach: 'ACH', eftps: 'EFTPS', wire: 'Wire', card: 'Card', cash: 'Cash', other: 'Other',
 };
 
-/** 2026-06-30 as 06/30/2026. */
-function slashDate(value?: string | null) {
-  const match = value?.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return match ? `${match[2]}/${match[3]}/${match[1]}` : '';
-}
-
 function money(value: number | string) {
   return Number(value).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 }
@@ -23,7 +17,7 @@ function money(value: number | string) {
 /** Why the payment exists: the pay run it came from, or the tax period it pays. */
 function paymentReason(check: NonEmployeeCheck, periodLabel: string) {
   if (check.pay_period) {
-    return { text: `Pay run PPE ${slashDate(check.pay_period.end_date)}, payday ${slashDate(check.pay_period.pay_date)}`, payPeriodId: check.pay_period.id };
+    return { text: `Pay period ending ${formatDate(check.pay_period.end_date)}, payday ${formatDate(check.pay_period.pay_date)}`, payPeriodId: check.pay_period.id };
   }
   if (check.pay_period_id) return { text: 'From a pay run', payPeriodId: check.pay_period_id };
   if (check.payment_period_type === 'none') return { text: 'Entered by hand, no tax period', payPeriodId: null };
@@ -45,7 +39,7 @@ export function PaymentDetails({ check, periodLabel }: { check: NonEmployeeCheck
           {reason.payPeriodId
             ? <Link to={`/pay-periods/${reason.payPeriodId}`} className="font-medium text-primary-800 underline underline-offset-2">{reason.text}</Link>
             : reason.text}
-          {check.auto_generated_type === 'fit_deposit' && <span className="block text-neutral-600">FIT deposit made from payroll</span>}
+          {check.auto_generated_type === 'fit_deposit' && <span className="block text-neutral-600">Income tax payment made from payroll</span>}
           {check.liability_payment && <span className="block text-neutral-600">Pays {money(check.liability_allocated_amount || 0)} of taxes owed</span>}
         </Fact>
         <Fact label="Payee">{check.payable_to}</Fact>
@@ -86,8 +80,8 @@ export function PaymentDetails({ check, periodLabel }: { check: NonEmployeeCheck
           <Fact label="Voided">{check.voided_at ? formatGuamDate(check.voided_at) : 'Voided'}{check.void_reason ? `: ${check.void_reason}` : ''}</Fact>
         )}
         {check.supersession && (
-          <Fact label="Superseded" wide>
-            Linked {formatGuamDate(check.supersession.linked_at)} to payroll check #{check.supersession.payroll_check_number}. {check.supersession.reason}
+          <Fact label="Duplicate of a paycheck" wide>
+            Linked {formatGuamDate(check.supersession.linked_at)} to paycheck #{check.supersession.payroll_check_number}. {check.supersession.reason}
           </Fact>
         )}
       </dl>

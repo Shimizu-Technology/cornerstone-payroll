@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { NonEmployeeCheck } from '@/types';
 import { ChecksPayments } from './ChecksPayments';
+import { rowAction, rowActionNames } from '@/test-support/rowActions';
 
 // Fictional payments in the main Payments view and a linked payment.
 const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
@@ -72,7 +73,7 @@ it('requires a stop-payment answer for a prepared check and sends the reviewed n
   const user = userEvent.setup();
   renderPage();
 
-  await user.click(await screen.findByRole('button', { name: 'Lost check #4003 to Harbor Supply Demo' }));
+  await user.click(await rowAction('Lost check #4003 to Harbor Supply Demo'));
   expect(screen.queryByRole('textbox', { name: 'Void reason' })).toBeNull();
   expect(screen.getByText(/may already be on paper/)).toBeTruthy();
   expect(screen.getByText(/review the details for the new payment/)).toBeTruthy();
@@ -84,7 +85,7 @@ it('requires a stop-payment answer for a prepared check and sends the reviewed n
   await user.click(screen.getByRole('button', { name: 'Confirm' }));
 
   await waitFor(() => expect(sent).toEqual({ expected_check_number: '4003', purpose: 'lost_check', bank_stop_payment: 'destroyed_or_never_left' }));
-  expect(await screen.findByRole('button', { name: 'Create Payment' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'Create payment' })).toBeTruthy();
   expect(calls.filter(({ method, url }) => method === 'POST' && !url.pathname.endsWith('/void_check'))).toHaveLength(0);
 });
 
@@ -101,7 +102,7 @@ it('opens the new payment for a lost federal income tax check that Taxes owed ne
   const user = userEvent.setup();
   renderPage();
 
-  await user.click(await screen.findByRole('button', { name: 'Lost check #4006 to Treasurer Demo' }));
+  await user.click(await rowAction('Lost check #4006 to Treasurer Demo'));
   expect(screen.getByText(/The new payment is for the same amount. Add its check number/)).toBeTruthy();
   expect(screen.queryByText(/use Taxes owed to prepare/)).toBeNull();
   await user.click(screen.getByRole('radio', { name: 'Yes' }));
@@ -121,8 +122,8 @@ it('asks about outside printing and offers no Lost check or Void for a cleared p
 
   const cleared = (await screen.findByText('Cleared Demo')).closest('[data-payment-id]') as HTMLElement;
   expect(within(cleared).getByText('Cleared')).toBeTruthy();
-  expect(within(cleared).queryByRole('button', { name: /Lost check|Void/ })).toBeNull();
-  await user.click(screen.getByRole('button', { name: /Lost check #4004/ }));
+  expect(rowActionNames(cleared).filter((name) => /Lost check|Void/.test(name))).toEqual([]);
+  await user.click(await rowAction(/Lost check #4004/, screen.getByText('Unprinted Demo').closest('[data-payment-id]') as HTMLElement));
   expect(screen.getByText(/Was it printed outside Payroll/)).toBeTruthy();
 });
 
@@ -134,8 +135,8 @@ it('keeps Clone off payroll tax reservations and links an existing voided check 
   renderPage();
 
   await screen.findByText('Allocated tax demo');
-  expect(screen.queryByRole('button', { name: 'Clone' })).toBeNull();
-  await user.click(screen.getByRole('button', { name: 'View taxes owed' }));
+  expect(rowActionNames(document.body)).not.toContain('Clone');
+  await user.click(await rowAction('View taxes owed'));
   expect(screen.getByRole('tab', { name: 'Taxes owed', selected: true })).toBeTruthy();
 });
 
@@ -145,7 +146,7 @@ it('offers no check changes to a view-only person in this company', async () => 
   renderPage();
 
   await screen.findByText('Checked in the same workspace');
-  expect(screen.queryByRole('button', { name: /Lost check|Void|Clone|Edit/ })).toBeNull();
+  expect(rowActionNames(document.body)).toEqual(['Preview', 'Voucher']);
 });
 
 it('points to the Paychecks tab when there are no tax or other payments', async () => {

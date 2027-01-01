@@ -2,9 +2,16 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/services/api';
 import { savedPayeeError, stalePayeeFromError, staleTemplateFromError } from '@/services/check-payees';
-import { defaultTemplatePeriod, memoPatternProblem, periodLabel, renderMemoPattern } from './savedPayeeLabels';
+import { defaultTemplatePeriod, memoPatternProblem, paymentTypeName, periodLabel, renderMemoPattern } from './savedPayeeLabels';
 
 describe('saved payee helpers', () => {
+  it('names a tax payment by what it pays', () => {
+    expect(paymentTypeName('tax_deposit', 'Treasurer of Guam')).toBe('Income tax payment');
+    // The Treasury gets Social Security and Medicare, not Guam income tax.
+    expect(paymentTypeName('tax_deposit', 'United States Treasury')).toBe('Federal payroll tax payment');
+    expect(paymentTypeName('vendor', 'Harbor Supply Demo')).toBe('Vendor');
+  });
+
   it('defaults to the last full period, so January defaults to December of the prior year', () => {
     expect(defaultTemplatePeriod('month', '2027-01-05')).toEqual({ tax_year: 2026, tax_month: 12 });
     expect(defaultTemplatePeriod('month', '2026-12-18')).toEqual({ tax_year: 2026, tax_month: 11 });

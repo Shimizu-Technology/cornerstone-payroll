@@ -28,7 +28,7 @@ export function PaymentStatusLegend() {
             </div>
             <div className="grid grid-cols-[9.5rem_minmax(0,1fr)] items-start gap-2">
               <dt><Badge variant="outline" wrap>No check number</Badge></dt>
-              <dd className="text-neutral-700">{NOT_RECONCILABLE}: a paid catch-up check recorded without a number. It isn’t counted as outstanding.</dd>
+              <dd className="text-neutral-700">{NOT_RECONCILABLE}. A past check recorded as paid without its number. It isn’t counted as outstanding.</dd>
             </div>
           </dl>
         </section>

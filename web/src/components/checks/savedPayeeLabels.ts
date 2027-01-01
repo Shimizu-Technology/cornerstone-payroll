@@ -1,10 +1,10 @@
 import type { NonEmployeeCheckType } from '@/types';
 import type { TemplatePeriodKind } from '@/services/check-payees';
 
-// Plain-words labels for the saved payees and templates screens. The payment
-// form keeps its own copy until the Payments & check register page is rebuilt.
+// The one set of payment type names: Payments & check register, the pay run's
+// other checks, and the saved payees and templates screens.
 export const PAYMENT_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
-  tax_deposit: 'FIT / Tax deposit',
+  tax_deposit: 'Income tax payment',
   grt: 'GRT',
   estimated_tax: 'Estimated tax',
   w1_balance: 'W-1 balance',
@@ -16,6 +16,16 @@ export const PAYMENT_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   contractor: 'Contractor',
   other: 'Other',
 };
+
+/**
+ * A payment's type by name. The app files Social Security and Medicare paid to
+ * the United States Treasury under the same stored type as Guam income tax,
+ * so the payee decides which of the two it is called.
+ */
+export function paymentTypeName(type: NonEmployeeCheckType, payableTo?: string | null): string {
+  if (type === 'tax_deposit' && payableTo?.trim() === 'United States Treasury') return 'Federal payroll tax payment';
+  return PAYMENT_TYPE_LABELS[type] ?? type;
+}
 
 export const PAYMENT_TYPES = Object.keys(PAYMENT_TYPE_LABELS) as NonEmployeeCheckType[];
 

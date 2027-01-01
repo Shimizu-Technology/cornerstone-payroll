@@ -91,7 +91,8 @@ for (const width of [390, 1280]) {
     for (const editor of await editors.all()) await editor.scrollIntoViewIfNeeded();
     await expect(page.getByText(/Estimated due date Dec 23, 2026/)).toHaveCount(1);
     await expect(page.getByText(/Draft deposit estimate Jan 15, 2027/)).toHaveCount(1);
-    await expect(page.getByText(/No due date entered/)).toHaveCount(1);
+    // Said once for each of the two agencies, not on every payday.
+    await expect(page.getByText(/No due date entered/)).toHaveCount(2);
     expect(calls).toEqual(['estimates']);
     await editors.first().focus();
     await expect.poll(() => calls).toEqual(['estimates', 'editor']);

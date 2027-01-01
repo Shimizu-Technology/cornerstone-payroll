@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { PayrollLiabilityCenterObligation } from '@/types';
 import { ChecksPayments } from './ChecksPayments';
+import { rowAction } from '@/test-support/rowActions';
 
 // The new-payment form, filled in from a saved payee or template, then saved
 // through the same create request as a payment typed by hand. Fictional data.
@@ -101,7 +102,7 @@ const textbox = (name: string) => screen.getByRole('textbox', { name }) as HTMLI
 const select = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
 
 async function openForm(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'New Payment' }));
+  await user.click(await screen.findByRole('button', { name: 'New payment' }));
   await waitFor(() => expect(textbox('Check number').value).toBe('3147'));
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('/admin/check_payees'))).toBe(true));
 }
@@ -123,7 +124,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
     await pick(user, /Monthly GRT/);
 
     await waitFor(() => expect(textbox('Payable to').value).toBe('Treasurer of Guam'));
-    expect(select('Check type').value).toBe('grt');
+    expect(select('What is this payment for?').value).toBe('grt');
     expect(select('Tax/reporting period').value).toBe('month');
     expect(textbox('Tax year').value).toBe('2026');
     expect(select('Tax month').value).toBe('11');
@@ -132,7 +133,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
     // Templates store no amount or payment method: those stay as they were.
     expect(textbox('Amount').value).toBe('');
     expect(select('Payment method').value).toBe('check');
-    expect(screen.getByText(/Filled in Payable to, Check type, Tax\/reporting period and Memo from the template “Monthly GRT”/)).toBeTruthy();
+    expect(screen.getByText(/Filled in Payable to, What it’s for, Tax\/reporting period and Memo from the template “Monthly GRT”/)).toBeTruthy();
     expect(screen.getByText(/The period is November 2026, the last full month/)).toBeTruthy();
     expect((picker() as HTMLInputElement).value).toBe('Monthly GRT');
 
@@ -141,10 +142,10 @@ describe('ChecksPayments saved payee and template pickers', () => {
     await user.type(textbox('Memo'), 'GRT November 2026 (amended)');
     await user.clear(textbox('Payable to'));
     await user.type(textbox('Payable to'), 'Treasurer of Guam - DRT');
-    await user.selectOptions(select('Check type'), 'other');
+    await user.selectOptions(select('What is this payment for?'), 'other');
     await user.type(textbox('Amount'), '1250');
 
-    await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+    await user.click(screen.getByRole('button', { name: 'Create payment' }));
     await waitFor(() => expect(createBodies).toHaveLength(1));
     expect(createUrls[0]).toMatch(/\/admin\/non_employee_checks$/);
     const sent = createBodies[0].non_employee_check as Record<string, unknown>;
@@ -156,7 +157,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
     expect(JSON.stringify(createBodies[0])).not.toMatch(/template|check_payee/);
     expect(createBodies[0].suggested_check_number).toBe('3147');
     // A saved payment closes the form, and a new one starts with no pick.
-    await user.click(await screen.findByRole('button', { name: 'New Payment' }));
+    await user.click(await screen.findByRole('button', { name: 'New payment' }));
     expect((picker() as HTMLInputElement).value).toBe('');
     expect(textbox('Memo').value).toBe('');
   });
@@ -167,8 +168,8 @@ describe('ChecksPayments saved payee and template pickers', () => {
     await openForm(user);
     await pick(user, /Island Power Co/);
     expect(textbox('Payable to').value).toBe('Island Power Co');
-    expect(select('Check type').value).toBe('vendor');
-    expect(screen.getByText(/Filled in Payable to and Check type from the saved payee “Island Power Co”/)).toBeTruthy();
+    expect(select('What is this payment for?').value).toBe('vendor');
+    expect(screen.getByText(/Filled in Payable to and What it’s for from the saved payee “Island Power Co”/)).toBeTruthy();
     await user.type(textbox('Payable to'), ' Ltd');
     expect(textbox('Payable to').value).toBe('Island Power Co Ltd');
   });
@@ -178,7 +179,6 @@ describe('ChecksPayments saved payee and template pickers', () => {
     renderPage();
     await openForm(user);
     await user.type(textbox('Amount'), '80');
-    const monthBefore = select('Tax month').value;
     await pick(user, /Monthly GRT/);
     await waitFor(() => expect(textbox('Memo').value).toBe('GRT November 2026'));
 
@@ -186,7 +186,8 @@ describe('ChecksPayments saved payee and template pickers', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(textbox('Payable to').value).toBe('');
     expect(textbox('Memo').value).toBe('');
-    expect(select('Tax month').value).toBe(monthBefore);
+    expect(select('What is this payment for?').value).toBe('');
+    expect(screen.queryByRole('combobox', { name: 'Tax month' })).toBeNull();
     // The amount was typed by hand and the pick never touched it.
     expect(textbox('Amount').value).toBe('80.00');
     expect((picker() as HTMLInputElement).value).toBe('');
@@ -286,10 +287,11 @@ describe('ChecksPayments saved payee and template pickers', () => {
     // Two of the four columns at laptop widths, so a payee name isn't cut off.
     expect(textbox('Payable to').closest('.md\\:col-span-2')).not.toBeNull();
     expect(textbox('Memo').closest('.md\\:col-span-2')).not.toBeNull();
-    // Memo comes right after Check type, ahead of the method, period and dates,
+    await user.selectOptions(select('What is this payment for?'), 'grt');
+    // Memo comes after what the payment is for, ahead of the method, period and dates,
     // so a template's memo is in view when it fills in.
     const order = (element: Element) => Array.from(document.querySelectorAll('input, select, textarea')).indexOf(element);
-    expect(order(textbox('Memo'))).toBeGreaterThan(order(select('Check type')));
+    expect(order(textbox('Memo'))).toBeGreaterThan(order(select('What is this payment for?')));
     expect(order(textbox('Memo'))).toBeLessThan(order(select('Payment method')));
     expect(order(textbox('Memo'))).toBeLessThan(order(select('Tax month')));
   });
@@ -303,8 +305,8 @@ describe('ChecksPayments saved payee and template pickers', () => {
 
     company.id = 8;
     view.rerender();
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create Payment' })).toBeNull());
-    await user.click(screen.getByRole('button', { name: 'New Payment' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create payment' })).toBeNull());
+    await user.click(screen.getByRole('button', { name: 'New payment' }));
     expect(textbox('Payable to').value).toBe('');
     expect((picker() as HTMLInputElement).value).toBe('');
   });
@@ -318,13 +320,13 @@ describe('ChecksPayments saved payee and template pickers', () => {
     await pick(user, /Monthly GRT/);
     expect(await screen.findByText('Filling in from “Monthly GRT”…')).toBeTruthy();
 
-    await user.click(await screen.findByRole('button', { name: /Clone/ }));
+    await user.click(await rowAction('Clone'));
     await waitFor(() => expect(textbox('Payable to').value).toBe('Harbor Finch Supply'));
     release();
     await new Promise((done) => setTimeout(done, 20));
     expect(textbox('Payable to').value).toBe('Harbor Finch Supply');
     expect(textbox('Memo').value).toBe('October parts');
-    expect(select('Check type').value).toBe('vendor');
+    expect(select('What is this payment for?').value).toBe('vendor');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -333,6 +335,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
     const user = userEvent.setup();
     renderPage();
     await openForm(user);
+    await user.selectOptions(select('What is this payment for?'), 'vendor');
     await user.type(textbox('Payable to'), 'Harbor Finch Supply');
     await user.type(textbox('Amount'), '42');
     await pick(user, /Monthly GRT/);
@@ -341,7 +344,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
     expect((picker() as HTMLInputElement).readOnly).toBe(true);
     expect(picker().getAttribute('aria-disabled')).toBe('true');
 
-    await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+    await user.click(screen.getByRole('button', { name: 'Create payment' }));
     release();
     await waitFor(() => expect(createBodies).toHaveLength(1));
     expect(createBodies[0].non_employee_check).toMatchObject({ payable_to: 'Harbor Finch Supply', amount: 42 });
@@ -353,6 +356,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
     const user = userEvent.setup();
     renderPage();
     await openForm(user);
+    await user.selectOptions(select('What is this payment for?'), 'grt');
     await user.selectOptions(select('Tax month'), '9');
     picker().focus();
     await user.keyboard('t');
@@ -373,7 +377,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
     const user = userEvent.setup();
     renderPage('/checks-payments?tab=taxes-owed');
     await user.click(await screen.findByRole('button', { name: 'Prepare the FIT obligation' }));
-    await screen.findByRole('button', { name: 'Prepare Payment' });
+    await screen.findByRole('button', { name: 'Prepare payment' });
     expect(screen.queryByRole('combobox', { name: 'Start from a saved payee or template' })).toBeNull();
   });
 });

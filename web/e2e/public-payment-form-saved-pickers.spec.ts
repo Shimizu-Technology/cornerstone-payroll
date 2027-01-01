@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { choosePaymentType } from './helpers/payment-rows';
 
 // The new-payment form on Checks & payments, filled in from a saved payee or
 // a payment template, against a mocked API with made-up records. Set
@@ -81,7 +82,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     test('picks a template, edits the prefilled form, asks before a clear loses edits, and saves through create', async ({ page }) => {
       const creates = await mockApi(page);
       await page.goto('/checks-payments');
-      await page.getByRole('button', { name: 'New Payment' }).click();
+      await page.getByRole('button', { name: 'New payment' }).click();
       await expect(page.getByRole('textbox', { name: 'Check number' })).toHaveValue('3147');
 
       const picker = page.getByRole('combobox', { name: 'Start from a saved payee or template' });
@@ -100,7 +101,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(page.getByRole('textbox', { name: 'Payable to' })).toHaveValue('Treasurer of Guam');
       await expect(page.getByRole('combobox', { name: 'Tax month' })).toHaveValue('11');
       await expect(page.getByPlaceholder('e.g., 256.78')).toHaveValue('');
-      await expect(page.getByText(/Filled in Payable to, Check type, Tax\/reporting period and Memo from the template “Monthly GRT”/)).toBeVisible();
+      await expect(page.getByText(/Filled in Payable to, What it’s for, Tax\/reporting period and Memo from the template “Monthly GRT”/)).toBeVisible();
       await page.getByPlaceholder('e.g., 256.78').fill('3156.77');
       await page.getByText(/Filled in Payable to/).scrollIntoViewIfNeeded();
       await shot(page, '02-template-prefilled');
@@ -117,7 +118,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await dialog.getByRole('button', { name: 'Keep my changes' }).click();
       await expect(page.getByRole('textbox', { name: 'Memo' })).toHaveValue('GRT November 2026 (amended)');
 
-      await page.getByRole('button', { name: 'Create Payment' }).click();
+      await page.getByRole('button', { name: 'Create payment' }).click();
       await expect(page.getByText('Check to Treasurer of Guam created.')).toBeVisible();
       expect(creates).toHaveLength(1);
       expect(creates[0]).toMatchObject({ suggested_check_number: '3147', non_employee_check: {
@@ -137,8 +138,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     test('keeps the note on the period the form has, with Payable to wide enough and Memo in view', async ({ page }) => {
       await mockApi(page);
       await page.goto('/checks-payments');
-      await page.getByRole('button', { name: 'New Payment' }).click();
+      await page.getByRole('button', { name: 'New payment' }).click();
       // A new GRT payment starts on the month before, like the template does.
+      await choosePaymentType(page, 'grt');
       const month = page.getByRole('combobox', { name: 'Tax month' });
       const lastMonth = await page.evaluate(() => {
         const [year, monthNow] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit' }).format(new Date()).split('-').map(Number);
@@ -188,7 +190,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 
       // Once saved, the payment's card shows the whole name, wrapped if it must, at every width.
       await page.getByPlaceholder('e.g., 256.78').fill('3156.77');
-      await page.getByRole('button', { name: 'Create Payment' }).click();
+      await page.getByRole('button', { name: 'Create payment' }).click();
       const card = page.getByRole('region', { name: 'Payment from a link' });
       const name = card.locator('[data-linked-payment]').getByText('Treasurer of Guam - Department of Revenue', { exact: true }).first();
       await expect(name).toBeVisible();
@@ -198,7 +200,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     test('keeps the saved list closed after Replace, so it never covers the filled fields', async ({ page }) => {
       await mockApi(page);
       await page.goto('/checks-payments');
-      await page.getByRole('button', { name: 'New Payment' }).click();
+      await page.getByRole('button', { name: 'New payment' }).click();
       await page.getByRole('textbox', { name: 'Memo' }).fill('My own memo');
       const picker = page.getByRole('combobox', { name: 'Start from a saved payee or template' });
       await picker.click();

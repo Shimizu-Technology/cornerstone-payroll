@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { AlreadyPaidButton } from './AlreadyPaidButton';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -77,7 +78,10 @@ type RecordAction = (obligation: PayrollLiabilityCenterObligation) => ReactNode;
 interface RecordingProps {
   center: PayrollLiabilityCenter;
   onUpdated: (center: PayrollLiabilityCenter) => void;
-  children?: (recordAction?: RecordAction) => ReactNode;
+  /** View-only people see what was recorded and nothing to record, correct or withdraw. */
+  readOnly?: boolean;
+  /** `pending` is true while it isn't known yet whether this client records payments here. */
+  children?: (recordAction?: RecordAction, pending?: boolean) => ReactNode;
 }
 
 export function RemittanceRecordingPanel(props: RecordingProps) {
@@ -86,7 +90,7 @@ export function RemittanceRecordingPanel(props: RecordingProps) {
   return <CompanyRemittanceRecordingPanel key={props.center.company_id} {...props} sameClient={sameClient} />;
 }
 
-function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClient }: RecordingProps & { sameClient: boolean }) {
+function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClient, readOnly = false }: RecordingProps & { sameClient: boolean }) {
   const companyId = center.company_id;
   const flag = center.remittance_recording_enabled;
   const enabled = sameClient && flag !== false;
@@ -185,7 +189,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
     }).catch(() => {
       if (controller.signal.aborted) return;
       setNotice(current => current === saveResult.notice
-        ? { ...current, text: `${current.text} Refresh the Liability Center for updated balances.` }
+        ? { ...current, text: `${current.text} Refresh this page for updated balances.` }
         : current);
     });
   }, [companyId, onUpdated, sameClient, saveResult]);
@@ -201,7 +205,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
   const saveNotice = notice && <p ref={noticeRef} tabIndex={-1} role={notice.role}
     className={notice.role === 'alert' ? 'text-sm text-danger-800' : 'text-sm text-neutral-800'}>{notice.text}</p>;
   if (!recording) return <>
-    {children?.()}
+    {children?.(undefined, flagKnown && !fetchError)}
     {fetchError && <p role="alert" className="p-4 text-sm">{fetchError}</p>}
     {saveNotice && <div className="p-4">{saveNotice}</div>}
   </>;
@@ -259,14 +263,13 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
 
   const hasHistorical = center.payments.some((payment) => payment.paid_at && !payment.voided && !payment.has_remittance_proof);
 
-  const canRecord = (payPeriodId: number) => !recording.withdraw_only && recording.periods.some(({ id }) => id === payPeriodId);
+  const canRecord = (payPeriodId: number) => !readOnly && !recording.withdraw_only && recording.periods.some(({ id }) => id === payPeriodId);
   return (<>
     {children?.((obligation) => canRecord(obligation.pay_period_id) && (
-      <Button type="button" size="sm" variant="outline" className="mt-2 min-h-11 w-full whitespace-normal"
-        onClick={() => setEditor({ kind: 'payment', obligation })}>Already paid? Record it</Button>
+      <AlreadyPaidButton onClick={() => setEditor({ kind: 'payment', obligation })} />
     ))}
     <section className="space-y-4 border-t border-neutral-200 p-4 sm:p-6" aria-label="Payment and wage evidence">
-      {!recording.withdraw_only && <div className="flex flex-wrap items-center gap-2">
+      {!readOnly && !recording.withdraw_only && <div className="flex flex-wrap items-center gap-2">
         <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.some(({ pay_period_id }) => canRecord(pay_period_id))}>Record payment</Button>
         <Button type="button" variant="outline" onClick={() => setEditor({ kind: 'wages' })} disabled={!recording.periods.length}>Attest wage delivery</Button>
       </div>}
@@ -281,13 +284,13 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated, children, sameClie
                 <p className="font-medium text-neutral-950">{proof.authority} · {formatCurrency(Number(proof.amount))}</p>
                 <p className="break-words text-sm text-neutral-700">{proof.payer_name} · {formatDate(proof.settled_on)} · {METHODS.find(({ value }) => value === proof.method)?.label} · {proof.reference}</p>
                 {proof.payer === 'cornerstone' && proof.method === 'check' && !proof.instrument_check_id && !proof.review_message &&
-                  <p className="text-sm text-neutral-600">Cornerstone check written outside Payroll. It is excluded from the check register and bank reconciliation.</p>}
+                  <p className="text-sm text-neutral-600">Cornerstone check written outside Payroll. It isn’t in the check register.</p>}
                 {Number(proof.unapplied_amount) > 0 && <p className="text-sm font-medium text-warning-900">{formatCurrency(Number(proof.unapplied_amount))} unapplied. {proof.review_message ?? 'Possible overpayment or credit. Review with the recipient.'}</p>}
                 {Number(proof.unapplied_amount) === 0 && proof.review_message && <p className="text-sm text-warning-900">{proof.review_message}</p>}
               </div>
               <div className="flex flex-wrap gap-2">
-                {!recording.withdraw_only && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>}
-                {proof.can_withdraw && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'withdraw', proof })}>Withdraw proof</Button>}
+                {!readOnly && !recording.withdraw_only && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>}
+                {!readOnly && proof.can_withdraw && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'withdraw', proof })}>Withdraw proof</Button>}
               </div>
             </li>
           ))}

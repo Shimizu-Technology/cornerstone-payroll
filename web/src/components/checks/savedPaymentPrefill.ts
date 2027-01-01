@@ -9,7 +9,7 @@ import { periodLabel, renderMemoPattern } from './savedPayeeLabels';
 /** The new-payment form fields a saved payee or template can fill in. */
 export interface PrefillValues {
   payable_to: string;
-  check_type: NonEmployeeCheckType;
+  check_type: NonEmployeeCheckType | '';
   payment_period_type: PaymentPeriodType;
   tax_year: string;
   tax_month: string;
@@ -31,7 +31,7 @@ export type PrefillField = keyof PrefillValues;
 
 export const PREFILL_FIELD_LABELS: Record<PrefillField, string> = {
   payable_to: 'Payable to',
-  check_type: 'Check type',
+  check_type: 'What it’s for',
   payment_period_type: 'Tax/reporting period',
   tax_year: 'Tax year',
   tax_month: 'Tax month',

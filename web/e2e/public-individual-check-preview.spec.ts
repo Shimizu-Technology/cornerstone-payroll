@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { twoPagePdf } from './fixtures/synthetic-pdf';
+import { paymentAction } from './helpers/payment-rows';
 
 const check = { id: 42, pay_period_id: 8, employee_id: 1, employee_name: 'Avery Example', check_number: '8101', check_status: 'prepared', reconciliation_status: 'prepared', check_print_count: 0, voided: false, gross_pay: 1200, net_pay: 960, events: [] };
 const otherCheck = { id: 43, pay_period_id: 8, company_id: 1, payable_to: 'Synthetic Vendor', amount: 100, check_number: '8102', check_type: 'vendor', payment_method: 'check', payment_period_type: 'none', line_items: [], print_count: 0, voided: false, check_status: 'prepared', created_at: '2026-10-08T01:00:00Z', updated_at: '2026-10-08T01:00:00Z' };
@@ -31,7 +32,9 @@ for (const width of [1280, 390]) {
       });
       await page.goto('/');
       await page.addScriptTag({ type: 'module', content: `import { mountIndividualCheckHarness } from '/e2e/fixtures/individual-check-preview-harness.tsx'; mountIndividualCheckHarness('${surface}');` });
-      await page.getByRole('button', { name: 'Preview', exact: true }).first().click();
+      // Payments keeps Preview under More when something else comes next.
+      const preview = async () => (surface === 'payments' ? paymentAction(page, 'Preview') : page.getByRole('button', { name: 'Preview', exact: true }).first());
+      await (await preview()).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
       const canvas = dialog.getByLabel('Page 1 preview');
@@ -48,7 +51,7 @@ for (const width of [1280, 390]) {
       await dialog.getByRole('button', { name: 'Fit page' }).click();
       await dialog.getByRole('button', { name: 'Close PDF preview' }).click();
       await expect(dialog).toHaveCount(0);
-      await page.getByRole('button', { name: 'Preview', exact: true }).first().click();
+      await (await preview()).click();
       await expect(page.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');
       await page.getByRole('button', { name: 'Close PDF preview' }).click();
       if (surface === 'payments') {
@@ -56,7 +59,7 @@ for (const width of [1280, 390]) {
         await page.getByRole('tab', { name: 'Check register' }).click();
         await expect(page.getByText(/Register date Oct 8, 2026/)).toBeVisible();
         await page.getByRole('tab', { name: 'Payments' }).click();
-        await page.getByRole('button', { name: 'Voucher', exact: true }).click();
+        await (await paymentAction(page, 'Voucher')).click();
         await expect(page.getByRole('dialog', { name: 'Payment voucher' })).toBeVisible();
         await expect(page.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');
         await page.getByRole('button', { name: 'Close PDF preview' }).click();

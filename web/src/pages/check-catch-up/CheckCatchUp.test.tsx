@@ -335,7 +335,7 @@ it('puts Catch up past payments under the Payments tab\u2019s More menu, for fir
   expect(item.getAttribute('href')).toBe('/checks-payments/catch-up');
   // Opening moves focus into the menu; Escape returns it to More.
   expect(document.activeElement).toBe(item);
-  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.keyDown(item, { key: 'Escape' });
   expect(screen.queryByRole('menu')).toBeNull();
   expect(document.activeElement).toBe(more);
   // ArrowDown on More opens it too; a press outside closes it without moving focus back.

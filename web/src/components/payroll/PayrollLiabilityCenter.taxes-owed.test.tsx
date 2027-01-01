@@ -100,13 +100,13 @@ it('words a linked payment the way the Payments tab does', () => {
   expect(screen.queryByText(/· Paid$/)).toBeNull();
 });
 
-it('lists unpaid taxes newest payday first and says who sets each due date', () => {
+it('lists unpaid taxes newest payday first and says once per agency who sets the due dates', () => {
   const older = obligation({ pay_period_id: 27, period_start: '2026-10-01', period_end: '2026-10-15', pay_date: '2026-10-20' });
   const unordered = { ...center, obligations: [older, ...center.obligations] } as PayrollLiabilityCenterData;
   const { container } = render(<MemoryRouter><PayrollLiabilityCenter center={unordered} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
 
   expect(screen.getByRole('heading', { name: /Unpaid · every payroll, newest first/ })).toBeTruthy();
-  expect(screen.getByTestId('liability-due-date-owner').textContent).toBe('Your payroll firm staff set each due date on its row. Estimates are shown separately from dates staff enter.');
+  expect(screen.getAllByText(/Your payroll firm staff set it on each payday below/)).toHaveLength(1);
   const history = screen.getByRole('region', { name: 'Paid history' });
   const unpaidPaydays = Array.from(container.querySelectorAll('p'))
     .filter((node) => !history.contains(node) && /^Payday /.test(node.textContent ?? ''))
@@ -144,4 +144,66 @@ it('groups unpaid balances and credits by payday month and shows the earliest en
   expect(months.getByText('December 2026').nextElementSibling?.textContent).toBe('Overpaid by $0.05');
   expect(months.queryByText('November 2026')).toBeNull();
   expect(screen.getByText('Next due date Feb 3, 2027')).toBeTruthy();
+});
+
+// Two unpaid paydays for one agency: one past the due date staff entered, one with no date.
+const twoPaydays = { ...center, remittance_estimates_enabled: false, obligations: [
+  obligation({ pay_period_id: 30, calculated_amount: 100000, outstanding_amount: 100000, unreserved_amount: 100000 }),
+  obligation({ pay_period_id: 28, period_start: '2026-11-16', period_end: '2026-11-30', pay_date: '2026-12-05', due_date: '2026-12-10', status: 'overdue',
+    calculated_amount: 50000, outstanding_amount: 50000, unreserved_amount: 50000 }),
+] } as PayrollLiabilityCenterData;
+const renderTwo = (props: Partial<Parameters<typeof PayrollLiabilityCenter>[0]> = {}) => {
+  const onPrepare = vi.fn();
+  render(<MemoryRouter><PayrollLiabilityCenter center={twoPaydays} selectedCompanyId={7} loading={false} error={null} estimateSettingsPath="/modules"
+    onPrepare={onPrepare} onUpdated={vi.fn()} {...props} /></MemoryRouter>);
+  return onPrepare;
+};
+
+it('says who enters due dates, with the setup link, once for the agency', () => {
+  renderTwo();
+  expect(screen.getAllByText(/Your payroll firm staff set it on each payday below/)).toHaveLength(1);
+  expect(screen.getAllByRole('link', { name: 'Set up Remittance estimates in Modules' })).toHaveLength(1);
+});
+
+it('calls only a payday past its entered due date late', () => {
+  renderTwo();
+  expect(screen.getByText('1 payday is late. It was due Dec 10, 2026.')).toBeTruthy();
+  expect(screen.getAllByText('Late')).toHaveLength(1);
+  expect(screen.getByText('Was due Dec 10, 2026')).toBeTruthy();
+  expect(screen.getByText(/^No due date entered for 1 payday\./)).toBeTruthy();
+});
+
+it('shows the paydays and amounts a combined payment covers before it prepares anything', () => {
+  const onPrepare = renderTwo();
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare combined $150,000.00 payment' }));
+  const dialog = screen.getByRole('dialog', { name: 'One payment for 2 paydays' });
+  expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Payday Dec 20, 2026Dec 1 – 15, 2026$100,000.00',
+    'Payday Dec 5, 2026Nov 16 – 30, 2026Late. Was due Dec 10, 2026$50,000.00',
+  ]);
+  expect(within(dialog).getByText('$150,000.00')).toBeTruthy();
+  expect(onPrepare).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Not now' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(onPrepare).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare combined $150,000.00 payment' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Continue to the payment' }));
+  expect(onPrepare).toHaveBeenCalledExactlyOnceWith(twoPaydays.obligations);
+});
+
+it('sends Already paid this? to the payment form for that payday', () => {
+  const onPrepare = renderTwo();
+  const links = screen.getAllByRole('button', { name: 'Already paid this?' });
+  expect(links).toHaveLength(2);
+  fireEvent.click(links[1]);
+  expect(onPrepare).toHaveBeenCalledExactlyOnceWith([twoPaydays.obligations[1]], { paid: true });
+});
+
+it('shows a view-only person what is owed, and nothing to change', () => {
+  renderTwo({ readOnly: true });
+  expect(screen.getByText('1 payday is late. It was due Dec 10, 2026.')).toBeTruthy();
+  expect(screen.getByText('Due Dec 10, 2026')).toBeTruthy();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByLabelText(/^Due date for/)).toBeNull();
 });
