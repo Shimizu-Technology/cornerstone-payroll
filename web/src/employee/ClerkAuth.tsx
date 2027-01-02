@@ -19,6 +19,18 @@ const CLERK_BOOT_TIMEOUT_MS = 15_000;
 const DISPLAY_FONT = '"Plus Jakarta Sans", "Source Sans 3", system-ui, sans-serif';
 const BODY_FONT = '"Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif';
 
+// The sign-in and sign-up forms are part of the page, so their card has no
+// background or edge. Only those two: Clerk's pop-ups need their own white card
+// to be readable over the page behind them.
+const FORM_ON_PAGE = {
+  elements: {
+    // Visible overflow and a little side padding keep field borders and focus rings from being clipped.
+    cardBox: { width: '100%', maxWidth: '100%', overflow: 'visible', boxShadow: 'none', border: 'none', borderRadius: 0, background: 'transparent' },
+    card: { boxShadow: 'none', border: 'none', background: 'transparent', padding: '8px 4px 16px' },
+    footer: { background: 'transparent' },
+  },
+};
+
 // Style objects rather than utility classes: Clerk's own styles sit outside
 // Tailwind's layers, so only these reliably win.
 function appearanceFor(brand: EmployeeBrand): ClerkProviderProps['appearance'] {
@@ -35,9 +47,6 @@ function appearanceFor(brand: EmployeeBrand): ClerkProviderProps['appearance'] {
     },
     elements: {
       rootBox: { width: '100%' },
-      // Visible overflow and a little side padding keep field borders and focus rings from being clipped.
-      cardBox: { width: '100%', maxWidth: '100%', overflow: 'visible', boxShadow: 'none', border: 'none', borderRadius: 0, background: 'transparent' },
-      card: { boxShadow: 'none', border: 'none', background: 'transparent', padding: '8px 4px 16px' },
       header: { alignItems: 'flex-start', textAlign: 'left' },
       headerTitle: { fontFamily: DISPLAY_FONT, fontSize: '1.65rem', fontWeight: 800, lineHeight: 1.2, letterSpacing: '-0.01em' },
       headerSubtitle: { fontSize: '1.06rem', color: '#1e293b' },
@@ -49,11 +58,12 @@ function appearanceFor(brand: EmployeeBrand): ClerkProviderProps['appearance'] {
       formButtonPrimary: { minHeight: '52px', borderRadius: '999px', fontSize: '1.06rem', fontWeight: 700, boxShadow: 'none', backgroundImage: 'none' },
       socialButtonsBlockButton: { minHeight: '52px', borderRadius: '999px' },
       socialButtonsBlockButtonText: { fontSize: '1.06rem', fontWeight: 700, color: '#0f172a' },
-      footer: { background: 'transparent' },
       // The account modal too: text codes are set up under Two-step
       // verification instead (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
       profileSection__phoneNumbers: { display: 'none' },
     },
+    signIn: FORM_ON_PAGE,
+    signUp: FORM_ON_PAGE,
   };
 }
 
