@@ -49,12 +49,36 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+load_installed_settings install
 validate_common_settings
 require_cmd openssl curl awk grep sed tr head wc python3
 detect_engine
 
 if [[ -f "$SELF_HOST_STATE_DIR/update-in-progress" ]]; then
-  die "an interrupted update is recorded in $SELF_HOST_STATE_DIR/update-in-progress; follow its recovery instructions and remove that marker before running install.sh"
+  print_update_marker_guidance "$SELF_HOST_STATE_DIR/update-in-progress"
+  die "refusing to run install.sh while an interrupted update marker exists; follow the next_command printed above"
+fi
+
+if [[ -f "$SELF_HOST_STATE_DIR/installed-commit" ]]; then
+  installed_commit="$(tr -d '[:space:]' <"$SELF_HOST_STATE_DIR/installed-commit")"
+  current_commit="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo "")"
+  if [[ -n "$installed_commit" && "$installed_commit" != "unknown" && -n "$current_commit" && "$current_commit" != "$installed_commit" ]]; then
+    die "checkout commit (${current_commit}) differs from installed commit (${installed_commit}); run ops/self-host/update.sh to upgrade, or check out ${installed_commit} before rerunning install.sh"
+  fi
+fi
+
+# On reruns in real Clerk mode (e.g. --skip-build --rebind-admin), reuse saved
+# Clerk keys from env/common.env when not explicitly overridden by the caller.
+if [[ "$SELF_HOST_CLERK_MODE" != "stub" && -f "$SELF_HOST_STATE_DIR/env/common.env" ]]; then
+  if [[ -z "${CLERK_SECRET_KEY:-}" ]]; then
+    CLERK_SECRET_KEY="$(awk -F= '$1=="CLERK_SECRET_KEY"{print $2; exit}' "$SELF_HOST_STATE_DIR/env/common.env")"
+  fi
+  if [[ -z "${CLERK_PUBLISHABLE_KEY:-}" ]]; then
+    CLERK_PUBLISHABLE_KEY="$(awk -F= '$1=="CLERK_PUBLISHABLE_KEY"{print $2; exit}' "$SELF_HOST_STATE_DIR/env/common.env")"
+  fi
+  if [[ -z "${CLERK_ISSUER:-}" ]]; then
+    CLERK_ISSUER="$(awk -F= '$1=="CLERK_ISSUER"{print $2; exit}' "$SELF_HOST_STATE_DIR/env/common.env")"
+  fi
 fi
 
 if [[ "$SELF_HOST_CLERK_MODE" != "stub" ]]; then
@@ -70,10 +94,12 @@ if [[ "$SELF_HOST_CLERK_MODE" != "stub" ]]; then
   expected_issuer="https://${decoded_host}"
   [[ "${CLERK_ISSUER%/}" == "$expected_issuer" ]] ||
     die "CLERK_ISSUER (${CLERK_ISSUER%/}) does not match CLERK_PUBLISHABLE_KEY host (${expected_issuer})"
-  [[ -n "${SH_ADMIN_EMAIL:-}" && "${SH_ADMIN_EMAIL}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] ||
-    die "real Clerk mode requires SH_ADMIN_EMAIL (the first super_admin email address)"
-  [[ -n "${SH_ADMIN_CLERK_ID:-}" && "${SH_ADMIN_CLERK_ID}" =~ ^user_[A-Za-z0-9]+$ ]] ||
-    die "real Clerk mode requires SH_ADMIN_CLERK_ID (Clerk user id matching ^user_[A-Za-z0-9]+$)"
+  if [[ ! -f "$SELF_HOST_STATE_DIR/bootstrapped" || "$REBIND_ADMIN" == true ]]; then
+    [[ -n "${SH_ADMIN_EMAIL:-}" && "${SH_ADMIN_EMAIL}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] ||
+      die "real Clerk mode requires SH_ADMIN_EMAIL (the first super_admin email address)"
+    [[ -n "${SH_ADMIN_CLERK_ID:-}" && "${SH_ADMIN_CLERK_ID}" =~ ^user_[A-Za-z0-9]+$ ]] ||
+      die "real Clerk mode requires SH_ADMIN_CLERK_ID (Clerk user id matching ^user_[A-Za-z0-9]+$)"
+  fi
 fi
 
 if [[ -n "${TLS_CERT_FILE:-}" || -n "${TLS_KEY_FILE:-}" ]]; then
@@ -82,6 +108,9 @@ if [[ -n "${TLS_CERT_FILE:-}" || -n "${TLS_KEY_FILE:-}" ]]; then
   validate_tls_cert "$TLS_CERT_FILE" "$SELF_HOST_ROOT_DOMAIN" "$TLS_KEY_FILE" ||
     die "operator-supplied TLS certificate/key is invalid, mismatched, expired (<24h remaining), or does not cover ${SELF_HOST_ROOT_DOMAIN} and *.${SELF_HOST_ROOT_DOMAIN}"
 fi
+
+acquire_state_lock
+trap release_fallback_lock EXIT
 
 STARTED="$SECONDS"
 
@@ -117,7 +146,21 @@ prepare_state_dirs() {
 ensure_secrets() {
   local secrets_file="$SELF_HOST_STATE_DIR/secrets.env"
   if [[ ! -f "$secrets_file" ]]; then
-    log "generating server-local secrets in $secrets_file (mode 600)"
+    local pg_vol st_vol existing_reason=""
+    pg_vol="$(volume_name postgres_data)"
+    st_vol="$(volume_name storage_data)"
+    if "$ENGINE" volume inspect "$pg_vol" >/dev/null 2>&1; then
+      existing_reason="existing Postgres volume '$pg_vol'"
+    elif "$ENGINE" volume inspect "$st_vol" >/dev/null 2>&1; then
+      existing_reason="existing storage volume '$st_vol'"
+    elif [[ -f "$SELF_HOST_STATE_DIR/installed-commit" || -f "$SELF_HOST_STATE_DIR/bootstrapped" ]]; then
+      existing_reason="existing install markers in $(sh_quote "$SELF_HOST_STATE_DIR")"
+    fi
+    if [[ -n "$existing_reason" ]]; then
+      die "refusing to generate new encryption keys while ${existing_reason} is present and $(sh_quote "$secrets_file") is missing; restore your original $(sh_quote "$secrets_file") from offline backup and rerun install.sh"
+    fi
+
+    log "generating server-local secrets in $(sh_quote "$secrets_file") (mode 600)"
     {
       printf "SECRET_KEY_BASE=%s\n" "$(openssl rand -hex 64)"
       printf "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=%s\n" "$(openssl rand -hex 32)"
@@ -310,13 +353,18 @@ write_env_files() {
 
   chmod 600 "$envs"/*.env
 
-  # Persist non-secret install settings so update.sh reuses the exact domain,
-  # port, Clerk mode, and offline setting across shells.
+  # Persist non-secret install settings so install.sh reruns, update.sh,
+  # rollback.sh, and status.sh reuse the exact domain, port, mode, offline,
+  # and MFA settings across shells.
   {
-    printf "INSTALLED_ROOT_DOMAIN=%s\n" "$SELF_HOST_ROOT_DOMAIN"
-    printf "INSTALLED_HTTPS_PORT=%s\n" "$SELF_HOST_HTTPS_PORT"
-    printf "INSTALLED_CLERK_MODE=%s\n" "$SELF_HOST_CLERK_MODE"
-    printf "INSTALLED_OFFLINE=%s\n" "$SELF_HOST_OFFLINE"
+    printf "INSTALLED_ROOT_DOMAIN=%q\n" "$SELF_HOST_ROOT_DOMAIN"
+    printf "INSTALLED_HTTPS_PORT=%q\n" "$SELF_HOST_HTTPS_PORT"
+    printf "INSTALLED_CLERK_MODE=%q\n" "$SELF_HOST_CLERK_MODE"
+    printf "INSTALLED_OFFLINE=%q\n" "$SELF_HOST_OFFLINE"
+    if [[ "$SELF_HOST_CLERK_MODE" == "real" ]]; then
+      printf "INSTALLED_CLERK_MFA_ATTESTED_INSTANCE_ID=%q\n" "${CLERK_MFA_ATTESTED_INSTANCE_ID:-}"
+      printf "INSTALLED_CLERK_MFA_EVIDENCE_REF=%q\n" "${CLERK_MFA_EVIDENCE_REF:-}"
+    fi
   } >"$SELF_HOST_STATE_DIR/install.env"
   chmod 600 "$SELF_HOST_STATE_DIR/install.env"
 }
@@ -452,6 +500,7 @@ prepare_database() {
     [[ "${SH_ADMIN_CLERK_ID}" =~ ^user_[A-Za-z0-9]+$ ]] ||
       die "--rebind-admin requires SH_ADMIN_CLERK_ID matching ^user_[A-Za-z0-9]+$"
     log "rebinding practice super_admin login to ${SH_ADMIN_EMAIL} (${SH_ADMIN_CLERK_ID})"
+    log "NOTE: rebinding updates the existing super_admin record; past audit and payroll actions recorded under that user ID will now appear under ${SH_ADMIN_EMAIL}."
     run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" \
       env "SH_ADMIN_EMAIL=${SH_ADMIN_EMAIL}" "SH_ADMIN_CLERK_ID=${SH_ADMIN_CLERK_ID}" \
       bundle exec rails runner '
@@ -463,9 +512,15 @@ prepare_database() {
             a.source = "admin_added"
             a.created_by = admin
           end
-          puts "[self-host:rebind] user_id=#{admin.id} email=#{admin.email} clerk_id=#{admin.clerk_id}"
+          puts "[self-host:rebind] user_id=#{admin.id} email=#{admin.email} clerk_id=#{admin.clerk_id} (past actions for user_id=#{admin.id} now appear under #{admin.email})"
         end
       '
+  fi
+
+  if [[ "$has_migrations" == "t" ]]; then
+    log "verifying encrypted database columns can be decrypted with current secrets.env"
+    run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" \
+      bundle exec rails runner 'abort("EncryptedDataReadiness failed — check ACTIVE_RECORD_ENCRYPTION_* keys in secrets.env") unless EncryptedDataReadiness.verify!'
   fi
 
   log "enforcing RLS on all protected tables (rls:enforce)"
@@ -474,16 +529,6 @@ prepare_database() {
   local rls_out
   rls_out="$(run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" bundle exec rails rls:status)"
   grep -q '"phase": "enforced"' <<<"$rls_out" || die "RLS status did not report enforced after rls:enforce"
-}
-
-activation_passed() {
-  local path="$1"
-  [[ -f "$path" ]] || return 1
-  python3 -I -c 'import json, sys
-try:
-    sys.exit(0 if json.load(open(sys.argv[1])).get("passed") is True else 1)
-except Exception:
-    sys.exit(1)' "$path"
 }
 
 main() {
@@ -520,8 +565,8 @@ main() {
 
   # Reload Nginx in place so reruns pick up changed certs or nginx.conf without
   # recreating Nginx (whose network namespace the other services share).
-  "$ENGINE" exec "$nginx_c" nginx -t >/dev/null
-  "$ENGINE" exec "$nginx_c" nginx -s reload
+  "$ENGINE" exec "$nginx_c" nginx -t >/dev/null 9>&-
+  "$ENGINE" exec "$nginx_c" nginx -s reload 9>&-
 
   bootstrap_postgres_roles_and_db
   prepare_database
@@ -531,13 +576,14 @@ main() {
 
   wait_until "staff-api /up" 120 curl_https "api.${SELF_HOST_ROOT_DOMAIN}" "/up"
   wait_until "employee-api /up" 120 curl_https "employee-api.${SELF_HOST_ROOT_DOMAIN}" "/up"
-  wait_until "worker heartbeat (/health/dependencies)" 180 bash -c "
+  # shellcheck disable=SC2016
+  wait_until "worker heartbeat (/health/dependencies)" 180 bash -c '
     curl --silent --show-error --fail --connect-timeout 5 --max-time 10 \
-      --cacert '$SELF_HOST_STATE_DIR/certs/ca-bundle.pem' \
-      --resolve 'employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}:127.0.0.1' \
-      'https://employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}/health/dependencies' \
-      | grep -q '\"status\":\"ok\"'
-  "
+      --cacert "$1/certs/ca-bundle.pem" \
+      --resolve "employee-api.$2:$3:127.0.0.1" \
+      "https://employee-api.$2:$3/health/dependencies" \
+      | grep -q "\"status\":\"ok\""
+  ' _ "$SELF_HOST_STATE_DIR" "$SELF_HOST_ROOT_DOMAIN" "$SELF_HOST_HTTPS_PORT"
 
   if [[ "$SELF_HOST_CLERK_MODE" == "stub" ]] && ! activation_passed "$SELF_HOST_STATE_DIR/activation.json"; then
     log "activating Harbor Finch Kitchen employee app via stub issuer"

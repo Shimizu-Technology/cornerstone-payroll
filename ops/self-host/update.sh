@@ -1,20 +1,14 @@
 #!/usr/bin/env bash
 # Safe update of the containerized self-host install:
-#   1. Reuses installed domain, port, Clerk mode, and offline setting.
-#   2. Takes a fresh point-in-time encrypted backup first (backup.sh).
-#   3. Builds the candidate API image and staged web bundles.
-#   4. Rehearses migrations, RLS enforcement, and encryption decryption on a
-#      disposable restored copy before touching the live database or containers.
-#   5. Applies live migrations with phase-aware failure recovery, preserving
-#      the last known-good image and web bundles until health checks pass, and
-#      always prints executable rollback instructions.
+#   1. Reuses installed domain, port, Clerk mode, offline, and MFA settings.
+#   2. Takes an early encrypted backup, builds candidate API + web bundles, and
+#      rehearses migrations, RLS enforcement, and encryption on a restored copy.
+#   3. Snapshots the known-good image/web bundles, stops the 3 app containers,
+#      and takes a final post-stop encrypted backup so rollback loses zero work
+#      from the build/rehearsal window.
+#   4. Updates live DB, web assets, Nginx, and app containers with atomic
+#      phase-marker tracking and signal traps; prints one rollback.sh command.
 set -euo pipefail
-
-# Capture explicit caller overrides before common.sh fills defaults.
-CALLER_ROOT_DOMAIN="${SELF_HOST_ROOT_DOMAIN:-}"
-CALLER_HTTPS_PORT="${SELF_HOST_HTTPS_PORT:-}"
-CALLER_CLERK_MODE="${SELF_HOST_CLERK_MODE:-}"
-CALLER_OFFLINE="${SELF_HOST_OFFLINE:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -45,78 +39,31 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Load installed settings from install.env (falling back to env/common.env and
-# clerk-mode for installs created before install.env existed).
-load_installed_settings() {
-  local install_env="$SELF_HOST_STATE_DIR/install.env"
-  local common_env="$SELF_HOST_STATE_DIR/env/common.env"
-  local inst_domain="" inst_port="" inst_mode="" inst_offline="false"
-
-  if [[ -f "$install_env" ]]; then
-    # shellcheck disable=SC1090
-    source "$install_env"
-    inst_domain="${INSTALLED_ROOT_DOMAIN:-}"
-    inst_port="${INSTALLED_HTTPS_PORT:-}"
-    inst_mode="${INSTALLED_CLERK_MODE:-}"
-    inst_offline="${INSTALLED_OFFLINE:-false}"
-  fi
-  if [[ -z "$inst_domain" && -f "$common_env" ]]; then
-    inst_domain="$(awk -F= '$1=="TENANT_ROOT_DOMAIN"{print $2; exit}' "$common_env")"
-  fi
-  if [[ -z "$inst_port" && -f "$common_env" ]]; then
-    inst_port="$(awk -F= '$1=="LOCAL_HTTPS_PORT"{print $2; exit}' "$common_env")"
-  fi
-  if [[ -z "$inst_mode" && -f "$SELF_HOST_STATE_DIR/clerk-mode" ]]; then
-    inst_mode="$(tr -d '[:space:]' <"$SELF_HOST_STATE_DIR/clerk-mode")"
-  fi
-
-  [[ -n "$inst_domain" && -n "$inst_port" && -n "$inst_mode" ]] ||
-    die "could not determine installed domain, port, or clerk mode from $SELF_HOST_STATE_DIR"
-
-  if [[ -n "$CALLER_ROOT_DOMAIN" && "$CALLER_ROOT_DOMAIN" != "$inst_domain" ]]; then
-    die "SELF_HOST_ROOT_DOMAIN ($CALLER_ROOT_DOMAIN) differs from installed domain ($inst_domain)"
-  fi
-  if [[ -n "$CALLER_HTTPS_PORT" && "$CALLER_HTTPS_PORT" != "$inst_port" ]]; then
-    die "SELF_HOST_HTTPS_PORT ($CALLER_HTTPS_PORT) differs from installed port ($inst_port)"
-  fi
-  if [[ -n "$CALLER_CLERK_MODE" && "$CALLER_CLERK_MODE" != "$inst_mode" ]]; then
-    die "SELF_HOST_CLERK_MODE ($CALLER_CLERK_MODE) differs from installed mode ($inst_mode)"
-  fi
-  if [[ -n "$CALLER_OFFLINE" && "$CALLER_OFFLINE" != "$inst_offline" ]]; then
-    die "SELF_HOST_OFFLINE ($CALLER_OFFLINE) differs from installed setting ($inst_offline)"
-  fi
-
-  SELF_HOST_ROOT_DOMAIN="$inst_domain"
-  SELF_HOST_HTTPS_PORT="$inst_port"
-  SELF_HOST_CLERK_MODE="$inst_mode"
-  SELF_HOST_OFFLINE="$inst_offline"
-  refresh_origins
-}
-
-require_cmd openssl curl awk grep sed tr python3
+require_cmd openssl curl awk grep sed tr python3 mktemp
 detect_engine
+acquire_state_lock
 load_secrets
 
 [[ -f "$SELF_HOST_STATE_DIR/installed-commit" ]] ||
-  die "no existing install found in $SELF_HOST_STATE_DIR (run install.sh first)"
+  die "no existing install found in $(sh_quote "$SELF_HOST_STATE_DIR") (run install.sh first)"
 
 in_progress_file="$SELF_HOST_STATE_DIR/update-in-progress"
 if [[ -f "$in_progress_file" ]]; then
-  cat "$in_progress_file" >&2
-  die "a previous live update did not finish (marker: $in_progress_file); resolve or roll back before retrying"
+  print_update_marker_guidance "$in_progress_file"
+  die "a previous update did not finish; follow the next_command printed above"
 fi
 
-load_installed_settings
+load_installed_settings strict
 validate_common_settings
 
 [[ -f "$CERT_PATH" ]] ||
-  die "missing backup recipient certificate: $CERT_PATH (update.sh refuses to run without taking an encrypted backup first)"
+  die "missing backup recipient certificate: $(sh_quote "$CERT_PATH") (update.sh refuses to run without taking an encrypted backup first)"
 if [[ -n "$BACKUP_KEY" && ! -f "$BACKUP_KEY" ]]; then
-  die "backup key file not found: $BACKUP_KEY"
+  die "backup key file not found: $(sh_quote "$BACKUP_KEY")"
 fi
 
 clerk_mode="$SELF_HOST_CLERK_MODE"
-prev_commit="$(cat "$SELF_HOST_STATE_DIR/installed-commit")"
+prev_commit="$(tr -d '[:space:]' <"$SELF_HOST_STATE_DIR/installed-commit")"
 new_commit="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 short_sha="$(printf '%s' "$new_commit" | cut -c1-12)"
 candidate_image="${COMPOSE_PROJECT_NAME}-api:candidate-${short_sha}"
@@ -125,76 +72,45 @@ previous_image="${COMPOSE_PROJECT_NAME}-api:previous"
 rehearsal_db="cornerstone_rehearsal_$(date -u +%Y%m%d%H%M%S)"
 rehearsal_env="$SELF_HOST_STATE_DIR/env/rehearsal.env"
 stage_web="$SELF_HOST_STATE_DIR/web/.staging-${short_sha}"
-backup_dir=""
+update_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+active_backup_dir=""
+active_backup_time=""
 
-LIVE_PHASE="pre_live"
+LIVE_PHASE="init"
+INTERRUPTED_SIGNAL=""
 stopped_app_containers=()
 
-print_rollback_instructions() {
-  local storage_vol pg_c clerk_restart_note=""
-  storage_vol="$(volume_name storage_data)"
-  pg_c="$(service_container postgres 2>/dev/null || echo "${COMPOSE_PROJECT_NAME}_postgres_1")"
-  if [[ "$clerk_mode" == "real" ]]; then
-    clerk_restart_note="CLERK_SECRET_KEY=... CLERK_PUBLISHABLE_KEY=... CLERK_ISSUER=... SH_ADMIN_EMAIL=... SH_ADMIN_CLERK_ID=... "
-  fi
-  cat <<EOF
-[self-host] rollback instructions (keeps nginx/postgres/redis running):
-  1. Stop ONLY the 3 app containers (leave nginx, postgres, redis running):
-       for s in worker employee-api staff-api; do c=\$(${ENGINE} ps -q --filter label=com.docker.compose.project=${COMPOSE_PROJECT_NAME} --filter label=com.docker.compose.service=\$s); [ -n "\$c" ] && ${ENGINE} stop -t 15 "\$c"; done
-  2. Check out the previous revision so api/db/rls_runtime_role.sql matches the backup schema:
-       git checkout ${prev_commit}
-  3. Restore the previous API image and web bundles:
-       ${ENGINE} tag ${previous_image} ${SELF_HOST_API_IMAGE}
-       find ${SELF_HOST_STATE_DIR}/web/staff -mindepth 1 -delete && cp -a ${SELF_HOST_STATE_DIR}/web/staff.prev/. ${SELF_HOST_STATE_DIR}/web/staff/
-       find ${SELF_HOST_STATE_DIR}/web/employee -mindepth 1 -delete && cp -a ${SELF_HOST_STATE_DIR}/web/employee.prev/. ${SELF_HOST_STATE_DIR}/web/employee/
-  4. If live migrations ran, drop the database and recreate an empty storage volume, then restore:
-       # Pass PGPASSWORD from ${SELF_HOST_STATE_DIR}/secrets.env (SH_PG_SUPER_PASSWORD) via environment:
-       (source ${SELF_HOST_STATE_DIR}/secrets.env && PGPASSWORD="\$SH_PG_SUPER_PASSWORD" ${ENGINE} exec -e PGPASSWORD ${pg_c} psql -h 127.0.0.1 -U postgres -d postgres -c "DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE);")
-       for s in worker employee-api staff-api; do c=\$(${ENGINE} ps -aq --filter label=com.docker.compose.project=${COMPOSE_PROJECT_NAME} --filter label=com.docker.compose.service=\$s); [ -n "\$c" ] && ${ENGINE} rm -f "\$c"; done
-       ${ENGINE} volume rm ${storage_vol} && ${ENGINE} volume create ${storage_vol}
-       COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME} SELF_HOST_STATE_DIR=${SELF_HOST_STATE_DIR} SELF_HOST_ROOT_DOMAIN=${SELF_HOST_ROOT_DOMAIN} SELF_HOST_HTTPS_PORT=${SELF_HOST_HTTPS_PORT} SELF_HOST_CLERK_MODE=${clerk_mode} SELF_HOST_OFFLINE=${SELF_HOST_OFFLINE} \\
-         ops/self-host/restore.sh --backup ${backup_dir:-<pre-update-backup-dir>} --key /path/to/offline-backup-key.pem --database ${DB_NAME} --create-database
-  5. Clear any interrupted-update marker and start services with the original settings:
-       rm -f ${in_progress_file}
-       ${clerk_restart_note}COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME} SELF_HOST_STATE_DIR=${SELF_HOST_STATE_DIR} SELF_HOST_ROOT_DOMAIN=${SELF_HOST_ROOT_DOMAIN} SELF_HOST_HTTPS_PORT=${SELF_HOST_HTTPS_PORT} SELF_HOST_CLERK_MODE=${clerk_mode} SELF_HOST_OFFLINE=${SELF_HOST_OFFLINE} \\
-         ops/self-host/install.sh --skip-build
-EOF
+make_pre_live_next_cmd() {
+  printf 'git checkout %s && rm -f %s && COMPOSE_PROJECT_NAME=%s SELF_HOST_STATE_DIR=%s ops/self-host/install.sh --skip-build' \
+    "$(sh_quote "$prev_commit")" \
+    "$(sh_quote "$in_progress_file")" \
+    "$(sh_quote "$COMPOSE_PROJECT_NAME")" \
+    "$(sh_quote "$SELF_HOST_STATE_DIR")"
 }
 
-cleanup() {
-  local status=$?
-  rm -f "$rehearsal_env"
-  rm -rf "$stage_web"
-  if pg_exec_super -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$rehearsal_db'" >/dev/null 2>&1; then
-    pg_exec_super -d postgres -c "DROP DATABASE IF EXISTS $rehearsal_db WITH (FORCE);" >/dev/null 2>&1 || true
-  fi
-  if ((status != 0)); then
-    case "$LIVE_PHASE" in
-      pre_live)
-        log "update aborted during $LIVE_PHASE; live database and services were not modified"
-        ;;
-      stopped_apps)
-        log "update failed before live migrations; restarting original app services"
-        local idx
-        for ((idx = ${#stopped_app_containers[@]} - 1; idx >= 0; idx--)); do
-          "$ENGINE" start "${stopped_app_containers[$idx]}" >/dev/null 2>&1 || true
-        done
-        rm -f "$in_progress_file"
-        ;;
-      migrating_live|swapped_web|starting_apps)
-        log "ERROR: update failed during live phase '$LIVE_PHASE'; preserving ${previous_image}, web/*.prev, and marker ${in_progress_file}"
-        print_rollback_instructions >&2
-        ;;
-    esac
-  fi
+make_rollback_cmd() {
+  local backup_time="$1"
+  printf 'COMPOSE_PROJECT_NAME=%s SELF_HOST_STATE_DIR=%s ops/self-host/rollback.sh --key /path/to/backup-private-key.pem --yes-lose-changes-since %s' \
+    "$(sh_quote "$COMPOSE_PROJECT_NAME")" \
+    "$(sh_quote "$SELF_HOST_STATE_DIR")" \
+    "$(sh_quote "$backup_time")"
 }
-trap cleanup EXIT
 
-started="$SECONDS"
+set_phase() {
+  local phase="$1" next_cmd="$2"
+  LIVE_PHASE="$phase"
+  write_update_marker \
+    "$in_progress_file" \
+    "$phase" \
+    "$update_started_at" \
+    "$prev_commit" \
+    "$new_commit" \
+    "$active_backup_dir" \
+    "$active_backup_time" \
+    "$next_cmd"
+}
 
-# 1. Pre-update encrypted backup (passes loaded settings so backup matches install).
-log "step 1/4: taking pre-update encrypted backup"
-backup_out="$(
+run_backup_child() {
   COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
   SELF_HOST_STATE_DIR="$SELF_HOST_STATE_DIR" \
   SELF_HOST_ROOT_DOMAIN="$SELF_HOST_ROOT_DOMAIN" \
@@ -202,17 +118,86 @@ backup_out="$(
   SELF_HOST_CLERK_MODE="$SELF_HOST_CLERK_MODE" \
   SELF_HOST_OFFLINE="$SELF_HOST_OFFLINE" \
   "$SCRIPT_DIR/backup.sh" --cert "$CERT_PATH"
-)"
-printf '%s\n' "$backup_out"
-backup_dir="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["backup_dir"])' "$backup_out")"
-[[ -d "$backup_dir" ]] || die "backup.sh did not report a valid backup_dir"
+}
+
+on_signal() {
+  local sig="$1" sig_num=15
+  INTERRUPTED_SIGNAL="$sig"
+  case "$sig" in
+    HUP) sig_num=1 ;;
+    INT) sig_num=2 ;;
+    TERM) sig_num=15 ;;
+  esac
+  log "ERROR: update interrupted by SIG${sig} during phase '${LIVE_PHASE}'"
+  exit $((128 + sig_num))
+}
+
+cleanup() {
+  local status=$?
+  set +e
+  if ((status == 0)) && [[ "$LIVE_PHASE" != "done" || -n "$INTERRUPTED_SIGNAL" ]]; then
+    status=1
+  fi
+
+  # Handle recovery messages and service restarts FIRST so no later cleanup
+  # error can ever cut off recovery output or leave apps down.
+  if ((status != 0)); then
+    case "$LIVE_PHASE" in
+      init|pre_backup|building|rehearsing|snapshotting|stopping_apps|final_backup)
+        local idx restart_ok=true
+        for ((idx = ${#stopped_app_containers[@]} - 1; idx >= 0; idx--)); do
+          if ! "$ENGINE" start "${stopped_app_containers[$idx]}" >/dev/null 2>&1 9>&-; then
+            log "WARNING: failed to restart stopped container ${stopped_app_containers[$idx]}"
+            restart_ok=false
+          fi
+        done
+        if [[ "$restart_ok" == true ]]; then
+          rm -f "$in_progress_file" || true
+          log "update aborted during pre-live phase '${LIVE_PHASE}'; old release remains running and marker was cleared"
+        else
+          log "ERROR: update aborted during '${LIVE_PHASE}' and some app containers could not be restarted; keeping marker"
+          print_update_marker_guidance "$in_progress_file"
+        fi
+        ;;
+      migrating_live|swapped_web|starting_apps)
+        log "ERROR: update failed during live phase '${LIVE_PHASE}'; preserving ${previous_image}, web/*.prev, and marker $(sh_quote "$in_progress_file")"
+        print_update_marker_guidance "$in_progress_file"
+        ;;
+    esac
+  fi
+
+  # Non-fatal temporary cleanup LAST.
+  rm -f "$rehearsal_env" 2>/dev/null || true
+  rm -rf "$stage_web" 2>/dev/null || true
+  if pg_exec_super -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$rehearsal_db'" >/dev/null 2>&1; then
+    pg_exec_super -d postgres -c "DROP DATABASE IF EXISTS $rehearsal_db WITH (FORCE);" >/dev/null 2>&1 || true
+  fi
+  release_fallback_lock || true
+}
+trap cleanup EXIT
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
+
+started="$SECONDS"
+
+# 1. Early encrypted backup for rehearsal (live stack still untouched).
+set_phase "pre_backup" "$(make_pre_live_next_cmd)"
+log "step 1/4: taking pre-update encrypted backup for rehearsal"
+early_backup_out="$(run_backup_child)"
+printf '%s\n' "$early_backup_out"
+early_backup_dir="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["backup_dir"])' "$early_backup_out")"
+[[ -d "$early_backup_dir" ]] || die "backup.sh did not report a valid backup_dir"
+active_backup_dir="$early_backup_dir"
+active_backup_time="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at"])' "$early_backup_dir/manifest.json")"
 
 # 2. Build candidate API image and staged web bundles without touching live services.
+set_phase "building" "$(make_pre_live_next_cmd)"
 log "step 2/4: building candidate API image ($candidate_image) and web bundles"
 "$ENGINE" build -f "$API_DIR/Dockerfile" -t "$candidate_image" "$API_DIR"
 
 publishable="$(awk -F= '$1=="CLERK_PUBLISHABLE_KEY"{print $2; exit}' "$SELF_HOST_STATE_DIR/env/common.env")"
-[[ -n "$publishable" ]] || die "could not read CLERK_PUBLISHABLE_KEY from $SELF_HOST_STATE_DIR/env/common.env"
+[[ -n "$publishable" ]] || die "could not read CLERK_PUBLISHABLE_KEY from $(sh_quote "$SELF_HOST_STATE_DIR/env/common.env")"
 
 mkdir -p "$stage_web/staff" "$stage_web/employee"
 chmod 755 "$stage_web" "$stage_web/staff" "$stage_web/employee"
@@ -262,6 +247,7 @@ npm_cache_vol="$(volume_name npm_cache)"
   '
 
 # 3. Rehearse migrations on a restored copy before touching live.
+set_phase "rehearsing" "$(make_pre_live_next_cmd)"
 log "step 3/4: rehearsing migrations on restored copy ($rehearsal_db)"
 if [[ -n "$BACKUP_KEY" ]]; then
   COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
@@ -270,7 +256,7 @@ if [[ -n "$BACKUP_KEY" ]]; then
   SELF_HOST_HTTPS_PORT="$SELF_HOST_HTTPS_PORT" \
   SELF_HOST_CLERK_MODE="$SELF_HOST_CLERK_MODE" \
   SELF_HOST_OFFLINE="$SELF_HOST_OFFLINE" \
-  "$SCRIPT_DIR/restore.sh" --backup "$backup_dir" --key "$BACKUP_KEY" \
+  "$SCRIPT_DIR/restore.sh" --backup "$early_backup_dir" --key "$BACKUP_KEY" \
     --database "$rehearsal_db" --create-database --skip-storage --skip-role-grants
 else
   pg_exec_super -d postgres -c "CREATE DATABASE $rehearsal_db OWNER $DB_OWNER;" >/dev/null
@@ -297,17 +283,13 @@ run_rails_maint "$candidate_image" "$rehearsal_env" bundle exec rails runner 'ab
 log "rehearsal passed on $rehearsal_db; dropping rehearsal database"
 pg_exec_super -d postgres -c "DROP DATABASE IF EXISTS $rehearsal_db WITH (FORCE);" >/dev/null
 
-# 4. Apply update to live services with phase tracking and preserved rollback target.
-log "step 4/4: applying update to live database and services"
-{
-  printf "started_at=%s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf "previous_commit=%s\n" "$prev_commit"
-  printf "target_commit=%s\n" "$new_commit"
-  printf "backup_dir=%s\n" "$backup_dir"
-} >"$in_progress_file"
-chmod 600 "$in_progress_file"
+# 4. Apply update to live services.
+log "step 4/4: snapshotting previous release, stopping app services, and taking final rollback backup"
 
-# Snapshot the known-good image and web bundles once before mutating live state.
+# Snapshot the known-good image and web bundles BEFORE stopping apps or
+# mutating live state. A failure here (e.g., full disk or bad tag) leaves the
+# old release running and clears the marker.
+set_phase "snapshotting" "$(make_pre_live_next_cmd)"
 "$ENGINE" tag "$SELF_HOST_API_IMAGE" "$previous_image"
 for surface in staff employee; do
   target="$SELF_HOST_STATE_DIR/web/$surface"
@@ -315,17 +297,31 @@ for surface in staff employee; do
   cp -a "$target" "${target}.prev"
 done
 
-LIVE_PHASE="stopped_apps"
+set_phase "stopping_apps" "$(make_pre_live_next_cmd)"
 for svc in worker employee-api staff-api; do
-  cid="$(service_container "$svc" 2>/dev/null || true)"
+  cid="$(find_service_container_strict "$svc")"
   if [[ -n "$cid" ]] && container_running "$cid"; then
-    "$ENGINE" stop -t 15 "$cid" >/dev/null
+    # Record BEFORE stopping so an interruption mid-stop still restarts it.
     stopped_app_containers+=("$cid")
+    "$ENGINE" stop -t 15 "$cid" >/dev/null 9>&-
   fi
 done
 
+# Take the authoritative rollback backup AFTER apps have stopped so nothing
+# entered during the build/rehearsal window can be lost on rollback.
+set_phase "final_backup" "$(make_pre_live_next_cmd)"
+log "taking post-stop authoritative rollback backup (all app services stopped)"
+final_backup_out="$(run_backup_child)"
+printf '%s\n' "$final_backup_out"
+final_backup_dir="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["backup_dir"])' "$final_backup_out")"
+[[ -d "$final_backup_dir" ]] || die "post-stop backup.sh did not report a valid backup_dir"
+active_backup_dir="$final_backup_dir"
+active_backup_time="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at"])' "$final_backup_dir/manifest.json")"
+
+rollback_cmd="$(make_rollback_cmd "$active_backup_time")"
+
 # Run live migrations with candidate_image BEFORE retagging :current.
-LIVE_PHASE="migrating_live"
+set_phase "migrating_live" "$rollback_cmd"
 maint_env="$SELF_HOST_STATE_DIR/env/maint.env"
 run_rails_maint "$candidate_image" "$maint_env" bundle exec rails db:safe_prepare
 ensure_auxiliary_schemas "$candidate_image" "$maint_env"
@@ -333,7 +329,7 @@ emit_runtime_role_sql grants "$API_DIR/db/rls_runtime_role.sql" | pg_exec_owner 
 run_rails_maint "$candidate_image" "$maint_env" bundle exec rails rls:install
 run_rails_maint "$candidate_image" "$maint_env" bundle exec rails rls:enforce BATCH_PAUSE=0
 
-LIVE_PHASE="swapped_web"
+set_phase "swapped_web" "$rollback_cmd"
 for surface in staff employee; do
   target="$SELF_HOST_STATE_DIR/web/$surface"
   find "$target" -mindepth 1 -delete
@@ -350,29 +346,39 @@ render_nginx_conf \
   "$clerk_mode"
 
 nginx_c="$(service_container nginx)"
-"$ENGINE" exec "$nginx_c" nginx -t >/dev/null
-"$ENGINE" exec "$nginx_c" nginx -s reload
+"$ENGINE" exec "$nginx_c" nginx -t >/dev/null 9>&-
+"$ENGINE" exec "$nginx_c" nginx -s reload 9>&-
 
-LIVE_PHASE="starting_apps"
+set_phase "starting_apps" "$rollback_cmd"
 "$ENGINE" tag "$candidate_image" "$SELF_HOST_API_IMAGE"
 compose up -d --force-recreate staff-api employee-api worker
 
 wait_until "staff-api /up" 120 curl_https "api.${SELF_HOST_ROOT_DOMAIN}" "/up"
 wait_until "employee-api /up" 120 curl_https "employee-api.${SELF_HOST_ROOT_DOMAIN}" "/up"
-wait_until "worker heartbeat (/health/dependencies)" 180 bash -c "
+# shellcheck disable=SC2016
+wait_until "worker heartbeat (/health/dependencies)" 180 bash -c '
   curl --silent --show-error --fail --connect-timeout 5 --max-time 10 \
-    --cacert '$SELF_HOST_STATE_DIR/certs/ca-bundle.pem' \
-    --resolve 'employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}:127.0.0.1' \
-    'https://employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}/health/dependencies' \
-    | grep -q '\"status\":\"ok\"'
-"
+    --cacert "$1/certs/ca-bundle.pem" \
+    --resolve "employee-api.$2:$3:127.0.0.1" \
+    "https://employee-api.$2:$3/health/dependencies" \
+    | grep -q "\"status\":\"ok\""
+' _ "$SELF_HOST_STATE_DIR" "$SELF_HOST_ROOT_DOMAIN" "$SELF_HOST_HTTPS_PORT"
 
 LIVE_PHASE="done"
-rm -f "$in_progress_file"
+# Record last-update metadata so rollback.sh can also roll back a finished update.
+{
+  printf "PREV_COMMIT=%q\n" "$prev_commit"
+  printf "TARGET_COMMIT=%q\n" "$new_commit"
+  printf "BACKUP_DIR=%q\n" "$active_backup_dir"
+  printf "BACKUP_CREATED_AT=%q\n" "$active_backup_time"
+  printf "COMPLETED_AT=%q\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} >"$SELF_HOST_STATE_DIR/last-update.env"
+chmod 600 "$SELF_HOST_STATE_DIR/last-update.env"
 printf '%s\n' "$new_commit" >"$SELF_HOST_STATE_DIR/installed-commit"
 chmod 600 "$SELF_HOST_STATE_DIR/installed-commit"
+rm -f "$in_progress_file"
 
 elapsed=$((SECONDS - started))
 printf '[self-host] update complete in %ss (%s -> %s)\n' "$elapsed" "$prev_commit" "$new_commit"
-printf '[self-host] pre-update backup: %s\n' "$backup_dir"
-print_rollback_instructions
+printf '[self-host] rollback backup (post-stop): %s (created_at=%s)\n' "$(sh_quote "$active_backup_dir")" "$active_backup_time"
+printf '[self-host] to roll back to the previous release, run:\n  %s\n' "$rollback_cmd"

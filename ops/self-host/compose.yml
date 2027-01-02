@@ -79,6 +79,8 @@ services:
       - /var/run/postgresql:rw,mode=1777
     env_file:
       - ${SELF_HOST_STATE_DIR}/env/postgres.env
+    environment:
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     command:
       - postgres
       - -c

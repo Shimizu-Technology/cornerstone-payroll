@@ -11,6 +11,21 @@ API_DIR="$REPO_ROOT/api"
 # shellcheck disable=SC2034
 WEB_DIR="$REPO_ROOT/web"
 
+# Capture explicit caller overrides before applying defaults so install.sh,
+# update.sh, rollback.sh, and status.sh can reuse install.env accurately.
+# shellcheck disable=SC2034
+CALLER_ROOT_DOMAIN="${SELF_HOST_ROOT_DOMAIN:-}"
+# shellcheck disable=SC2034
+CALLER_HTTPS_PORT="${SELF_HOST_HTTPS_PORT:-}"
+# shellcheck disable=SC2034
+CALLER_CLERK_MODE="${SELF_HOST_CLERK_MODE:-}"
+# shellcheck disable=SC2034
+CALLER_OFFLINE="${SELF_HOST_OFFLINE:-}"
+# shellcheck disable=SC2034
+CALLER_MFA_INSTANCE_ID="${CLERK_MFA_ATTESTED_INSTANCE_ID:-}"
+# shellcheck disable=SC2034
+CALLER_MFA_EVIDENCE_REF="${CLERK_MFA_EVIDENCE_REF:-}"
+
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-practice-install}"
 SELF_HOST_STATE_DIR="${SELF_HOST_STATE_DIR:-$HOME/.local/share/cornerstone-self-host}"
 SELF_HOST_ROOT_DOMAIN="${SELF_HOST_ROOT_DOMAIN:-cornerstone.localhost}"
@@ -57,7 +72,13 @@ log() {
 
 die() {
   printf '[self-host] ERROR: %s\n' "$*" >&2
+  release_fallback_lock 2>/dev/null || true
   exit 1
+}
+
+# Quote a string safely for printing inside copy-pasteable shell commands.
+sh_quote() {
+  printf '%q' "$1"
 }
 
 require_cmd() {
@@ -98,13 +119,20 @@ validate_common_settings() {
 }
 
 # Validate a PEM X.509 certificate for remaining validity (>=24h), SAN coverage
-# of the staff, root, and tenant hosts, and optional matching private key.
+# of the root, staff, API, employee-API, demo tenant, and wildcard tenant hosts,
+# and optional matching private key.
 validate_tls_cert() {
   local cert_file="$1" root_domain="$2" key_file="${3:-}"
   [[ -f "$cert_file" ]] || return 1
   openssl x509 -in "$cert_file" -noout -checkend 86400 >/dev/null 2>&1 || return 1
   local host out
-  for host in "$root_domain" "payroll.${root_domain}" "harborfinch.${root_domain}"; do
+  for host in \
+    "$root_domain" \
+    "payroll.${root_domain}" \
+    "api.${root_domain}" \
+    "employee-api.${root_domain}" \
+    "harborfinch.${root_domain}" \
+    "wildcard-probe-tenant.${root_domain}"; do
     out="$(openssl x509 -in "$cert_file" -noout -checkhost "$host" 2>/dev/null)" || return 1
     grep -Fq "Hostname ${host} does match certificate" <<<"$out" || return 1
   done
@@ -143,29 +171,202 @@ PY
 }
 
 detect_engine() {
+  local check_rootless=false
   if [[ -n "${SELF_HOST_ENGINE:-}" ]]; then
     ENGINE="$SELF_HOST_ENGINE"
+    local base_eng
+    base_eng="$(basename "$ENGINE")"
+    if [[ "$base_eng" == "docker" ]]; then
+      die "only rootless Podman is supported right now (Docker is not tested yet; install Podman and podman-compose)"
+    fi
+    if [[ "$base_eng" == "podman" || "${SELF_HOST_TEST_CHECK_ENGINE:-false}" == "true" ]]; then
+      check_rootless=true
+    fi
   elif command -v podman >/dev/null 2>&1; then
     ENGINE="podman"
+    check_rootless=true
   elif command -v docker >/dev/null 2>&1; then
-    ENGINE="docker"
+    die "only rootless Podman is supported right now (Docker is not tested yet; install Podman and podman-compose)"
   else
-    die "neither podman nor docker is installed"
+    die "rootless Podman is not installed (install Podman and podman-compose; Docker is not supported yet)"
   fi
   require_cmd "$ENGINE"
+
+  if [[ "$check_rootless" == true ]]; then
+    if [[ "${SELF_HOST_TEST_FORCE_ROOT:-false}" == "true" ]] || ((EUID == 0)); then
+      die "only rootless Podman is supported right now (detected root user / rootful Podman; run as a non-root user with rootless Podman)"
+    fi
+    local rootless
+    rootless="$("$ENGINE" info --format '{{.Host.Security.Rootless}}' 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ "$rootless" == "true" ]] ||
+      die "only rootless Podman is supported right now (Podman reported rootless='${rootless:-unknown}'; rootful Podman and Docker are not supported yet)"
+  fi
 
   if [[ -n "${SELF_HOST_COMPOSE:-}" ]]; then
     # shellcheck disable=SC2206
     COMPOSE_CMD=($SELF_HOST_COMPOSE)
-  elif [[ "$ENGINE" == "podman" ]] && command -v podman-compose >/dev/null 2>&1; then
+  elif command -v podman-compose >/dev/null 2>&1; then
     COMPOSE_CMD=(podman-compose)
-  elif [[ "$ENGINE" == "docker" ]] && docker compose version >/dev/null 2>&1; then
-    COMPOSE_CMD=(docker compose)
-  elif command -v docker-compose >/dev/null 2>&1; then
-    COMPOSE_CMD=(docker-compose)
   else
-    die "no compose command found for $ENGINE (expected podman-compose or docker compose)"
+    die "podman-compose is not installed (required for rootless Podman)"
   fi
+}
+
+# Acquire an exclusive per-state-directory lock across install/backup/restore/
+# update/rollback. Child scripts invoked by a parent holding the lock inherit
+# SELF_HOST_LOCK_HELD_DIR so they do not deadlock.
+SELF_HOST_FALLBACK_LOCKDIR=""
+acquire_state_lock() {
+  mkdir -p "$SELF_HOST_STATE_DIR"
+  chmod 700 "$SELF_HOST_STATE_DIR"
+  local lock_dir
+  lock_dir="$(cd "$SELF_HOST_STATE_DIR" && pwd -P)"
+  if [[ "${SELF_HOST_LOCK_HELD_DIR:-}" == "$lock_dir" ]]; then
+    return 0
+  fi
+
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$lock_dir/.lock"
+    if ! flock -n 9; then
+      die "another self-host operation is already running on $(sh_quote "$lock_dir") (lock: $(sh_quote "$lock_dir/.lock"))"
+    fi
+    export SELF_HOST_LOCK_HELD_DIR="$lock_dir"
+  else
+    local ldir="$lock_dir/.lock.d"
+    if ! mkdir "$ldir" 2>/dev/null; then
+      die "another self-host operation is already running on $(sh_quote "$lock_dir") (lock: $(sh_quote "$ldir"))"
+    fi
+    SELF_HOST_FALLBACK_LOCKDIR="$ldir"
+    export SELF_HOST_LOCK_HELD_DIR="$lock_dir"
+  fi
+}
+
+release_fallback_lock() {
+  if [[ -n "${SELF_HOST_FALLBACK_LOCKDIR:-}" && -d "${SELF_HOST_FALLBACK_LOCKDIR}" ]]; then
+    rmdir "${SELF_HOST_FALLBACK_LOCKDIR}" 2>/dev/null || true
+    SELF_HOST_FALLBACK_LOCKDIR=""
+  fi
+}
+
+# Load persisted settings from install.env (falling back to env/common.env and
+# clerk-mode). Mode "strict" (update/rollback) refuses any conflicting caller
+# override. Mode "install" reuses saved settings when unset and allows an
+# explicit SELF_HOST_OFFLINE change on rerun.
+load_installed_settings() {
+  local mode="${1:-strict}"
+  local install_env="$SELF_HOST_STATE_DIR/install.env"
+  local common_env="$SELF_HOST_STATE_DIR/env/common.env"
+  local inst_domain="" inst_port="" inst_mode="" inst_offline="false"
+  local inst_mfa_id="" inst_mfa_ref=""
+
+  if [[ -f "$install_env" ]]; then
+    # shellcheck disable=SC1090,SC1091
+    source "$install_env"
+    inst_domain="${INSTALLED_ROOT_DOMAIN:-}"
+    inst_port="${INSTALLED_HTTPS_PORT:-}"
+    inst_mode="${INSTALLED_CLERK_MODE:-}"
+    inst_offline="${INSTALLED_OFFLINE:-false}"
+    inst_mfa_id="${INSTALLED_CLERK_MFA_ATTESTED_INSTANCE_ID:-}"
+    inst_mfa_ref="${INSTALLED_CLERK_MFA_EVIDENCE_REF:-}"
+  fi
+  if [[ -z "$inst_domain" && -f "$common_env" ]]; then
+    inst_domain="$(awk -F= '$1=="TENANT_ROOT_DOMAIN"{print $2; exit}' "$common_env")"
+  fi
+  if [[ -z "$inst_port" && -f "$common_env" ]]; then
+    inst_port="$(awk -F= '$1=="LOCAL_HTTPS_PORT"{print $2; exit}' "$common_env")"
+  fi
+  if [[ -z "$inst_mode" && -f "$SELF_HOST_STATE_DIR/clerk-mode" ]]; then
+    inst_mode="$(tr -d '[:space:]' <"$SELF_HOST_STATE_DIR/clerk-mode")"
+  fi
+  if [[ -z "$inst_mfa_id" && -f "$common_env" ]]; then
+    inst_mfa_id="$(awk -F= '$1=="CLERK_MFA_ATTESTED_INSTANCE_ID"{print $2; exit}' "$common_env")"
+  fi
+  if [[ -z "$inst_mfa_ref" && -f "$common_env" ]]; then
+    inst_mfa_ref="$(awk -F= '$1=="CLERK_MFA_EVIDENCE_REF"{print $2; exit}' "$common_env")"
+  fi
+
+  if [[ "$mode" == "install" && -z "$inst_domain" && -z "$inst_port" && -z "$inst_mode" ]]; then
+    return 0
+  fi
+
+  [[ -n "$inst_domain" && -n "$inst_port" && -n "$inst_mode" ]] ||
+    die "could not determine installed domain, port, or clerk mode from $(sh_quote "$SELF_HOST_STATE_DIR")"
+
+  if [[ -n "$CALLER_ROOT_DOMAIN" && "$CALLER_ROOT_DOMAIN" != "$inst_domain" ]]; then
+    die "SELF_HOST_ROOT_DOMAIN ($CALLER_ROOT_DOMAIN) differs from installed domain ($inst_domain)"
+  fi
+  if [[ -n "$CALLER_HTTPS_PORT" && "$CALLER_HTTPS_PORT" != "$inst_port" ]]; then
+    die "SELF_HOST_HTTPS_PORT ($CALLER_HTTPS_PORT) differs from installed port ($inst_port)"
+  fi
+  if [[ -n "$CALLER_CLERK_MODE" && "$CALLER_CLERK_MODE" != "$inst_mode" ]]; then
+    die "SELF_HOST_CLERK_MODE ($CALLER_CLERK_MODE) differs from installed mode ($inst_mode)"
+  fi
+  if [[ "$mode" == "strict" && -n "$CALLER_OFFLINE" && "$CALLER_OFFLINE" != "$inst_offline" ]]; then
+    die "SELF_HOST_OFFLINE ($CALLER_OFFLINE) differs from installed setting ($inst_offline)"
+  fi
+
+  SELF_HOST_ROOT_DOMAIN="$inst_domain"
+  SELF_HOST_HTTPS_PORT="$inst_port"
+  SELF_HOST_CLERK_MODE="$inst_mode"
+  if [[ "$mode" == "install" && -n "$CALLER_OFFLINE" ]]; then
+    SELF_HOST_OFFLINE="$CALLER_OFFLINE"
+  else
+    SELF_HOST_OFFLINE="$inst_offline"
+  fi
+  if [[ -z "${CALLER_MFA_INSTANCE_ID}" && -n "$inst_mfa_id" && "$SELF_HOST_CLERK_MODE" == "real" ]]; then
+    CLERK_MFA_ATTESTED_INSTANCE_ID="$inst_mfa_id"
+  fi
+  if [[ -z "${CALLER_MFA_EVIDENCE_REF}" && -n "$inst_mfa_ref" && "$SELF_HOST_CLERK_MODE" == "real" ]]; then
+    CLERK_MFA_EVIDENCE_REF="$inst_mfa_ref"
+  fi
+  refresh_origins
+}
+
+activation_passed() {
+  local path="$1"
+  [[ -f "$path" ]] || return 1
+  python3 -I -c 'import json, sys
+try:
+    sys.exit(0 if json.load(open(sys.argv[1])).get("passed") is True else 1)
+except Exception:
+    sys.exit(1)' "$path"
+}
+
+# Atomically write the update-in-progress marker BEFORE each phase starts so
+# SIGKILL or power cut leaves the exact phase, commits, backup, and next command.
+write_update_marker() {
+  local marker_file="$1" phase="$2" started_at="$3" prev_commit="$4" target_commit="$5" backup_dir="$6" backup_created_at="$7" next_cmd="$8"
+  local tmp_file
+  tmp_file="$(mktemp "${marker_file}.XXXXXX")"
+  {
+    printf "PHASE=%q\n" "$phase"
+    printf "STARTED_AT=%q\n" "$started_at"
+    printf "PREV_COMMIT=%q\n" "$prev_commit"
+    printf "TARGET_COMMIT=%q\n" "$target_commit"
+    printf "BACKUP_DIR=%q\n" "$backup_dir"
+    printf "BACKUP_CREATED_AT=%q\n" "$backup_created_at"
+    printf "NEXT_COMMAND=%q\n" "$next_cmd"
+  } >"$tmp_file"
+  chmod 600 "$tmp_file"
+  mv -f "$tmp_file" "$marker_file"
+}
+
+print_update_marker_guidance() {
+  local marker_file="$1"
+  local PHASE="" STARTED_AT="" PREV_COMMIT="" TARGET_COMMIT="" BACKUP_DIR="" BACKUP_CREATED_AT="" NEXT_COMMAND=""
+  # shellcheck disable=SC1090,SC1091
+  source "$marker_file" 2>/dev/null || true
+  cat >&2 <<EOF
+[self-host] Interrupted update marker found: $(sh_quote "$marker_file")
+  phase:            ${PHASE:-unknown}
+  started_at:       ${STARTED_AT:-unknown}
+  previous_commit:  ${PREV_COMMIT:-unknown}
+  target_commit:    ${TARGET_COMMIT:-unknown}
+  backup_dir:       ${BACKUP_DIR:-none}
+  backup_time:      ${BACKUP_CREATED_AT:-unknown}
+  next_command:
+    ${NEXT_COMMAND:-inspect the marker file and restore from the latest backup}
+EOF
 }
 
 compose() {
@@ -179,7 +380,7 @@ compose() {
     "SELF_HOST_ROOT_DOMAIN=$SELF_HOST_ROOT_DOMAIN" \
     "SELF_HOST_HTTPS_PORT=$SELF_HOST_HTTPS_PORT" \
     "SELF_HOST_API_IMAGE=$SELF_HOST_API_IMAGE" \
-    "${COMPOSE_CMD[@]}" -p "$COMPOSE_PROJECT_NAME" "${files[@]}" "$@"
+    "${COMPOSE_CMD[@]}" -p "$COMPOSE_PROJECT_NAME" "${files[@]}" "$@" 9>&-
 }
 
 # Find the live container name for a compose service. Works with both
@@ -195,10 +396,29 @@ service_container() {
   printf '%s\n' "$cid"
 }
 
+# Strict lookup: distinguishes "container does not exist" (prints empty, returns 0)
+# from "container engine error" (dies immediately so callers never misclassify a
+# running container as stopped).
+find_service_container_strict() {
+  local service="$1" out
+  if ! out="$("$ENGINE" ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=${service}" --format '{{.Names}}')"; then
+    die "failed to query container engine for service '$service' in project '$COMPOSE_PROJECT_NAME'"
+  fi
+  printf '%s\n' "$out" | awk 'NR==1{print}'
+}
+
 container_running() {
   local cid="$1" running
-  running="$("$ENGINE" inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)"
-  [[ "$running" == "true" ]]
+  if ! running="$("$ENGINE" inspect -f '{{.State.Running}}' "$cid" 2>/dev/null)"; then
+    die "failed to inspect running state of container '$cid'"
+  fi
+  running="$(printf '%s' "$running" | tr -d '[:space:]')"
+  case "$running" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) die "unexpected running state for container '$cid': $running" ;;
+  esac
 }
 
 volume_name() {
@@ -220,7 +440,7 @@ pg_exec_super() {
   local pg_c
   pg_c="$(service_container postgres)"
   PGPASSWORD="$SH_PG_SUPER_PASSWORD" "$ENGINE" exec -i -e PGPASSWORD "$pg_c" \
-    psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres "$@"
+    psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres "$@" 9>&-
 }
 
 pg_exec_owner() {
@@ -229,7 +449,7 @@ pg_exec_owner() {
   local pg_c
   pg_c="$(service_container postgres)"
   PGPASSWORD="$SH_OWNER_PASSWORD" "$ENGINE" exec -i -e PGPASSWORD "$pg_c" \
-    psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$db" "$@"
+    psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$db" "$@" 9>&-
 }
 
 pg_exec_runtime() {
@@ -238,7 +458,7 @@ pg_exec_runtime() {
   local pg_c
   pg_c="$(service_container postgres)"
   PGPASSWORD="$SH_APP_PASSWORD" "$ENGINE" exec -i -e PGPASSWORD "$pg_c" \
-    psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$DB_RUNTIME" -d "$db" "$@"
+    psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$DB_RUNTIME" -d "$db" "$@" 9>&-
 }
 
 # Run a one-off Rails owner maintenance command in the shared network namespace.
@@ -260,7 +480,7 @@ run_rails_maint() {
     --env-file "$env_file" \
     -v "$(volume_name storage_data):/rails/storage" \
     -v "$SELF_HOST_STATE_DIR/certs/ca-bundle.pem:/etc/cornerstone/ca-bundle.pem:ro" \
-    "$image" "$@"
+    "$image" "$@" 9>&-
 }
 
 # Wait until a command succeeds within a wall-clock timeout (seconds).
@@ -557,7 +777,7 @@ http {
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-Host \$http_host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-For \$remote_addr;
             proxy_set_header X-Real-IP \$remote_addr;
             proxy_read_timeout 120s;
         }
@@ -570,7 +790,7 @@ http {
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-Host \$http_host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-For \$remote_addr;
             proxy_read_timeout 3600s;
             proxy_send_timeout 3600s;
         }
@@ -578,7 +798,7 @@ http {
         location ^~ /assets/ {
 ${staff_headers}
             add_header Strict-Transport-Security "max-age=31536000" always;
-            add_header Cache-Control "public, max-age=31536000, immutable" always;
+            add_header Cache-Control "public, max-age=31536000, immutable";
             try_files \$uri =404;
         }
 
@@ -609,7 +829,7 @@ ${staff_headers}
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-Host \$http_host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-For \$remote_addr;
             proxy_read_timeout 3600s;
             proxy_send_timeout 3600s;
         }
@@ -620,7 +840,7 @@ ${staff_headers}
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-Host \$http_host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-For \$remote_addr;
             proxy_set_header X-Real-IP \$remote_addr;
             proxy_read_timeout 120s;
         }
@@ -643,7 +863,7 @@ ${staff_headers}
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-Host \$http_host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-For \$remote_addr;
             proxy_set_header X-Real-IP \$remote_addr;
             proxy_read_timeout 120s;
         }
@@ -712,7 +932,7 @@ ${employee_headers}
             proxy_set_header Host employee-api.${root_domain}:${https_port};
             proxy_set_header X-Forwarded-Host \$http_host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-For \$remote_addr;
         }
 
         location /api/ {
@@ -721,7 +941,7 @@ ${employee_headers}
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-Host \$http_host;
             proxy_set_header X-Forwarded-Proto https;
-            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-For \$remote_addr;
             proxy_set_header X-Real-IP \$remote_addr;
             proxy_read_timeout 120s;
         }

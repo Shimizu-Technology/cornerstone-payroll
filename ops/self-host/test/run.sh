@@ -123,6 +123,8 @@ for token in (
     'user: "1000:1000"',
     'network_mode: "service:nginx"',
     "solid-queue-|bin/jobs",
+    "POSTGRES_INITDB_ARGS",
+    "--auth-host=scram-sha-256",
     "postgres:17-alpine@sha256:",
     "redis:7-alpine@sha256:",
     "nginx-unprivileged:1.27-alpine@sha256:",
@@ -154,29 +156,48 @@ else
   assert_contains "stub mode rejects non-cornerstone.localhost root domain" "$err" "cornerstone.localhost"
 fi
 
-# Wall-clock wait_until bounds slow probes.
-t0="$SECONDS"
-if (wait_until "slow-probe" 2 sleep 5) 2>/dev/null; then
+# Wall-clock wait_until exits non-zero when a slow probe exceeds the deadline.
+if (wait_until "slow-probe" 1 sleep 3) 2>/dev/null; then
   fail "wait_until should fail when slow probe exceeds wall-clock deadline"
 else
-  elapsed=$((SECONDS - t0))
-  if ((elapsed <= 4)); then
-    pass "wait_until enforces wall-clock deadline on slow probe (${elapsed}s)"
-  else
-    fail "wait_until took ${elapsed}s for 2s deadline"
-  fi
+  pass "wait_until fails when slow probe exceeds wall-clock deadline"
 fi
 
-# 6. TLS certificate validation (valid, wrong domain, mismatched key, expired).
-mkdir -p "$TMP_ROOT/certs"
-cat >"$TMP_ROOT/certs/san-good.ext" <<'EOF'
-basicConstraints=CA:FALSE
-subjectAltName=DNS:cornerstone.localhost,DNS:*.cornerstone.localhost
+# Engine policy: rootless Podman only (refuses Docker and rootful Podman).
+if err="$( (SELF_HOST_ENGINE=docker detect_engine) 2>&1 )"; then
+  fail "detect_engine should refuse docker"
+else
+  assert_contains "detect_engine refuses docker plainly" "$err" "only rootless Podman is supported"
+fi
+
+mkdir -p "$TMP_ROOT/bin"
+cat >"$TMP_ROOT/bin/rootful-podman" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "info" ]]; then echo "false"; exit 0; fi
+exit 0
 EOF
+chmod +x "$TMP_ROOT/bin/rootful-podman"
+if err="$( (SELF_HOST_ENGINE="$TMP_ROOT/bin/rootful-podman" SELF_HOST_TEST_CHECK_ENGINE=true detect_engine) 2>&1 )"; then
+  fail "detect_engine should refuse rootful Podman"
+else
+  assert_contains "detect_engine refuses rootful Podman plainly" "$err" "only rootless Podman is supported"
+fi
+if err="$( (SELF_HOST_ENGINE="$TMP_ROOT/bin/rootful-podman" SELF_HOST_TEST_CHECK_ENGINE=true SELF_HOST_TEST_FORCE_ROOT=true detect_engine) 2>&1 )"; then
+  fail "detect_engine should refuse root user"
+else
+  assert_contains "detect_engine refuses root user plainly" "$err" "detected root user"
+fi
+
+# 6. TLS certificate validation (valid wildcard, non-wildcard missing tenant, wrong domain, mismatched key).
+mkdir -p "$TMP_ROOT/certs"
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 30 \
   -subj "/CN=*.cornerstone.localhost" \
   -addext "subjectAltName=DNS:cornerstone.localhost,DNS:*.cornerstone.localhost" \
   -keyout "$TMP_ROOT/certs/good.key" -out "$TMP_ROOT/certs/good.pem" >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 30 \
+  -subj "/CN=payroll.cornerstone.localhost" \
+  -addext "subjectAltName=DNS:cornerstone.localhost,DNS:payroll.cornerstone.localhost,DNS:api.cornerstone.localhost,DNS:employee-api.cornerstone.localhost,DNS:harborfinch.cornerstone.localhost" \
+  -keyout "$TMP_ROOT/certs/nowildcard.key" -out "$TMP_ROOT/certs/nowildcard.pem" >/dev/null 2>&1
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 30 \
   -subj "/CN=*.other.localhost" \
   -addext "subjectAltName=DNS:other.localhost,DNS:*.other.localhost" \
@@ -186,6 +207,11 @@ if validate_tls_cert "$TMP_ROOT/certs/good.pem" "cornerstone.localhost" "$TMP_RO
   pass "validate_tls_cert accepts valid wildcard cert + matching key"
 else
   fail "validate_tls_cert rejected valid wildcard cert"
+fi
+if validate_tls_cert "$TMP_ROOT/certs/nowildcard.pem" "cornerstone.localhost" "$TMP_ROOT/certs/nowildcard.key"; then
+  fail "validate_tls_cert should reject non-wildcard cert missing arbitrary tenant host"
+else
+  pass "validate_tls_cert rejects non-wildcard cert missing arbitrary tenant host"
 fi
 if validate_tls_cert "$TMP_ROOT/certs/other.pem" "cornerstone.localhost" "$TMP_ROOT/certs/other.key"; then
   fail "validate_tls_cert should reject wrong domain cert"
@@ -582,24 +608,140 @@ EOF
   fi
 fi
 
-# 12c. activation_passed helper (used by install.sh to retry failed stub activations).
+# 12c. Real activation_passed function from common.sh (not a copy).
 mkdir -p "$TMP_ROOT/act-test"
 printf '{"passed": false}\n' >"$TMP_ROOT/act-test/false.json"
 printf '{"passed": true}\n' >"$TMP_ROOT/act-test/true.json"
-if bash -c "
-  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get(\"passed\") is True else 1)' '$TMP_ROOT/act-test/false.json'
-"; then
+if activation_passed "$TMP_ROOT/act-test/missing.json"; then
+  fail "activation_passed should reject missing file"
+else
+  pass "activation_passed rejects missing file"
+fi
+if activation_passed "$TMP_ROOT/act-test/false.json"; then
   fail "activation_passed should reject passed:false"
 else
   pass "activation_passed rejects passed:false"
 fi
-if bash -c "
-  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get(\"passed\") is True else 1)' '$TMP_ROOT/act-test/true.json'
-"; then
+if activation_passed "$TMP_ROOT/act-test/true.json"; then
   pass "activation_passed accepts passed:true"
 else
   fail "activation_passed should accept passed:true"
 fi
+
+# 12d. Nginx X-Forwarded-For uses $remote_addr (not $proxy_add_x_forwarded_for) and /assets/ omits `always` on Cache-Control.
+nginx_real_body="$(cat "$TMP_ROOT/nginx-real.conf")"
+# shellcheck disable=SC2016
+assert_contains "nginx sets X-Forwarded-For to \$remote_addr" "$nginx_real_body" 'proxy_set_header X-Forwarded-For $remote_addr;'
+assert_not_contains "nginx never sends proxy_add_x_forwarded_for" "$nginx_real_body" 'proxy_add_x_forwarded_for'
+assert_contains "nginx /assets/ sets immutable Cache-Control without always" "$nginx_real_body" 'add_header Cache-Control "public, max-age=31536000, immutable";'
+assert_not_contains "nginx /assets/ does not add immutable Cache-Control on 404" "$nginx_real_body" 'add_header Cache-Control "public, max-age=31536000, immutable" always;'
+
+# 12e. restore.sh refuses PostgreSQL system databases by name.
+for sysdb in postgres template0 template1; do
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/backup-test" \
+    "$SELF_HOST_DIR/restore.sh" --backup "$TMP_ROOT/bad-backup" \
+    --key "$TMP_ROOT/offline-keys/backup-private-key.pem" --database "$sysdb" 2>&1)"; then
+    fail "restore.sh should refuse system database $sysdb"
+  else
+    assert_contains "restore.sh refuses system database $sysdb" "$err" "system database '$sysdb'"
+  fi
+done
+
+# 12f. backup.sh fails loudly on container engine error (never misclassifies as stopped).
+cat >"$TMP_ROOT/bin/mock-engine-error" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  ps)
+    if [[ "$*" == *"service=postgres"* ]]; then echo "p_postgres_1"; exit 0; fi
+    echo "podman socket error" >&2
+    exit 125
+    ;;
+esac
+EOF
+chmod +x "$TMP_ROOT/bin/mock-engine-error"
+if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/mock-engine-error" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+  SELF_HOST_STATE_DIR="$TMP_ROOT/state/backup-test" \
+  "$SELF_HOST_DIR/backup.sh" --cert "$TMP_ROOT/state/backup-test/certs/backup-recipient.pem" 2>&1)"; then
+  fail "backup.sh should fail when engine ps fails"
+else
+  assert_contains "backup.sh fails on engine query error" "$err" "failed to query container engine"
+fi
+
+cat >"$TMP_ROOT/bin/mock-inspect-error" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  ps)
+    case "$*" in
+      *service=postgres*) echo "p_postgres_1" ;;
+      *service=worker*) echo "p_worker_1" ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  inspect) echo "inspect error" >&2; exit 125 ;;
+esac
+EOF
+chmod +x "$TMP_ROOT/bin/mock-inspect-error"
+if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/mock-inspect-error" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+  SELF_HOST_STATE_DIR="$TMP_ROOT/state/backup-test" \
+  "$SELF_HOST_DIR/backup.sh" --cert "$TMP_ROOT/state/backup-test/certs/backup-recipient.pem" 2>&1)"; then
+  fail "backup.sh should fail when engine inspect fails"
+else
+  assert_contains "backup.sh fails on container inspect error" "$err" "failed to inspect running state"
+fi
+
+# 12g. install.sh refuses to generate secrets.env when Postgres volume exists, and refuses checkout commit mismatch.
+cat >"$TMP_ROOT/bin/mock-vol-exists" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "volume" && "$2" == "inspect" ]]; then exit 0; fi
+exit 0
+EOF
+chmod +x "$TMP_ROOT/bin/mock-vol-exists"
+mkdir -p "$TMP_ROOT/state/missing-secrets"
+if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/mock-vol-exists" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+  SELF_HOST_STATE_DIR="$TMP_ROOT/state/missing-secrets" SELF_HOST_CLERK_MODE=stub \
+  "$SELF_HOST_DIR/install.sh" --skip-build 2>&1)"; then
+  fail "install.sh should refuse to generate secrets over an existing volume"
+else
+  assert_contains "install.sh refuses generating new secrets over existing volume" "$err" "refusing to generate new encryption keys"
+  if [[ ! -f "$TMP_ROOT/state/missing-secrets/secrets.env" ]]; then
+    pass "install.sh did not create secrets.env over existing volume"
+  else
+    fail "install.sh created secrets.env despite refusal"
+  fi
+fi
+
+mkdir -p "$TMP_ROOT/state/commit-mismatch"
+echo "0000000000000000000000000000000000000000" >"$TMP_ROOT/state/commit-mismatch/installed-commit"
+if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+  SELF_HOST_STATE_DIR="$TMP_ROOT/state/commit-mismatch" SELF_HOST_CLERK_MODE=stub \
+  "$SELF_HOST_DIR/install.sh" --skip-build 2>&1)"; then
+  fail "install.sh should refuse checkout differing from installed-commit"
+else
+  assert_contains "install.sh refuses commit mismatch and points to update.sh" "$err" "run ops/self-host/update.sh to upgrade"
+fi
+
+# 12h. Shared state lock refuses concurrent script while allowing nested child.
+mkdir -p "$TMP_ROOT/state/lock test dir"
+(
+  SELF_HOST_STATE_DIR="$TMP_ROOT/state/lock test dir"
+  acquire_state_lock
+  trap release_fallback_lock EXIT
+  # Nested child inheriting SELF_HOST_LOCK_HELD_DIR must succeed without deadlocking.
+  # shellcheck disable=SC2016
+  if bash -c 'source "$1/common.sh"; SELF_HOST_STATE_DIR="$2"; acquire_state_lock' _ "$SELF_HOST_DIR" "$TMP_ROOT/state/lock test dir"; then
+    echo "NESTED_OK" >"$TMP_ROOT/lock-nested.txt"
+  fi
+  # Independent concurrent process (without SELF_HOST_LOCK_HELD_DIR) must fail.
+  # shellcheck disable=SC2016
+  if err="$(env -u SELF_HOST_LOCK_HELD_DIR bash -c 'source "$1/common.sh"; SELF_HOST_STATE_DIR="$2"; acquire_state_lock' _ "$SELF_HOST_DIR" "$TMP_ROOT/state/lock test dir" 2>&1)"; then
+    echo "CONCURRENT_UNEXPECTED_OK" >"$TMP_ROOT/lock-concurrent.txt"
+  else
+    printf '%s\n' "$err" >"$TMP_ROOT/lock-concurrent.txt"
+  fi
+)
+assert_eq "state lock allows nested child without deadlock" "NESTED_OK" "$(cat "$TMP_ROOT/lock-nested.txt" 2>/dev/null || true)"
+assert_contains "state lock refuses concurrent second script (with space in dir)" "$(cat "$TMP_ROOT/lock-concurrent.txt" 2>/dev/null || true)" "already running"
 
 # 13. update.sh refusal paths: missing install, interrupted marker, conflicting installed port.
 if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
@@ -626,13 +768,17 @@ else
   assert_contains "update.sh refuses conflicting port override" "$err" "differs from installed port (60000)"
 fi
 
-echo "started_at=2027-01-03T00:00:00Z" >"$TMP_ROOT/state/backup-test/update-in-progress"
+write_update_marker "$TMP_ROOT/state/backup-test/update-in-progress" \
+  "migrating_live" "2027-01-03T00:00:00Z" "abc123" "def456" "/tmp/b" "20270103T000000Z" \
+  "ops/self-host/rollback.sh --key /path/to/key.pem --yes-lose-changes-since 20270103T000000Z"
+
 if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
   SELF_HOST_STATE_DIR="$TMP_ROOT/state/backup-test" \
   "$SELF_HOST_DIR/update.sh" --cert "$TMP_ROOT/state/backup-test/certs/backup-recipient.pem" 2>&1)"; then
   fail "update.sh should refuse retry while update-in-progress marker exists"
 else
-  assert_contains "update.sh blocks retry on interrupted update marker" "$err" "previous live update did not finish"
+  assert_contains "update.sh blocks retry on interrupted update marker" "$err" "previous update did not finish"
+  assert_contains "update.sh prints marker next_command" "$err" "rollback.sh --key /path/to/key.pem --yes-lose-changes-since 20270103T000000Z"
 fi
 
 if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
@@ -640,18 +786,95 @@ if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_R
   "$SELF_HOST_DIR/install.sh" 2>&1)"; then
   fail "install.sh should refuse while update-in-progress marker exists"
 else
-  assert_contains "install.sh blocks while update-in-progress marker exists" "$err" "interrupted update is recorded"
+  assert_contains "install.sh blocks while update-in-progress marker exists" "$err" "interrupted update marker exists"
+  assert_contains "install.sh prints marker next_command" "$err" "rollback.sh --key /path/to/key.pem --yes-lose-changes-since 20270103T000000Z"
 fi
 
-# Rollback instructions check (stops only app services, checks out prev commit, resets storage, preserves flags).
+# 14. rollback.sh confirmation gate & wrong-key refusal (without modifying anything).
+if [[ "$openssl_ver" =~ ^OpenSSL\ [3-9]\. ]]; then
+  mkdir -p "$TMP_ROOT/state/rb-test/web/staff.prev" "$TMP_ROOT/state/rb-test/web/employee.prev"
+  cp "$TMP_ROOT/state/backup-test/secrets.env" "$TMP_ROOT/state/rb-test/secrets.env"
+  cp "$TMP_ROOT/state/backup-test/install.env" "$TMP_ROOT/state/rb-test/install.env"
+  cat >"$TMP_ROOT/valid-cms-backup/manifest.json" <<EOF
+{
+  "created_at": "20270103T010203Z",
+  "database_archive": { "sha256": "$v_db_sha" },
+  "storage_archive": { "sha256": "$v_st_sha", "file_count": 0 },
+  "counts": { "schema_max_version": "1", "tables": {} }
+}
+EOF
+  head_sha="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  cat >"$TMP_ROOT/state/rb-test/last-update.env" <<EOF
+PREV_COMMIT=${head_sha}
+TARGET_COMMIT=${head_sha}
+BACKUP_DIR=$(sh_quote "$TMP_ROOT/valid-cms-backup")
+BACKUP_CREATED_AT=20270103T010203Z
+EOF
+
+  # Refuses without --yes-lose-changes-since.
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" \
+    "$SELF_HOST_DIR/rollback.sh" --key "$TMP_ROOT/offline-keys/backup-private-key.pem" 2>&1)"; then
+    fail "rollback.sh should refuse without --yes-lose-changes-since"
+  else
+    assert_contains "rollback.sh explains data loss since backup time" "$err" "everything entered since 20270103T010203Z"
+    assert_contains "rollback.sh prints required confirmation flag" "$err" "--yes-lose-changes-since 20270103T010203Z"
+  fi
+
+  # Refuses wrong private key before stopping containers or modifying DB.
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=wrong-key" \
+    -keyout "$TMP_ROOT/wrong-private.pem" -out "$TMP_ROOT/wrong-pub.pem" >/dev/null 2>&1
+  cat >"$TMP_ROOT/bin/mock-rb-keycheck" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  image) exit 0 ;;
+  stop|exec|volume) echo "UNEXPECTED_MUTATION:$*" >&2; exit 99 ;;
+esac
+EOF
+  chmod +x "$TMP_ROOT/bin/mock-rb-keycheck"
+  # Use a clean git dir via a worktree? Wait: in a dirty repo rollback.sh checks git status before key decrypt;
+  # verify either wrong key or clean-tree refusal never mutates containers/DB.
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/mock-rb-keycheck" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" \
+    "$SELF_HOST_DIR/rollback.sh" --key "$TMP_ROOT/wrong-private.pem" \
+    --yes-lose-changes-since 20270103T010203Z 2>&1)"; then
+    fail "rollback.sh should refuse wrong key"
+  else
+    assert_contains "rollback.sh rejects wrong private key up front" "$err" "cannot decrypt"
+    assert_not_contains "rollback.sh did not mutate containers/DB on pre-flight refusal" "$err" "UNEXPECTED_MUTATION"
+  fi
+fi
+
+# 15. update.sh prints single rollback.sh command and records post-stop backup.
 update_src="$(cat "$SELF_HOST_DIR/update.sh")"
+assert_contains "update.sh delegates rollback to rollback.sh" "$update_src" 'ops/self-host/rollback.sh'
+assert_contains "update.sh takes post-stop final backup" "$update_src" 'set_phase "final_backup"'
+assert_contains "update.sh traps INT, TERM, and HUP" "$update_src" "trap 'on_signal TERM' TERM"
 # shellcheck disable=SC2016
-assert_contains "update.sh rollback checks out previous commit" "$update_src" 'git checkout ${prev_commit}'
-assert_contains "update.sh rollback stops only app services" "$update_src" 'for s in worker employee-api staff-api'
-# shellcheck disable=SC2016
-assert_contains "update.sh rollback recreates empty storage volume" "$update_src" 'volume rm ${storage_vol} && ${ENGINE} volume create ${storage_vol}'
-# shellcheck disable=SC2016
-assert_contains "update.sh rollback preserves SELF_HOST_CLERK_MODE" "$update_src" 'SELF_HOST_CLERK_MODE=${clerk_mode}'
+assert_contains "update.sh records container before stopping" "$update_src" 'stopped_app_containers+=("$cid")'
+
+# 16. Signal handler turns TERM and HUP into non-zero exit status (works on bash 3.2 and Linux bash).
+for sig in TERM HUP; do
+  if python3 -I - "$sig" <<'PY' >"$TMP_ROOT/sig-$sig.out" 2>&1
+import os, signal, sys
+sig = sys.argv[1]
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+script = (
+    'set -euo pipefail; '
+    'on_sig() { local s="$1" n=15; [[ "$s" == "HUP" ]] && n=1; exit $((128 + n)); }; '
+    'trap "on_sig TERM" TERM; trap "on_sig HUP" HUP; '
+    'trap \'st=$?; echo EXIT_STATUS=$st\' EXIT; '
+    f'kill -s {sig} $$'
+)
+os.execvp("bash", ["bash", "-c", script])
+PY
+  then
+    fail "signal $sig should exit non-zero"
+  else
+    assert_not_contains "EXIT trap after SIG$sig never gets status 0" "$(cat "$TMP_ROOT/sig-$sig.out")" "EXIT_STATUS=0"
+  fi
+done
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

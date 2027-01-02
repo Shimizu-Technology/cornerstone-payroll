@@ -48,13 +48,19 @@ while [[ $# -gt 0 ]]; do
 done
 
 validate_common_settings
-require_cmd openssl awk grep tr sed python3
+require_cmd openssl awk grep tr sed python3 mktemp
 detect_engine
+acquire_state_lock
 load_secrets
 
 [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]] || die "missing or invalid --backup directory"
 [[ -n "$KEY_PATH" && -f "$KEY_PATH" ]] || die "missing or invalid --key private key file"
 [[ "$TARGET_DB" =~ ^[a-z0-9_]+$ ]] || die "invalid target database name: $TARGET_DB"
+case "$TARGET_DB" in
+  postgres|template0|template1)
+    die "refusing to restore into PostgreSQL system database '$TARGET_DB'"
+    ;;
+esac
 
 manifest="$BACKUP_DIR/manifest.json"
 db_cms="$BACKUP_DIR/database.dump.cms"
@@ -107,20 +113,23 @@ log "checking that target database '$TARGET_DB' is completely empty"
 check_empty_database "$TARGET_DB"
 
 RESTORE_STARTED=false
+VERIFY_ENV_FILE=""
 on_exit() {
   local status=$?
-  ((status == 0)) && return
-  if [[ "$RESTORE_STARTED" == true ]]; then
+  set +e
+  [[ -n "$VERIFY_ENV_FILE" ]] && rm -f "$VERIFY_ENV_FILE"
+  if ((status != 0)) && [[ "$RESTORE_STARTED" == true ]]; then
     local target_desc="'$TARGET_DB'"
     [[ -n "$target_vol" ]] && target_desc+=" / '$target_vol'"
     cat >&2 <<EOF
 [self-host] ERROR: restore failed partway after writing to ${target_desc}.
 [self-host] Do NOT rerun against this half-restored target. Reset it cleanly before retrying:
-  1. Drop partial database:  PGPASSWORD=... ${ENGINE} exec -e PGPASSWORD ${pg_c} psql -h 127.0.0.1 -U postgres -d postgres -c "DROP DATABASE IF EXISTS ${TARGET_DB} WITH (FORCE);"
+  1. Drop partial database:  (source $(sh_quote "$SELF_HOST_STATE_DIR/secrets.env") && PGPASSWORD="\$SH_PG_SUPER_PASSWORD" ${ENGINE} exec -e PGPASSWORD ${pg_c} psql -h 127.0.0.1 -U postgres -d postgres -c "DROP DATABASE IF EXISTS ${TARGET_DB} WITH (FORCE);")
   2. Recreate empty storage (if used): ${ENGINE} volume rm ${target_vol:-<volume>} && ${ENGINE} volume create ${target_vol:-<volume>}
   3. Rerun restore.sh with --create-database.
 EOF
   fi
+  release_fallback_lock
 }
 trap on_exit EXIT
 
@@ -152,7 +161,7 @@ if [[ "$SKIP_STORAGE" != true ]]; then
       | "$ENGINE" run --rm -i --network none \
         -v "${target_vol}:/target" \
         "$POSTGRES_IMAGE" \
-        sh -eu -c 'mkdir -p /target/files && tar -C /target/files -xzf - && chown -R 1000:1000 /target/files'; then
+        sh -eu -c 'mkdir -p /target/files /target/mail && tar -C /target/files -xzf - && chown -R 1000:1000 /target'; then
     die "CMS decryption or storage extraction failed"
   fi
 
@@ -190,5 +199,25 @@ if mismatches:
 print(f"Verified {len(expected.get('tables', {}))} tables and schema version {actual.get('schema_max_version')}.")
 PY
 
+# 7. Verify Active Record encryption keys can decrypt restored data.
+# Skipped only during pre-migration rehearsals (--skip-role-grants), where
+# update.sh runs EncryptedDataReadiness.verify! immediately after db:safe_prepare.
+if [[ "$SKIP_ROLE_GRANTS" != true ]]; then
+  local_maint_env="$SELF_HOST_STATE_DIR/env/maint.env"
+  [[ -f "$local_maint_env" ]] ||
+    die "missing $(sh_quote "$local_maint_env") needed to verify EncryptedDataReadiness on restored database '$TARGET_DB'"
+  log "verifying encrypted columns can be decrypted with current secrets.env (EncryptedDataReadiness.verify!)"
+  VERIFY_ENV_FILE="$(mktemp "$SELF_HOST_STATE_DIR/env/.restore-verify.XXXXXX")"
+  sed "s|/${DB_NAME}\$|/${TARGET_DB}|g" "$local_maint_env" >"$VERIFY_ENV_FILE"
+  chmod 600 "$VERIFY_ENV_FILE"
+  if ! run_rails_maint "$SELF_HOST_API_IMAGE" "$VERIFY_ENV_FILE" \
+      bundle exec rails runner 'abort("EncryptedDataReadiness failed") unless EncryptedDataReadiness.verify!'; then
+    die "restored database '$TARGET_DB' failed EncryptedDataReadiness.verify! — restore the original secrets.env matching this backup"
+  fi
+  rm -f "$VERIFY_ENV_FILE"
+  VERIFY_ENV_FILE=""
+fi
+
 trap - EXIT
-log "restore into '$TARGET_DB' succeeded with matching row counts"
+release_fallback_lock
+log "restore into '$TARGET_DB' succeeded with matching row counts and verified encryption"

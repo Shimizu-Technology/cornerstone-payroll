@@ -96,7 +96,11 @@ latest_backup="$(find "$SELF_HOST_BACKUP_DIR" -maxdepth 1 -type d -name 'backup-
 printf 'latest backup:                 %s\n' "${latest_backup:-none}"
 printf 'state dir disk:                %s\n' "$(du -sh "$SELF_HOST_STATE_DIR" 2>/dev/null | awk '{print $1}')"
 if [[ -f "$SELF_HOST_STATE_DIR/update-in-progress" ]]; then
-  printf 'WARNING:                       interrupted update marker present (%s/update-in-progress)\n' "$SELF_HOST_STATE_DIR"
+  printf 'WARNING:                       interrupted update marker present (%s)\n' "$(sh_quote "$SELF_HOST_STATE_DIR/update-in-progress")"
+  print_update_marker_guidance "$SELF_HOST_STATE_DIR/update-in-progress"
+fi
+if [[ -f "$SELF_HOST_STATE_DIR/rollback-in-progress" ]]; then
+  printf 'WARNING:                       interrupted rollback marker present (%s)\n' "$(sh_quote "$SELF_HOST_STATE_DIR/rollback-in-progress")"
 fi
 
 printf '\n=== Container Memory ===\n'

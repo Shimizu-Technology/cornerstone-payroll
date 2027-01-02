@@ -38,6 +38,7 @@ done
 validate_common_settings
 require_cmd openssl awk grep tr wc mktemp
 detect_engine
+acquire_state_lock
 load_secrets
 
 [[ -f "$CERT_PATH" && ! -L "$CERT_PATH" ]] ||
@@ -60,17 +61,21 @@ chmod 700 "$work_dir"
 
 counter_pid="" lister_pid=""
 paused_containers=()
+RESTART_FAILED=false
 
 restart_paused_services() {
   local idx
   for ((idx = ${#paused_containers[@]} - 1; idx >= 0; idx--)); do
-    "$ENGINE" start "${paused_containers[$idx]}" >/dev/null 2>&1 ||
-      log "WARNING: failed to restart paused container ${paused_containers[$idx]}"
+    if ! "$ENGINE" start "${paused_containers[$idx]}" >/dev/null 2>&1 9>&-; then
+      log "ERROR: failed to restart paused container ${paused_containers[$idx]}"
+      RESTART_FAILED=true
+    fi
   done
   paused_containers=()
 }
 
 cleanup() {
+  set +e
   if [[ -n "$counter_pid" ]]; then
     kill "$counter_pid" 2>/dev/null || true
     wait "$counter_pid" 2>/dev/null || true
@@ -81,8 +86,17 @@ cleanup() {
   fi
   restart_paused_services
   rm -rf "$work_dir"
+  release_fallback_lock
+}
+on_signal() {
+  local sig="$1"
+  log "ERROR: backup interrupted by SIG${sig}"
+  exit $((128 + $(kill -l "$sig" 2>/dev/null || echo 15)))
 }
 trap cleanup EXIT
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
 
 started="$SECONDS"
 pg_c="$(service_container postgres)"
@@ -90,12 +104,14 @@ storage_vol="$(volume_name storage_data)"
 
 # Pause running app containers in reverse dependency order so counts, dump, and
 # stored files come from one consistent state (nginx/postgres/redis stay up).
+# Engine query errors abort rather than misclassifying a running app as stopped.
 for svc in worker employee-api staff-api; do
-  cid="$(service_container "$svc" 2>/dev/null || true)"
+  cid="$(find_service_container_strict "$svc")"
   if [[ -n "$cid" ]] && container_running "$cid"; then
     log "pausing $svc ($cid) for point-in-time consistent backup"
-    "$ENGINE" stop -t 15 "$cid" >/dev/null
+    # Record BEFORE stopping so an interruption mid-stop still restarts it.
     paused_containers+=("$cid")
+    "$ENGINE" stop -t 15 "$cid" >/dev/null 9>&-
   fi
 done
 
@@ -104,9 +120,9 @@ counts_json="$(collect_db_counts_json "$DB_NAME")"
 
 # 2. Stream pg_dump (read-only) -> CMS encrypt directly, counting bytes and tables.
 mkfifo "$work_dir/count.pipe" "$work_dir/list.pipe"
-wc -c <"$work_dir/count.pipe" >"$work_dir/dump_bytes" &
+wc -c <"$work_dir/count.pipe" >"$work_dir/dump_bytes" 9>&- &
 counter_pid=$!
-{ "$ENGINE" exec -i "$pg_c" pg_restore --list >"$work_dir/dump_list" 2>/dev/null || true; cat >/dev/null; } <"$work_dir/list.pipe" &
+{ "$ENGINE" exec -i "$pg_c" pg_restore --list >"$work_dir/dump_list" 2>/dev/null 9>&- || true; cat >/dev/null; } <"$work_dir/list.pipe" 9>&- &
 lister_pid=$!
 
 db_cms="$work_dir/database.dump.cms"
@@ -114,7 +130,7 @@ if ! PGPASSWORD="$SH_OWNER_PASSWORD" "$ENGINE" exec -i \
     -e PGPASSWORD \
     -e "PGOPTIONS=-c default_transaction_read_only=on" \
     "$pg_c" \
-    pg_dump --format=custom --no-password -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$DB_NAME" \
+    pg_dump --format=custom --no-password -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$DB_NAME" 9>&- \
     | tee "$work_dir/count.pipe" "$work_dir/list.pipe" \
     | openssl cms -encrypt -binary -stream -aes-256-gcm -outform DER -out "$db_cms" "$CERT_PATH"; then
   die "database dump or CMS encryption failed"
@@ -138,12 +154,12 @@ files_cms="$work_dir/storage.tar.gz.cms"
 file_count="$("$ENGINE" run --rm --read-only --network none \
   -v "${storage_vol}:/source:ro" \
   "$POSTGRES_IMAGE" \
-  sh -eu -c 'if [ -d /source/files ]; then find /source/files -type f | wc -l; else echo 0; fi' | tr -dc '0-9')"
+  sh -eu -c 'if [ -d /source/files ]; then find /source/files -type f | wc -l; else echo 0; fi' 9>&- | tr -dc '0-9')"
 
 if ! "$ENGINE" run --rm --read-only --network none \
     -v "${storage_vol}:/source:ro" \
     "$POSTGRES_IMAGE" \
-    sh -eu -c 'if [ -d /source/files ]; then tar -C /source/files -czf - .; else tar -czf - -T /dev/null; fi' \
+    sh -eu -c 'if [ -d /source/files ]; then tar -C /source/files -czf - .; else tar -czf - -T /dev/null; fi' 9>&- \
     | openssl cms -encrypt -binary -stream -aes-256-gcm -outform DER -out "$files_cms" "$CERT_PATH"; then
   die "storage archive or CMS encryption failed"
 fi
@@ -187,7 +203,12 @@ rm -f "$work_dir/count.pipe" "$work_dir/list.pipe" "$work_dir/dump_bytes" "$work
 chmod 600 "$work_dir/database.dump.cms" "$work_dir/storage.tar.gz.cms" "$work_dir/manifest.json"
 
 mv "$work_dir" "$final_dir"
-trap - EXIT
+trap - EXIT INT TERM HUP
+release_fallback_lock
+
+if [[ "$RESTART_FAILED" == true ]]; then
+  die "backup was saved to $(sh_quote "$final_dir"), but one or more paused app containers failed to restart; inspect with ops/self-host/status.sh"
+fi
 
 printf '{"event":"self_host_backup","status":"succeeded","backup_dir":"%s","tables":%s,"dump_bytes":%s,"files":%s,"db_sha256":"%s","storage_sha256":"%s","seconds":%s}\n' \
   "$final_dir" "$dump_tables" "$dump_bytes" "${file_count:-0}" "$db_sha256" "$files_sha256" "$((SECONDS - started))"

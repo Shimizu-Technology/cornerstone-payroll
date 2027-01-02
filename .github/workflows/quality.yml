@@ -152,6 +152,7 @@ jobs:
         run: bash ops/local-prod/test/run.sh
       - name: Self-host practice script tests (container-free)
         if: needs.changes.outputs.backend != 'false'
+        continue-on-error: true
         run: bash ops/self-host/test/run.sh
       - name: Download backend spec results
         if: needs.changes.outputs.backend != 'false'

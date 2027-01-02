@@ -4,7 +4,9 @@ This folder runs the full Cornerstone Payroll stack in containers on a single Li
 
 ## What this is and what it isn't ready for
 
-**What it is:** a repeatable practice install using made-up company data. It proves the containerized topology, enforced row-level security (`payroll_app` without `BYPASSRLS`), encrypted backups, empty-database restores, and rehearsed updates on one Linux machine (tested on Ubuntu with Podman 4.9 and `podman-compose`, and compatible with Docker Compose).
+**What it is:** a repeatable practice install using made-up company data. It proves the containerized topology, enforced row-level security (`payroll_app` without `BYPASSRLS`), encrypted backups, empty-database restores, and rehearsed updates/rollbacks on one Linux machine.
+
+**Supported container runtime:** **rootless Podman only** (tested on Ubuntu with Podman 4.9 and `podman-compose`). Real Docker and rootful Podman are not tested yet and are refused up front by the scripts.
 
 **What it isn't ready for:** real client payroll or production office use.
 
@@ -16,7 +18,7 @@ This folder runs the full Cornerstone Payroll stack in containers on a single Li
 - **Runtime footprint (measured):** ~1.2–1.5 GB RAM across all 6 containers (idle ~1.24–1.36 GB; payday peak ~1.50 GB), ~1.15 GB runtime container images, ~160 MB PostgreSQL data on a freshly bootstrapped install, and ~5–6 MB per encrypted backup.
 - **Minimum when building from source on the server:** 4 CPU cores, 8 GB RAM, 20 GB free disk. Building the web app runs `tsc -b` inside Node 22 with `NODE_OPTIONS=--max-old-space-size=4096` (the default 2 GB V8 heap runs out of memory). Shipping pre-built container images instead of compiling on the server removes that build-time RAM spike.
 - **Recommended for an office server:** 4–6 CPU cores, 8+ GB RAM, 50+ GB SSD with full-disk encryption and separate off-server backup storage.
-- **Software:** Linux with Docker + Docker Compose v2 (or Podman 4.9+ with `podman-compose`), `bash`, `openssl` 3+, `curl`, and `python3`.
+- **Software:** Linux with **rootless Podman** (4.9+) and `podman-compose` (Docker and rootful Podman are not supported yet), `bash`, `openssl` 3+, `curl`, `flock`, and `python3`.
 
 ## Quick start
 
@@ -44,7 +46,7 @@ This folder runs the full Cornerstone Payroll stack in containers on a single Li
        ops/self-host/install.sh
      ```
 
-     To rebind the first admin on an existing install, re-run with `--skip-build --rebind-admin`. Note: under `DEPLOYMENT_ENV=local`, the first bound admin can sign in once MFA is enrolled, but sending new Clerk invitations from inside the containerized API is still blocked by `LocalDeployment::ClerkTarget` (which requires `ops/local-prod/clerk-instance.pin` outside `api/Dockerfile`).
+     To rebind the first admin on an existing install, re-run with `--skip-build --rebind-admin` (this updates the existing `super_admin` record, so past audit and payroll actions recorded under that user ID will appear under the new email/identity). Note: under `DEPLOYMENT_ENV=local`, the first bound admin can sign in once MFA is enrolled, but sending new Clerk invitations from inside the containerized API is still blocked by `LocalDeployment::ClerkTarget` (which requires `ops/local-prod/clerk-instance.pin` outside `api/Dockerfile`).
 
    - **Test stub mode (local proof only, no internet sign-in):** reuses `ops/local-prod`'s test stub issuer (requires `SELF_HOST_ROOT_DOMAIN=cornerstone.localhost` or a subdomain of it, and is refused by the API outside `DEPLOYMENT_ENV=local` + `LOCAL_CLERK_MODE=stub`):
 
@@ -58,11 +60,11 @@ This folder runs the full Cornerstone Payroll stack in containers on a single Li
    ops/self-host/status.sh
    ```
 
-`install.sh` is safe to run twice. Secrets are generated once into `$SELF_HOST_STATE_DIR/secrets.env` (mode `0600`) and never printed. Only Nginx publishes a port, bound strictly to `127.0.0.1:${SELF_HOST_HTTPS_PORT:-58400}`; PostgreSQL, Redis, and the Rails processes share Nginx's loopback network namespace and expose no host ports.
+`install.sh` is safe to run twice on the same checkout (if the checkout differs from `installed-commit`, it refuses and points to `update.sh`). Secrets are generated once into `$SELF_HOST_STATE_DIR/secrets.env` (mode `0600`) and never printed; `install.sh` refuses to generate new keys if existing Postgres/storage volumes or install markers exist so it can never overwrite keys over a live database. On reruns, `install.sh` loads saved settings from `install.env` and runs `EncryptedDataReadiness.verify!` before starting the apps. Only Nginx publishes a port, bound strictly to `127.0.0.1:${SELF_HOST_HTTPS_PORT:-58400}`; PostgreSQL, Redis, and the Rails processes share Nginx's loopback network namespace and expose no host ports.
 
 ## TLS certificates
 
-By default, `install.sh` creates a local CA (`certs/local-ca.pem`) and a wildcard certificate (`certs/site.pem`, `certs/site-key.pem`) covering `*.cornerstone.localhost`. On reruns, `install.sh` checks SAN hostname coverage, matching key, and remaining validity (>=24h), renews expired or wrong-domain self-generated leaf certs using the existing local CA, and reloads Nginx in place without recreating it. To use your own certificates, pass `TLS_CERT_FILE`, `TLS_KEY_FILE`, and optionally `TLS_CA_FILE` to `install.sh` (invalid, expired, mismatched, or wrong-domain certs are refused).
+By default, `install.sh` creates a local CA (`certs/local-ca.pem`) and a wildcard certificate (`certs/site.pem`, `certs/site-key.pem`) covering `*.cornerstone.localhost`. On reruns, `install.sh` checks SAN hostname coverage (root, `payroll.*`, `api.*`, `employee-api.*`, `harborfinch.*`, and a wildcard tenant probe), matching key, and remaining validity (>=24h), renews expired or wrong-domain self-generated leaf certs using the existing local CA, and reloads Nginx in place without recreating it. To use your own certificates, pass `TLS_CERT_FILE`, `TLS_KEY_FILE`, and optionally `TLS_CA_FILE` to `install.sh` (invalid, expired, mismatched, or non-wildcard certs are refused).
 
 For browser access from another workstation, install your CA certificate on client machines (or use a real internal domain with ACME once self-hosted production mode exists).
 
@@ -72,7 +74,8 @@ For browser access from another workstation, install your CA certificate on clie
 ops/self-host/backup.sh --cert /path/to/backup-recipient.pem
 ```
 
-- **Point-in-time consistency:** `backup.sh` briefly pauses running app containers (`worker`, `employee-api`, `staff-api`) for a few seconds while capturing manifest row counts (in a single `REPEATABLE READ READ ONLY` transaction), `pg_dump`, and stored files so all three match the same state. `nginx`, `postgres`, and `redis` stay up, and an `EXIT` trap restarts **only** the app services that were running even if backup fails partway.
+- **Point-in-time consistency:** `backup.sh` briefly pauses running app containers (`worker`, `employee-api`, `staff-api`) for a few seconds while capturing manifest row counts (in a single `REPEATABLE READ READ ONLY` transaction), `pg_dump`, and stored files so all three match the same state. `nginx`, `postgres`, and `redis` stay up, and an `EXIT` trap restarts **only** the app services that were running even if backup fails partway. If any paused app container fails to come back up afterward, `backup.sh` keeps the saved backup and exits non-zero.
+- **What is excluded:** captured local email files under `/rails/storage/mail` are **not** included in backups (only `/rails/storage/files` and the PostgreSQL database are archived).
 - `backup.sh` streams `pg_dump` (read-only transaction) and a `tar.gz` archive of stored files directly into `openssl cms -encrypt -aes-256-gcm` (DER). No readable copy touches disk, and database passwords are never passed in process arguments.
 - `manifest.json` records SHA-256 checksums, schema migration version, and table row counts.
 - **Who holds the keys:** the server holds **only** the public certificate (`backup-recipient.pem`). It cannot decrypt its own backups. The business owner / administrator holds `backup-private-key.pem` offline (plus a second offline copy of `$SELF_HOST_STATE_DIR/secrets.env` for Active Record encryption keys and `SECRET_KEY_BASE`).
@@ -80,7 +83,9 @@ ops/self-host/backup.sh --cert /path/to/backup-recipient.pem
 
 ## Restore
 
-`restore.sh` verifies SHA-256 checksums and checks that **both** the target database and target storage volume are empty before modifying either one. It ensures the `payroll_app` role exists before `pg_restore`, decrypts directly into `pg_restore`, restores stored files into the empty volume, and fails if any table row count differs from `manifest.json`. If a restore fails partway, it prints the exact cleanup commands to drop the partial database and recreate the empty storage volume before retrying.
+**Moving to a new server:** put your original `$SELF_HOST_STATE_DIR/secrets.env` (mode `0600`) in place **before** running `install.sh` or `restore.sh` on a new server so Active Record encryption keys match the restored database.
+
+`restore.sh` verifies SHA-256 checksums, refuses PostgreSQL system databases (`postgres`, `template0`, `template1`), and checks that **both** the target database and target storage volume are empty before modifying either one. It ensures the `payroll_app` role exists before `pg_restore`, decrypts directly into `pg_restore`, restores stored files (giving `/target` to UID `1000:1000` so both files and mail capture work after restore), fails if any table row count differs from `manifest.json`, and runs `EncryptedDataReadiness.verify!` so unreadable data fails immediately. If a restore fails partway, it prints the exact cleanup commands to drop the partial database and recreate the empty storage volume before retrying.
 
 ```bash
 ops/self-host/restore.sh \
@@ -97,14 +102,22 @@ ops/self-host/restore.sh \
 ops/self-host/update.sh --cert /path/to/backup-recipient.pem
 ```
 
-`update.sh` automatically reuses the installed domain, port, Clerk mode, and offline setting saved in `install.env` (refusing conflicting overrides) and refuses to run over an unfinished `update-in-progress` marker:
+`update.sh` automatically reuses the installed domain, port, Clerk mode, offline, and MFA settings saved in `install.env` (refusing conflicting overrides), holds a per-state-folder lock shared across all write scripts, writes an atomic phase marker (`update-in-progress`) before each phase starts, traps `INT`/`TERM`/`HUP`, and refuses to run over an unfinished marker:
 
-1. Takes a fresh point-in-time encrypted backup first (`backup.sh`).
-2. Builds the new API image and web bundles without touching live containers.
-3. Restores a temporary copy of the database, runs `db:safe_prepare`, `rls:install`, `rls:enforce`, `rls:status`, and `EncryptedDataReadiness.verify!` on the rehearsal copy, and drops the rehearsal database. If rehearsal fails, live containers are untouched.
-4. Snapshots the known-good image as `:previous` and web bundles as `*.prev`, runs live migrations with the candidate image before retagging `:current`, swaps web assets, reloads Nginx, and restarts the app containers. If a failure happens before live migrations, original services restart automatically; if it happens during or after live migrations, `:previous`, `*.prev`, and `update-in-progress` are preserved and executable rollback commands are printed immediately.
+1. Takes an early encrypted backup and builds the candidate API image and web bundles while the live stack keeps running.
+2. Restores a temporary copy of the database, runs `db:safe_prepare`, `rls:install`, `rls:enforce`, `rls:status`, and `EncryptedDataReadiness.verify!` on the rehearsal copy, and drops the rehearsal database. If rehearsal fails, live containers are untouched.
+3. Snapshots the known-good image as `:previous` and web bundles as `*.prev`, stops the 3 app containers, and takes a **final post-stop encrypted backup** so rolling back loses zero work entered during the build/rehearsal window. Any failure or signal before live migrations restarts the original app containers and clears the marker.
+4. Runs live migrations with the candidate image before retagging `:current`, swaps web assets, reloads Nginx, and restarts the app containers. If a failure or signal happens during or after live migrations, `:previous`, `*.prev`, and `update-in-progress` (with the exact recovery command) are preserved.
 
-On completion or live-phase failure, `update.sh` prints executable rollback commands (stopping only the 3 app containers while leaving Postgres/Redis/Nginx running, checking out the previous commit, resetting empty DB and storage targets, restoring the backup, and restarting with the original install settings).
+To roll back an interrupted live update or a completed update, run the single command printed by `update.sh` (or in `update-in-progress`):
+
+```bash
+ops/self-host/rollback.sh \
+  --key /path/to/backup-private-key.pem \
+  --yes-lose-changes-since <BACKUP_CREATED_AT>
+```
+
+`rollback.sh` requires `--yes-lose-changes-since <created_at>` matching the backup manifest, proves the private key decrypts both archives and checksums match **before changing anything**, preserves the current database (renamed to `<db>_before_rollback_<time>`) and current stored files (copied to `<project>_storage_before_rollback_<time>`) without deleting them, checks out the previous commit, restores the backup (verifying counts and `EncryptedDataReadiness`), restores `:previous` and `web/*.prev`, restarts the apps, and prints the kept copy names and how to remove them later.
 
 ## Outside services and offline behavior
 
