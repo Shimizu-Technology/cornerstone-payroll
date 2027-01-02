@@ -365,9 +365,19 @@ export const COPY_DELIVERY_LABELS: Record<TaxCopyDeliveryChannel, string> = {
   email: 'By email', portal: 'In the client portal', in_person: 'In person', mail: 'By mail',
 };
 
-/** "Filed Feb 3, 2027", once it is. A rejected return still has to be filed, so it says nothing. */
-export function returnFiledText(item: { filed_at?: string | null; filing_status?: string | null }): string {
-  return item.filed_at && item.filing_status !== 'rejected' ? `Filed ${formatGuamDate(item.filed_at)}` : '';
+/**
+ * Whether it is filed now (a letter: answered). The day it was filed stays on
+ * a return that was rejected or put back to ready, so the day alone says nothing.
+ */
+export function isFiledNow(item: { filing_status?: string | null }): boolean {
+  return item.filing_status !== 'rejected' && (FILED_STATUSES as string[]).includes(item.filing_status ?? '');
+}
+
+/** "Filed Feb 3, 2027", or "Answered Feb 3, 2027" for a letter. Empty until it is. */
+export function returnFiledText(item: { filed_at?: string | null; filing_status?: string | null; return_type?: string }): string {
+  if (!isFiledNow(item)) return '';
+  const done = item.return_type === 'notice' ? 'Answered' : 'Filed';
+  return item.filed_at ? `${done} ${formatGuamDate(item.filed_at)}` : done;
 }
 
 /** A due date is a calendar day in Guam time (noted once per page subtitle). */

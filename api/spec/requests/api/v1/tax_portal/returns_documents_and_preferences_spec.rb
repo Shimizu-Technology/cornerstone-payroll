@@ -474,6 +474,11 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       ENV[TaxPortal::EmailHold::ENV_KEY] = previous
     end
 
+    before do
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
+      allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
+    end
+
     def release(*organizations)
       ENV[TaxPortal::EmailHold::ENV_KEY] = organizations.map(&:id).join(",").presence
     end
@@ -501,6 +506,19 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
 
       patch "/api/v1/tax_portal/preferences", headers: headers_for(taxpayer), params: { notification_preference: "none" }, as: :json
       expect(preferences).to include("notification_preference" => "none", "emails_on_hold" => false)
+    end
+
+    it "is on hold for a released firm too while the site's email switch is off or no mail is set up" do
+      release(org)
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(false)
+      read_preferences(taxpayer)
+      expect(preferences).to include("emails_on_hold" => true)
+
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
+      allow(PortalNotifications::Transport).to receive(:configured?).and_return(false)
+      read_preferences(taxpayer)
+      expect(preferences).to include("emails_on_hold" => true)
+      expect(response.body).not_to include("email_not_set_up")
     end
 
     it "tells someone who sees one of two returns only about emails" do

@@ -219,10 +219,10 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await firm.open(page, '/tax/returns?new=return');
       await form(page).getByRole('radio', { name: 'A client we have' }).click();
       await form(page).getByLabel('Client', { exact: true }).fill('555 0199');
-      const results = form(page).getByRole('list', { name: 'Matching clients' });
-      await expect(results.getByRole('listitem')).toHaveCount(1);
+      const results = page.getByRole('listbox', { name: 'Matching clients' });
+      await expect(results.getByRole('option')).toHaveCount(1);
       await check(page, 'find-by-phone');
-      await results.getByRole('button', { name: /Demo Bakery/ }).click();
+      await results.getByRole('option', { name: /Demo Bakery/ }).click();
       await form(page).getByLabel('Form', { exact: true }).selectOption('GRT');
       await expect(form(page).getByLabel('Due date')).toHaveValue('');
       await form(page).getByRole('button', { name: 'Start the return' }).click();

@@ -50,7 +50,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
   const hasMoney = hasFee || bill.paid_cents > 0 || bill.overpaid_cents > 0;
   const lines = taxReturn.fee_line_items ?? [];
   const send = billAction(taxReturn);
-  const cannotEmail = Boolean(send) && !taxReturn.linked_invoice_id && Boolean(taxReturn.client) && !taxReturn.client?.email && !taxReturn.portal_visible;
+  const mustPrint = Boolean(send) && !taxReturn.linked_invoice_id && taxReturn.bill_delivery?.next_method === 'print';
   const BillIcon = taxReturn.linked_invoice_id ? FileText : Send;
   const takesPayments = !taxReturn.linked_invoice_id && payments.data?.recorded_on !== 'invoice' && !waived;
 
@@ -107,7 +107,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
           </dl>
         </Fold>
       )}
-      {cannotEmail && (
+      {mustPrint && (
         <p className="mt-2 text-sm text-neutral-800">
           {billClientName(taxReturn)} has no email, so a bill can’t be emailed. Print it and hand it over, or <Link to={`${taxClientPath(taxReturn.tax_client_id)}?edit=1`} className="font-semibold text-primary-800 underline underline-offset-4">add an email</Link>.
         </p>

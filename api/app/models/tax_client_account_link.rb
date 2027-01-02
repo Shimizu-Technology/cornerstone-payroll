@@ -107,6 +107,20 @@ class TaxClientAccountLink < ApplicationRecord
     rows.map { |row| PortalLinkSummary.new(**row.symbolize_keys.slice(*PortalLinkSummary.members)) }
   end
 
+  # Which of these links open the portal right now, by the same function that
+  # lets a person in, so a page can't call somebody in who would be refused
+  # (an ended or expired consent, a login turned off).
+  def self.ids_with_access(links)
+    user_ids = links.select { |link| link.status == "active" }.filter_map(&:user_id).uniq
+    return Set.new if user_ids.empty?
+
+    sql = sanitize_sql_array([
+      "SELECT access.id FROM unnest(ARRAY[?]::bigint[]) AS person(id) CROSS JOIN LATERAL tax_portal_links_for_user(person.id) access",
+      user_ids
+    ])
+    uncached { connection.select_values(sql) }.map(&:to_i).to_set & links.map(&:id)
+  end
+
   def self.active_link_for_user_in_organization?(user_id:, organization_id:)
     return false if user_id.blank? || organization_id.blank?
 

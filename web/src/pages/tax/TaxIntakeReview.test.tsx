@@ -281,12 +281,17 @@ describe('Intake review fixes (#991 R1)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Merge into Dana Synthetic (existing)' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge into a different client' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('searchbox'));
-    const options = await within(screen.getByRole('dialog')).findByRole('list', { name: 'Matching clients' });
-    expect(within(options).getAllByRole('button').map((button) => button.textContent)).toEqual(['Bea Sample']);
+    await user.click(within(screen.getByRole('dialog')).getByRole('combobox', { name: 'Client to merge into' }));
+    // Pressing Merge with nobody chosen is said by the box itself, not under the names.
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge' }));
+    const chooser = within(screen.getByRole('dialog')).getByRole('combobox', { name: 'Client to merge into' });
+    expect(document.getElementById(chooser.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Choose the client to merge into.');
+    await user.click(chooser);
+    const options = await screen.findByRole('listbox', { name: 'Matching clients' });
+    expect(within(options).getAllByRole('option').map((option) => option.textContent)).toEqual(['Bea Sample']);
     expect(mocks.practice.listClients).toHaveBeenCalledWith(expect.objectContaining({ client_type: 'individual', archived: 'active' }), expect.any(AbortSignal));
 
-    await user.click(within(options).getByRole('button', { name: 'Bea Sample' }));
+    await user.click(within(options).getByRole('option', { name: 'Bea Sample' }));
     expect(await screen.findByText('****7777')).toBeTruthy();
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
 

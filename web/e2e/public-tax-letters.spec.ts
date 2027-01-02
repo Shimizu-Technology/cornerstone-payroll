@@ -209,8 +209,8 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Log a letter' }).click();
       const dialog = page.getByRole('dialog', { name: 'Log a letter' });
       await expect(dialog.getByRole('radio', { name: 'Income tax or GRT' })).toHaveAttribute('aria-checked', 'true');
-      await dialog.getByRole('searchbox', { name: 'Client' }).fill('555-0125');
-      await dialog.getByRole('button', { name: new RegExp(LONG_NAME) }).click();
+      await dialog.getByRole('combobox', { name: 'Client' }).fill('555-0125');
+      await page.getByRole('option', { name: new RegExp(LONG_NAME) }).click();
       await expect(dialog.getByRole('button', { name: 'Change' })).toBeFocused();
       expect(await dialog.getByText(LONG_NAME, { exact: true }).evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
       await dialog.getByLabel('Letter number').fill('DEMO-TEST');

@@ -55,7 +55,7 @@ function DueDate({ item }: { item: TaxReturnSummary }): ReactElement {
   return <span className="text-neutral-800">{formatDate(item.due_on)}</span>;
 }
 
-/** The due date, and under it the day it was filed, so a past date never reads as late. */
+/** The due date, and under it the day it was filed (a letter: answered), so a past date never reads as late. */
 function DueAndFiled({ item }: { item: TaxReturnSummary }): ReactElement {
   const filed = returnFiledText(item);
   if (!filed) return <DueDate item={item} />;

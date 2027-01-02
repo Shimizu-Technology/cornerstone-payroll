@@ -38,6 +38,14 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await shot(page, title);
       });
     }
+    test('client-sharing-view-only', async ({ page }) => {
+      const state = new TaxPages();
+      state.relationship = 'authorized_representative';
+      state.signed = { recipient_name: 'Tomas Demo' };
+      await state.open(page, online('/consents'));
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await shot(page, 'client-sharing-view-only');
+    });
     for (const [title, path] of [['new-client', '/tax/clients?new=1'], ['new-return', '/tax/returns?new=return'], ['new-letter', '/tax/letters?new=1']]) {
       test(title, async ({ page }) => {
         await new TaxPages().open(page, path);
@@ -75,7 +83,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const form = page.getByRole('dialog', { name: 'Log a letter' });
       const below = form.getByLabel('What the letter is about');
       await form.getByLabel('Client', { exact: true }).click();
-      const choice = form.getByRole('button', { name: /Mina Example/ });
+      const choice = page.getByRole('option', { name: /Mina Example/ });
       await expect(choice).toBeVisible();
       const before = await top(below);
       await choice.click();
@@ -89,7 +97,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await form.getByRole('radio', { name: 'A client we have' }).click();
       const below = form.getByLabel('Tax year');
       await form.getByLabel('Client', { exact: true }).click();
-      const choice = form.getByRole('button', { name: /Peter Sample/ });
+      const choice = page.getByRole('option', { name: /Peter Sample/ });
       await expect(choice).toBeVisible();
       const before = await top(below);
       await choice.click();
@@ -109,6 +117,15 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByRole('heading', { level: 1, name: 'Sharing' })).toBeVisible();
       await expect(page.getByText('You (you)')).toHaveCount(0);
       expect(await y(page.getByRole('heading', { name: 'Who can see your taxes' }))).toBeLessThan(await y(page.getByRole('heading', { name: 'What you’ve signed' })));
+      // Only the people who can open them now are in the first list.
+      const people = (name: string) => page.getByRole('region', { name }).getByRole('listitem');
+      await expect(people('Who can see your taxes')).toHaveCount(2);
+      for (const [name, email] of [['Waiting. They can’t see anything yet', 'n***w@'], ['Invitations that ran out', 'l***e@']]) {
+        await expect(people(name)).toHaveCount(1);
+        await expect(people(name)).toContainText(email);
+      }
+      await expect(people('Access that ended')).toHaveCount(2);
+      await expect(page.getByText('undefined')).toHaveCount(0);
       await fits(page);
 
       await page.getByRole('link', { name: 'Share with someone' }).click();
@@ -129,6 +146,20 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.getByRole('button', { name: 'Sign consent' }).click();
       await expect.poll(() => state.signed).toMatchObject({ recipient_name: 'Tomas Demo', template_sha256: 'a'.repeat(64) });
     });
+
+    for (const relationship of ['spouse', 'authorized_representative']) {
+      test(`a ${relationship.replace('_', ' ')} is told the list shows only them, and whose signatures they see`, async ({ page }) => {
+        const state = new TaxPages();
+        state.relationship = relationship;
+        state.signed = { recipient_name: 'Tomas Demo' };
+        await state.open(page, online('/consents'));
+        await expect(page.getByText(/^This shows only you\. Other people may see these taxes too/)).toBeVisible();
+        await expect(page.getByText(/Who can see (your|these) taxes/)).toHaveCount(0);
+        await expect(page.getByText(/you’ve signed/i)).toHaveCount(0);
+        await expect(page.getByRole('region', { name: 'What was signed for these taxes' }).getByRole('listitem')).toContainText('Signed by Rosa Demo');
+        await fits(page);
+      });
+    }
 
     test('a client’s settings say when emails aren’t on, and only then', async ({ page }) => {
       const state = new TaxPages();
@@ -162,7 +193,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await state.open(page, '/tax/letters?new=1');
       const form = page.getByRole('dialog', { name: 'Log a letter' });
       await form.getByLabel('Client', { exact: true }).click();
-      await form.getByRole('button', { name: /Rosa Demo/ }).click();
+      await page.getByRole('option', { name: /Rosa Demo/ }).click();
       await form.getByLabel('What the letter is about').fill('A question about wages');
       await form.getByRole('button', { name: 'Log the letter' }).click();
       await expect(form.getByText('Choose who sent the letter.')).toBeVisible();

@@ -112,6 +112,9 @@ export function TaxPortalConsentDetail(): ReactElement {
     }
   };
 
+  // A spouse or a view-only person reads the taxpayer's consents here too, so "you" is only for whoever they're about.
+  const mine = link.relationship === 'self';
+  const signedOnPaper = mine ? 'You signed this consent on paper.' : `${consent.signer_name} signed this consent on paper.`;
   const text = consent.disclosure_text_verified ? consent.disclosure_text : null;
   // A copy exists as the verified signed text or a staff consent's signed document.
   const downloadable = Boolean(text) || Boolean(consent.signed_document_id);
@@ -127,7 +130,7 @@ export function TaxPortalConsentDetail(): ReactElement {
       {notice && <Alert tone="success">{notice}</Alert>}
 
       <dl className="grid gap-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:grid-cols-2 sm:p-5">
-        <DetailItem label="Kind" value={consent.consent_kind === 'use' ? 'Use of your tax information' : 'Sharing of your tax information'} />
+        <DetailItem label="Kind" value={`${consent.consent_kind === 'use' ? 'Use' : 'Sharing'} of ${mine ? 'your' : 'the taxpayer’s'} tax information`} />
         <DetailItem label="Covers" value={consent.tax_year ? `Tax year ${consent.tax_year}` : 'All tax years'} />
         {consent.recipient_name && <DetailItem label="Shared with" value={consent.recipient_name} />}
         <DetailItem label="Signed by" value={`${consent.signer_name}${consent.signed_by_you ? ' (you)' : ''}`} />
@@ -136,11 +139,11 @@ export function TaxPortalConsentDetail(): ReactElement {
       </dl>
 
       {text ? (
-        <ConsentText text={text} label="Full text you signed" />
+        <ConsentText text={text} label={consent.signed_by_you ? 'Full text you signed' : 'Full text that was signed'} />
       ) : (
         <Alert tone="info">
           {consent.signature_method === 'staff_offline'
-            ? downloadable ? 'You signed this consent on paper. Download your signed copy below.' : 'You signed this consent on paper. Ask your tax preparer for a copy.'
+            ? `${signedOnPaper} ${downloadable ? 'Download the signed copy below.' : 'Ask your tax preparer for a copy.'}`
             : 'The full text of this consent can’t be shown right now. Ask your tax preparer for a copy.'}
         </Alert>
       )}

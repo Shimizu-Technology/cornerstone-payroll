@@ -573,6 +573,8 @@ export type TaxBillConfirmation = Omit<TaxBillPreview, 'recipient_email' | 'skip
 
 export interface TaxBillDelivery {
   portal_shown: boolean;
+  /** How a bill sent now would reach the client. */
+  next_method?: TaxBillPreview['method'];
   test_capture?: boolean;
   billed_directly?: boolean;
   blocked_by_invoice?: boolean;

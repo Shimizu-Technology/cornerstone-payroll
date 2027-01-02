@@ -195,8 +195,11 @@ export interface TaxPortalConsentForm {
 export interface TaxPortalAccountLink {
   id: number;
   relationship: TaxPortalRelationship;
-  authorization_basis: TaxPortalAuthorizationBasis;
+  /** Can be empty on the taxpayer's own link. */
+  authorization_basis: TaxPortalAuthorizationBasis | null;
   status: 'invited' | 'active' | 'revoked';
+  /** Where it stands now. An active link whose consent ended, or whose login is off, is ended: that person can't open these taxes. */
+  access?: 'now' | 'waiting' | 'expired' | 'ended';
   /** Masked: first and last letter of the name, then the domain. */
   email: string | null;
   current: boolean;

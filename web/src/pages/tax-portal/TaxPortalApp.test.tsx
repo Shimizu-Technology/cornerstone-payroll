@@ -910,18 +910,68 @@ describe('consents and account links', () => {
     expect(await screen.findByText(/Sample Tax Firm will invite the person you named/)).toBeTruthy();
   });
 
-  it('says who the firm still has to invite, under who can see the profile', async () => {
+  it('lists only who can see the taxes now, and puts everybody else under their own heading', async () => {
     const access = await mocks.portal.accountLinks();
+    const other = { ...access.links[1], can_revoke: true };
     const asked = { email: 'sample.son@example.test', relationship: 'child', consent_id: 32, requested_at: '2026-12-04T00:00:00Z' };
-    mocks.portal.accountLinks.mockResolvedValue({ ...access, share_requests: [
-      { ...asked, id: 1, person_name: 'Sample Son', status: 'waiting' }, { ...asked, id: 2, person_name: 'Sample Neighbor', status: 'dismissed' },
-      { ...asked, id: 3, person_name: 'Already Invited', status: 'invited' },
-    ] });
+    mocks.portal.accountLinks.mockResolvedValue({
+      can_manage_links: true,
+      links: [
+        // The taxpayer's own link can have no basis written down.
+        { ...access.links[0], access: 'now', authorization_basis: null }, { ...other, access: 'now', email: 'now@example.test' },
+        { ...other, id: 15, access: 'waiting', status: 'invited', email: 'waiting@example.test', accepted_at: null, invite_expires_at: '2026-12-20T00:00:00Z' },
+        { ...other, id: 16, access: 'expired', status: 'invited', email: 'expired@example.test', accepted_at: null, invite_expires_at: '2026-12-02T00:00:00Z' },
+        // Still marked active, but the consent it rested on ended.
+        { ...other, id: 17, access: 'ended', authorization_basis: 'sec_7216_disclosure_consent', email: 'consent.ended@example.test' },
+        { ...other, id: 18, access: 'ended', status: 'revoked', email: 'stopped@example.test', revoked_at: '2026-12-05T00:00:00Z', can_revoke: false },
+      ],
+      share_requests: [
+        { ...asked, id: 1, person_name: 'Sample Son', status: 'waiting' }, { ...asked, id: 2, person_name: 'Sample Neighbor', status: 'dismissed' },
+        { ...asked, id: 3, person_name: 'Already Invited', status: 'invited' },
+      ],
+    });
     renderPortal('/consents?profile=11');
-    const waiting = (await screen.findByText('Waiting for Sample Tax Firm to invite Sample Son')).closest('li') as HTMLElement;
-    expect(within(waiting).getByText('They can’t see anything yet.')).toBeTruthy();
-    expect(screen.getByText('Sample Tax Firm didn’t invite Sample Neighbor')).toBeTruthy();
+    const under = (name: string) => within(screen.getByRole('region', { name })).getAllByRole('listitem').map((item) => item.textContent);
+    await screen.findByRole('region', { name: 'Who can see your taxes' });
+    expect(under('Who can see your taxes')).toEqual([expect.stringMatching(/^Yous\*\*\*r@example.test/), expect.stringContaining('now@example.test')]);
+    expect(under('Waiting. They can’t see anything yet')).toEqual([expect.stringContaining('Waiting for Sample Tax Firm to invite them'), expect.stringContaining('waiting@example.test')]);
+    expect(under('Invitations that ran out')).toEqual([expect.stringContaining('expired@example.test')]);
+    expect(under('Not invited')).toEqual([expect.stringContaining('Sample Neighbor')]);
+    expect(under('Access that ended')).toEqual([expect.stringContaining('consent.ended@example.test'), expect.stringContaining('stopped@example.test')]);
     expect(screen.queryByText(/Already Invited/)).toBeNull();
+    expect(document.body.textContent).not.toContain('undefined');
+    expect(screen.getByRole('heading', { name: 'What you’ve signed' })).toBeTruthy();
+  });
+
+  it.each([['a spouse', 'spouse', 'joint_return_spouse'], ['a view-only person', 'parent', 'form_8821']] as const)('tells %s the list shows only them, and who signed', async (_, relationship, authorization_basis) => {
+    const mine = { ...viewOnlyLink, relationship, authorization_basis };
+    const { consents } = await mocks.portal.consents();
+    mocks.portal.context.mockResolvedValue(context(mine, [mine]));
+    mocks.portal.consents.mockResolvedValue({
+      consents: [{ ...consents[0], signed_by_you: false }, { ...consents[0], id: 32, signer_name: 'Sample Partner', signed_by_you: relationship === 'spouse' }], consent_forms: [],
+    });
+    mocks.portal.accountLinks.mockResolvedValue({ can_manage_links: false, links: [
+      { id: 13, relationship, authorization_basis, status: 'active', access: 'now', email: 'p***t@example.test', current: true, invited_at: '2026-12-01T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-01T00:00:00Z', revoked_at: null, can_revoke: false },
+    ] });
+    renderPortal('/consents?profile=13');
+    const own = await screen.findByRole('region', { name: 'Your own access' });
+    expect(within(own).getByText(/This shows only you\. Other people may see these taxes too/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: /Who can see/ })).toBeNull();
+    expect(screen.queryByText(/you’ve signed/i)).toBeNull();
+    const signed = within(screen.getByRole('region', { name: 'What was signed for these taxes' })).getAllByRole('listitem').map((item) => item.textContent);
+    expect(signed).toEqual([expect.stringContaining('Signed by Sample Taxpayer'), expect.stringContaining(relationship === 'spouse' ? 'Signed by you' : 'Signed by Sample Partner')]);
+  });
+
+  it('says beside the form that the signed copy names the year and the person, and leaves the form’s own words alone', async () => {
+    mocks.portal.consents.mockResolvedValue({ consents: [], consent_forms: [{ ...consentForm, scope: 'client_or_year' }] });
+    renderPortal('/consents/sign/portal_third_party_access?profile=11');
+    const text = await screen.findByTestId('consent-text');
+    expect(screen.getByText(/Your signed copy will name the person from step 1\./)).toBeTruthy();
+    await userEvent.type(screen.getByLabelText('Their full name'), 'Sample Helper');
+    await userEvent.click(screen.getByRole('radio', { name: 'One tax year' }));
+    await userEvent.type(screen.getByLabelText('Tax year'), '2026');
+    expect(screen.getByText(/Your signed copy will name Sample Helper and tax year 2026 only\./)).toBeTruthy();
+    expect(text.textContent).toBe(consentForm.preview_text);
   });
 
   it('ends a non-self link’s access after confirming, and never offers it on the taxpayer’s own link', async () => {

@@ -215,7 +215,7 @@ describe('TaxNewReturnDialog', () => {
     await userEvent.click(dialog.getByRole('radio', { name: 'A client we have' }));
     await userEvent.type(screen.getByLabelText('Client'), '555-0199');
     await waitFor(() => expect(mocks.api.listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: '555-0199' }), expect.anything()));
-    await userEvent.click(await dialog.findByRole('button', { name: /Demo Bakery · 671-555-0199/ }));
+    await userEvent.click(await screen.findByRole('option', { name: /Demo Bakery · 671-555-0199/ }));
     await userEvent.click(dialog.getByRole('button', { name: 'Start the return' }));
     await waitFor(() => expect(sent().tax_client_id).toBe(6));
   });

@@ -295,8 +295,8 @@ for (const { name, width, height } of VIEWPORTS) {
       await expect(next(page)).toBeVisible();
       await page.getByRole('button', { name: 'A letter came in' }).click();
       const form = page.getByRole('dialog', { name: 'Log a letter' });
-      await form.getByRole('searchbox', { name: 'Client' }).fill('harbor');
-      await form.getByRole('button', { name: /Harbor Kitchen LLC/ }).click();
+      await form.getByRole('combobox', { name: 'Client' }).fill('harbor');
+      await page.getByRole('option', { name: /Harbor Kitchen LLC/ }).click();
       await form.getByLabel('Letter number').fill('CP2000');
       await form.getByRole('textbox', { name: 'What the letter is about' }).fill('Proposed changes');
       await form.getByLabel('Who sent it').selectOption({ label: 'Guam DRT' });

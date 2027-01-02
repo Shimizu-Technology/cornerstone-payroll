@@ -170,6 +170,10 @@ export function TaxPortalConsentSign(): ReactElement {
   };
 
   const readStep = hasDetails ? 2 : 1;
+  // The text above is the firm's own, with a sample in the places that change. This says what goes there.
+  const pickedYear = yearScope && /^\d{4}$/.test(year.trim()) ? `tax year ${year.trim()} only` : yearScope ? 'only the tax year from step 1' : '';
+  const pickedPerson = form.recipient_required ? recipient.trim() || 'the person from step 1' : '';
+  const filledIn = [pickedPerson, pickedYear].filter(Boolean).join(' and ');
   return (
     <form ref={formRef} noValidate onSubmit={(event) => { void submit(event); }} className="space-y-6">
       {backLink}
@@ -234,7 +238,7 @@ export function TaxPortalConsentSign(): ReactElement {
       <section aria-labelledby={`${fieldId}-read`} className="space-y-3">
         <h2 id={`${fieldId}-read`} className={STEP_TITLE}>{readStep}. Read the form</h2>
         <ConsentText text={form.preview_text} label="Full text of the consent" />
-        <p className="text-sm text-neutral-600">Version {form.disclosure_version}. Where it shows sample signature details, your own name and today’s date are used when you sign.</p>
+        <p className="text-sm text-neutral-600">Version {form.disclosure_version}. Where it shows sample signature details, your own name and today’s date are used when you sign.{filledIn && ` Your signed copy will name ${filledIn}.`}</p>
       </section>
 
       <section aria-labelledby={`${fieldId}-sign`} className={CARD}>

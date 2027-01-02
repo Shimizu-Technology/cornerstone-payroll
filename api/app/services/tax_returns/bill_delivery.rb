@@ -94,15 +94,16 @@ module TaxReturns
       TaxPortalOriginRegistry.portal_origin(organization.portal_host_label) if has_login
     end
 
+    # How a bill sent now would reach the client.
+    def method_for(tax_return, portal_url)
+      return "portal" if portal_url
+
+      tax_return.tax_client.email.present? ? "pdf" : "print"
+    end
+
     def preview(tax_return, organization:, bill: Bill.for(tax_return))
       client = tax_return.tax_client
-      method = if portal_url(tax_return, organization)
-        "portal"
-      elsif client.email.present?
-        "pdf"
-      else
-        "print"
-      end
+      method = method_for(tax_return, portal_url(tax_return, organization))
       reason = if method == "print"
         "no_email_on_file"
       else
@@ -131,11 +132,12 @@ module TaxReturns
     end
 
     def payload(tax_return, notice, organization:, bill: Bill.for(tax_return))
+      url = portal_url(tax_return, organization)
       shown = tax_return.bill_shared && tax_return.portal_visible && !bill.voided? &&
-        (bill.fee_cents.positive? || (tax_return.payment_status == "waived" && !bill.invoice?)) && portal_url(tax_return, organization).present?
+        (bill.fee_cents.positive? || (tax_return.payment_status == "waived" && !bill.invoice?)) && url.present?
       invoice_message = detached_invoice_message(tax_return) unless tax_return.linked_invoice_id
       {
-        portal_shown: shown, test_capture: test_capture?,
+        portal_shown: shown, next_method: method_for(tax_return, url), test_capture: test_capture?,
         billed_directly: notice.present? && billed_directly?(tax_return),
         blocked_by_invoice: invoice_message.present?, invoice_message: invoice_message,
         last: (outcome(notice, tax_return, organization: organization, bill: bill) if notice)

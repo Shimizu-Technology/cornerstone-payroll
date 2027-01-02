@@ -2,7 +2,7 @@ import { formatDate, shortDate } from '@/lib/display-date';
 import { formatCents, guamToday } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import type {
-  TaxPortalAccountLink, TaxPortalAuthorizationBasis, TaxPortalBill, TaxPortalConsent, TaxPortalLink, TaxPortalRelationship,
+  TaxPortalAuthorizationBasis, TaxPortalBill, TaxPortalConsent, TaxPortalLink, TaxPortalRelationship,
   TaxPortalDocumentRequest, TaxPortalRequestOutcome, TaxPortalScanStatus, TaxPortalUploadResult,
 } from '@/services/tax-portal';
 
@@ -46,12 +46,6 @@ export const BASIS_LABELS: Record<TaxPortalAuthorizationBasis, string> = {
   form_8821: 'Tax information authorization (Form 8821)',
   entity_officer: 'Officer of the business',
   sec_7216_disclosure_consent: 'Taxpayer’s signed consent to share',
-};
-
-export const LINK_STATUS_LABELS: Record<TaxPortalAccountLink['status'], { label: string; variant: 'success' | 'warning' | 'default' }> = {
-  active: { label: 'Active', variant: 'success' },
-  invited: { label: 'Invited', variant: 'warning' },
-  revoked: { label: 'Access ended', variant: 'default' },
 };
 
 export const CONSENT_STATUS: Record<TaxPortalConsent['status'], { label: string; variant: 'success' | 'warning' | 'default' }> = {

@@ -9,6 +9,7 @@ type Json = Record<string, unknown>;
 const ME = { id: 3, name: 'Joel Ada' };
 const TINA = { id: 4, name: 'Tina Flores' };
 export const PORTAL_HOST = 'sample-firm.portal.example.test';
+export const INTAKE_ID = '5f0c2a52-8e0f-4a4e-9a51-0d8b1d7f6c12';
 export const CONSENT_TEXT = Array.from({ length: 14 }, (_, index) =>
   `Sample part ${index + 1}. This stands in for the firm’s own consent text, which these pages show word for word and never change. It is long on purpose, as the real one is.`).join('\n\n');
 
@@ -113,7 +114,7 @@ export class TaxPages {
   }
 
   private staff(path: string, params: URLSearchParams, json: (body: unknown, status?: number) => Promise<void>): Promise<void> {
-    if (path === '/context') return json({ organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: ME.id, grant_id: 4, tax_role: 'admin', client_portal_active: true });
+    if (path === '/context') return json({ organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: ME.id, grant_id: 4, tax_role: 'admin', client_portal_active: true, public_intake_active: true });
     if (path === '/staff_members') return json({ staff_members: [{ ...ME, tax_role: 'admin' }, { ...TINA, tax_role: 'admin' }] });
     if (path === '/notifications') return json({ notifications: [], meta: { page: 1, per_page: 50, total: 0 } });
     if (path === '/workflow_stages') return json({ workflow_stages: STAGES });
@@ -157,6 +158,19 @@ export class TaxPages {
       const rows = tab === 'answered' ? [] : tab === 'mine' ? LETTERS.filter((item) => item.assigned_to_id === ME.id) : LETTERS;
       return json({ letters: rows, counts: { to_answer: 2, mine: 1, answered: 0 }, meta: { today: this.today, after: null, can_open_payroll: this.payroll, can_log_payroll: this.payroll } });
     }
+    if (path === '/daily_tasks') return json({ daily_tasks: [], meta: { from: this.today, to: this.today, scope: 'firm', today: this.today }, statuses: [], done_statuses: [], priorities: [] });
+    if (path === '/operation_templates') return json({ operation_templates: [], active_categories: ['general'], recurrences: ['monthly'] });
+    if (path === '/operation_assignments') return json({ operation_assignments: [], meta: { page: 1, per_page: 200, total: 0 } });
+    if (path === '/transmittals') return json({ transmittals: [], meta: { page: 1, per_page: 50, total: 0 } });
+    if (path === `/intake_submissions/${INTAKE_ID}`) {
+      return json({
+        submission: {
+          id: INTAKE_ID, status: 'pending_review', source: 'public_intake', first_name: 'Sample', last_name: 'Visitor', email: 'sample.visitor@example.test', tax_year: 2026, submitted_at: '2027-01-08T01:00:00Z',
+          matched_tax_client: null, tax_client_id: null, tax_return_id: null, upload_files_count: 0, upload_bytes_total: 0, upload_open: false, reviewed_at: null, reviewed_by_id: null, documents: [],
+          answers: { first_name: 'Sample', last_name: 'Visitor', email: 'sample.visitor@example.test', phone: '671-555-0190', filing_status: 'single', tax_year: 2026 },
+        },
+      });
+    }
     if (path === '/returns/start') return json({ return: { ...this.returns[1], id: 79 }, client: CLIENTS[0], document_requests: [], repeated: false }, 201);
     if (path === '/returns') {
       const within = (item: Json, days: number) => typeof item.due_on === 'string' && !item.filed_at && item.due_on >= this.today
@@ -185,7 +199,7 @@ export class TaxPages {
       id: 11, organization_id: 1, organization_name: 'Example Firm', portal_host_label: 'sample-firm', portal_url: `https://${PORTAL_HOST}`, tax_client_id: 1, relationship: this.relationship,
       authorization_basis: this.relationship === 'self' ? 'self' : viewOnly ? 'form_8821' : 'joint_return_spouse', notification_preference: 'email', accepted_at: '2026-12-11T00:00:00Z',
     };
-    const row = { status: 'active', invited_at: '2026-12-10T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-11T00:00:00Z', revoked_at: null };
+    const row = { status: 'active', invited_at: '2026-12-10T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-11T00:00:00Z', revoked_at: null, access: 'now' };
     if (path === '/public/tax_portal_branding') return json({ name: 'Example Firm', portal_host_label: 'sample-firm' });
     if (path === '/tax_portal/context') {
       return json({
@@ -217,8 +231,11 @@ export class TaxPages {
       const self = { ...row, id: 11, relationship: 'self', authorization_basis: 'self', email: 'r***a@example.test', current: this.relationship === 'self', can_revoke: false };
       const mine = { ...row, id: 11, relationship: this.relationship, authorization_basis: link.authorization_basis, email: 't***s@example.test', current: true, can_revoke: false };
       const helper = { ...row, id: 14, relationship: 'authorized_representative', authorization_basis: 'form_2848_poa', email: 'h***r@example.test', current: false, can_revoke: true };
-      const gone = { ...helper, id: 15, email: 'o***d@example.test', status: 'revoked', revoked_at: '2026-12-20T00:00:00Z', can_revoke: false };
-      return json(this.relationship === 'self' ? { can_manage_links: true, links: [self, helper, gone], share_requests: [] } : { can_manage_links: false, links: [mine], share_requests: [] });
+      const gone = { ...helper, id: 15, email: 'o***d@example.test', access: 'ended', status: 'revoked', revoked_at: '2026-12-20T00:00:00Z', can_revoke: false };
+      const lapsed = { ...helper, id: 16, relationship: 'parent', authorization_basis: 'sec_7216_disclosure_consent', email: 'l***d@example.test', access: 'ended' };
+      const invited = { ...helper, id: 17, relationship: 'parent', authorization_basis: 'form_8821', email: 'n***w@example.test', access: 'waiting', status: 'invited', accepted_at: null, invite_expires_at: '2027-01-20T00:00:00Z' };
+      const ranOut = { ...invited, id: 18, email: 'l***e@example.test', access: 'expired', invite_expires_at: '2027-01-02T00:00:00Z' };
+      return json(this.relationship === 'self' ? { can_manage_links: true, links: [self, helper, gone, lapsed, invited, ranOut], share_requests: [] } : { can_manage_links: false, links: [mine], share_requests: [] });
     }
     return json({ error: 'Not found' }, 404);
   }
@@ -227,7 +244,7 @@ export class TaxPages {
     return {
       id: 32, purpose_key: 'portal_third_party_access', consent_kind: 'disclosure', status: 'active', tax_year: null, tax_return_id: null, recipient_name: String(this.signed?.recipient_name ?? 'Tomas Demo'),
       granted_at: '2027-01-09T02:00:00Z', expires_at: '2028-01-09T02:00:00Z', revoked_at: null, disclosure_version: '2027.1', disclosure_text: CONSENT_TEXT, disclosure_text_verified: true,
-      signature_method: 'portal_esign', signer_name: 'Rosa Demo', signed_by_you: true, can_revoke: true,
+      signature_method: 'portal_esign', signer_name: 'Rosa Demo', signed_by_you: this.relationship === 'self', can_revoke: true,
     };
   }
 }

@@ -321,13 +321,19 @@ describe('Client sections', () => {
       { ...item, id: 71, tax_year: 2026, next_step: { key: 'sign', waiting_on: 'client', text: 'Sample needs to sign', detail: '' } },
       { ...item, id: 72, tax_year: 2025, filing_status: 'filed_drt', filed_at: '2026-02-03T00:00:00Z' },
       { ...item, id: 73, tax_year: 2024, filing_status: 'rejected', filed_at: '2025-02-03T00:00:00Z' },
-    ], meta: { total: 3 } });
+      { ...item, id: 74, tax_year: 2023, filing_status: 'ready_to_file', filed_at: '2024-02-03T00:00:00Z' },
+      { ...item, id: 75, tax_year: 2022, return_type: 'notice', filing_status: 'paper_filed', filed_at: '2023-02-03T00:00:00Z' },
+    ], meta: { total: 5 } });
     renderDetail('/tax/clients/5/returns');
     expect(await screen.findByRole('heading', { name: 'Returns and letters' })).toBeTruthy();
     expect(screen.getByText('Sample needs to sign')).toBeTruthy();
     expect(screen.getByText(/due Jan 15, 2026 · Filed Feb 3, 2026/)).toBeTruthy();
     // The agency sent this one back, so it still has to be filed.
     expect(screen.queryByText(/Filed Feb 3, 2025/)).toBeNull();
+    // Put back to ready, and its old day is still on it.
+    expect(screen.queryByText(/Filed Feb 3, 2024/)).toBeNull();
+    // A letter is answered, not filed.
+    expect(screen.getByText(/Answered Feb 3, 2023/)).toBeTruthy();
   });
 
   it('draws the Overview without a duplicate React key warning', async () => {

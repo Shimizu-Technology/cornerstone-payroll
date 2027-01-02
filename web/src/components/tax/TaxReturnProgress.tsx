@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { stageColor } from '@/lib/tax-practice';
+import { isFiledNow, stageColor } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import type { TaxReturnDetail, TaxWorkflowStage } from '@/services/tax-practice';
 
@@ -49,7 +49,7 @@ export function TaxReturnProgress({ taxReturn, stages, failed, onRetry }: {
     );
   }
   // A letter is answered and closed. The steps of preparing and filing a return say nothing about it.
-  if (isLetter) return <LetterProgress at={taxReturn.stage?.is_terminal ? 2 : taxReturn.filed_at ? 1 : 0} />;
+  if (isLetter) return <LetterProgress at={taxReturn.stage?.is_terminal ? 2 : isFiledNow(taxReturn) ? 1 : 0} />;
   return (
     <section aria-label="Progress" className="@container min-h-9">
       {active.length > 0 && <>

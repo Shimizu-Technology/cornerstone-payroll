@@ -536,9 +536,10 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
 
     def refused(user)
       headers = user ? tax_sign_in(user) : {}
-      [ "#{returns_path}?counts=true&due=month", "#{returns_path}/#{tax_return.id}", "#{returns_path}/summary" ].map do |path|
+      [ "#{returns_path}?counts=true&due=month", "#{returns_path}?counts=true&due=three_weeks",
+        "#{returns_path}/#{tax_return.id}", "#{returns_path}/summary" ].map do |path|
         get path, headers: headers
-        expect(response.body).not_to include("next_step", "counts", "Toves", "671-555-0100")
+        expect(response.body).not_to include("next_step", "next_method", "counts", "Toves", "671-555-0100")
         [ response.status, response.parsed_body["code"] ]
       end
     end

@@ -401,8 +401,8 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Assign a template' }).click();
       await expectFooterOnScreen(page, 'Assign a template to a client', 'Assign template', viewport.height);
       const assignDialog = page.getByRole('dialog', { name: 'Assign a template to a client' });
-      await assignDialog.getByRole('searchbox').first().click();
-      await assignDialog.getByRole('button', { name: 'Example Trading LLC' }).click();
+      await assignDialog.getByRole('combobox', { name: 'Client' }).click();
+      await page.getByRole('option', { name: 'Example Trading LLC' }).click();
       await expect(assignDialog.getByLabel('Template').locator('option', { hasText: 'Payroll checklist' })).toHaveCount(0);
       await assignDialog.getByLabel('Template').selectOption({ label: 'Monthly GRT and bookkeeping · Monthly' });
       await assignDialog.getByRole('button', { name: 'Assign template' }).click();
@@ -442,8 +442,8 @@ for (const viewport of VIEWPORTS) {
       const dialog = page.getByRole('dialog', { name: 'Add a task' });
       await dialog.getByLabel('Task', { exact: true }).fill('Call example client about the missing W-2');
       await dialog.getByLabel('Priority').selectOption('high');
-      await dialog.getByRole('searchbox').first().click();
-      await dialog.getByRole('button', { name: 'Example Trading LLC' }).click();
+      await dialog.getByRole('combobox', { name: /^Client/ }).click();
+      await page.getByRole('option', { name: 'Example Trading LLC' }).click();
       await dialog.getByLabel('Return (optional)').selectOption('72');
       await dialog.getByRole('button', { name: 'Add task' }).click();
       await expect(page.getByText('Call example client about the missing W-2 was added.')).toBeVisible();
@@ -475,8 +475,8 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'New transmittal' }).click();
       await expectFooterOnScreen(page, 'New transmittal', 'Create draft', viewport.height);
       const dialog = page.getByRole('dialog', { name: 'New transmittal' });
-      await dialog.getByRole('searchbox').first().click();
-      await dialog.getByRole('button', { name: 'Example Trading LLC' }).click();
+      await dialog.getByRole('combobox', { name: /^Client/ }).click();
+      await page.getByRole('option', { name: 'Example Trading LLC' }).click();
       await dialog.getByLabel('Return (optional)').selectOption('72');
       await dialog.getByLabel('Name', { exact: true }).fill('2026 Form 1120 (signed copy)');
       await dialog.getByRole('button', { name: 'Create draft' }).click();

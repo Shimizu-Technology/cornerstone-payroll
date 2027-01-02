@@ -608,17 +608,38 @@ describe('Return page', () => {
 
   it('says before anything is pressed that a client with no email can’t be emailed a bill, and what works instead', async () => {
     const client = { short_name: 'Sample', phone: '671-555-0100', email: null, mailing_address: null };
-    mocks.api.getReturn.mockResolvedValue(record({ client }));
+    const delivery = (next_method: 'print' | 'portal') => ({ portal_shown: false, next_method, last: null });
+    // The page being marked to show online isn't enough: this client has no sign-in to see it with.
+    mocks.api.getReturn.mockResolvedValue(record({ client, portal_visible: true, bill_delivery: delivery('print') }));
     renderDetail('/tax/returns/71/fees');
     expect(await screen.findByText(/has no email, so a bill can’t be emailed\. Print it and hand it over, or/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'add an email' }).getAttribute('href')).toBe('/tax/clients/5?edit=1');
     cleanup();
 
     // Somebody who can see it online gets it there, so there is nothing to warn about.
-    mocks.api.getReturn.mockResolvedValue(record({ client, portal_visible: true }));
+    mocks.api.getReturn.mockResolvedValue(record({ client, bill_delivery: delivery('portal') }));
     renderDetail('/tax/returns/71/fees');
     await screen.findByRole('button', { name: 'Send the bill' });
     expect(screen.queryByText(/has no email/)).toBeNull();
+  });
+
+  it.each([
+    ['ready_to_file', 'Ready to file'], ['not_filed', 'Not yet'], ['rejected', 'Rejected'],
+  ] as const)('never gives a return that is %s the day it was once filed', async (filing_status, says) => {
+    mocks.api.getReturn.mockResolvedValue(record({ filing_status, filed_at: '2026-12-02T00:00:00Z' }));
+    renderDetail('/tax/returns/71');
+    await screen.findByRole('heading', { level: 1 });
+    expect(screen.getByText('Filed', { selector: 'dt' }).nextElementSibling?.textContent).toBe(says);
+    expect(document.body.textContent).not.toMatch(/Filed Dec 2/);
+  });
+
+  it.each([
+    ['rejected', '2026-12-02T00:00:00Z', 'To answer'], ['not_filed', '2026-12-02T00:00:00Z', 'To answer'], ['paper_filed', null, 'Answer sent'],
+  ] as const)('a letter that is %s (sent %s) is at “%s”', async (filing_status, filed_at, step) => {
+    mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice', filing_status, filed_at }));
+    renderDetail('/tax/returns/71');
+    const progress = await screen.findByRole('region', { name: 'Progress' });
+    expect(progress.querySelector('[aria-current="step"]')?.textContent).toBe(step);
   });
 
   it('says when a bill can’t tell the client how to pay yet', async () => {

@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import {
-  centsToDollarsInput, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, isWaitingForApproval, OUTCOME_LABELS,
+  centsToDollarsInput, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, isFiledNow, isWaitingForApproval, OUTCOME_LABELS,
   parseDollarsToCents, RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
@@ -81,7 +81,7 @@ interface RecordDraft { signature: TaxSignatureStatus; filing: TaxReturnFilingSt
 
 /** A filing not recorded yet, or the one after a rejection, which happened on its own day. */
 const recordDraft = (taxReturn: TaxReturnDetail): RecordDraft => {
-  const filed = WHERE_FILED.includes(taxReturn.filing_status ?? 'not_filed');
+  const filed = isFiledNow(taxReturn);
   return {
     signature: taxReturn.signature_status ?? 'not_needed',
     filing: filed ? taxReturn.filing_status! : suggestedFiling(taxReturn) ?? '',
@@ -379,7 +379,7 @@ export function TaxReturnFiling({ taxReturn, onSaved, onEditFiling, onSendBack }
         {!letter && <FactRow label="Signed form">{signature === 'signed' && taxReturn.signed_at ? `Signed ${formatGuamDate(taxReturn.signed_at)}` : SIGNATURE_WORDS[signature]}</FactRow>}
         <FactRow label={letter ? 'Sent' : 'Filed'}>
           {isFiled(filing) || filing === 'ready_to_file' ? RETURN_FILING_STATUS_LABELS[filing] : 'Not yet'}
-          {taxReturn.filed_at ? `, ${formatGuamDate(taxReturn.filed_at)}` : ''}
+          {isFiledNow(taxReturn) && taxReturn.filed_at ? `, ${formatGuamDate(taxReturn.filed_at)}` : ''}
         </FactRow>
         {taxReturn.drt_confirmation && <FactRow label="DRT number">{taxReturn.drt_confirmation}</FactRow>}
         {taxReturn.irs_confirmation && <FactRow label="IRS number">{taxReturn.irs_confirmation}</FactRow>}
