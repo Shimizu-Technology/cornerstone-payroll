@@ -66,7 +66,7 @@ module Books
         state = Exports.export_states_for(locked, [ copy ]).fetch(copy.id)
         batch_rows = state[:sent_rows]
         imported_row = batch_rows.find { |row| row.import_status == "imported" }
-        exported_row = imported_row || batch_rows.last
+        exported_row = state[:focus_row]
         live_status = state[:export_status]
 
         if seen_token.blank? || seen_token.to_s != state[:seen_token]

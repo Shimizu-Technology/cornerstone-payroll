@@ -96,6 +96,97 @@ RSpec.describe "Books RLS isolation and guards", :rls, type: :model do
     end
   end
 
+  it "enforces allowed import_status transitions in the database trigger" do
+    TenantScope.as_system(reason: "Spec") do
+      _account, _choice, entry, _event, _setting, _journal_no, batch, batch_entry = @a[:rows]
+      actor_id = @a[:actor].id
+
+      # Allowed: downloaded -> never_arrived
+      expect do
+        connection.execute(<<~SQL)
+          UPDATE books_export_batch_entries
+          SET import_status = 'never_arrived', import_status_updated_by_user_id = #{actor_id},
+              import_status_updated_by_name = 'Sample Signer', import_status_updated_at = now()
+          WHERE id = #{batch_entry.id}
+        SQL
+      end.not_to raise_error
+
+      # Refused from never_arrived: back to downloaded, to never_arrived again, or to not_sent.
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute(<<~SQL)
+          UPDATE books_export_batch_entries
+          SET import_status = 'downloaded', import_status_updated_by_user_id = NULL,
+              import_status_updated_by_name = NULL, import_status_updated_at = NULL
+          WHERE id = #{batch_entry.id}
+        SQL
+      end
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute("UPDATE books_export_batch_entries SET import_status = 'never_arrived' WHERE id = #{batch_entry.id}")
+      end
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute("UPDATE books_export_batch_entries SET import_status = 'not_sent' WHERE id = #{batch_entry.id}")
+      end
+
+      # Allowed: never_arrived -> imported
+      expect { connection.execute("UPDATE books_export_batch_entries SET import_status = 'imported' WHERE id = #{batch_entry.id}") }.not_to raise_error
+
+      # Refused from imported: to never_arrived or to not_sent.
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute("UPDATE books_export_batch_entries SET import_status = 'never_arrived' WHERE id = #{batch_entry.id}")
+      end
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute("UPDATE books_export_batch_entries SET import_status = 'not_sent' WHERE id = #{batch_entry.id}")
+      end
+
+      # Allowed: imported -> refused
+      expect { connection.execute("UPDATE books_export_batch_entries SET import_status = 'refused', import_note = 'Typo' WHERE id = #{batch_entry.id}") }.not_to raise_error
+
+      # Refused from refused: to never_arrived or to not_sent.
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute("UPDATE books_export_batch_entries SET import_status = 'never_arrived' WHERE id = #{batch_entry.id}")
+      end
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute("UPDATE books_export_batch_entries SET import_status = 'not_sent' WHERE id = #{batch_entry.id}")
+      end
+
+      # Allowed: refused -> downloaded -> not_sent
+      expect do
+        connection.execute(<<~SQL)
+          UPDATE books_export_batch_entries
+          SET import_status = 'downloaded', import_note = NULL, import_status_updated_by_user_id = NULL,
+              import_status_updated_by_name = NULL, import_status_updated_at = NULL
+          WHERE id = #{batch_entry.id}
+        SQL
+      end.not_to raise_error
+      expect do
+        connection.execute(<<~SQL)
+          UPDATE books_export_batch_entries
+          SET import_status = 'not_sent', import_status_updated_by_user_id = #{actor_id},
+              import_status_updated_by_name = 'Sample Signer', import_status_updated_at = now()
+          WHERE id = #{batch_entry.id}
+        SQL
+      end.not_to raise_error
+
+      # Refused from not_sent: final (cannot move to any status or change note).
+      %w[imported refused never_arrived].each do |status|
+        refused(/books_export_batch_entry_status_transition/) do
+          connection.execute("UPDATE books_export_batch_entries SET import_status = '#{status}' WHERE id = #{batch_entry.id}")
+        end
+      end
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute(<<~SQL)
+          UPDATE books_export_batch_entries
+          SET import_status = 'downloaded', import_status_updated_by_user_id = NULL,
+              import_status_updated_by_name = NULL, import_status_updated_at = NULL
+          WHERE id = #{batch_entry.id}
+        SQL
+      end
+      refused(/books_export_batch_entry_status_transition/) do
+        connection.execute("UPDATE books_export_batch_entries SET import_note = 'Changed' WHERE id = #{batch_entry.id}")
+      end
+    end
+  end
+
   it "refuses a second open copy, a copy of another company's payroll, an unbalanced one and a bad chain" do
     TenantScope.as_system(reason: "Spec") do
       _account, choice, entry, event = @a[:rows]

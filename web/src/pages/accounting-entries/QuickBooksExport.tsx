@@ -478,11 +478,19 @@ export function QuickBooksExport({ api, support, readOnly }: {
         setOlderBatches((old) => old.map((item) => (item.id === batch.id ? updated.batch : item)));
         setRefusalBatch(null);
         await reload();
-        const refusedCount = updates.filter((item) => item.status === 'refused').length;
+        const refusedIds = new Set(updates.filter((item) => item.status === 'refused').map((item) => item.signed_entry_id));
+        const refusedCount = refusedIds.size;
+        const retryableRefusedCount = updated.batch.entries.filter(
+          (entry) => refusedIds.has(entry.signed_entry_id) && entry.can_retry,
+        ).length;
         const waitingCount = updates.filter((item) => item.status === 'downloaded').length;
         setNotice({
           text: refusedCount > 0
-            ? `Saved import results: ${refusedCount} ${refusedCount === 1 ? 'entry' : 'entries'} marked refused and ready to retry.`
+            ? retryableRefusedCount === refusedCount
+              ? `Saved import results: ${refusedCount} ${refusedCount === 1 ? 'entry' : 'entries'} marked refused and ready to retry.`
+              : retryableRefusedCount > 0
+                ? `Saved import results: ${refusedCount} entries marked refused (${retryableRefusedCount} ready to retry; check earlier downloads above for the rest).`
+                : `Saved import results: ${refusedCount} ${refusedCount === 1 ? 'entry' : 'entries'} marked refused. Check earlier downloads above before downloading again.`
             : waitingCount > 0
               ? `Saved import results for ${batch.filename}.`
               : `Marked ${batch.filename} as imported into QuickBooks.`,
@@ -538,7 +546,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
         </div>
 
         <p className="mt-2 text-sm text-gray-600">
-          Cornerstone fills the Name column only on Accounts Receivable and Accounts Payable accounts (named Accounts Receivable, Accounts Payable, A/R, or A/P). Renaming a person or business changes the name in later files; because past exported names aren’t saved separately, another person with that shortened name can inherit the plain name in later files.
+          Cornerstone fills the Name column only on Accounts Receivable and Accounts Payable accounts (named Accounts Receivable, Accounts Payable, A/R, or A/P). If two people or businesses share a name, the one added first keeps it and the other gets an ID after it (like #12 or #P12). Renaming either one can change both names in later files, so check the names below before you import.
         </p>
 
         <div role="group" aria-label="Filter signed entries"
@@ -1135,6 +1143,14 @@ function repeatConfirmationText(
     const num = entry.journal_number ?? 'earlier download';
     return `Yes, include ${title} (${num}) again — a file was started earlier and marked never arrived, and I checked QuickBooks first.`;
   }
+  if (entry.export_status === 'downloaded') {
+    const num = entry.journal_number ?? 'earlier download';
+    const who = entry.latest_export?.by ? ` by ${entry.latest_export.by}` : '';
+    if (edition === 'quickbooks_online') {
+      return `Yes, include ${title} (${num}) again — an earlier download${who} was never marked; it uses the same journal number so QuickBooks Online can warn about a repeat.`;
+    }
+    return `Yes, include ${title} (${num}) again — an earlier download${who} was never marked, and QuickBooks Desktop does not block duplicate journal numbers, so I checked QuickBooks first.`;
+  }
   if (entry.export_status !== 'not_exported') {
     const num = entry.journal_number ?? 'earlier download';
     if (edition === 'quickbooks_online') {
@@ -1180,11 +1196,16 @@ function exportStatusLine(entry: ExportableEntry) {
     case 'not_exported':
       return `Signed ${signerDate(entry.signed_at)} by ${entry.signed_by} · Not downloaded yet`;
     case 'downloaded':
-      return `Already in a file (${entry.journal_number})${entry.latest_export ? ` · Downloaded ${signerDate(entry.latest_export.at)} by ${entry.latest_export.by}` : ''}`;
+      return `Already in a file (${entry.journal_number})${entry.latest_export ? ` · Downloaded ${signerDate(entry.latest_export.at)} by ${entry.latest_export.by} (never marked)` : ''}`;
     case 'imported':
       return `Imported into QuickBooks (${entry.journal_number})`;
-    case 'refused':
-      return `QuickBooks refused (${entry.journal_number}) — ready to retry${entry.latest_export?.import_note ? ` · ${entry.latest_export.import_note}` : ''}`;
+    case 'refused': {
+      const priorBlocksRetry = (entry.prior_revision_exports ?? []).some(
+        (item) => !(item.all_refused ?? item.import_status === 'refused'),
+      );
+      const suffix = priorBlocksRetry ? ' — check the earlier version below before downloading again' : ' — ready to retry';
+      return `QuickBooks refused (${entry.journal_number})${suffix}${entry.latest_export?.import_note ? ` · ${entry.latest_export.import_note}` : ''}`;
+    }
     case 'never_arrived':
       return entry.latest_export
         ? `A file was started by ${entry.latest_export.by} on ${signerDate(entry.latest_export.at)}. ${entry.latest_export.import_status_updated_by ?? 'Someone'} said it never arrived. Check QuickBooks before you download again.`

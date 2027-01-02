@@ -557,8 +557,8 @@ describe('QuickBooksExport', () => {
       render(<QuickBooksExport api={api} support={false} readOnly={false} />);
       await screen.findByText('waiting.csv');
 
-      // Mentions renaming a person once on the page.
-      expect(screen.getAllByText(/renaming a person.*changes the name in later files/i)).toHaveLength(1);
+      // Mentions duplicate-name IDs and renaming once on the page.
+      expect(screen.getAllByText(/If two people or businesses share a name, the one added first keeps it and the other gets an ID after it \(like #12 or #P12\)\. Renaming either one can change both names in later files, so check the names below before you import\./i)).toHaveLength(1);
 
       // Not-sent batch uses "Started" (not "Downloaded"); waiting batch offers "I never got this file" with confirmation dialog.
       expect(screen.getByText(/Started .* by Sample Signer/)).toBeTruthy();
@@ -655,6 +655,87 @@ describe('QuickBooksExport', () => {
 
       await waitFor(() => expect(screen.getByText(/Tick it again: this page was refreshed/i)).toBeTruthy());
       expect(screen.queryByText(/no longer available/i)).toBeNull();
+    });
+
+    it('never says ready to retry when retry is blocked and names an earlier unmarked download on the row and tick', async () => {
+      const unmarkedEntry = makeEntry({
+        id: 30,
+        journal_number: 'PR-0001',
+        export_status: 'downloaded',
+        export_count: 2,
+        seen_token: 'tok-30',
+        latest_export: {
+          batch_id: 80, edition: 'quickbooks_online', by: 'Sample Signer', at: '2026-01-09T03:00:00Z',
+          import_status: 'downloaded', import_note: null,
+          import_status_updated_by: null, import_status_updated_at: null, re_export: false,
+        },
+      });
+      const refusedWithPriorEntry = makeEntry({
+        id: 31,
+        pay_period_id: 131,
+        pay_date: '2026-01-15',
+        date: '2026-01-15',
+        journal_number: 'PR-0002',
+        export_status: 'refused',
+        export_count: 1,
+        seen_token: 'tok-31',
+        prior_revision_exports: [{
+          signed_entry_id: 29, journal_number: 'PR-0001', import_status: 'downloaded',
+          all_refused: false, by: 'Sample Signer', at: '2026-01-09T03:00:00Z',
+        }],
+      });
+      const blockedBatch = makeBatch({
+        id: 81,
+        filename: 'second-try.csv',
+        entries: [{
+          ...makeBatch().entries[0],
+          signed_entry_id: 31,
+          journal_number: 'PR-0002',
+          import_status: 'downloaded',
+          can_retry: false,
+        }],
+      });
+      const savedBlockedBatch = makeBatch({
+        id: 81,
+        filename: 'second-try.csv',
+        entries: [{
+          ...makeBatch().entries[0],
+          signed_entry_id: 31,
+          journal_number: 'PR-0002',
+          import_status: 'refused',
+          can_retry: false,
+        }],
+      });
+
+      const exportsFn = vi.fn(async () => ({
+        edition: 'quickbooks_online' as const,
+        can_export: true,
+        signed_entries: [unmarkedEntry, refusedWithPriorEntry],
+        batches: [blockedBatch],
+      }));
+      const updateImportStatus = vi.fn(async () => ({ batch: savedBlockedBatch }));
+      const api = { exports: exportsFn, updateImportStatus, downloadExport: vi.fn(), saveEdition: vi.fn() } as unknown as BooksApi;
+
+      render(<QuickBooksExport api={api} support={false} readOnly={false} />);
+      await screen.findByText('second-try.csv');
+
+      // Row for refused entry whose earlier version was never marked must NOT say "ready to retry".
+      expect(screen.queryByText(/ready to retry/i)).toBeNull();
+
+      // Switch to All signed, tick the unmarked entry -> row and tick both name the unmarked earlier download.
+      fireEvent.click(screen.getByRole('button', { name: /All signed/ }));
+      expect(screen.getByText(/Downloaded .* by Sample Signer.*never marked/i)).toBeTruthy();
+      fireEvent.click(screen.getAllByRole('checkbox')[0]);
+      expect(screen.getByLabelText(/Yes, include Jan 8, 2026 payday \(PR-0001\) again.*Sample Signer.*never marked/i)).toBeTruthy();
+
+      // Save a refusal where can_retry is false -> save notice must NOT say "ready to retry".
+      fireEvent.click(screen.getByRole('button', { name: 'QuickBooks refused some' }));
+      const dialog = screen.getByRole('dialog', { name: 'QuickBooks import results' });
+      fireEvent.click(within(dialog).getByLabelText('QuickBooks refused'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save results' }));
+
+      await waitFor(() => expect(screen.getByText(/Saved import results: 1 entry marked refused\./i)).toBeTruthy());
+      expect(screen.queryByText(/ready to retry/i)).toBeNull();
     });
   });
 });

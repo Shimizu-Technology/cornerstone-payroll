@@ -132,6 +132,25 @@ module BooksExportGuards
           RAISE EXCEPTION 'books_export_batch_entry_kept: only the QuickBooks import status and note may change'
             USING ERRCODE = 'check_violation';
         END IF;
+        IF OLD.import_status = 'not_sent' THEN
+          RAISE EXCEPTION 'books_export_batch_entry_status_transition: not_sent is final'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.import_status = 'not_sent'
+          AND OLD.import_status <> 'downloaded'
+          AND COALESCE(current_setting('app.books_export_abort_unsent', true), '') <> 'true' THEN
+          RAISE EXCEPTION 'books_export_batch_entry_status_transition: only a downloaded row can be marked not_sent'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.import_status = 'never_arrived' AND OLD.import_status <> 'downloaded' THEN
+          RAISE EXCEPTION 'books_export_batch_entry_status_transition: only a downloaded row can be marked never_arrived'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF OLD.import_status = 'never_arrived'
+          AND NEW.import_status NOT IN ('imported', 'refused', 'not_sent') THEN
+          RAISE EXCEPTION 'books_export_batch_entry_status_transition: a never_arrived row can only be corrected to imported or refused'
+            USING ERRCODE = 'check_violation';
+        END IF;
         RETURN NEW;
       END;
       $$;

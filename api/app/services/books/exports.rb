@@ -197,15 +197,45 @@ module Books
       end
 
       # Recheck under lock that nobody marked this batch (e.g. "I never got this file")
-      # while the second payroll verification was running.
-      Write.call(user: user, company: company) do |_actor, locked, _switch|
-        changed_status = BooksExportBatchEntry.where(company_id: locked.id, export_batch_id: download.batch.id)
-          .where.not(import_status: "downloaded")
-          .exists?
-        if changed_status
-          names = copies.map { |copy| labels[copy.id] }.uniq.join(", ")
-          raise Write::Conflict, "#{names}: This download's status changed before the file was sent. No file was sent — reload and check Recent downloads."
+      # while the second payroll verification was running. Because the server never
+      # sent the file, mark the whole batch not_sent inside the lock and log what
+      # mark was overwritten before refusing.
+      aborted_before_send = Write.call(user: user, company: company) do |actor, locked, switch|
+        rows = BooksExportBatchEntry.where(company_id: locked.id, export_batch_id: download.batch.id).order(:id).to_a
+        changed = rows.reject { |row| row.import_status == "downloaded" }
+        next false if changed.empty?
+
+        prior_marks = changed.map do |row|
+          {
+            journal_number: row.journal_number,
+            status: row.import_status,
+            by: row.import_status_updated_by_name,
+            at: row.import_status_updated_at&.iso8601
+          }
         end
+        ActiveRecord::Base.connection.execute("SET LOCAL app.books_export_abort_unsent = 'true'")
+        now = Time.current
+        rows.each do |row|
+          next if row.import_status == "not_sent"
+
+          row.update!(
+            import_status: "not_sent",
+            import_note: "No file was sent: download status changed before the file was sent.",
+            import_status_updated_by: actor,
+            import_status_updated_by_name: actor.name,
+            import_status_updated_at: now
+          )
+        end
+        Write.audit!(actor, locked, switch, "books_export_batch#aborted_not_sent", download.batch,
+          subject: "No file was sent for #{download.batch.filename}",
+          edition: download.batch.edition,
+          reason: "status_changed_before_send",
+          prior_marks: prior_marks)
+        true
+      end
+      if aborted_before_send
+        names = copies.map { |copy| labels[copy.id] }.uniq.join(", ")
+        raise Write::Conflict, "#{names}: This download's status changed before the file was sent. No file was sent — reload and check Recent downloads."
       end
 
       download
@@ -398,13 +428,22 @@ module Books
       list.each_with_object({}) do |copy, out|
         sent_rows = rows_by_entry[copy.id] || []
         latest = sent_rows.last
+        imported_row = sent_rows.find { |row| row.import_status == "imported" }
+        all_refused = sent_rows.any? && sent_rows.all? { |row| row.import_status == "refused" }
+        unmarked_row = sent_rows.reverse.find { |row| row.import_status == "downloaded" }
+        never_arrived_row = sent_rows.reverse.find { |row| row.import_status == "never_arrived" }
         status = if sent_rows.empty?
           "not_exported"
-        elsif sent_rows.any? { |row| row.import_status == "imported" }
+        elsif imported_row
           "imported"
+        elsif all_refused
+          "refused"
+        elsif unmarked_row
+          "downloaded"
         else
-          latest.import_status
+          "never_arrived"
         end
+        focus = imported_row || unmarked_row || never_arrived_row || latest
 
         prior_siblings = (siblings_by_identity[identity_key(copy)] || []).reject { |s| s.id == copy.id }.sort_by(&:id)
         prior_raw_rows = []
@@ -415,28 +454,28 @@ module Books
 
           prior_raw_rows.concat(s_rows)
           s_latest = s_rows.last
-          all_refused = s_rows.all? { |row| row.import_status == "refused" }
-          imported_row = s_rows.find { |row| row.import_status == "imported" }
-          unmarked_row = s_rows.reverse.find { |row| row.import_status == "downloaded" }
-          never_arrived_row = s_rows.reverse.find { |row| row.import_status == "never_arrived" }
-          s_status = if imported_row
+          s_all_refused = s_rows.all? { |row| row.import_status == "refused" }
+          s_imported = s_rows.find { |row| row.import_status == "imported" }
+          s_unmarked = s_rows.reverse.find { |row| row.import_status == "downloaded" }
+          s_never_arrived = s_rows.reverse.find { |row| row.import_status == "never_arrived" }
+          s_status = if s_imported
             "imported"
-          elsif all_refused
+          elsif s_all_refused
             "refused"
-          elsif unmarked_row
+          elsif s_unmarked
             "downloaded"
           else
             "never_arrived"
           end
-          focus_row = imported_row || unmarked_row || never_arrived_row || s_latest
+          focus_row = s_imported || s_unmarked || s_never_arrived || s_latest
           prior_revisions << {
             signed_entry_id: sibling.id,
             journal_number: s_latest.journal_number,
             import_status: s_status,
-            all_refused: all_refused,
+            all_refused: s_all_refused,
             by: focus_row.export_batch.downloaded_by_name,
-            marked_by: never_arrived_row&.import_status_updated_by_name,
-            marked_at: never_arrived_row&.import_status_updated_at&.iso8601,
+            marked_by: s_never_arrived&.import_status_updated_by_name,
+            marked_at: s_never_arrived&.import_status_updated_at&.iso8601,
             updated_by: focus_row.import_status_updated_by_name,
             at: focus_row.export_batch.created_at.iso8601
           }
@@ -450,16 +489,17 @@ module Books
           export_status: status,
           export_count: sent_rows.size,
           seen_token: token,
-          latest_export: latest && {
-            batch_id: latest.export_batch_id,
-            edition: latest.export_batch.edition,
-            by: latest.export_batch.downloaded_by_name,
-            at: latest.export_batch.created_at.iso8601,
-            import_status: latest.import_status,
-            import_note: latest.import_note,
-            import_status_updated_by: latest.import_status_updated_by_name,
-            import_status_updated_at: latest.import_status_updated_at&.iso8601,
-            re_export: latest.re_export
+          focus_row: focus,
+          latest_export: focus && {
+            batch_id: focus.export_batch_id,
+            edition: focus.export_batch.edition,
+            by: focus.export_batch.downloaded_by_name,
+            at: focus.export_batch.created_at.iso8601,
+            import_status: focus.import_status,
+            import_note: focus.import_note,
+            import_status_updated_by: focus.import_status_updated_by_name,
+            import_status_updated_at: focus.import_status_updated_at&.iso8601,
+            re_export: focus.re_export
           },
           sent_rows: sent_rows,
           prior_revision_exports: prior_revisions
@@ -705,8 +745,17 @@ module Books
           unmarked_prior = state[:prior_revision_exports].reject { |item| item[:all_refused] }
           if unmarked_prior.any?
             nums = unmarked_prior.map { |item| item[:journal_number] }.uniq.join(", ")
+            if unmarked_prior.any? { |item| item[:import_status] == "downloaded" }
+              raise AlreadyExported.new(
+                "#{label} can't be retried here because earlier version #{nums} had a download that was never marked. Pick and confirm it from the list above after checking QuickBooks.",
+                entries: [ id ]
+              )
+            end
+
+            na = unmarked_prior.find { |item| item[:import_status] == "never_arrived" }
+            warning = never_arrived_warning(started_by: na[:by], started_at: na[:at], marked_by: na[:marked_by])
             raise AlreadyExported.new(
-              "#{label} can't be retried here because earlier version #{nums} had a download that was never marked. Pick and confirm it from the list above after checking QuickBooks.",
+              "#{label} can't be retried here because earlier version #{nums} was marked never arrived: #{warning} Pick and confirm it from the list above.",
               entries: [ id ]
             )
           end
@@ -721,7 +770,7 @@ module Books
           label = payday_label(copy, periods[copy.pay_period_id])
           state = live_states.fetch(id)
           prior_same = state[:sent_rows]
-          latest_same = prior_same.last
+          focus_same = state[:focus_row]
           prior_rev = state[:prior_revision_exports]
           confirmed = requested.fetch(id)[:confirmed]
 
@@ -730,11 +779,11 @@ module Books
               id: id,
               reason: :same_entry,
               label: label,
-              journal_number: latest_same.journal_number,
-              by: latest_same.export_batch.downloaded_by_name,
-              at: latest_same.export_batch.created_at,
-              import_status: latest_same.import_status,
-              marked_by: latest_same.import_status_updated_by_name
+              journal_number: focus_same.journal_number,
+              by: focus_same.export_batch.downloaded_by_name,
+              at: focus_same.export_batch.created_at,
+              import_status: focus_same.import_status,
+              marked_by: focus_same.import_status_updated_by_name
             }
           elsif !confirmed && prior_rev.any?
             unconfirmed << {
@@ -790,7 +839,7 @@ module Books
 
     def stale_token_message(label:, state:)
       sent_rows = state[:sent_rows]
-      latest_row = sent_rows.last
+      focus_row = state[:focus_row]
       imported_row = sent_rows.find { |row| row.import_status == "imported" }
       imported_prior = state[:prior_revision_exports].find { |item| item[:import_status] == "imported" }
 
@@ -800,19 +849,19 @@ module Books
       elsif imported_prior
         who = imported_prior[:updated_by]
         "#{label}: earlier version #{imported_prior[:journal_number]} is now marked imported#{who ? " by #{who}" : ''} since you loaded this page"
-      elsif latest_row
-        if latest_row.import_status == "refused"
-          who = latest_row.import_status_updated_by_name
-          "#{label} (#{latest_row.journal_number}) was marked refused#{who ? " by #{who}" : ''} since you loaded this page"
-        elsif latest_row.import_status == "never_arrived"
+      elsif focus_row
+        if focus_row.import_status == "refused"
+          who = focus_row.import_status_updated_by_name
+          "#{label} (#{focus_row.journal_number}) was marked refused#{who ? " by #{who}" : ''} since you loaded this page"
+        elsif focus_row.import_status == "never_arrived"
           warning = never_arrived_warning(
-            started_by: latest_row.export_batch.downloaded_by_name,
-            started_at: latest_row.export_batch.created_at,
-            marked_by: latest_row.import_status_updated_by_name
+            started_by: focus_row.export_batch.downloaded_by_name,
+            started_at: focus_row.export_batch.created_at,
+            marked_by: focus_row.import_status_updated_by_name
           )
-          "#{label} (#{latest_row.journal_number}): #{warning}"
+          "#{label} (#{focus_row.journal_number}): #{warning}"
         else
-          "#{label} (#{latest_row.journal_number}) was downloaded by #{latest_row.export_batch.downloaded_by_name} since you loaded this page"
+          "#{label} (#{focus_row.journal_number}) was downloaded by #{focus_row.export_batch.downloaded_by_name} since you loaded this page"
         end
       elsif state[:prior_revision_exports].any?
         nums = state[:prior_revision_exports].map { |item| item[:journal_number] }.uniq.join(", ")

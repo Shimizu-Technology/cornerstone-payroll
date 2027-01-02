@@ -181,6 +181,28 @@ async function mockExportFlow(page: Page, options: {
       const batchId = Number(statusMatch[1]);
       const batch = [...batches, ...olderBatches].find((b) => b.id === batchId)!;
       const body = req.postDataJSON();
+      if (body.mark_never_arrived) {
+        for (const row of batch.entries) {
+          if (row.import_status === 'downloaded') {
+            row.import_status = 'never_arrived';
+            row.import_note = null;
+            row.import_status_updated_by = 'Second Signer';
+            row.import_status_updated_at = '2026-01-16T03:00:00Z';
+            row.can_retry = false;
+            const item = entries.find((e) => e.id === row.signed_entry_id);
+            if (item) {
+              item.export_status = 'never_arrived';
+              item.seen_token = `tok-${item.id}-na-${batchId}`;
+              if (item.latest_export) {
+                item.latest_export.import_status = 'never_arrived';
+                item.latest_export.import_status_updated_by = 'Second Signer';
+                item.latest_export.import_status_updated_at = '2026-01-16T03:00:00Z';
+              }
+            }
+          }
+        }
+        return json(route, { batch });
+      }
       if (body.mark_waiting_imported) {
         for (const row of batch.entries) {
           if (row.import_status === 'downloaded') {
@@ -380,6 +402,39 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
 
       await expect(page.getByText(/Signature withdrawn/)).toBeVisible();
       expect(getWithdrawAcknowledged()).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+    });
+
+    test('confirms "I never got this file", keeps the download counted with repeat tick, and corrects it without returning to waiting', async ({ page }) => {
+      await mockExportFlow(page);
+      await page.goto('/accounting-entries?view=export');
+
+      // Download the first entry so a waiting batch appears under Recent downloads.
+      await page.getByRole('checkbox').first().check();
+      await page.getByRole('button', { name: /Download QuickBooks Online file/ }).click();
+      await expect(page.getByText(/Downloaded quickbooks-online-journals-2026-01-15\.csv/)).toBeVisible();
+
+      // Click "I never got this file" -> confirm dialog shows exact warning text.
+      await page.getByRole('button', { name: 'I never got this file' }).click();
+      const confirmDialog = page.getByRole('dialog', { name: 'I never got this file' });
+      await expect(confirmDialog.getByText(/Only choose this if the file never reached you\. If it is in your Downloads folder, or someone brought it into QuickBooks, don[’']t choose this\./)).toBeVisible();
+      await confirmDialog.getByRole('button', { name: 'I never got this file' }).click();
+
+      // Entry remains counted as an earlier download and requires repeat confirmation when ticked.
+      await expect(page.getByText(/A file was started by .*Second Signer said it never arrived\. Check QuickBooks before you download again\./).first()).toBeVisible();
+      await page.getByRole('checkbox').first().check();
+      await expect(page.getByRole('button', { name: /Download QuickBooks Online file/ })).toBeDisabled();
+      await expect(page.getByLabel(/Yes, include Jan 8, 2026 payday \(PR-0001\) again/)).toBeVisible();
+
+      // Correcting from Recent downloads offers only Imported and QuickBooks refused (no Not imported yet).
+      await page.getByRole('button', { name: 'Correct result' }).click();
+      const resultsDialog = page.getByRole('dialog', { name: 'QuickBooks import results' });
+      await expect(resultsDialog.getByLabel('Imported')).toBeVisible();
+      await expect(resultsDialog.getByLabel('QuickBooks refused')).toBeVisible();
+      await expect(resultsDialog.getByLabel('Not imported yet')).toHaveCount(0);
+      await resultsDialog.getByLabel('Imported').check();
+      await resultsDialog.getByRole('button', { name: 'Save results' }).click();
+      await expect(page.getByText(/Marked quickbooks-online-journals-2026-01-15\.csv as imported into QuickBooks\./)).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
     });
   });

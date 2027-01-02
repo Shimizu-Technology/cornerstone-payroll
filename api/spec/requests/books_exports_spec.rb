@@ -923,6 +923,76 @@ RSpec.describe "Books QuickBooks exports", type: :request do
       api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy_race))
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["error"]).to include("Jan 15, 2026 payday")
+
+      # Round 5 item 2: the unsent batch does not keep the person's mark — it is marked not_sent and logs the prior mark.
+      aborted_batch = BooksExportBatch.where(company: company).order(:id).last
+      expect(aborted_batch.batch_entries.sole.import_status).to eq("not_sent")
+      abort_log = AuditLog.where(company: company, action: "books_export_batch#aborted_not_sent", record_id: aborted_batch.id).sole
+      expect(abort_log.metadata["prior_marks"]).to contain_exactly(
+        include("status" => "never_arrived", "by" => "Second Signer")
+      )
+    end
+
+    it "ranks an earlier unmarked or never-arrived file ahead of a newer refused one, and says never arrived on prior-version retry refusal" do
+      # Case 1: Batch 1 downloaded (never marked), Batch 2 refused -> entry still surfaces the unmarked file, not refused.
+      period1 = simple_books_run(0)
+      copy1 = sign_books_entry!(period1)
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy1))
+      expect(response).to have_http_status(:ok)
+      batch1_id = response.headers["X-Books-Export-Batch-Id"].to_i
+
+      api_call(:post, "exports", user: second_staff, edition: "quickbooks_online", entries: export_entries_param(copy1, confirmed: true))
+      expect(response).to have_http_status(:ok)
+      batch2_id = response.headers["X-Books-Export-Batch-Id"].to_i
+      api_call(:post, "exports/#{batch2_id}/import_status", entries: [ { signed_entry_id: copy1.id, status: "refused", note: "Typo" } ])
+      expect(response).to have_http_status(:ok)
+
+      row1 = fetched_entry(copy1.id)
+      expect(row1["export_status"]).to eq("downloaded")
+      expect(row1.dig("latest_export", "batch_id")).to eq(batch1_id)
+      expect(row1.dig("latest_export", "by")).to eq("Sample Signer")
+
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Checking", seen_token: row1.fetch("seen_token"))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to match(/nobody has said whether it was imported/i)
+      expect(response.parsed_body["error"]).not_to match(/marked refused/i)
+
+      # Case 2: Batch 1 never_arrived, Batch 2 refused -> entry surfaces never_arrived, not refused.
+      period2 = simple_books_run(7)
+      copy2 = sign_books_entry!(period2)
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy2))
+      na_batch1_id = response.headers["X-Books-Export-Batch-Id"].to_i
+      api_call(:post, "exports/#{na_batch1_id}/import_status", user: second_staff, mark_never_arrived: true)
+      expect(response).to have_http_status(:ok)
+
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy2, confirmed: true))
+      na_batch2_id = response.headers["X-Books-Export-Batch-Id"].to_i
+      api_call(:post, "exports/#{na_batch2_id}/import_status", entries: [ { signed_entry_id: copy2.id, status: "refused" } ])
+      expect(response).to have_http_status(:ok)
+
+      row2 = fetched_entry(copy2.id)
+      expect(row2["export_status"]).to eq("never_arrived")
+      expect(row2.dig("latest_export", "batch_id")).to eq(na_batch1_id)
+
+      api_call(:post, "signed_entries/#{copy2.id}/withdraw", reason: "Checking", seen_token: row2.fetch("seen_token"))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("A file was started by Sample Signer on", "Second Signer said it never arrived")
+      expect(response.parsed_body["error"]).not_to match(/marked refused/i)
+
+      # Case 3: Earlier version was marked never_arrived; retrying a refused download of the new version says "never arrived", not "never marked".
+      api_call(:post, "signed_entries/#{copy2.id}/withdraw", reason: "Fixing", seen_token: row2.fetch("seen_token"), acknowledge_exported: true)
+      expect(response).to have_http_status(:ok)
+      copy2_v2 = sign_books_entry!(period2)
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy2_v2, confirmed: true))
+      expect(response).to have_http_status(:ok)
+      v2_batch_id = response.headers["X-Books-Export-Batch-Id"].to_i
+      api_call(:post, "exports/#{v2_batch_id}/import_status", entries: [ { signed_entry_id: copy2_v2.id, status: "refused" } ])
+
+      api_call(:post, "exports", edition: "quickbooks_online", retry_batch_id: v2_batch_id,
+        entries: export_entries_param(copy2_v2))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("never arrived")
+      expect(response.parsed_body["error"]).not_to include("never marked")
     end
   end
 end

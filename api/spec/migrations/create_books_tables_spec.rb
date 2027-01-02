@@ -27,6 +27,7 @@ RSpec.describe "Books migrations" do
   def shape
     connection.select_rows(<<~SQL)
       SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid::regclass::text LIKE 'books_%' AND NOT tgisinternal
+      UNION ALL SELECT 'pg_proc', proname, pg_get_functiondef(oid) FROM pg_proc WHERE proname LIKE 'protect_books%'
       UNION ALL SELECT tablename, policyname, qual || with_check FROM pg_policies WHERE tablename LIKE 'books_%'
       UNION ALL SELECT tablename, indexname, indexdef FROM pg_indexes WHERE tablename LIKE 'books_%'
       UNION ALL SELECT conrelid::regclass::text, conname, contype::text FROM pg_constraint WHERE conrelid::regclass::text LIKE 'books_%'
@@ -36,7 +37,7 @@ RSpec.describe "Books migrations" do
 
   it "rolls back and reapplies the switch key and all eight tables" do
     before = shape
-    expect(before.map(&:first).uniq).to match_array(tables)
+    expect(before.map(&:first).uniq - [ "pg_proc" ]).to match_array(tables)
     migrations.reverse_each { |migration| run(migration, :down) }
     expect(connection.tables & tables).to be_empty
     expect(connection.select_value("SELECT count(*) FROM pg_proc WHERE proname LIKE 'protect_books%'")).to eq(0)
