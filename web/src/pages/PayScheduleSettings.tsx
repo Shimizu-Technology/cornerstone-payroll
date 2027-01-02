@@ -1048,8 +1048,11 @@ export function PayScheduleSettings() {
   const formOpen = editing || needsConfirmation || hasChanges || !canConfigure;
   // The bar stays on screen only while there is something to save.
   const barFixed = formOpen && canConfigure && canSave;
+  // The last day to send hours, and when an exception ends, can move a payday
+  // off a closed day too.
   const showPaydayPreview = canConfigure && isIsoDate(form.effective_on) && hasChanges
-    && (scheduleChanged || form.effective_on !== savedForm.effective_on);
+    && (scheduleChanged || (['effective_on', 'time_tracking_cutoff_rule', 'time_tracking_cutoff_days', 'payday_exception_ends_on'] as const)
+      .some(field => form[field] !== savedForm[field]));
   const savedPaydayShape: PaydayShape = {
     period_rule: current.pay_schedule.period_rule,
     period_start_weekday: current.pay_schedule.period_start_weekday ?? 0,

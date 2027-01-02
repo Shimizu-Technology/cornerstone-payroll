@@ -158,7 +158,8 @@ module Api
           semimonthly_weekday: "Choose the payday weekday.",
           semimonthly_first_ordinal: "Choose the first payday of the month.",
           semimonthly_second_ordinal: "Choose a second payday at least two weeks after the first.",
-          pay_date_rule: "Choose a pay-date rule that works with these pay periods."
+          pay_date_rule: "Choose a pay-date rule that works with these pay periods.",
+          time_tracking_cutoff_rule: "Choose the last day to send hours."
         }.freeze
         # Long enough for six twice-a-month paydays.
         PREVIEW_WINDOW = 130.days

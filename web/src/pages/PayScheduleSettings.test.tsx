@@ -457,6 +457,17 @@ describe('changing a confirmed schedule', () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Calendar days before', '3', { time_tracking_cutoff_days: 3 }],
+    ['Last day to send hours', 'after_previous_regular_payday', { time_tracking_cutoff_rule: 'after_previous_regular_payday' }],
+  ])('previews a change to only "%s", which can move a payday off a closed day', async (label, value, sent) => {
+    mocks.paydayPreview.mockResolvedValue(preview);
+    await openPage();
+    change(label, value);
+    expect(await screen.findByRole('region', { name: 'Paydays before and after this change' })).toBeTruthy();
+    await waitFor(() => expect(mocks.paydayPreview).toHaveBeenLastCalledWith(expect.objectContaining(sent), expect.anything()));
+  });
+
   it('previews what a save would send, without the free text people typed', async () => {
     mocks.isSuperAdmin = true;
     const user = userEvent.setup();

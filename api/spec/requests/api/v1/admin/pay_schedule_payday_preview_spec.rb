@@ -101,6 +101,10 @@ RSpec.describe "GET /api/v1/admin/pay_schedule_settings/payday_preview", type: :
     expect(body["reason"]).to include("known period start date")
     expect(body["current_paydays"]).not_to be_empty
 
+    unknown = body_for(change(time_tracking_cutoff_rule: "whenever"))
+    expect(unknown["proposed_paydays"]).to eq([])
+    expect(unknown["reason"]).to include("last day to send hours")
+
     manual = body_for(change(period_rule: "manual", pay_date_rule: "manual"))
     expect(manual["proposed_paydays"]).to eq([])
     expect(manual["reason"]).to include("set by hand")
