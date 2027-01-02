@@ -281,6 +281,7 @@ describe('Intake review fixes (#991 R1)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Merge into Dana Synthetic (existing)' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge into a different client' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('searchbox'));
     const options = await within(screen.getByRole('dialog')).findByRole('list', { name: 'Matching clients' });
     expect(within(options).getAllByRole('button').map((button) => button.textContent)).toEqual(['Bea Sample']);
     expect(mocks.practice.listClients).toHaveBeenCalledWith(expect.objectContaining({ client_type: 'individual', archived: 'active' }), expect.any(AbortSignal));

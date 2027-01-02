@@ -51,7 +51,7 @@ const server = {
 };
 const answer = (lanes: TaxBoardLane[], counted = true) => {
   const total = lanes.reduce((sum, entry) => sum + entry.total, 0);
-  const counts = { open: server.open ?? total, late: 0, due_three_weeks: 0, mine: 0, to_review: 0, nobody: 0, unpaid: 0, finished: 0, by_stage: server.byStage };
+  const counts = { open: server.open ?? total, late: 0, due_thirty_days: 0, mine: 0, to_review: 0, nobody: 0, unpaid: 0, finished: 0, by_stage: server.byStage };
   return { lanes, meta: { per_lane: 2, max_per_lane: 6, total, ...(counted ? { counts } : {}) } };
 };
 const boardReads = () => mocks.get.mock.calls.filter(([path]) => String(path).endsWith('/returns/board')).map(([, params]) => params as Params);

@@ -18,10 +18,10 @@ export function canOpenPayrollLetters(user?: { role: string; capabilities: reado
   return user?.role !== 'tax_only' && user?.role !== 'client' && user?.capabilities.includes('payroll_operations') === true;
 }
 
-export const TAX_LETTER_ROUTING = 'If one letter covers both, log each part where it belongs and add the payroll letter reference here.';
+export const TAX_LETTER_ROUTING = 'If one letter covers both, log it in both.';
 
 export const LETTER_AGENCIES: Record<string, string> = {
-  guam_drt: 'DRT', guam: 'DRT', irs: 'IRS', federal: 'IRS', ssa: 'Social Security', guam_dol: 'Guam DOL', both: 'DRT and IRS', other: 'Other agency',
+  guam_drt: 'Guam DRT', guam: 'Guam DRT', irs: 'IRS', federal: 'IRS', ssa: 'Social Security', guam_dol: 'Guam DOL', both: 'Guam DRT and IRS', other: 'Other agency',
 };
 export const TAX_STAGES_PATH = '/tax/stages';
 export const TAX_SERVICE_TYPES_PATH = '/tax/service-types';
@@ -365,6 +365,11 @@ export const COPY_DELIVERY_LABELS: Record<TaxCopyDeliveryChannel, string> = {
   email: 'By email', portal: 'In the client portal', in_person: 'In person', mail: 'By mail',
 };
 
+/** "Filed Feb 3, 2027", once it is. A rejected return still has to be filed, so it says nothing. */
+export function returnFiledText(item: { filed_at?: string | null; filing_status?: string | null }): string {
+  return item.filed_at && item.filing_status !== 'rejected' ? `Filed ${formatGuamDate(item.filed_at)}` : '';
+}
+
 /** A due date is a calendar day in Guam time (noted once per page subtitle). */
 export function guamDueLabel(day?: string | null): string {
   const label = formatDate(day);
@@ -524,7 +529,7 @@ export function billResult(taxReturn: TaxReturnDetail): string | undefined {
     case 'sent':
       if (!last.test_capture) return `Bill sent to ${name} on ${date}.`;
       return 'Test email recorded.';
-    case 'printed': return `Printed on ${date}.`;
+    case 'printed': return `Printed on ${date} to give to ${name}.`;
     case 'pending':
       if (last.test_capture) return shown ? `Shown to ${name}. Test email queued.` : 'Test bill email queued.';
       return shown ? `Shown to ${name}. Email queued.` : `Bill email to ${name} queued.`;
@@ -787,7 +792,7 @@ export const AUDIT_CATEGORY_LABELS: Record<string, string> = {
 export const AUDIT_OUTCOME_LABELS: Record<string, string> = { success: 'Allowed', denied: 'Refused', error: 'Failed' };
 
 /** Said once wherever staff look for a place to type the number. */
-export const SSN_NOT_KEPT = 'The app doesn’t keep Social Security numbers. Enter the number in your tax software; the client’s own papers, like a W-2, go under Documents on their return.';
+export const SSN_NOT_KEPT = 'Don’t type Social Security numbers here. They stay in your tax software.';
 
 const DIGIT_RUN = /\d(?:[\s.\u2010-\u2015\u2212-]*\d)*/g;
 // 123-45-6789 or 12-3456789 as far as it has been typed (no phone number is written that way), inside a longer run of digits.

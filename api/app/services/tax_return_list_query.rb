@@ -14,7 +14,7 @@
 # - late: open, still to be filed (TaxReturn#late?), with a due date before
 #   today in Guam. A return that is already filed is never late.
 # - due soon: open, still to be filed, due from today through the next 7 days
-#   in Guam (three weeks: the next 21).
+#   in Guam (three weeks: the next 21; month: the next 30).
 # - waiting for my review: in the stage returns are reviewed in, with this
 #   person as the reviewer and nobody's approval yet.
 # - unpaid: the client still owes something on the return's bill, its linked
@@ -35,6 +35,7 @@ class TaxReturnListQuery
   TIME_ZONE = "Pacific/Guam"
   DUE_SOON_DAYS = 7
   THREE_WEEKS_DAYS = 21
+  MONTH_DAYS = 30
   ENUM_FILTERS = {
     return_type: TaxReturn::RETURN_TYPES, jurisdiction: TaxReturn::JURISDICTIONS, priority: TaxReturn::PRIORITIES,
     filing_status: TaxReturn::FILING_STATUSES, signature_status: TaxReturn::SIGNATURE_STATUSES,
@@ -44,15 +45,16 @@ class TaxReturnListQuery
   PERSON_FILTERS = %i[assigned_to_id reviewed_by_id].freeze
   ID_FILTERS = %i[tax_client_id tax_workflow_stage_id].freeze
   STATES = %w[open finished all].freeze
-  DUE_FILTERS = { "late" => :late, "week" => :due_soon, "three_weeks" => :due_three_weeks }.freeze
+  DUE_FILTERS = { "late" => :late, "week" => :due_soon, "three_weeks" => :due_three_weeks, "month" => :due_thirty_days }.freeze
   QUICK_FILTERS = %w[in_review ready_for_pickup].freeze
   FILTER_KEYS = (ENUM_FILTERS.keys + PERSON_FILTERS + ID_FILTERS + %i[tax_year state due balance quick review]).freeze
 
   # The chips above the list: what each one replaces when it is picked.
   CHIP_KEYS = %i[due assigned_to_id review balance tax_workflow_stage_id quick state].freeze
   STAGE_CHIP_KEYS = %i[tax_workflow_stage_id quick state].freeze
-  CHIPS = { open: :open, late: :late, due_three_weeks: :due_three_weeks, mine: :mine, to_review: :waiting_for_my_review,
-            nobody: :nobody, unpaid: :unpaid, finished: :finished }.freeze
+  # due_three_weeks is for a page opened before the chip became 30 days.
+  CHIPS = { open: :open, late: :late, due_thirty_days: :due_thirty_days, due_three_weeks: :due_three_weeks, mine: :mine,
+            to_review: :waiting_for_my_review, nobody: :nobody, unpaid: :unpaid, finished: :finished }.freeze
 
   UNPAID_SQL = "(#{TaxReturns::BillSql::BALANCE_CENTS} > 0)".freeze
 
@@ -140,7 +142,7 @@ class TaxReturnListQuery
   # Every Tax Home count in two queries: one row of FILTER counts and one
   # GROUP BY stage.
   def counts
-    count_each(base, total: :all, open: :open, finished: :finished, late: :late, due_soon: :due_soon, in_review: :in_review,
+    count_each(base, total: :all, open: :open, finished: :finished, late: :late, due_soon: :due_soon, due_thirty_days: :due_thirty_days, in_review: :in_review,
       ready_for_pickup: :ready_for_pickup, unpaid: :unpaid, mine: :mine, nobody: :nobody, waiting_for_my_review: :waiting_for_my_review)
       .merge(by_stage: stage_rows(base.group(:tax_workflow_stage_id).count))
   end
@@ -174,6 +176,7 @@ class TaxReturnListQuery
         late: "#{to_file} AND tax_returns.due_on < :today",
         due_soon: "#{to_file} AND tax_returns.due_on BETWEEN :today AND :soon",
         due_three_weeks: "#{to_file} AND tax_returns.due_on BETWEEN :today AND :three_weeks",
+        due_thirty_days: "#{to_file} AND tax_returns.due_on BETWEEN :today AND :month",
         in_review: "#{open} AND #{in_stage.call('in_review')}",
         ready_for_pickup: "#{open} AND #{in_stage.call('ready_for_pickup')}",
         mine: "#{open} AND tax_returns.assigned_to_id = :user_id",
@@ -187,7 +190,7 @@ class TaxReturnListQuery
           "OR tax_returns.return_type = 'notice')) OR (#{to_review}))"
       }.transform_values do |sql|
         ActiveRecord::Base.sanitize_sql_array([ "(#{sql})", { today: today, soon: today + DUE_SOON_DAYS,
-          three_weeks: today + THREE_WEEKS_DAYS, user_id: user_id.to_i } ])
+          three_weeks: today + THREE_WEEKS_DAYS, month: today + MONTH_DAYS, user_id: user_id.to_i } ])
       end
     end
     @conditions.fetch(name.to_sym)

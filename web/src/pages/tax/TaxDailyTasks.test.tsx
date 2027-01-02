@@ -174,6 +174,7 @@ describe('Daily Task Board', () => {
 
     await userEvent.type(within(dialog).getByLabelText('Tasks, one per line'), 'Prep GRT\nCheck 1040');
     await userEvent.selectOptions(within(dialog).getByLabelText('Staff (optional)'), '2');
+    await userEvent.click(within(dialog).getByRole('searchbox'));
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Example Trading LLC' }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add 2 tasks' }));
 

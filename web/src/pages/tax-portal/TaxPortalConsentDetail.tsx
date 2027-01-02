@@ -11,7 +11,7 @@ import { ConfirmDialog, DetailItem } from '@/components/tax/TaxFormParts';
 import { ConsentText } from '@/components/tax-portal/ConsentText';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
-import { CONSENT_STATUS, consentTitle, parseProfileId, PORTAL_CONSENTS_PATH, portalPath } from '@/lib/tax-portal';
+import { CONSENT_STATUS, consentTitle, parseProfileId, PORTAL_CONSENTS_PATH, PORTAL_SHARE_PURPOSE, portalPath } from '@/lib/tax-portal';
 import { safeExternalUrl } from '@/lib/safe-url';
 import { saveBlob } from '@/lib/save-blob';
 import { formatGuamDate } from '@/lib/utils';
@@ -52,7 +52,7 @@ export function TaxPortalConsentDetail(): ReactElement {
 
   const back = (
     <Link to={portalPath(PORTAL_CONSENTS_PATH, link.id)} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-neutral-700 hover:text-neutral-950">
-      <ArrowLeft aria-hidden="true" className="h-4 w-4" />Consents & sharing
+      <ArrowLeft aria-hidden="true" className="h-4 w-4" />Sharing
     </Link>
   );
 
@@ -71,6 +71,8 @@ export function TaxPortalConsentDetail(): ReactElement {
   if (consent?.id !== consentId) return <LoadingRegion label="Loading the consent" className="space-y-3"><Skeleton className="h-8 w-2/3" /><Skeleton className="h-64 w-full" /></LoadingRegion>;
 
   const status = CONSENT_STATUS[consent.status];
+  const sharing = consent.purpose_key === PORTAL_SHARE_PURPOSE;
+  const stopLabel = sharing ? 'Stop sharing' : 'Take it back';
 
   const download = async () => {
     setDownloading(true);
@@ -99,12 +101,12 @@ export function TaxPortalConsentDetail(): ReactElement {
       const response = await taxPortalApi.revokeConsent(link.id, consent.id, reason.trim() || undefined);
       setConsent((current) => (current ? { ...current, ...response.consent } : current));
       setNotice(response.revoked_link_ids.length > 0
-        ? 'Revoked. The people this consent let see your profile lost access right away.'
-        : 'Revoked. Your tax preparer can no longer rely on it.');
+        ? 'Sharing stopped. They can’t see your taxes any more.'
+        : 'Done. Your tax preparer can no longer rely on it.');
       setRevoking(false);
       setReason('');
     } catch (error) {
-      setRevokeError(error instanceof ApiError && error.status === 409 ? 'This consent is already revoked.' : 'The consent couldn’t be revoked. Nothing was changed; try again.');
+      setRevokeError(error instanceof ApiError && error.status === 409 ? 'This was already stopped.' : 'That didn’t work. Nothing was changed; try again.');
     } finally {
       setBusy(false);
     }
@@ -130,7 +132,7 @@ export function TaxPortalConsentDetail(): ReactElement {
         {consent.recipient_name && <DetailItem label="Shared with" value={consent.recipient_name} />}
         <DetailItem label="Signed by" value={`${consent.signer_name}${consent.signed_by_you ? ' (you)' : ''}`} />
         <DetailItem label="Signed on" value={formatGuamDate(consent.granted_at)} />
-        <DetailItem label={consent.status === 'revoked' ? 'Revoked on' : 'Ends on'} value={formatGuamDate(consent.status === 'revoked' && consent.revoked_at ? consent.revoked_at : consent.expires_at)} />
+        <DetailItem label={consent.status === 'revoked' ? 'Stopped on' : 'Ends on'} value={formatGuamDate(consent.status === 'revoked' && consent.revoked_at ? consent.revoked_at : consent.expires_at)} />
       </dl>
 
       {text ? (
@@ -152,18 +154,18 @@ export function TaxPortalConsentDetail(): ReactElement {
         )}
         {consent.can_revoke && !viewOnly && consent.status !== 'revoked' && (
           <Button type="button" variant="outline" onClick={() => { setRevokeError(undefined); setRevoking(true); }}>
-            <Undo2 aria-hidden="true" className="mr-2 h-4 w-4" />Revoke consent
+            <Undo2 aria-hidden="true" className="mr-2 h-4 w-4" />{stopLabel}
           </Button>
         )}
       </div>
 
       <ConfirmDialog
         open={revoking}
-        title="Revoke this consent?"
-        description={consent.purpose_key === 'portal_third_party_access'
-          ? 'Your tax preparer can no longer rely on it, and anyone it let see your profile loses access right away. Anything already shared under it can’t be taken back.'
+        title={sharing ? 'Stop sharing?' : 'Take back this consent?'}
+        description={sharing
+          ? `${consent.recipient_name ?? 'The person you named'} can’t see your taxes here from now on. What they already saw or downloaded can’t be taken back.`
           : 'Your tax preparer can no longer rely on it from now on. Anything already used or shared under it can’t be taken back.'}
-        confirmLabel="Revoke consent"
+        confirmLabel={stopLabel}
         danger
         busy={busy}
         error={revokeError}

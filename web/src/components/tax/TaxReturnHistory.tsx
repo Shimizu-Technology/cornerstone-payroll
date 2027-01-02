@@ -4,17 +4,11 @@ import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { useRefreshMark } from '@/hooks/useRefreshMark';
 import { guamDateTime } from '@/lib/tax-practice';
+import { returnHistoryText } from '@/lib/tax-return-history';
 import { taxPracticeApi, type TaxReturnDetail, type TaxWorkflowEvent } from '@/services/tax-practice';
 import { ReturnCard } from './ReturnCard';
 
 const LATEST = 4;
-
-/** Turns an event type like "stage_changed" into "Stage changed" when the server sent no description. */
-function eventLabel(event: TaxWorkflowEvent): string {
-  if (event.description) return event.description;
-  const text = event.event_type.replace(/_/g, ' ');
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 /**
  * The return's append-only history, newest first. The latest few came with
@@ -31,6 +25,7 @@ export function TaxReturnHistory({ taxReturn, showAll, onShowAll }: {
   if (opened.showAll !== showAll) setOpened({ showAll, times: opened.times + (showAll ? 1 : 0) });
   const byItself = useRefreshMark(all !== undefined, `${attempt}:${opened.times}`);
   const returnId = taxReturn.id;
+  const isLetter = taxReturn.return_type === 'notice';
   const known = taxReturn.events ?? [];
   const newestId = known[known.length - 1]?.id;
 
@@ -52,7 +47,7 @@ export function TaxReturnHistory({ taxReturn, showAll, onShowAll }: {
         <ol aria-label="History, newest first" className="mt-1 divide-y divide-neutral-200">
           {shown.map((event) => (
             <li key={event.id} className="py-2">
-              <span className="block text-sm text-neutral-950 wrap-anywhere">{eventLabel(event)}</span>
+              <span className="block text-sm text-neutral-950 wrap-anywhere">{returnHistoryText(event, isLetter)}</span>
               {(event.old_value || event.new_value) && (!event.description || (event.event_type === 'notice_updated' && event.old_value != null)) && (
                 <span className="block text-sm text-neutral-700 wrap-anywhere">{event.old_value ?? 'blank'} → {event.new_value ?? 'blank'}</span>
               )}
@@ -70,7 +65,7 @@ export function TaxReturnHistory({ taxReturn, showAll, onShowAll }: {
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
       )}
-      {showAll && all && <p className="pt-1 text-xs text-neutral-600">Every change to this return, newest first. The history can’t be edited or deleted. All dates and times are Guam time.</p>}
+      {showAll && all && <p className="pt-1 text-xs text-neutral-600">Every change to this {isLetter ? 'letter' : 'return'}, newest first. The history can’t be edited or deleted. All dates and times are Guam time.</p>}
       {!showAll && known.length > LATEST && <Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={onShowAll}>Show all</Button>}
     </ReturnCard>
   );

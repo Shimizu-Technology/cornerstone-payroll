@@ -97,7 +97,7 @@ describe('Private details', () => {
     });
     renderDetail();
     const panel = (await screen.findByRole('heading', { name: 'Private details' })).closest('section') as HTMLElement;
-    expect(within(panel).getByText('Sample Dependent’s date of birth')).toBeTruthy();
+    expect(within(panel).getByText('Sample Dependent’s birth date')).toBeTruthy();
     expect(within(panel).queryByText('2015-06-07')).toBeNull();
 
     await userEvent.click(within(panel).getByRole('button', { name: /Show for 60 seconds/ }));
@@ -118,8 +118,8 @@ describe('Private details', () => {
     mocks.api.getClient.mockResolvedValue(record({ dependents: [] }));
     renderDetail();
     const panel = (await screen.findByRole('heading', { name: 'Private details' })).closest('section') as HTMLElement;
-    // Only the client's own and the spouse's rows.
-    expect(within(panel).getAllByText(/date of birth/i, { selector: 'dt' }).length).toBe(2);
+    // Only what is on file has a row.
+    expect(within(panel).getAllByText(/birth date/i, { selector: 'dt' }).map((label) => label.textContent)).toEqual(['Birth date']);
   });
 
   it('hides one client’s revealed details the moment another client opens, even with the same timestamp', async () => {
@@ -198,7 +198,7 @@ describe('Client sections', () => {
     expect(link.getAttribute('href')).toBe('/tax/transmittals?new=1&client=5');
     const tabs = screen.getByRole('navigation', { name: 'Client sections' });
     expect(within(tabs).getByRole('link', { name: 'Contacts & dependents' })).toBeTruthy();
-    expect(within(tabs).getByRole('link', { name: 'Client consents' })).toBeTruthy();
+    expect(within(tabs).getByRole('link', { name: 'Consents' })).toBeTruthy();
     expect(within(tabs).queryByText('People')).toBeNull();
   });
 
@@ -299,6 +299,37 @@ describe('Client sections', () => {
     expect(within(card).getByRole('link', { name: 'Open return' }).getAttribute('href')).toBe('/tax/returns/71');
   });
 
+  it('names what is still missing in one line, and lists only what is on file', async () => {
+    mocks.api.getClient.mockResolvedValue(record({ email: null, mailing_address: null, filing_status: 'married_filing_jointly', has_date_of_birth: false, date_of_birth: null }));
+    renderDetail();
+    const line = await screen.findByText('Still missing:');
+    expect(line.parentElement?.textContent).toBe('Still missing: email, mailing address, spouse’s name, and birth date.');
+    expect(document.body.textContent).not.toContain('None on file');
+    await userEvent.click(screen.getByRole('button', { name: 'Add what’s missing' }));
+    expect(await screen.findByRole('dialog', { name: 'Edit Sample Taxpayer' })).toBeTruthy();
+  });
+
+  it('says nothing is missing when nothing is', async () => {
+    renderDetail();
+    await screen.findByRole('heading', { name: 'Private details' });
+    expect(screen.queryByText('Still missing:')).toBeNull();
+  });
+
+  it('shows what each return needs next and the day one was filed', async () => {
+    const item = { tax_client_id: 5, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', due_on: '2026-01-15', filing_status: 'not_filed', filed_at: null, stage: { id: 1, name: 'Ready to Sign', color: null, is_terminal: false } };
+    mocks.api.listClientReturns.mockResolvedValue({ returns: [
+      { ...item, id: 71, tax_year: 2026, next_step: { key: 'sign', waiting_on: 'client', text: 'Sample needs to sign', detail: '' } },
+      { ...item, id: 72, tax_year: 2025, filing_status: 'filed_drt', filed_at: '2026-02-03T00:00:00Z' },
+      { ...item, id: 73, tax_year: 2024, filing_status: 'rejected', filed_at: '2025-02-03T00:00:00Z' },
+    ], meta: { total: 3 } });
+    renderDetail('/tax/clients/5/returns');
+    expect(await screen.findByRole('heading', { name: 'Returns and letters' })).toBeTruthy();
+    expect(screen.getByText('Sample needs to sign')).toBeTruthy();
+    expect(screen.getByText(/due Jan 15, 2026 · Filed Feb 3, 2026/)).toBeTruthy();
+    // The agency sent this one back, so it still has to be filed.
+    expect(screen.queryByText(/Filed Feb 3, 2025/)).toBeNull();
+  });
+
   it('draws the Overview without a duplicate React key warning', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
@@ -316,7 +347,7 @@ describe('Client sections', () => {
   it('manages client consents on their own tab with §7216 explained inside', async () => {
     mocks.api.listConsentsWithForms.mockResolvedValue({ consents: [], firmForms: [] });
     renderDetail('/tax/clients/5/consents');
-    expect(await screen.findByRole('heading', { name: 'Client consents' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Consents' })).toBeTruthy();
     expect(screen.getByText(/IRS §7216/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Record a signed paper consent/ })).toBeTruthy();
     expect(await screen.findByRole('heading', { name: 'Use consents' })).toBeTruthy();

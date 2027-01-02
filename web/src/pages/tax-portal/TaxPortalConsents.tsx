@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
-import { ChevronRight, FileSignature, UserX } from 'lucide-react';
+import { ChevronRight, FileSignature, UserPlus, UserX } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
@@ -11,7 +11,8 @@ import { ConfirmDialog } from '@/components/tax/TaxFormParts';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
 import {
-  BASIS_LABELS, CONSENT_PURPOSE_LABELS, CONSENT_STATUS, consentTitle, LINK_STATUS_LABELS, PORTAL_CONSENTS_PATH, portalPath, RELATIONSHIP_LABELS,
+  BASIS_LABELS, CONSENT_PURPOSE_LABELS, CONSENT_STATUS, consentTitle, LINK_STATUS_LABELS, PORTAL_CONSENTS_PATH, PORTAL_SHARE_PATH, PORTAL_SHARE_PURPOSE,
+  portalPath, RELATIONSHIP_LABELS,
 } from '@/lib/tax-portal';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -63,17 +64,23 @@ function FormRow({ form, profileId }: { form: TaxPortalConsentForm; profileId: n
   );
 }
 
+/** The signed-in person is always "You", whoever they are to the taxpayer. */
+function personLabel(item: TaxPortalAccountLink): string {
+  if (item.current) return 'You';
+  return item.relationship === 'self' ? 'The taxpayer' : RELATIONSHIP_LABELS[item.relationship];
+}
+
 function AccessRow({ item, viewOnly, onRevoke }: { item: TaxPortalAccountLink; viewOnly: boolean; onRevoke: (item: TaxPortalAccountLink) => void }): ReactElement {
   const status = LINK_STATUS_LABELS[item.status];
   return (
     <li className="flex flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
         <p className="flex flex-wrap items-center gap-2 font-semibold text-neutral-950">
-          {RELATIONSHIP_LABELS[item.relationship]}{item.current ? ' (you)' : ''}
+          {personLabel(item)}
           <Badge variant={status.variant}>{status.label}</Badge>
         </p>
         <p className="mt-1 break-words text-sm text-neutral-600 [overflow-wrap:anywhere]">
-          {item.email ?? 'No email on file'} · Allowed as: {BASIS_LABELS[item.authorization_basis]}
+          {item.email ?? 'No email on file'}{item.authorization_basis === 'self' ? '' : ` · Allowed as: ${BASIS_LABELS[item.authorization_basis]}`}
         </p>
         <p className="mt-0.5 text-xs text-neutral-600">
           {item.status === 'revoked' && item.revoked_at ? `Ended ${formatGuamDate(item.revoked_at)}`
@@ -101,7 +108,7 @@ function ShareRequestRow({ item, firm }: { item: TaxPortalShareRequestStatus; fi
         {item.email} · {TAX_PORTAL_SHARE_RELATIONSHIPS[item.relationship]} · You asked on {formatGuamDate(item.requested_at)}
       </p>
       <p className="mt-1 text-sm text-neutral-700">
-        {item.status === 'waiting' ? 'They can’t see anything yet.' : `They can’t see your profile. Ask ${firm} if you have questions.`}
+        {item.status === 'waiting' ? 'They can’t see anything yet.' : `They can’t see your taxes. Ask ${firm} if you have questions.`}
       </p>
     </li>
   );
@@ -152,14 +159,22 @@ export function TaxPortalConsents(): ReactElement {
   };
 
   const signable = viewOnly ? [] : (consents?.consent_forms ?? []).filter((form) => form.can_sign);
+  const canShare = signable.some((form) => form.purpose_key === PORTAL_SHARE_PURPOSE);
+  const otherForms = signable.filter((form) => form.purpose_key !== PORTAL_SHARE_PURPOSE);
+  const ended = access?.links.filter((item) => item.status === 'revoked') ?? [];
+  const rows = (items: TaxPortalAccountLink[]) => items.map((item) => (
+    <AccessRow key={item.id} item={item} viewOnly={viewOnly} onRevoke={(target) => { setRevokeError(undefined); setRevoking(target); }} />
+  ));
 
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="font-display text-2xl font-extrabold text-neutral-950 sm:text-3xl">Consents & sharing</h1>
-        <p className="mt-1 text-sm leading-6 text-neutral-600">
-          Your tax preparer can only use or share your tax information beyond preparing your return with your written consent. Review, download or revoke your consents here, and choose who can see this profile.
-        </p>
+        <h1 className="font-display text-2xl font-extrabold text-neutral-950 sm:text-3xl">Sharing</h1>
+        {!viewOnly && (
+          <p className="mt-1 text-base leading-7 text-neutral-700">
+            {canShare ? 'To let someone else see your taxes here, you sign for it first. You can stop it any time.' : 'Who can see these taxes here, and what was agreed to.'}
+          </p>
+        )}
       </div>
 
       {viewOnly && <ViewOnlyNotice />}
@@ -167,45 +182,57 @@ export function TaxPortalConsents(): ReactElement {
 
       {failed ? (
         <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>Your consents couldn’t be loaded.</span>
+          <span>This page couldn’t be loaded.</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
       ) : !consents || !access ? (
-        <LoadingRegion label="Loading consents" className="space-y-3"><Skeleton className="h-16 w-full" /><Skeleton className="h-16 w-full" /></LoadingRegion>
+        <LoadingRegion label="Loading sharing" className="space-y-3"><Skeleton className="h-16 w-full" /><Skeleton className="h-16 w-full" /></LoadingRegion>
       ) : (
         <>
-          <section aria-labelledby="portal-consents-title" className="space-y-3">
-            <h2 id="portal-consents-title" className="text-lg font-bold text-neutral-950">Your consents</h2>
-            {consents.consents.length === 0
-              ? <p className="rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-sm text-neutral-600">No consents on file. Your tax preparer only prepares your return.</p>
-              : <ul className="space-y-2">{consents.consents.map((consent) => <ConsentRow key={consent.id} consent={consent} profileId={link.id} />)}</ul>}
-          </section>
-
-          {signable.length > 0 && (
-            <section aria-labelledby="portal-forms-title" className="space-y-3">
-              <h2 id="portal-forms-title" className="text-lg font-bold text-neutral-950">Consents you can give</h2>
-              <p className="text-sm text-neutral-600">You never have to sign one. Your return is prepared the same either way.</p>
-              <ul className="space-y-2">{signable.map((form) => <FormRow key={form.id} form={form} profileId={link.id} />)}</ul>
-            </section>
-          )}
-
           <section aria-labelledby="portal-access-title" className="space-y-3">
-            <h2 id="portal-access-title" className="text-lg font-bold text-neutral-950">Who can see this profile</h2>
+            <h2 id="portal-access-title" className="text-lg font-bold text-neutral-950">Who can see {link.relationship === 'self' ? 'your' : 'these'} taxes</h2>
             {!access.can_manage_links && !viewOnly && (
               <p className="text-sm text-neutral-600">Only the taxpayer can change who has access. Ask your tax preparer if something looks wrong.</p>
             )}
-            <ul className="space-y-2">
+            <ul className="space-y-2" aria-labelledby="portal-access-title">
               {(access.share_requests ?? []).filter((item) => item.status !== 'invited').map((item) => <ShareRequestRow key={`request-${item.id}`} item={item} firm={branding?.name ?? 'your tax preparer'} />)}
-              {access.links.map((item) => <AccessRow key={item.id} item={item} viewOnly={viewOnly} onRevoke={(target) => { setRevokeError(undefined); setRevoking(target); }} />)}
+              {rows(access.links.filter((item) => item.status !== 'revoked'))}
             </ul>
+            {canShare && (
+              <ButtonLink size="lg" to={portalPath(PORTAL_SHARE_PATH, link.id)} className="w-full sm:w-auto">
+                <UserPlus aria-hidden="true" className="mr-2 h-5 w-5" />Share with someone
+              </ButtonLink>
+            )}
           </section>
+
+          {ended.length > 0 && (
+            <section aria-labelledby="portal-ended-title" className="space-y-3">
+              <h2 id="portal-ended-title" className="text-lg font-bold text-neutral-950">Can’t see them any more</h2>
+              <ul className="space-y-2" aria-labelledby="portal-ended-title">{rows(ended)}</ul>
+            </section>
+          )}
+
+          <section aria-labelledby="portal-consents-title" className="space-y-3">
+            <h2 id="portal-consents-title" className="text-lg font-bold text-neutral-950">What you’ve signed</h2>
+            {consents.consents.length === 0
+              ? <p className="rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-sm text-neutral-600">Nothing yet.</p>
+              : <ul className="space-y-2">{consents.consents.map((consent) => <ConsentRow key={consent.id} consent={consent} profileId={link.id} />)}</ul>}
+          </section>
+
+          {otherForms.length > 0 && (
+            <section aria-labelledby="portal-forms-title" className="space-y-3">
+              <h2 id="portal-forms-title" className="text-lg font-bold text-neutral-950">Other forms you can sign</h2>
+              <p className="text-sm text-neutral-600">You never have to sign one. Your return is prepared the same either way.</p>
+              <ul className="space-y-2">{otherForms.map((form) => <FormRow key={form.id} form={form} profileId={link.id} />)}</ul>
+            </section>
+          )}
         </>
       )}
 
       <ConfirmDialog
         open={revoking !== null}
         title="End this person’s access?"
-        description={revoking ? `${RELATIONSHIP_LABELS[revoking.relationship]} (${revoking.email ?? 'no email'}) won’t be able to open this profile anymore. This takes effect right away. Your tax preparer can invite them again later.` : ''}
+        description={revoking ? `${RELATIONSHIP_LABELS[revoking.relationship]} (${revoking.email ?? 'no email'}) won’t be able to see these taxes any more. This takes effect right away. Your tax preparer can invite them again later.` : ''}
         confirmLabel="End access"
         danger
         busy={busy}

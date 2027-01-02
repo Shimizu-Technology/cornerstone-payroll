@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { taxClientPath } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { taxPracticeApi, type TaxClientMatch, type TaxClientSummary, type TaxClientType, type TaxPersonReference } from '@/services/tax-practice';
@@ -45,7 +46,11 @@ function ClientDetails({ client }: { client: TaxClientSummary }): ReactElement |
   return details ? <span className="block truncate text-xs font-normal text-neutral-600">{details}</span> : null;
 }
 
-/** Searches active Tax clients; once one is chosen it shows with a way to change it. */
+/**
+ * Searches active Tax clients; once one is chosen it shows with a way to
+ * change it. The names found lie over the form, and the chosen client takes
+ * the same room as the search box, so picking one never moves the boxes below.
+ */
 export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible, showDetails = false, wrapName = false }: {
   value: number | null; name: string; onPick: (client: TaxClientSummary | null) => void; error?: string; label?: string; emptyHint?: string;
   /** Only this kind of client. */
@@ -59,6 +64,10 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TaxClientSummary[]>();
   const [failed, setFailed] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // The button or box somebody just used is gone after a pick or a change, so what took its place gets the focus.
+  const moveFocus = useRef(false);
 
   useEffect(() => {
     if (value) return;
@@ -72,38 +81,81 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
     return () => { globalThis.clearTimeout(timer); controller.abort(); };
   }, [query, value, clientType, eligible]);
 
+  useEffect(() => {
+    if (!listOpen) return;
+    const away = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setListOpen(false); };
+    // Escape puts the names away first and leaves the form open. A dialog listens on the document, so this listens before it.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !box.current?.contains(event.target as Node)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setListOpen(false);
+    };
+    document.addEventListener('pointerdown', away);
+    window.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      window.removeEventListener('keydown', escape, true);
+    };
+  }, [listOpen]);
+
+  useEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    box.current?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true });
+  }, [value]);
+
+  function pick(client: TaxClientSummary | null): void {
+    moveFocus.current = true;
+    setListOpen(false);
+    onPick(client);
+  }
+
   if (value) {
     return (
-      <div className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2">
-        <span className="min-w-0">
-          <span className="block text-xs font-semibold text-neutral-600">{label}</span>
-          <span className={cn('block text-sm font-semibold text-neutral-950', wrapName ? '[overflow-wrap:anywhere]' : 'truncate')}>{name || 'Chosen client'}</span>
-        </span>
-        <Button type="button" variant="ghost" onClick={() => onPick(null)}>Change</Button>
+      <div ref={box} className="space-y-1.5">
+        <span className={FIELD_LABEL}>{label}</span>
+        <div className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-neutral-300 bg-neutral-50 pl-3.5 sm:min-h-10 sm:pointer-coarse:min-h-11">
+          <span className={cn('min-w-0 text-sm font-semibold text-neutral-950', wrapName ? 'py-1 [overflow-wrap:anywhere]' : 'truncate')}>{name || 'Chosen client'}</span>
+          <Button type="button" variant="ghost" className="-my-px shrink-0" onClick={() => pick(null)}>Change</Button>
+        </div>
       </div>
     );
   }
   return (
-    <div className="space-y-2">
-      <Input label={label} type="search" placeholder="Search by name, business, email or phone" value={query} error={error} onChange={(event) => setQuery(event.target.value)} />
-      {failed ? (
-        <p className="text-sm text-danger-700">Clients couldn’t be searched. Check your connection and type again.</p>
-      ) : results && results.length === 0 ? (
-        <p className="text-sm text-neutral-600">{emptyHint}</p>
-      ) : results ? (
-        <ul aria-label="Matching clients" className="max-h-56 divide-y divide-neutral-200 overflow-y-auto rounded-xl border border-neutral-200">
-          {results.map((client) => (
-            <li key={client.id}>
-              <button type="button" className="flex min-h-11 w-full items-center px-3.5 text-left text-sm font-semibold text-neutral-900 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300" onClick={() => onPick(client)}>
-                <span className="min-w-0 py-1.5">
-                  <span className="block truncate">{client.display_name}</span>
-                  {showDetails && <ClientDetails client={client} />}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+    <div
+      ref={box}
+      className="relative"
+      onBlur={(event) => { if (event.relatedTarget && !box.current?.contains(event.relatedTarget)) setListOpen(false); }}
+    >
+      <Input
+        label={label} type="search" placeholder="Name, business or phone" autoComplete="off" value={query} error={error}
+        onFocus={() => setListOpen(true)} onClick={() => setListOpen(true)}
+        onChange={(event) => { setQuery(event.target.value); setListOpen(true); }}
+      />
+      {listOpen && (failed || results) && (
+        <div className="absolute inset-x-0 top-[4.5rem] z-30 max-h-56 overflow-y-auto rounded-xl border border-neutral-300 bg-white shadow-lg">
+          {failed ? (
+            <p role="status" className="px-3.5 py-3 text-sm text-danger-700">Clients couldn’t be searched. Check your connection and type again.</p>
+          ) : results?.length === 0 ? (
+            <p role="status" className="px-3.5 py-3 text-sm text-neutral-700">{emptyHint}</p>
+          ) : (
+            <ul aria-label="Matching clients" className="divide-y divide-neutral-200">
+              {results?.map((client) => (
+                <li key={client.id}>
+                  {/* Keeps the focus in the search box, so pressing a name isn't taken for leaving it. */}
+                  <button type="button" onMouseDown={(event) => event.preventDefault()} className="flex min-h-11 w-full items-center px-3.5 text-left text-sm font-semibold text-neutral-900 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300" onClick={() => pick(client)}>
+                    <span className="min-w-0 py-1.5">
+                      <span className="block truncate">{client.display_name}</span>
+                      {showDetails && <ClientDetails client={client} />}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }

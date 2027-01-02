@@ -144,7 +144,7 @@ module TaxPortal
         [ "We need something more from you", "Not sure what we need? Call our office." ]
       else
         [ "We need papers from you",
-          tax_return.documents_enabled ? "Send them here, or bring them to our office." : "Bring them to our office, or call us." ]
+          tax_return.documents_enabled ? "Send what you have here, or bring it to our office. When we need a certain paper, its name shows here." : "Bring them to our office, or call us." ]
       end
       Said.new(headline, with_signature(line, tax_return, progress))
     end

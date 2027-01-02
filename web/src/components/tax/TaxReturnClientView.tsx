@@ -42,7 +42,7 @@ export function TaxReturnClientView({ taxReturn, name, consentsNow, emailsKey, o
     <ReturnCard part="client" title={`What ${name} can see`}>
       <div className="mt-1">
         <CheckboxRow
-          label="Show this return to the client"
+          label={`Show this ${taxReturn.return_type === 'notice' ? 'letter' : 'return'} to the client`}
           hint={shown
             ? `They see its progress, the documents you ask for and any files marked “Client can see it”.${taxReturn.bill_shared ? ' They see their bill too.' : ' They don’t see a bill.'}`
             : `Off. They see nothing about it in their portal.${taxReturn.bill_shared ? ' Showing it also shows their bill.' : ''}`}

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { Link } from 'react-router';
 import { FileText, Plus, Send } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { useReturnPayments } from '@/hooks/useReturnPayments';
-import { billAction, billOf, formatCents } from '@/lib/tax-practice';
+import { billAction, billClientName, billOf, formatCents, taxClientPath } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import type { TaxReturnDetail } from '@/services/tax-practice';
 import { FactRow, Fold, ReturnCard, WhenSeen } from './ReturnCard';
@@ -49,6 +50,7 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
   const hasMoney = hasFee || bill.paid_cents > 0 || bill.overpaid_cents > 0;
   const lines = taxReturn.fee_line_items ?? [];
   const send = billAction(taxReturn);
+  const cannotEmail = Boolean(send) && !taxReturn.linked_invoice_id && Boolean(taxReturn.client) && !taxReturn.client?.email && !taxReturn.portal_visible;
   const BillIcon = taxReturn.linked_invoice_id ? FileText : Send;
   const takesPayments = !taxReturn.linked_invoice_id && payments.data?.recorded_on !== 'invoice' && !waived;
 
@@ -105,9 +107,14 @@ export function TaxReturnBilling({ taxReturn, onSaved, onReload, onSendBill, rec
           </dl>
         </Fold>
       )}
+      {cannotEmail && (
+        <p className="mt-2 text-sm text-neutral-800">
+          {billClientName(taxReturn)} has no email, so a bill can’t be emailed. Print it and hand it over, or <Link to={`${taxClientPath(taxReturn.tax_client_id)}?edit=1`} className="font-semibold text-primary-800 underline underline-offset-4">add an email</Link>.
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap gap-2">
         {send && (
-          <Button type="button" onClick={onSendBill}><BillIcon aria-hidden="true" className="mr-2 h-4 w-4" />{send}</Button>
+          <Button type="button" variant="outline" onClick={onSendBill}><BillIcon aria-hidden="true" className="mr-2 h-4 w-4" />{send}</Button>
         )}
         {takesPayments && (
           <Button type="button" variant="outline" onClick={() => onRecordingChange(true)}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Record a payment</Button>

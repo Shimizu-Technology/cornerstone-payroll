@@ -86,6 +86,7 @@ describe('Tax transmittals', () => {
     renderAt('/tax/transmittals');
     await userEvent.click(await screen.findByRole('button', { name: 'New transmittal' }));
     const dialog = screen.getByRole('dialog', { name: 'New transmittal' });
+    await userEvent.click(within(dialog).getByRole('searchbox', { name: 'Client' }));
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Example Trading LLC' }));
     await userEvent.selectOptions(await within(dialog).findByLabelText('Return (optional)'), '72');
     await userEvent.type(within(dialog).getByLabelText('Name'), '2026 Form 1120 (signed copy)');

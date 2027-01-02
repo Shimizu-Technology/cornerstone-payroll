@@ -55,7 +55,7 @@ afterEach(cleanup);
 describe('TaxNewReturnDialog', () => {
   it('adds someone new, their return, fee and papers with one button that says so', async () => {
     const { dialog } = open();
-    expect(dialog.getByText('Social Security numbers stay in your tax software, not here.')).toBeTruthy();
+    expect(dialog.getByText(/Don’t type Social Security numbers here/)).toBeTruthy();
     await typePerson();
     await userEvent.type(screen.getByLabelText('Our fee (optional)'), '175');
     await userEvent.click(dialog.getByRole('button', { name: 'W-2' }));

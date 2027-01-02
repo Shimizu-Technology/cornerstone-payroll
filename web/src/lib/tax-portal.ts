@@ -12,8 +12,9 @@ import type {
 
 export const PORTAL_RETURNS_PATH = '/returns';
 export const PORTAL_CONSENTS_PATH = '/consents';
-/** The permission to let someone else see their taxes, read and signed on its own page. */
-export const PORTAL_SHARE_PATH = `${PORTAL_CONSENTS_PATH}/sign/portal_third_party_access`;
+/** The form that lets someone else see their taxes, read and signed on its own page. */
+export const PORTAL_SHARE_PURPOSE = 'portal_third_party_access';
+export const PORTAL_SHARE_PATH = `${PORTAL_CONSENTS_PATH}/sign/${PORTAL_SHARE_PURPOSE}`;
 export const PORTAL_SETTINGS_PATH = '/settings';
 export const PORTAL_SIGN_IN_PATH = '/sign-in';
 export const PORTAL_INVITE_PATH = '/invite';
@@ -56,7 +57,7 @@ export const LINK_STATUS_LABELS: Record<TaxPortalAccountLink['status'], { label:
 export const CONSENT_STATUS: Record<TaxPortalConsent['status'], { label: string; variant: 'success' | 'warning' | 'default' }> = {
   active: { label: 'Active', variant: 'success' },
   expired: { label: 'Expired', variant: 'warning' },
-  revoked: { label: 'Revoked', variant: 'default' },
+  revoked: { label: 'Stopped', variant: 'default' },
 };
 
 /** What to say about a file that can't be opened (yet), and what the client can do about it. */
@@ -79,7 +80,7 @@ export const CONSENT_PURPOSE_LABELS: Record<string, { title: string; detail: str
     detail: 'Lets your tax preparer use your business’s tax information to set up and run its payroll.',
   },
   portal_third_party_access: {
-    title: 'Share your tax information with someone you choose',
+    title: 'Share with someone',
     detail: 'Lets a person you name see your returns and documents in this portal.',
   },
   advisory_cross_service: {

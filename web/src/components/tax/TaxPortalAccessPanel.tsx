@@ -159,7 +159,7 @@ function InviteDialog({ open, client, request, requests, onClose, onInvited }: {
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
       title="Invite to the tax portal"
-      description={`The person gets a single-use link to see ${client.display_name}’s published returns and documents.`}
+      description={`The person gets a single-use link to see ${client.display_name}’s returns and papers that you’ve shared.`}
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
         <Button type="submit" form="portal-invite-form" loading={busy}>Create invitation</Button>
@@ -183,7 +183,7 @@ function InviteDialog({ open, client, request, requests, onClose, onInvited }: {
           <div className="space-y-1">
             <p className={FIELD_LABEL}>Their email</p>
             <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{asked.email}</p>
-            <p className="text-sm text-neutral-600">{client.display_name} gave this address. To invite a different one, revoke their consent under Client consents, then ask them to sign the form again with the new address.</p>
+            <p className="text-sm text-neutral-600">{client.display_name} gave this address. To invite a different one, take back their consent under Consents, then ask them to sign the form again with the new address.</p>
           </div>
         ) : (
           <Input label="Their email" type="email" autoComplete="off" value={form.email} error={errors.email} onChange={(event) => set('email', event.target.value)} />
@@ -232,7 +232,7 @@ function InviteDialog({ open, client, request, requests, onClose, onInvited }: {
             )}
             {consents?.length === 0 && (
               <p className="text-sm text-neutral-600">
-                The taxpayer signs this in the portal, or you record a signed paper copy under <Link className="font-semibold text-primary-700 underline" to={taxClientPath(client.id, 'consents')}>Client consents</Link>.
+                The taxpayer signs this in the portal, or you record a signed paper copy under <Link className="font-semibold text-primary-700 underline" to={taxClientPath(client.id, 'consents')}>Consents</Link>.
               </p>
             )}
           </>
@@ -384,7 +384,7 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
     try {
       await taxPortalAccessApi.dismissShareRequest(dismissing.id);
       setRequests((current) => current.filter((item) => item.id !== dismissing.id));
-      setNotice(`${dismissing.person_name} won’t be invited. The client’s signed form stays under Client consents.`);
+      setNotice(`${dismissing.person_name} won’t be invited. The client’s signed form stays under Consents.`);
       setDismissing(null);
     } catch (error) {
       setEndError(errorCode(error) === 'share_request_closed' ? 'This request was already answered.' : `${validationMessage(error, 'The request couldn’t be closed.')} Nothing was changed.`);
@@ -419,7 +419,7 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
         <div>
           <h2 id="tax-portal-access-title" className="text-lg font-bold text-neutral-950">Portal access</h2>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-neutral-600">
-            Who can see this client’s published returns and documents in your tax portal. Anyone other than the taxpayer needs a recorded reason, like a power of attorney or the taxpayer’s signed consent.
+            Who can see the returns and papers you’ve shared with this client online. Anyone else needs the taxpayer’s signed OK first.
           </p>
         </div>
         {canInvite && (
@@ -480,10 +480,10 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
             <li key={link.id} className="flex flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 space-y-1">
                 <p className="flex flex-wrap items-center gap-2 font-semibold text-neutral-950">
-                  {STAFF_RELATIONSHIP_LABELS[link.relationship]}{statusBadge(link)}
+                  {link.relationship === 'self' ? client.display_name : STAFF_RELATIONSHIP_LABELS[link.relationship]}{statusBadge(link)}
                 </p>
                 <p className="break-words text-sm text-neutral-700 [overflow-wrap:anywhere]">{link.invited_email ?? 'No email on file'}</p>
-                <p className="text-sm text-neutral-600">Allowed as: {BASIS_LABELS[link.authorization_basis]}</p>
+                <p className="text-sm text-neutral-600">{link.relationship === 'self' ? 'The taxpayer' : `Why they’re allowed: ${BASIS_LABELS[link.authorization_basis]}`}</p>
                 {link.authority_document_id && <p className="text-sm text-neutral-600">Authority document on file</p>}
                 {link.tax_return_consent_id && (
                   <p className="text-sm text-neutral-600">
@@ -535,7 +535,7 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
       <ConfirmDialog
         open={ending !== null}
         title={ending?.status === 'invited' ? 'Cancel this invitation?' : 'End this person’s portal access?'}
-        description={ending ? `${ending.invited_email ?? 'This person'} won’t be able to open ${client.display_name} in the portal. This takes effect right away.` : ''}
+        description={ending ? `${ending.invited_email ?? 'This person'} won’t be able to see ${client.display_name}’s returns and papers online any more, starting right away. Nothing is deleted, and you can invite them again.` : ''}
         confirmLabel={ending?.status === 'invited' ? 'Cancel invitation' : 'End access'}
         danger
         busy={busy}

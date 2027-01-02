@@ -219,7 +219,7 @@ export function FilingDialog({ taxReturn, recording = false, onSaved, onLatest, 
       open
       busy={busy}
       onOpenChange={(open) => { if (!open) onClose(); }}
-      title={letter ? 'Record the answer' : 'Signature and filing'}
+      title={letter ? 'Mark as answered' : 'Signature and filing'}
       description={letter ? 'How the letter was answered, and when. This sends nothing to anyone.'
         : 'File from your tax software first. This only records it here. A return can be recorded as filed once the taxpayer’s signature is marked Signed or Waived.'}
       footer={<>
@@ -390,7 +390,7 @@ export function TaxReturnFiling({ taxReturn, onSaved, onEditFiling, onSendBack }
       </dl>
       <div className="mt-1 flex flex-wrap gap-2">
         <Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setEditingOutcome(true)}>
-          {outcome === 'unknown' ? 'Add the refund or amount due' : 'Change the refund or amount due'}
+          {letter ? (outcome === 'unknown' ? 'Add how it came out' : 'Change how it came out') : outcome === 'unknown' ? 'Add the refund or amount due' : 'Change the refund or amount due'}
         </Button>
         {canSendBack && (
           <Button type="button" variant="ghost" size="sm" onClick={onSendBack}><CornerUpLeft aria-hidden="true" className="mr-1.5 h-4 w-4" />Send back</Button>

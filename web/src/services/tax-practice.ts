@@ -729,7 +729,7 @@ export interface TaxReturnFilters {
   payment_status?: string;
   tax_client_id?: number;
   state?: TaxReturnState;
-  due?: 'late' | 'week' | 'three_weeks';
+  due?: 'late' | 'week' | 'three_weeks' | 'month';
   balance?: 'unpaid';
   quick?: 'in_review' | 'ready_for_pickup';
   review?: 'me';
@@ -745,7 +745,7 @@ export interface TaxReturnFilters {
 export interface TaxReturnChipCounts {
   open: number;
   late: number;
-  due_three_weeks: number;
+  due_thirty_days: number;
   mine: number;
   to_review: number;
   nobody: number;
@@ -806,6 +806,8 @@ export interface TaxHomeCounts {
   mine: number;
   waiting_for_my_review: number;
   due_soon: number;
+  /** Still to be filed and due from today through the next 30 days. */
+  due_thirty_days?: number;
   /** Open, with nobody assigned. */
   nobody: number;
   unpaid: number;

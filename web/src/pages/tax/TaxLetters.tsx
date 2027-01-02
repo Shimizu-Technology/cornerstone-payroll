@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { Mail, Plus } from 'lucide-react';
+import { Mail, Pencil, Plus } from 'lucide-react';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { CheckboxRow, TaxDialog } from '@/components/tax/TaxFormParts';
 import { TaxLogLetterDialog } from '@/components/tax/TaxLogLetterDialog';
@@ -29,7 +29,7 @@ const rowKey = (letter: TaxLetter) => `${letter.kind}:${letter.id}`;
 
 function answerBy(letter: TaxLetter, today: string): { date: string; urgency?: string } {
   if (letter.answered) return { date: 'Answered' };
-  if (!letter.due_on) return { date: 'No answer-by date yet' };
+  if (!letter.due_on) return { date: 'No date yet', urgency: 'Find the answer-by date' };
 
   const due = new Date(`${letter.due_on}T00:00:00Z`);
   if (!Number.isFinite(due.getTime())) return { date: `By ${letter.due_on}` };
@@ -67,7 +67,7 @@ function DueDateDialog({ letter, onClose, onSave, busy, error }: {
         {error && <Alert tone="error">{error}</Alert>}
         <Input label="Answer by" type="date" value={noDate ? '' : date} error={dateError} helperText="Check the date printed on the letter."
           disabled={noDate || busy} onChange={(event) => { setDateError(undefined); setDate(event.target.value); }} />
-        <CheckboxRow label="The letter has no date" checked={noDate} onChange={(value) => { setDateError(undefined); setNoDate(value); }} disabled={busy} />
+        <CheckboxRow label="No date on the letter" hint="It goes first on the Letters list until someone finds the date." checked={noDate} onChange={(value) => { setDateError(undefined); setNoDate(value); }} disabled={busy} />
       </form>
     </TaxDialog>
   );
@@ -184,6 +184,11 @@ export function TaxLetters(): ReactElement {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 ref={heading} tabIndex={-1} className="font-display text-[1.65rem] font-extrabold tracking-tight text-neutral-950 sm:text-3xl">Letters</h1>
         <Button onClick={log}><Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />Log a letter</Button>
+        {result?.meta.can_open_payroll && (
+          <p className="-my-2 w-full text-sm text-neutral-700">
+            Letters about a payroll client’s paycheck taxes are kept in <Link to={PAYROLL_LETTERS_PATH} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4">Tax agency letters</Link>.
+          </p>
+        )}
       </header>
       {client && (
         <Alert tone="info" className="flex flex-wrap items-center justify-between gap-2">
@@ -214,8 +219,13 @@ export function TaxLetters(): ReactElement {
         <WorkspaceLoader label="Loading letters" minHeightClassName="min-h-40" />
       ) : result && letterRows.length === 0 ? (
         <div className="space-y-3 rounded-2xl border border-dashed border-neutral-300 bg-white p-5 text-sm text-neutral-700">
-          <p>{query ? 'No letters match that search.' : 'Letters from tax agencies appear here with who has them and when to answer.'}</p>
-          <Button variant="outline" onClick={log}>Log a letter</Button>
+          {tab === 'answered' && !query ? <>
+            <p>No answered letters yet. A letter comes here once it’s marked as answered.</p>
+            <Button variant="outline" onClick={() => setParam('tab')}>Show letters to answer ({result.counts.to_answer})</Button>
+          </> : <>
+            <p>{query ? 'No letters match that search.' : 'Letters from tax agencies appear here with who has them and when to answer.'}</p>
+            <Button variant="outline" onClick={log}>Log a letter</Button>
+          </>}
         </div>
       ) : result && (
         <ul ref={list} aria-label="Letters" aria-busy={loading} className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
@@ -257,8 +267,9 @@ export function TaxLetters(): ReactElement {
                   ) : (
                     <button type="button" aria-label={`Change answer-by date for ${name}: ${[due.date, due.urgency].filter(Boolean).join(', ')}`}
                       onClick={() => { setSaveError(undefined); setEditing(row); }}
-                      className="relative z-10 min-h-11 min-w-0 rounded-md px-2 py-1 text-left text-sm font-medium text-neutral-800 underline decoration-neutral-400 underline-offset-4 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                      {due.date}{due.urgency && <span className="block font-bold text-danger-800 no-underline">{due.urgency}</span>}
+                      className="relative z-10 min-h-11 min-w-0 rounded-md px-2 py-1 text-left text-sm font-medium text-neutral-800 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                      <span className="flex items-center gap-1.5">{due.date}<Pencil aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-neutral-500" /></span>
+                      {due.urgency && <span className="block font-bold text-danger-800">{due.urgency}</span>}
                     </button>
                   )}
                 </div>

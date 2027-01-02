@@ -144,6 +144,8 @@ export interface TaxPortalPreferences {
   notification_preference: TaxPortalNotificationPreference;
   options: TaxPortalNotificationPreference[];
   editable: boolean;
+  /** The firm's client emails aren't going out yet. Absent on older responses. */
+  emails_on_hold?: boolean;
 }
 
 export type TaxPortalConsentStatus = 'active' | 'expired' | 'revoked';

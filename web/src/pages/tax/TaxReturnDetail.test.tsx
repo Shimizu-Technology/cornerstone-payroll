@@ -202,7 +202,8 @@ describe('Signature before filing', () => {
     mocks.api.getReturn.mockResolvedValue(record({ return_type: 'notice' }));
     renderDetail();
     await openDetails();
-    expect((await screen.findByRole('link', { name: 'Tax agency letters' })).getAttribute('href')).toBe('/app/agency-notices');
+    await userEvent.click(await screen.findByRole('button', { name: 'Which letters go where' }));
+    expect(screen.getByRole('link', { name: 'Tax agency letters' }).getAttribute('href')).toBe('/app/agency-notices');
     await userEvent.click(screen.getByRole('button', { name: 'Edit details' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('link', { name: 'Tax agency letters' }).getAttribute('target')).toBe('_blank');
@@ -257,20 +258,21 @@ describe('Signature before filing', () => {
 });
 
 describe('Notice Responses', () => {
-  it('shows the Payroll-notice routing cue prominently on a Notice Response', async () => {
+  it('gives no warning on a letter already logged, and keeps which letters go where one press away', async () => {
     mocks.api.getReturn.mockResolvedValue(record({
       return_type: 'notice', notice_category: 'income_tax', notice_number: 'CP2000',
       notice_routing: { handled_in_tax_practice: ['income_tax', 'guam_grt'], payroll_agency_notice_forms: ['941', 'W-1', 'SSA', 'W-2'], payroll_destination: 'Payroll Agency Notices', message: '', cross_reference_fields: [] },
     }));
     renderDetail();
     const cue = await screen.findByRole('region', { name: 'Where this notice belongs' });
-    expect(within(cue).getByText(/Log it in Tax agency letters, not here/)).toBeTruthy();
+    expect(within(cue).queryByText(/Log it in Tax agency letters, not here/)).toBeNull();
+    expect(within(cue).queryByText(/Is this an employer payroll notice/)).toBeNull();
     // The rest is one press away, so the letter itself comes first.
     await userEvent.click(within(cue).getByRole('button', { name: 'Which letters go where' }));
     expect(within(cue).getByText(/Notices about Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters belong in Tax agency letters/)).toBeTruthy();
     // On the return's page the reference field is under Edit details, not "below".
     expect(within(cue).getByText(/“Payroll notice reference” under Edit details/)).toBeTruthy();
-    expect(within(cue).getByText(/Income-tax and Guam GRT notices stay here/)).toBeTruthy();
+    expect(within(cue).getByText(/Income tax and Guam GRT notices stay here/)).toBeTruthy();
   });
 
   it('has no review or signature, and its answer-by date is set right at the top', async () => {
@@ -334,7 +336,7 @@ describe('Notice Responses', () => {
     mocks.api.updateReturn.mockResolvedValue(record({ return_type: 'notice', signature_status: 'waived', filing_status: 'filed_drt' }));
     renderDetail();
     await userEvent.click(await screen.findByRole('button', { name: 'Change the answer' }));
-    const dialog = screen.getByRole('dialog', { name: 'Record the answer' });
+    const dialog = screen.getByRole('dialog', { name: 'Mark as answered' });
     expect(within(dialog).queryByLabelText('Taxpayer’s signature')).toBeNull();
     await userEvent.selectOptions(within(dialog).getByLabelText('How it was sent'), 'filed_drt');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save the answer' }));
@@ -602,6 +604,21 @@ describe('Return page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Stop showing the bill' }));
     await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, { bill_shared: false }));
     expect(await screen.findByText('The client can’t see this bill online.')).toBeTruthy();
+  });
+
+  it('says before anything is pressed that a client with no email can’t be emailed a bill, and what works instead', async () => {
+    const client = { ...CLIENT, email: null, first_name: 'Sample' };
+    mocks.api.getReturn.mockResolvedValue(record({ client }));
+    renderDetail('/tax/returns/71/fees');
+    expect(await screen.findByText(/has no email, so a bill can’t be emailed\. Print it and hand it over, or/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'add an email' }).getAttribute('href')).toBe('/tax/clients/5?edit=1');
+    cleanup();
+
+    // Somebody who can see it online gets it there, so there is nothing to warn about.
+    mocks.api.getReturn.mockResolvedValue(record({ client, portal_visible: true }));
+    renderDetail('/tax/returns/71/fees');
+    await screen.findByRole('button', { name: 'Send the bill' });
+    expect(screen.queryByText(/has no email/)).toBeNull();
   });
 
   it('says when a bill can’t tell the client how to pay yet', async () => {
@@ -979,7 +996,7 @@ describe('Client status emails', () => {
 });
 
 describe('Preparer packet button', () => {
-  const packetButton = () => screen.queryByRole('button', { name: /download preparer packet/i });
+  const packetButton = () => screen.queryByRole('button', { name: /download all papers/i });
 
   it('follows uploads and deletes without a reload', async () => {
     mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
@@ -1050,7 +1067,7 @@ describe('When the client sends a file while staff are on the page', () => {
     cancelled_at: null, cancelled_by: null,
   };
   const sent = { ...waiting, status: 'received', received_at: '2026-12-12T00:00:00Z', received_via: 'portal', document: { id: 92, filename: 'interest.pdf', scan_status: 'clean' } };
-  const packetButton = () => screen.queryByRole('button', { name: /download preparer packet/i });
+  const packetButton = () => screen.queryByRole('button', { name: /download all papers/i });
   const staffFile = {
     id: 95, tax_return_id: 71, tax_client_id: 5, category: 'w2', filename: 'sample-w2.pdf', content_type: 'application/pdf', byte_size: 2048,
     checksum_sha256: 'a'.repeat(64), description: null, client_visible: false, scan_status: 'clean', scanned_at: '2026-12-02T00:00:00Z',
@@ -1493,7 +1510,7 @@ describe('A firm that changed its review stage', () => {
       return_type: 'notice', next_step: { key: 'letter', waiting_on: 'us', text: 'Answer the letter', detail: null }, review: { ...WAITING, can_approve: true },
     }));
     renderDetail();
-    expect(within(await nextStep()).getByRole('button', { name: 'Record the answer' })).toBeTruthy();
+    expect(within(await nextStep()).getByRole('button', { name: 'Mark as answered' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     await openDetails();
     expect(screen.queryByLabelText('Reviewer')).toBeNull();

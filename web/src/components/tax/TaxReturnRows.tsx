@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { Link } from 'react-router';
 import { formatDate } from '@/lib/display-date';
-import { returnTitle, shortReturnTitle, stageStyle, taxReturnPath } from '@/lib/tax-practice';
+import { returnFiledText, returnTitle, shortReturnTitle, stageStyle, taxReturnPath } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import type { TaxPersonReference, TaxReturnSummary, TaxWorkflowStage } from '@/services/tax-practice';
 
@@ -53,6 +53,13 @@ function DueDate({ item }: { item: TaxReturnSummary }): ReactElement {
   if (!item.due_on) return <span className="text-neutral-600">No due date</span>;
   if (item.late) return <span className="font-semibold text-danger-700">Late · {formatDate(item.due_on)}</span>;
   return <span className="text-neutral-800">{formatDate(item.due_on)}</span>;
+}
+
+/** The due date, and under it the day it was filed, so a past date never reads as late. */
+function DueAndFiled({ item }: { item: TaxReturnSummary }): ReactElement {
+  const filed = returnFiledText(item);
+  if (!filed) return <DueDate item={item} />;
+  return <span className="inline-flex flex-col leading-tight">{item.due_on && <DueDate item={item} />}<span className="font-semibold text-success-800">{filed}</span></span>;
 }
 
 export function StatusPicker({ item, stages, busy, onStage }: Pick<TaxReturnRowsProps, 'stages' | 'busy' | 'onStage'> & { item: TaxReturnSummary }): ReactElement {
@@ -122,7 +129,7 @@ export function TaxReturnRows(props: TaxReturnRowsProps): ReactElement {
                 <Link to={taxReturnPath(item.id)} className="flex min-h-11 min-w-0 flex-1 items-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                   <span className="truncate font-semibold text-neutral-950">{nameOf(item)}</span>
                 </Link>
-                <span className="shrink-0 whitespace-nowrap text-sm"><DueDate item={item} /></span>
+                <span className="shrink-0 whitespace-nowrap text-right text-sm [&>span]:items-end"><DueAndFiled item={item} /></span>
               </div>
               <div className="pl-3">
                 <p className="flex items-baseline justify-between gap-3 text-sm">
@@ -164,7 +171,7 @@ export function TaxReturnRows(props: TaxReturnRowsProps): ReactElement {
                 <td className="truncate text-neutral-900" title={item.next_step?.text}>{item.next_step?.text}</td>
                 <td><StatusPicker item={item} {...props} /></td>
                 <td><PersonPicker item={item} {...props} /></td>
-                <td className="whitespace-nowrap text-[0.8125rem]"><DueDate item={item} /></td>
+                <td className="whitespace-nowrap text-[0.8125rem]"><DueAndFiled item={item} /></td>
               </tr>
             ))}
           </tbody>

@@ -124,7 +124,7 @@ export class SampleFirm {
       }
       if (this.asked.length === 0 && this.documents.length === 0) {
         return this.viewOnly ? { headline: 'We’re waiting for papers', line: NOTHING_TO_DO, papers_needed: 'any' }
-          : { headline: 'We need papers from you', line: 'Send them here, or bring them to our office.', papers_needed: 'any' };
+          : { headline: 'We need papers from you', line: 'Send what you have here, or bring it to our office. When we need a certain paper, its name shows here.', papers_needed: 'any' };
       }
       if (toSign) return { headline: 'We need your signature', line: 'Come by our office to sign, or call us to set a time.' };
       if (listed.length > 0) return { headline: 'We have your papers', line: `We’re looking them over. ${rest}` };

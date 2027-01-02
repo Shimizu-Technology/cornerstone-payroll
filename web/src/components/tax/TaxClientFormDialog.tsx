@@ -208,8 +208,10 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
       wide
       title={creating ? 'Add a tax client' : `Edit ${client.display_name}`}
       description={creating
-        ? 'Add the basics now. Dates of birth and refund bank details are added on the client’s page, where they stay hidden.'
-        : 'Changes save to the client’s record for everyone on your Tax team.'}
+        ? (individual
+          ? 'Only the name is needed now. The rest can wait. Add the birth date on the client’s page after you save, under Private details.'
+          : 'Only the business name is needed now. The rest can wait.')
+        : 'Changes save for everyone on your Tax team. Birth dates and refund bank details are under Private details on the client’s page.'}
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
         {creating && restored && <Button type="button" variant="outline" onClick={discard} disabled={saving}>Discard draft</Button>}
@@ -233,7 +235,7 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
             <div className="grid gap-3 sm:grid-cols-2">
               <Input label="First name" autoComplete="off" value={draft.first_name} error={errors.first_name} onChange={(event) => update('first_name', event.target.value)} />
               <Input label="Last name" autoComplete="off" value={draft.last_name} error={errors.last_name} onChange={(event) => update('last_name', event.target.value)} />
-              <Select label="Filing status" value={draft.filing_status} onChange={(event) => update('filing_status', event.target.value as TaxFilingStatus | '')}>
+              <Select label="Filing status (optional)" value={draft.filing_status} onChange={(event) => update('filing_status', event.target.value as TaxFilingStatus | '')}>
                 <option value="">Not decided yet</option>
                 {Object.entries(FILING_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </Select>
@@ -264,10 +266,10 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
             <CheckboxRow label="New client this year" checked={draft.is_new_client} onChange={(value) => update('is_new_client', value)} />
             <CheckboxRow label="We have last year’s return" checked={draft.has_prior_year_return} onChange={(value) => update('has_prior_year_return', value)} />
             <CheckboxRow label="Has crypto transactions" checked={draft.has_crypto_transactions} onChange={(value) => update('has_crypto_transactions', value)} />
-            <CheckboxRow label="Was denied EIC or child tax credit before" checked={draft.denied_eic_actc} onChange={(value) => update('denied_eic_actc', value)} />
+            <CheckboxRow label="Earned income or child credit refused before" checked={draft.denied_eic_actc} onChange={(value) => update('denied_eic_actc', value)} />
           </div>
           {draft.denied_eic_actc && (
-            <Input label="Year it was denied (optional)" inputMode="numeric" maxLength={4} value={draft.denied_eic_actc_year} error={errors.denied_eic_actc_year} onChange={(event) => update('denied_eic_actc_year', event.target.value.replace(/\D/g, ''))} />
+            <Input label="Year it was refused (optional)" inputMode="numeric" maxLength={4} value={draft.denied_eic_actc_year} error={errors.denied_eic_actc_year} onChange={(event) => update('denied_eic_actc_year', event.target.value.replace(/\D/g, ''))} />
           )}
         </FieldGroup>
         <div className="space-y-1.5">

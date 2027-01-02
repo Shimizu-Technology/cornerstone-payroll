@@ -86,7 +86,7 @@ describe('Portal invites on the Clients page', () => {
     expect(within(table).getByText('Joined')).toBeTruthy();
     expect(mocks.listClients).toHaveBeenCalledWith(expect.objectContaining({ portal_status: 'expired' }), expect.any(AbortSignal));
 
-    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Filters/ }));
     await userEvent.selectOptions(screen.getByLabelText('Portal'), 'joined');
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/clients?portal=joined'));
   });
@@ -129,7 +129,8 @@ describe('Portal invites on the Clients page', () => {
     });
     renderList('/tax/clients?q=smith&type=individual');
     await screen.findByRole('table', { name: 'Tax clients' });
-    await userEvent.click(screen.getAllByRole('button', { name: 'Invite to portal' })[0]);
+    await userEvent.click(screen.getByRole('button', { name: 'More' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Invite to portal' }));
     const dialog = await screen.findByRole('dialog');
     expect((within(dialog).getByRole('radio', { name: /Everyone in this list/ }) as HTMLInputElement).checked).toBe(true);
     expect(await within(dialog).findByText(/Client emails are on hold/)).toBeTruthy();
@@ -225,7 +226,8 @@ describe('Portal invites on the Clients page', () => {
     renderList('/tax/clients', 'employee');
     const table = await screen.findByRole('table', { name: 'Tax clients' });
     expect(within(table).queryByRole('checkbox')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Invite to portal' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Pick several' })).toBeNull();
     expect(mocks.latest).not.toHaveBeenCalled();
   });
 });
