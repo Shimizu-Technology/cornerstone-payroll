@@ -281,7 +281,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
               {salary ? (
                 <div><p className="text-sm font-semibold">Salary work rules are not confirmed</p><p className="mt-1 text-sm leading-6">Payroll dollars keep their existing behavior, but the app will not invent 40 hours or an overtime exemption. A manager must confirm the actual schedule and classification.</p></div>
               ) : (
-                <div><p className="text-sm font-semibold">Work profile is not confirmed</p><p className="mt-1 text-sm leading-6">Hours from the clock can’t be paid for this worker until a manager confirms how their time is tracked.</p></div>
+                <div><p className="text-sm font-semibold">Work profile is not confirmed</p><p className="mt-1 text-sm leading-6">If they use the time clock, those hours can’t be paid until a manager confirms how their time is tracked.</p></div>
               )}
             </div>
           )}

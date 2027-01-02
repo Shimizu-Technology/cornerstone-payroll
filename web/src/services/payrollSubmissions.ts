@@ -87,6 +87,8 @@ export type PeriodSummary = {
   pay_period_link_error?: string;
   pay_period_id?: number | null; source?: 'pay_period' | 'schedule'; unread?: boolean; latest_client_event_id?: number;
   firm_schedule?: FirmScheduleDates;
+  /** Staff answers only: raises still to approve or decline. Missing when the client asked for none. */
+  raises_waiting?: number;
   /** Client answers only: entries they said they'd send later and haven't yet. */
   still_needed?: StillNeeded[];
 };
@@ -122,8 +124,6 @@ export type PeriodDetail = PeriodSummary & {
   standing_changes?: ChangeRow[];
   /** Staff answers only. */
   hand_changes?: HandChange[];
-  /** Staff answers only: raises still to approve or decline. Missing when the client asked for none. */
-  raises_waiting?: number;
   submissions: SubmissionRevision[]; drafts: SubmissionDraft[]; history: SubmissionHistoryEvent[];
 };
 export type RaisePer = 'hour' | 'year' | 'payday' | 'flat_fee';

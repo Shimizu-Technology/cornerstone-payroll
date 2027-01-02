@@ -1739,6 +1739,14 @@ module Api
             blocks_calculation: pay_period.pending_portal_submission? }
         end
 
+        # People whose raise is on the client's files but not approved or
+        # declined, so their row can say the old rate is still used.
+        def client_raises_waiting(pay_period)
+          pay_period.client_submission_periods.flat_map do |period|
+            PayrollSubmissions::Raises.new(period: period).waiting.map { |row| { employee_id: row["employee_id"], period_id: period.id } }
+          end
+        end
+
         def check_number_summary(pay_period)
           company = pay_period.company
           maxima = [ PayrollItem, NonEmployeeCheck ].map do |model|
@@ -1952,6 +1960,7 @@ module Api
             json[:last_preview_download] = last_preview && {
               revision: last_preview.metadata["revision"], downloaded_at: last_preview.created_at.iso8601
             }
+            json[:client_raises_waiting] = pay_period.committed? || pay_period.voided? ? [] : client_raises_waiting(pay_period)
             json[:client_file_link_error] = pay_period.client_file_link_error if pay_period.approved?
             json[:outstanding_file_requests] = (pay_period.approved? ? pay_period.outstanding_client_file_requests : []).map do |request|
               { id: request.id, title: request.title, status: request.status, status_label: request.status_label, lock_version: request.lock_version }

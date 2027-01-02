@@ -90,7 +90,7 @@ describe.each(bases)('retained hourly definitions after $label', ({ overrides, s
   it('restores both saved labels/rates/IDs without changing non-hourly money or writing before explicit Save', async () => {
     await loadEmployee(employee(overrides));
     expect((screen.getByLabelText(scalarLabel) as HTMLInputElement).value).toBe(scalar);
-    expect(screen.queryByText('Hourly Pay Rates')).toBeNull();
+    expect(screen.queryByText('Hourly pay rates')).toBeNull();
     assertNoWrites();
     fireEvent.change(screen.getByLabelText(toggleLabel), { target: { value: 'hourly' } });
     expect(hourlyValues()).toEqual({ labels: ['Certification Operations', 'Administrative Support'], rates: ['25.00', '17.50'] });
@@ -151,11 +151,11 @@ describe.each(bases)('retained hourly definitions after $label', ({ overrides, s
     if (action === 'edit') {
       fireEvent.change(screen.getAllByLabelText(/^Hourly Rate/)[0], { target: { value: '30' } });
     } else if (action === 'remove') {
-      fireEvent.click(screen.getByRole('button', { name: 'Remove hourly rate Certification Operations' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove this rate: Certification Operations' }));
     } else if (action === 'primary') {
       fireEvent.click(screen.getAllByRole('radio', { name: 'Primary' })[1]);
     } else {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Rate' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add rate' }));
       fireEvent.change(screen.getAllByLabelText(/^Rate Label/)[2], { target: { value: 'Weekend' } });
       fireEvent.change(screen.getAllByLabelText(/^Hourly Rate/)[2], { target: { value: '40' } });
     }
@@ -339,7 +339,7 @@ it('preserves hidden inactive and unseen active rates during an ordinary hourly 
 
 it.each([true, false])('limits explicit removal to the displayed saved ID still active in the fresh list (%s)', async (stillActive) => {
   await loadEmployee(employee({ employment_type: 'hourly', pay_rate: 25 }));
-  fireEvent.click(screen.getByRole('button', { name: 'Remove hourly rate Administrative Support' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove this rate: Administrative Support' }));
   expect(hourlyValues()).toEqual({ labels: ['Certification Operations'], rates: ['25.00'] });
   assertNoWrites();
   mocks.listRates.mockResolvedValue({ wage_rates: [
@@ -365,7 +365,7 @@ it('saves an existing employee wage change with missing personal details and an 
     expect((screen.getByLabelText(label) as HTMLInputElement).required).toBe(false);
   }
   fireEvent.change(screen.getAllByLabelText(/^Hourly Rate/)[0], { target: { value: '28' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Update Employee' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save employee' }));
   await screen.findByText('Saved employee profile');
   expect(mocks.updateEmployee.mock.calls[0][1]).toMatchObject({ pay_rate: 28, hire_date: '', address_line1: undefined });
 });

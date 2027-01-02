@@ -44,6 +44,7 @@ import {
   type PayRunWorkspaceTab,
 } from '@/lib/routes';
 import { hoursSourceLabel } from '@/lib/importSources';
+import { paidInRun } from '@/lib/pay-run-people';
 import { countActivePayrollChecks, parsePayRunId } from '@/lib/pay-run-filters';
 import { inCheckOrderUntilNumbered, payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { parsePositiveRouteId } from '@/lib/route-params';
@@ -232,7 +233,7 @@ export function PayRunWorkspace(): ReactElement {
   const items = [...(payRun.payroll_items || [])].sort((a, b) => (a.employee_name || '').localeCompare(b.employee_name || '') || a.id - b.id);
   const reportableItems = items.filter((item) => item.payroll_included !== false);
   const paycheckItems = inCheckOrderUntilNumbered(items);
-  const navigation = <WorkspaceTabs label="Pay-run workspace sections" tabs={tabs.filter(tab => !(readOnlyMode && readOnlyMode !== 'workspace_access' && tab.id === 'checks')).map(tab => ({ ...tab, href: payRunPath(companyId, payRunId, tab.id, { returnTo }), count: tab.id === 'checks' ? items.filter(item => item.payroll_included !== false && (item.earnings_statement_eligible ?? (Number(item.gross_pay || 0) !== 0 || Number(item.net_pay || 0) !== 0 || Boolean(item.check_number)))).length : undefined }))} />;
+  const navigation = <WorkspaceTabs label="Pay-run workspace sections" tabs={tabs.filter(tab => !(readOnlyMode && readOnlyMode !== 'workspace_access' && tab.id === 'checks')).map(tab => ({ ...tab, href: payRunPath(companyId, payRunId, tab.id, { returnTo }), count: tab.id === 'checks' ? items.filter(paidInRun).length : undefined }))} />;
   const activity = <PayRunActivity companyId={companyId} payRun={payRun} workspaceReturnTo={returnTo} />;
   const isPracticeRehearsal = activeCompany?.id === companyId && !activeCompany.demo && (activeCompany.test_workspace ?? activeCompany.payroll_environment === 'migration_rehearsal');
   const checks = <PayRunChecks readOnly={readOnlyMode === 'workspace_access'} companyId={companyId} payRun={payRun} items={paycheckItems} returnTo={currentPath} workspaceReturnTo={returnTo} onChanged={handleChecksChange} isRehearsal={isPracticeRehearsal} />;
@@ -303,7 +304,7 @@ function PayRunOverview({ companyId, payRun, items, returnTo, workspaceReturnTo,
           </CardContent>
         </Card>
         <div className="space-y-6">
-          <Card><CardHeader><CardTitle>Run context</CardTitle></CardHeader><CardContent className="space-y-4"><ContextRow label="Pay date" value={formatDate(payRun.pay_date)} /><ContextRow label="Run purpose" value={runPurposeLabels[payRun.run_purpose] || payRun.run_purpose} /><ContextRow label="Base salary" value={payRun.includes_base_salary ? 'Included' : 'Excluded'} /><ContextRow label="Recurring employee setup" value={payRun.includes_recurring_items ? 'Included' : 'Excluded'} /><ContextRow label="Cycle" value={payRun.cycle || 'regular'} /></CardContent></Card>
+          <Card><CardHeader><CardTitle>Run context</CardTitle></CardHeader><CardContent className="space-y-4"><ContextRow label="Pay date" value={formatDate(payRun.pay_date)} /><ContextRow label="Run purpose" value={runPurposeLabels[payRun.run_purpose] || payRun.run_purpose} /><ContextRow label="Regular salaries" value={payRun.includes_base_salary ? 'Included' : 'Left out'} /><ContextRow label="Usual deductions and extras" value={payRun.includes_recurring_items ? 'Included' : 'Left out'} /><ContextRow label="Cycle" value={payRun.cycle || 'regular'} /></CardContent></Card>
           {payRun.notes && <Card className="border-blue-100 bg-blue-50/60"><CardContent className="p-4"><p className="text-xs font-bold text-blue-700">Pay-run notes</p><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-blue-950">{payRun.notes}</p></CardContent></Card>}
         </div>
       </div>

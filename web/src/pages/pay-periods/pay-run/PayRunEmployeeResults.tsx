@@ -23,6 +23,8 @@ import { employeePath } from '@/lib/routes';
 import { TABLE_STICKY_TOP_CLASS, adjustmentTreatmentLabels, toNumber, effectiveLoanDeduction, isFlatFeeContractor } from './payRunSupport';
 
 import type { PayRunSectionProps } from './usePayRunController';
+import { payRunPeopleText } from '@/lib/pay-run-people';
+import { RaiseNotApplied } from './RaiseNotApplied';
 import { retirementLimitCuts } from '@/lib/retirementLimitCut';
 
 export function PayRunEmployeeResults({
@@ -78,7 +80,7 @@ export function PayRunEmployeeResults({
                     onChange={(event) => setEmployeeTypeFilter(event.target.value as typeof employeeTypeFilter)}
                     className="w-full sm:w-auto sm:max-w-48"
                   >
-                    <option value="all">All Types</option>
+                    <option value="all">All types</option>
                     <option value="salary">Salary</option>
                     <option value="hourly">Hourly</option>
                     <option value="contractor">1099</option>
@@ -89,7 +91,7 @@ export function PayRunEmployeeResults({
                     onChange={(event) => setDepartmentFilter(event.target.value)}
                     className="w-full sm:w-auto sm:max-w-48"
                   >
-                    <option value="all">All Departments</option>
+                    <option value="all">All departments</option>
                     {departmentOptions.map(([deptId, deptName]) => (
                       <option key={deptId} value={deptId}>{deptName}</option>
                     ))}
@@ -104,16 +106,16 @@ export function PayRunEmployeeResults({
                     }}
                     className="w-full sm:w-auto sm:max-w-48"
                   >
-                    <option value="name:asc">Name A-Z</option>
-                    <option value="name:desc">Name Z-A</option>
-                    <option value="rate:desc">Rate High-Low</option>
-                    <option value="rate:asc">Rate Low-High</option>
-                    <option value="hours:desc">Hours High-Low</option>
-                    <option value="hours:asc">Hours Low-High</option>
-                    <option value="gross:desc">Gross High-Low</option>
-                    <option value="gross:asc">Gross Low-High</option>
-                    <option value="net:desc">Net High-Low</option>
-                    <option value="net:asc">Net Low-High</option>
+                    <option value="name:asc">Name A to Z</option>
+                    <option value="name:desc">Name Z to A</option>
+                    <option value="rate:desc">Rate high to low</option>
+                    <option value="rate:asc">Rate low to high</option>
+                    <option value="hours:desc">Hours high to low</option>
+                    <option value="hours:asc">Hours low to high</option>
+                    <option value="gross:desc">Gross high to low</option>
+                    <option value="gross:asc">Gross low to high</option>
+                    <option value="net:desc">Net high to low</option>
+                    <option value="net:asc">Net low to high</option>
                     <option value="fit:desc">Guam income tax high to low</option>
                     <option value="fit:asc">Guam income tax low to high</option>
                   </Select>
@@ -142,6 +144,7 @@ export function PayRunEmployeeResults({
                 return <section key={item.id} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4" aria-label={`Payroll result for ${item.employee_name}`}>
                   <div className="flex items-start justify-between gap-3"><div className="min-w-0"><Link className="font-semibold text-primary-800" to={employeePath(companyId, item.employee_id, 'overview', { returnTo: currentPath })}>{item.employee_name}</Link><p className="mt-1 text-xs capitalize text-neutral-600">{item.employment_type}{item.department_name ? ` · ${item.department_name}` : ''}{item.import_source ? <span className="normal-case"> · {hoursSourceLabel(item.import_source)}</span> : null}</p></div><div className="max-w-[50%] shrink-0 break-words text-right"><p className="text-xs text-neutral-600">Net pay</p><p className="text-lg font-semibold tabular-nums text-neutral-950">{formatCurrency(toNumber(item.net_pay))}</p>{item.voided && <Badge variant="danger">Voided</Badge>}</div></div>
                   <PayrollRateDetails rate={item.pay_rate_explanation} />
+                  <p className="text-sm"><RaiseNotApplied payPeriod={payPeriod} companyId={companyId} employeeId={item.employee_id} name={item.employee_name} /></p>
                   <dl className="grid grid-cols-2 gap-3 text-sm">
                     <div><dt className="text-xs text-neutral-600">Hours</dt><dd className="font-medium tabular-nums"><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} employeePayType={employeePayType} /></dd></div>
                     <div><dt className="text-xs text-neutral-600">Gross</dt><dd className="font-medium tabular-nums">{formatCurrency(toNumber(item.gross_pay))}</dd></div>
@@ -182,7 +185,7 @@ export function PayRunEmployeeResults({
               {sortPayrollItems.length === 0 && <p className="py-8 text-center text-sm text-neutral-600">No employees match these filters.</p>}
             </div>
             <div className="hidden max-w-full overflow-x-auto overscroll-x-contain sm:block">
-              <Table stickyHeader containerClassName="h-[min(28rem,50vh)]" className="min-w-[1900px] text-neutral-950 tabular-nums">
+              <Table stickyHeader containerClassName="max-h-[85dvh]" className="min-w-[1900px] text-neutral-950 tabular-nums">
                 <TableHeader>
                   <TableRow>
                     <TableHead stickyLeft className={`w-[170px] min-w-[170px] bg-neutral-50 ${TABLE_STICKY_TOP_CLASS}`}>Last name</TableHead>
@@ -326,6 +329,7 @@ export function PayRunEmployeeResults({
                                   )}
                             </div>
                             <PayrollRateDetails rate={item.pay_rate_explanation} />
+                            <p className="text-xs"><RaiseNotApplied payPeriod={payPeriod} companyId={companyId} employeeId={item.employee_id} name={item.employee_name} /></p>
                             <button type="button"
                               className="mt-1 inline-flex min-h-11 items-center gap-1 text-xs font-bold text-primary-700 hover:text-primary-900"
                               onClick={() => setReviewingItem(item)}
@@ -570,7 +574,7 @@ export function PayRunEmployeeResults({
                   {(() => {
                     return (
                       <TableRow className="bg-neutral-100 font-bold hover:bg-neutral-100">
-                        <TableCell stickyLeft className="!z-40 bg-neutral-100">Totals ({sortPayrollItems.length} {sortPayrollItems.length === 1 ? 'employee' : 'employees'})</TableCell>
+                        <TableCell stickyLeft className="!z-40 bg-neutral-100">Totals<span className="block text-xs font-normal">{payRunPeopleText(sortPayrollItems)}</span></TableCell>
                         <TableCell className="bg-neutral-100" aria-label="First name total not applicable">—</TableCell>
                         <TableCell className="bg-neutral-100 text-right">{registerTotals.hours.toFixed(2)}</TableCell>
                         <TableCell className="bg-neutral-100 text-right" aria-label="Pay rate total not applicable">—</TableCell>

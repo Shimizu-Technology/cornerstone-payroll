@@ -84,8 +84,7 @@ import { EmployeeIntakePanel } from '@/components/employees/EmployeeIntakePanel'
 import { EmployeeDeliveryConsentPanel } from '@/components/employees/EmployeeDeliveryConsentPanel';
 import { EmployeeNotesLink, EmployeeNotesPanel, type EmployeeNotesCount } from '@/components/employees/EmployeeNotesPanel';
 import { EmployeePaymentMethodPanel } from '@/components/employees/EmployeePaymentMethodPanel';
-import { EmployeeRetirementElectionPanel } from '@/components/employees/EmployeeRetirementElectionPanel';
-import { EmployeeRetirementYearPanel } from '@/components/employees/EmployeeRetirementYearPanel';
+import { RetirementSetup } from '@/components/employees/RetirementSetup';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorOnboardingSection } from '@/components/employees/ContractorOnboardingSection';
@@ -406,6 +405,7 @@ export function EmployeeWorkspace(): ReactElement {
             return `${href.split('?')[0]}?${query}`;
           })(),
           count: tab.id === 'pay-history' ? history.length : undefined,
+          current: tab.id === activeTab,
         }))}
       />
 
@@ -540,25 +540,21 @@ function EmployeeOverview({
   const variableSalary = employee.employment_type === 'salary' && employee.salary_type === 'variable';
   const dates = employee.compensation_history?.effective_dates;
   const openPayroll = differingOpenPayroll(dates);
-  const totalsDates = latestPay && earliestPayDate
-    ? earliestPayDate === latestPay.pay_date
-      ? `Paid ${formatDate(earliestPayDate)}`
-      : `Paid ${formatDate(earliestPayDate)} – ${formatDate(latestPay.pay_date)}`
-    : 'No payroll dates on record';
+  const paidSince = earliestPayDate ? `Paid since ${formatDate(earliestPayDate)}` : 'Paid so far';
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Metric icon={BadgeDollarSign} label="Current rate" value={variableSalary ? 'Set each pay period' : formatCurrency(Number(dates?.current_rate ?? employee.pay_rate) || 0)} detail={variableSalary ? 'Variable salary' : employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly') ? 'per hour' : employee.salary_type === 'per_period' || employee.employment_type === 'contractor' ? 'per pay period' : 'annual salary'} />
         {openPayroll && <Metric icon={BadgeDollarSign} label="Open payroll rate" value={openPayrollRateText(openPayroll)} detail={`${payrollDateRange(openPayroll)} payroll`} />}
         <Metric icon={Banknote} label="Recent gross" value={latestPay ? formatCurrency(latestPay.gross_pay) : 'No payroll yet'} detail={latestPay ? `Pay date ${formatDate(latestPay.pay_date)}` : 'No committed payroll records'} />
-        <Metric icon={ReceiptText} label="Recorded gross" value={formatCurrency(numericValue(summary, 'gross_pay'))} detail={totalsDates} />
-        <Metric icon={CalendarDays} label="Recorded net" value={formatCurrency(numericValue(summary, 'net_pay'))} detail={totalsDates} />
+        <Metric icon={ReceiptText} label={paidSince} value={formatCurrency(numericValue(summary, 'gross_pay'))} detail={latestPay ? `Before taxes and deductions, through ${formatDate(latestPay.pay_date)}` : 'No payroll dates on record'} />
+        <Metric icon={CalendarDays} label="Take-home pay in that time" value={formatCurrency(numericValue(summary, 'net_pay'))} detail="After taxes and deductions" />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.75fr)]">
         <Card>
           <CardHeader className="flex-row items-center justify-between gap-4">
-            <div><CardTitle>Recent payroll</CardTitle><p className="mt-2 text-sm text-neutral-500">Open the exact result or its source pay run.</p></div>
+            <div><CardTitle>Recent payroll</CardTitle><p className="mt-2 text-sm text-neutral-500">The last paycheck on record.</p></div>
             <Link className="text-sm font-bold text-primary-700 hover:text-primary-900" to={employeePath(companyId, employee.id, 'pay-history', { returnTo })}>View all</Link>
           </CardHeader>
           <CardContent className="p-0">
@@ -569,8 +565,8 @@ function EmployeeOverview({
                   <p className="mt-2 text-sm text-neutral-500">Pay date {formatDate(latestPay.pay_date)} · {formatCurrency(latestPay.net_pay)} net{latestPay.record_type === 'native' && latestPay.payment_delivery_method ? ` · ${latestPay.payment_delivery_method === 'direct_deposit' ? 'Direct deposit' : 'Paper check'}` : ''}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Link className="inline-flex min-h-11 items-center gap-1 rounded-full border border-neutral-300 px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:text-primary-800" to={payHistoryRunPath(companyId, latestPay, returnTo)}>{latestPay.record_type === 'native' ? 'Pay run' : 'Imported pay run'} <ArrowRight className="h-4 w-4" /></Link>
-                  {latestPay.record_type === 'native' && latestPay.pay_period_id && latestPay.payroll_item_id && <Link className="inline-flex min-h-11 items-center gap-1 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800" to={payrollItemPath(companyId, latestPay.pay_period_id, latestPay.payroll_item_id, { returnTo })}>Payroll item <ArrowRight className="h-4 w-4" /></Link>}
+                  <Link className="inline-flex min-h-11 items-center gap-1 rounded-full border border-neutral-300 px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:text-primary-800" to={payHistoryRunPath(companyId, latestPay, returnTo)}>{latestPay.record_type === 'native' ? 'The whole payroll' : 'Imported payroll'} <ArrowRight className="h-4 w-4" /></Link>
+                  {latestPay.record_type === 'native' && latestPay.pay_period_id && latestPay.payroll_item_id && <Link className="inline-flex min-h-11 items-center gap-1 rounded-full border border-neutral-300 px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:text-primary-800" to={payrollItemPath(companyId, latestPay.pay_period_id, latestPay.payroll_item_id, { returnTo })}>This paycheck <ArrowRight className="h-4 w-4" /></Link>}
                 </div>
               </div>
             ) : <p className="px-6 py-8 text-sm text-neutral-500">No paychecks yet. They show here after this person’s first payroll is finished.</p>}
@@ -578,7 +574,7 @@ function EmployeeOverview({
         </Card>
 
         <Card>
-          <CardHeader><CardTitle>Employment context</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Job details</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <ContextRow label="Department" value={employee.department?.name || 'Not assigned'} />
             <ContextRow label="Job title" value={employee.job_title || 'Not recorded'} />
@@ -591,7 +587,8 @@ function EmployeeOverview({
           </CardContent>
         </Card>
       </div>
-      <EmployeeDeliveryConsentPanel summary={employee.delivery_consents} />
+      {/* Nobody is asked while electronic delivery is off for the client, so there is nothing to show. */}
+      {employee.delivery_consents?.feature_enabled && <EmployeeDeliveryConsentPanel summary={employee.delivery_consents} />}
     </>
   );
 }
@@ -619,14 +616,28 @@ interface PaySetupProps {
 }
 
 function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4AssistedSigningEnabled, w9DigitalEnabled, documentsHref, employee, editHref, reviewNotes, reviewSourceReferences, reviewEffectiveDates, reviewBusyCode, onReviewNoteChange, onReviewSourceReferenceChange, onReviewEffectiveDateChange, onResolveReview, onEmployeeReload, retirementYear }: PaySetupProps): ReactElement {
-  const adjustmentCount = (employee.default_payroll_adjustments || []).filter((item) => item.active !== false).length;
-  const wageRateCount = (employee.wage_rates || []).filter((item) => item.active !== false).length;
+  const adjustments = (employee.default_payroll_adjustments || []).filter((item) => item.active !== false);
+  const wageRates = (employee.wage_rates || []).filter((item) => item.active !== false);
   const currentW4 = employee.current_w4_election;
   const upcomingW4 = employee.upcoming_w4_election;
   const hourly = employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly');
   const payRate = `${formatCurrency(Number(employee.pay_rate) || 0)}${hourly ? ' an hour' : ''}`;
   return (
     <div className="space-y-6">
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+          <div><CardTitle>Payroll setup</CardTitle><p className="mt-2 text-sm text-neutral-500">What the next payroll uses for this person.</p></div>
+          {!readOnly && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:text-primary-800" to={`${editHref}#employee-employment`}><Pencil className="h-4 w-4" aria-hidden="true" />Change pay rate</Link>}
+        </CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2">
+          <ContextRow label="Pay rate" capitalize={false} value={employee.employment_type === 'salary' && employee.salary_type === 'variable' ? 'Set each pay period' : payRate} />
+          <ContextRow label="Pay frequency" value={payFrequencyLabels[employee.pay_frequency] || employee.pay_frequency} />
+          <ContextRow label="Worker type" value={employmentTypeLabels[employee.employment_type] || employee.employment_type} />
+          {employee.employment_type === 'salary' && <ContextRow label="Salary treatment" value={employee.salary_type?.replace('_', ' ') || 'Not applicable'} />}
+          {wageRates.length > 1 && <ContextRow label="Hourly rates" capitalize={false} value={wageRates.map((item) => `${item.label} ${formatCurrency(Number(item.rate) || 0)}`).join(', ')} />}
+          {adjustments.length > 0 && <ContextRow label="Every payroll" capitalize={false} value={adjustments.map((item) => `${item.label} ${formatCurrency(Number(item.amount) || 0)}`).join(', ')} />}
+        </CardContent>
+      </Card>
       <EmployeePaymentMethodPanel key={employee.id} employee={employee} onEmployeeReload={onEmployeeReload} />
       {employee.configuration_source === 'quickbooks_history' && (
         <Card className={employee.configuration_review_status === 'needs_review' ? 'border-warning-200 bg-warning-50/40' : 'border-success-200 bg-success-50/40'}>
@@ -702,34 +713,9 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
           </CardContent>
         </Card>
       )}
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.65fr)]">
-      <Card>
-        <CardHeader><CardTitle>Payroll setup</CardTitle><p className="mt-2 text-sm text-neutral-500">A readable summary of the values used when this employee enters a pay run.</p></CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <ContextRow label="Worker type" value={employmentTypeLabels[employee.employment_type] || employee.employment_type} />
-          <ContextRow label="Pay rate" capitalize={false} value={employee.employment_type === 'salary' && employee.salary_type === 'variable' ? 'Set each pay period' : payRate} />
-          <ContextRow label="Pay frequency" value={payFrequencyLabels[employee.pay_frequency] || employee.pay_frequency} />
-          <ContextRow label="Paid by" value={employeePaymentDelivery(employee).label} />
-          {employee.employment_type === 'salary' && <ContextRow label="Salary treatment" value={employee.salary_type?.replace('_', ' ') || 'Not applicable'} />}
-          <ContextRow label="Active wage rates" value={String(wageRateCount || 1)} />
-          <ContextRow label="Recurring adjustments" value={String(adjustmentCount)} />
-          <ContextRow label="Traditional retirement" value={retirementContributionSummary(employee.current_retirement_election, 'traditional', employee.retirement_rate)} />
-          <ContextRow label="Roth retirement" value={retirementContributionSummary(employee.current_retirement_election, 'roth', employee.roth_retirement_rate)} />
-        </CardContent>
-      </Card>
-      <Card className="border-primary-100 bg-primary-50/50">
-        <CardContent className="p-6">
-          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white text-primary-700 shadow-sm"><Settings2 className="h-5 w-5" /></span>
-          <h2 className="mt-4 font-display text-xl font-extrabold tracking-tight text-neutral-950">Edit source settings</h2>
-          <p className="mt-2 text-sm leading-6 text-neutral-600">Wage, tax, and other employee fields use the validated employee form. Payment method and retirement settings have their own controls here.</p>
-          {!readOnly && <Link className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800" to={editHref}><Pencil className="h-4 w-4" />Edit payroll setup</Link>}
-        </CardContent>
-      </Card>
-      </div>
-
-      {employee.employment_type !== 'contractor' && <nav aria-label="Retirement setup steps" className="rounded-xl border border-neutral-200 bg-white p-4 text-sm leading-6"><p className="font-semibold text-neutral-900">401(k) setup has two parts</p><p className="mt-1 text-neutral-600">Contribution settings control each paycheck. Yearly checks confirm the records used for annual limits.</p><div className="mt-3 flex flex-wrap gap-x-6 gap-y-2"><a className="font-semibold text-primary-700 underline underline-offset-2" href="#retirement-plan">1 · Contribution settings</a><a className="font-semibold text-primary-700 underline underline-offset-2" href="#retirement-year-evidence">2 · Yearly checks</a></div></nav>}
-      {employee.employment_type !== 'contractor' && <EmployeeRetirementElectionPanel employee={employee} onSaved={onEmployeeReload} />}
-      {employee.employment_type !== 'contractor' && <EmployeeRetirementYearPanel key={`${employee.id}:${retirementYear || 'current'}`} employee={employee} initialYear={retirementYear} />}
+      {employee.employment_type !== 'contractor' && (
+        <RetirementSetup key={employee.id} employee={employee} initialYear={retirementYear} onSaved={onEmployeeReload} />
+      )}
 
       {!w9DigitalEnabled && employee.w9_intake_pending && (
         <ContractorOnboardingSection companyId={companyId} employeeId={employee.id} audience="staff" readOnly={readOnly}
@@ -818,15 +804,6 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
   );
 }
 
-function retirementContributionSummary(election: Employee['current_retirement_election'], bucket: 'traditional' | 'roth', legacyRate: number): string {
-  if (!election) return `${(Number(legacyRate || 0) * 100).toFixed(2)}% · legacy setup`;
-  if (!election.eligible || !election.participating) return 'Not participating';
-  const type = election[`${bucket}_contribution_type`];
-  return type === 'fixed'
-    ? `${formatCurrency(Number(election[`${bucket}_amount`]))} per payroll`
-    : `${(Number(election[`${bucket}_rate`]) * 100).toFixed(2)}% of eligible pay`;
-}
-
 interface PayHistoryProps {
   companyId: number;
   report: PayHistoryReport | null;
@@ -889,7 +866,7 @@ function PayHistory({ companyId, report, returnTo, readOnly }: PayHistoryProps):
             {(hasImported || sourceFilter !== 'all') && <label className="min-w-0 text-xs font-semibold text-neutral-600">Source
               <select value={sourceFilter} onChange={(event) => setHistoryFilter('history_source', event.target.value)} className="mt-1 block h-11 w-full min-w-0 max-w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-900 sm:h-10">
                 <option value="all">All sources</option>
-                <option value="cornerstone">Cornerstone</option>
+                <option value="cornerstone">Payroll here</option>
                 <option value="quickbooks">QuickBooks / adjustments</option>
               </select>
             </label>}

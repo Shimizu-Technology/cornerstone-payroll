@@ -10,7 +10,7 @@ import { AddBackNotice } from './AddBackNotice';
 import { addBackSummary } from './addBackText';
 import type { AddBackNoticeState } from './usePayRunController';
 
-const USUAL_PAY_HINT = 'Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.';
+const USUAL_PAY_HINT = '“Add their usual pay” works this payroll out again. Hours and rates already entered stay as they are.';
 
 export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay, onCalculate, onRestore, onUnapprove, addBackNotice = null }: {
   onUnapprove: () => void | Promise<void>;
@@ -68,24 +68,27 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
   const noticesFor = (row: string) => notices.filter(notice => noticeRow(notice.employee_id) === row)
     .map(notice => <AddBackNotice key={'n' + notice.employee_id} result={notice} hoursEntered={notice.hours_entered} noHours={notice.no_hours} />);
   const waiting = data.missing_regulars.filter(row => !row.resolved);
+  // One blue button: the first entry still missing.
+  const firstField = data.fields.find(field => field.status === 'missing' && (field.required || field.waiting_label))?.id;
+  const firstPerson = firstField === undefined ? waiting.find(row => !row.excluded && (row.usual_pay || row.can_enter_pay !== false))?.employee_id : undefined;
   const fromClientFiles = payPeriod.client_files?.status === 'imported';
   const announcement = addBackNotice?.source === 'expected_entries' ? addBackSummary(addBackNotice.result, addBackNotice.hoursEntered) : '';
-  return <section id="expected-payroll-entries" tabIndex={-1} aria-label="Expected entries" className="space-y-3 [&_button]:max-w-full [&_button]:whitespace-normal rounded-xl border border-neutral-200 bg-white p-4">
-    <h2 className="font-semibold">Expected entries</h2>
+  return <section id="expected-payroll-entries" tabIndex={-1} aria-labelledby="expected-payroll-entries-title" className="space-y-3 [&_button]:max-w-full [&_button]:whitespace-normal rounded-xl border border-neutral-200 bg-white p-4">
+    <h2 id="expected-payroll-entries-title" className="font-semibold">{data.outstanding.length ? 'Hours and pay still missing' : 'Expected hours and pay'}</h2>
     {waiting.length > 0 && data.people && <div className="rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-950" data-testid="people-in-run">
-      <p className="font-semibold">{data.people.in_run} of {data.people.expected} people are in this payroll.</p>
+      <p className="font-semibold">{data.people.in_run} of {data.people.expected} people have pay in this payroll.</p>
       <p className="mt-1 break-words">{fromClientFiles ? 'Not in the files: ' : 'Not in this payroll yet: '}{waiting.map(row => row.label + (row.salaried ? ' (salaried)' : '')).join(', ')}.</p>
       {!!data.people.owed?.length && <p className="mt-1 break-words">Still to enter: {data.people.owed.join(', ')}.</p>}
-      {!!data.people.no_hours_or_pay?.length && <p className="mt-1 break-words">In the run with no hours or pay: {data.people.no_hours_or_pay.join(', ')}.</p>}
+      {!!data.people.no_hours_or_pay?.length && <p className="mt-1 break-words">Added, with no hours or pay: {data.people.no_hours_or_pay.join(', ')}.</p>}
     </div>}
-    <p className="text-sm text-neutral-600">{data.outstanding.length ? 'Resolve these entries before ' + (approved ? 'commit: ' : 'approval: ') + data.outstanding.join('; ') : 'All expected entries are resolved.'}</p>
+    <p className="text-sm text-neutral-600">{data.outstanding.length ? `Settle ${data.outstanding.length === 1 ? 'this' : `all ${data.outstanding.length} of these`} before ${approved ? 'you commit' : 'you approve'}.` : 'Nothing is missing.'}</p>
     {approved && (data.outstanding.length > 0 || data.fields.some(field => field.status === 'missing') || data.missing_regulars.some(row => !row.resolved)) && <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-600"><p>To enter pay, unapprove first.</p><Button variant="outline" disabled={disabled || busy} onClick={() => void onUnapprove()}>Unapprove to enter pay</Button></div>}
     {/* Stays mounted so the add-back result is announced when it arrives. */}
     <p aria-live="polite" aria-atomic="true" className="sr-only" data-testid="add-back-announcement">{announcement}</p>
     {notices.filter(notice => !noticeRow(notice.employee_id)).map(notice => <AddBackNotice key={'n' + notice.employee_id} result={notice} hoursEntered={notice.hours_entered} noHours={notice.no_hours} />)}
     {error && <p role="alert" className="text-danger-700">{error}</p>}
     {data.fields.map(field => <div key={field.id} className="space-y-2 border-t border-neutral-200 pt-3">
-      <p className="font-medium">{field.label} · {field.status === 'filled' ? 'Filled: ' + (field.kind === 'owner_pay' ? formatCurrency(Number(field.value)) : field.value + ' h') : field.status === 'excluded' ? 'Excluded this period' : field.status === 'none' ? 'None this period' : field.waiting_label || 'Missing'}{!field.required && ' (optional)'}</p>
+      <p className="font-medium">{field.label} · {field.status === 'filled' ? 'Filled: ' + (field.kind === 'owner_pay' ? formatCurrency(Number(field.value)) : field.value + ' h') : field.status === 'excluded' ? 'Excluded this period' : field.status === 'none' ? 'None this period' : field.waiting_label ? 'Still to come from the client' : 'Missing'}{!field.required && !field.waiting_label && ' (optional)'}</p>
       {field.source_revision && <p className="text-sm text-neutral-600">From client: revision {field.source_revision}</p>}
       {field.waiting_label && <p className="text-sm text-neutral-700">{field.status === 'missing' ? 'The client said they’ll send this later. Enter it here if they told you another way, or say why there’s none.' : field.status === 'filled' ? 'The client said they’d send this later and hasn’t yet. Check that what’s entered is right.' : 'The client had said they’d send this later.'}</p>}
       {field.help_text && <p className="text-sm">{field.help_text}</p>}
@@ -96,7 +99,7 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
       {field.status === 'excluded' && !approved && <Button variant="outline" disabled={disabled || busy} loading={pending?.key === 'restore:' + field.employee_id} loadingLabel="Adding back…" onClick={() => restore(field.employee_id)}>Add back to this run</Button>}
       {field.status === 'missing' && <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         {!approved && <div className="flex min-w-0 flex-wrap items-center gap-2 [&>div]:min-w-0 [&>div]:flex-1 sm:flex-1 sm:basis-80"><Input aria-label={(field.kind === 'owner_pay' ? 'Amount: ' : 'Hours: ') + field.label} placeholder={field.kind === 'owner_pay' ? 'Amount ($)' : 'Hours'} type="number" min="0.01" step="0.01" value={values[field.id] || ''} onChange={event => setValues({ ...values, [field.id]: event.target.value })} disabled={disabled || busy || !!field.availability_error || !!field.inline_save_error} />
-        <Button disabled={disabled || busy || !!field.availability_error || !!field.inline_save_error} loading={pending?.key === 'calculate:' + field.id} loadingLabel="Saving and calculating…" onClick={() => fill(field)}>Save and calculate</Button></div>}
+        <Button variant={field.id === firstField ? 'primary' : 'outline'} disabled={disabled || busy || !!field.availability_error || !!field.inline_save_error} loading={pending?.key === 'calculate:' + field.id} loadingLabel="Saving and calculating…" onClick={() => fill(field)}>Save and calculate</Button></div>}
         {field.allow_none && <div className="flex min-w-0 flex-wrap items-center gap-2 [&>div]:min-w-0 [&>div]:flex-1 sm:flex-1 sm:basis-80"><Input aria-label={field.waiting_label ? 'Why there’s none for ' + field.label : 'Note for ' + field.label + ' (optional)'} aria-required={field.waiting_label ? true : undefined} placeholder={field.waiting_label ? 'Why there’s none' : 'Note (optional)'} maxLength={500} value={notes['f' + field.id] || ''} onChange={event => setNotes({ ...notes, ['f' + field.id]: event.target.value })} /><Button variant="outline" disabled={disabled || busy} loading={pending?.key === 'resolve:f' + field.id} loadingLabel="Saving…" onClick={() => {
           if (field.waiting_label && !notes['f' + field.id]?.trim()) { setError(`The client said they’ll send this later. Write why there’s none for ${field.label} first.`); return; }
           resolve(field.employee_id, field.id);
@@ -115,8 +118,8 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
       {notices.some(notice => notice.employee_id === row.employee_id) && noticeRow(row.employee_id) === 'e' + row.employee_id && <div className="basis-full">{noticesFor('e' + row.employee_id)}</div>}
       {row.excluded ? (approved ? null : <Button variant="outline" disabled={disabled || busy} loading={pending?.key === 'restore:' + row.employee_id} loadingLabel="Adding back…" onClick={() => restore(row.employee_id)}>Add back to this run</Button>) : row.resolved ? <Button variant="outline" disabled={disabled || busy} loading={pending?.key === 'resolve:e' + row.employee_id} loadingLabel="Undoing…" onClick={() => resolve(row.employee_id, undefined, true)}>{row.awaiting_hours ? 'Undo no hours for ' : 'Undo not paid for '}{row.label}</Button> : <>
         {!approved && (row.usual_pay
-          ? <Button disabled={disabled || busy} loading={pending?.key === 'usual:' + row.employee_id} loadingLabel="Adding usual pay…" aria-label={'Add their usual pay: ' + row.label} onClick={() => addUsualPay(row)}>Add their usual pay</Button>
-          : row.can_enter_pay !== false && <Button disabled={disabled || busy} aria-label={'Enter pay: ' + row.label} onClick={() => onEnterPay(row.employee_id)}>Enter pay</Button>)}
+          ? <Button variant={row.employee_id === firstPerson ? 'primary' : 'outline'} disabled={disabled || busy} loading={pending?.key === 'usual:' + row.employee_id} loadingLabel="Adding usual pay…" aria-label={'Add their usual pay: ' + row.label} onClick={() => addUsualPay(row)}>Add their usual pay</Button>
+          : row.can_enter_pay !== false && <Button variant={row.employee_id === firstPerson ? 'primary' : 'outline'} disabled={disabled || busy} aria-label={'Enter pay: ' + row.label} onClick={() => onEnterPay(row.employee_id)}>Enter pay</Button>)}
         <div className="flex min-w-0 flex-wrap items-center gap-2 [&>div]:min-w-0 [&>div]:flex-1 sm:flex-1 sm:basis-80"><Input aria-label={'Note for ' + row.label + ' (optional)'} placeholder="Note (optional)" maxLength={500} value={notes['e' + row.employee_id] || ''} onChange={event => setNotes({ ...notes, ['e' + row.employee_id]: event.target.value })} />
         <Button variant="outline" disabled={disabled || busy} loading={pending?.key === 'resolve:e' + row.employee_id} loadingLabel="Saving…" aria-label={row.awaiting_hours ? undefined : 'Not paid this time: ' + row.label} onClick={() => resolve(row.employee_id)}>{row.awaiting_hours ? 'No hours this period' : 'Not paid this time'}</Button></div>
       </>}

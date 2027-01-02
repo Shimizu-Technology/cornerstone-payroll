@@ -2,6 +2,7 @@ import { useCallback, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { FIRM_APPROVED_TEXT, staffClientApprovalStatus } from '@/lib/payrollClientCommitReason';
 import { formatGuamDateTime } from '@/lib/utils';
+import { payRunPeopleText } from '@/lib/pay-run-people';
 import type { PayRunSections } from './usePayRunController';
 import { payRunSteps } from './payRunWorkflow';
 import { PayRunStepAction } from './PayRunProcessingActions';
@@ -100,7 +101,7 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
       </div>
       <PayRunSavedRecords {...sections.results} /><PayRunTimecardOcr {...sections.ocr} /><PayRunEmptyState {...sections.empty} />
     </Step>
-    <Step id="payroll-results" title="Results" number={2} current={state.current === 'results'} summary={payPeriod.status === 'draft' ? 'Calculate after hours and pay are added' : `${sections.results.payrollItems.length} employee record${sections.results.payrollItems.length === 1 ? '' : 's'} · Review saved pay`} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
+    <Step id="payroll-results" title="Results" number={2} current={state.current === 'results'} summary={payPeriod.status === 'draft' ? 'Calculate after hours and pay are added' : `${payRunPeopleText(sections.results.payrollItems)} · Review saved pay`} savedStatus={`${payPeriod.id}:${payPeriod.status}`}>
       {hasFeedback && state.current === 'results' && <div id="payroll-feedback" tabIndex={-1}><PayRunFeedback {...sections.feedback} /></div>}
       {sections.results.payrollItems.length === 0 && <PayRunStepAction {...sections.processing} step="results" />}
       {payPeriod.status !== 'draft' && <details className="group/compare">

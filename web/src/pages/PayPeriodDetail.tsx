@@ -201,9 +201,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       attention={attention.map((item, index) => <span key={item.text}>{index > 0 && ' · '}<Link className="underline decoration-neutral-300 underline-offset-4 hover:text-primary-800" to={item.href}>{item.text}</Link></span>)}
       information={exclusions.information.join(' · ')}
       actions={<PayRunProcessingActions {...sections.processing} />} totals={<PayRunSummary {...sections.summary} />} />
-    {activeTab === 'work' && companyId && <PayrollOverrideActions key={payPeriod.id} companyId={companyId} periodId={payPeriod.id}
-      reviewId={payPeriod.rollback_review_id} canRetry={payPeriod.can_retry_payroll_job}
-      onReviewComplete={() => void sections.corrections.loadPayPeriod(payPeriod.id, true, true)} />}
+    {activeTab === 'work' && companyId && <PayrollOverrideActions key={`review-${payPeriod.id}`} companyId={companyId} periodId={payPeriod.id}
+      reviewId={payPeriod.rollback_review_id} onReviewComplete={() => void sections.corrections.loadPayPeriod(payPeriod.id, true, true)} />}
     {props.navigation}
     <h2 className="sr-only">{activeTab === 'checks' ? 'Paychecks' : activeTab === 'reports' ? 'Reports' : activeTab === 'activity' ? 'Activity' : 'Payroll'}</h2>
     <div className="min-h-[24rem] space-y-4 p-4 sm:p-6 lg:px-8">
@@ -270,5 +269,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       </section>
     </div>
     <PayRunDialogs {...sections.dialogs} />
+    {/* Rarely needed, so it waits at the end of the page. */}
+    {activeTab === 'work' && companyId && <PayrollOverrideActions key={`again-${payPeriod.id}`} companyId={companyId} periodId={payPeriod.id}
+      canRetry={payPeriod.can_retry_payroll_job} onReviewComplete={() => undefined} />}
   </div>;
 }

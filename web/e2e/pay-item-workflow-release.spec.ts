@@ -289,7 +289,7 @@ test.describe('Pay-item scope, accountant workflow, and saved payroll regression
     await openEmployee(page, fixture.companies.aire, fixture.employees.recipient);
     const dialog = await startAddition(page);
     await fillAddition(dialog, 'Unfinished allowance QA', '19');
-    await expect(page.getByRole('button', { name: 'Update Contractor', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Save contractor', exact: true })).toBeDisabled();
     await page.reload();
     const restored = page.getByRole('dialog', { name: 'Add addition', exact: true });
     await expect(restored).toBeVisible();
@@ -563,7 +563,7 @@ test.describe('Pay-item scope, accountant workflow, and saved payroll regression
       await route.fulfill({ response });
     });
     const before = await assignments(aireApi, fixture.employees.recipient);
-    await page.getByRole('button', { name: 'Update Contractor', exact: true }).click();
+    await page.getByRole('button', { name: 'Save contractor', exact: true }).click();
     await began;
     for (const action of ['Add addition', 'Add deduction', 'Add employer contribution']) {
       await expect(page.getByRole('button', { name: action, exact: true })).toBeDisabled();
@@ -700,7 +700,7 @@ test.describe('Pay-item scope, accountant workflow, and saved payroll regression
         profilePayload = request.postDataJSON() as Record<string, unknown>;
       }
     });
-    await page.getByRole('button', { name: 'Update Contractor', exact: true }).click();
+    await page.getByRole('button', { name: 'Save contractor', exact: true }).click();
     await expect(page).not.toHaveURL(new RegExp(`/employees/${fixture.employees.stale_profile}/edit`));
     expect(profilePayload).toBeDefined();
     const submittedEmployee = (profilePayload!.employee || profilePayload) as Record<string, unknown>;

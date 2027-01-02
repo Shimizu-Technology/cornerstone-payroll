@@ -163,6 +163,28 @@ describe('pay changes with an effective date', () => {
     expect(mocks.updateEmployee).not.toHaveBeenCalled();
   });
 
+  it('says when the new rate starts right beside the box it was typed in', async () => {
+    await loadEmployee(employee());
+    const box = screen.getAllByLabelText(/^Hourly Rate/)[0].parentElement!.parentElement!;
+    expect(within(box).queryByText(/^Starts on/)).toBeNull();
+    changeHourlyRate('16');
+    expect(within(box).getByText('No start date yet')).toBeTruthy();
+    fireEvent.click(within(box).getByRole('button', { name: 'Choose a date' }));
+    expect((document.activeElement as HTMLInputElement).name).toBe('compensation_effective_on');
+    fireEvent.click(screen.getByRole('radio', { name: /^Today/ }));
+    expect(within(box).getByText('Starts on Nov 22, 2026')).toBeTruthy();
+    changeHourlyRate('15');
+    expect(within(box).queryByText(/^Starts on/)).toBeNull();
+  });
+
+  it('keeps retirement closed for someone with no plan, and open for someone with one', async () => {
+    await loadEmployee(employee());
+    expect(screen.getByText('Nothing is taken for retirement').closest('details')!.open).toBe(false);
+    cleanup();
+    await loadEmployee(employee({ retirement_rate: 0.05 }));
+    expect(screen.getByText('Percentages are set').closest('details')!.open).toBe(true);
+  });
+
   it('saves the new rate with the named payroll in one request', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');
@@ -320,7 +342,7 @@ it('warns about client re-approval before saving a verification fix and hands of
     <Route path="/companies/:companyId/verifications" element={<QueueDestination />} />
   </Routes></MemoryRouter>);
   await screen.findByText('Checking for approved payroll before editing…');
-  expect((screen.getByRole('button', { name: 'Update Employee' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Save employee' }) as HTMLButtonElement).disabled).toBe(true);
   const ssn = screen.getByLabelText(/^Social Security Number/) as HTMLInputElement;
   expect(ssn.value).toBe('•••-••-1234');
   expect(ssn.readOnly).toBe(true);
@@ -351,7 +373,7 @@ it.each(['hourly', 'salary', 'contractor'] as const)('saves a verification fix o
     <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
     <Route path="/companies/:companyId/verifications" element={<p>Ready to verify saved fix</p>} />
   </Routes></MemoryRouter>);
-  const update = await screen.findByRole('button', { name: employmentType === 'contractor' ? 'Update Contractor' : 'Update Employee' });
+  const update = await screen.findByRole('button', { name: employmentType === 'contractor' ? 'Save contractor' : 'Save employee' });
   await waitFor(() => expect(update).toHaveProperty('disabled', false));
   fireEvent.change(screen.getByLabelText(/^First Name/), { target: { value: 'Synthetic Corrected' } });
   fireEvent.click(update);
@@ -372,7 +394,7 @@ it('still requires a saved pay rate and withholding date in a verification fix',
   render(<MemoryRouter initialEntries={['/companies/1/employees/7/edit?verify_item_id=22']}><Routes>
     <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
   </Routes></MemoryRouter>);
-  const update = await screen.findByRole('button', { name: 'Update Employee' });
+  const update = await screen.findByRole('button', { name: 'Save employee' });
   await waitFor(() => expect(update).toHaveProperty('disabled', false));
   changeHourlyRate('0');
   fireEvent.change(screen.getByLabelText(/^Effective date/), { target: { value: '' } });
@@ -394,7 +416,7 @@ it('keeps the saved EIN and blocks clearing the business name or DOB in a verifi
     <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
     <Route path="/companies/:companyId/verifications" element={<p>Ready to verify saved fix</p>} />
   </Routes></MemoryRouter>);
-  const update = await screen.findByRole('button', { name: 'Update Contractor' });
+  const update = await screen.findByRole('button', { name: 'Save contractor' });
   await waitFor(() => expect(update).toHaveProperty('disabled', false));
   const ein = screen.getByLabelText(/^EIN \(Employer Identification Number\)/) as HTMLInputElement;
   expect(ein.value).toBe('••-•••4321');

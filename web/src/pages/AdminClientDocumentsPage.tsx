@@ -46,6 +46,21 @@ const ACCEPTED_UPLOAD_TYPES = '.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.
 type Sender = 'client' | 'firm';
 type Audience = 'client' | 'staff';
 
+// The first version needs no number: it only matters once there's a second.
+function fileTitle(document: ClientDocument): string {
+  return document.title.replace(/ · revision 1$/, '');
+}
+
+/** Delete, or why the file has to stay. The server refuses these files too. */
+function RemoveFile({ document, onDelete, onUnarchive }: { document: ClientDocument; onDelete: () => void; onUnarchive: () => void }) {
+  if (document.archived_at) return <Button variant="outline" size="sm" onClick={onUnarchive}>Unarchive</Button>;
+  if (document.used_in_payroll) return <p className="text-sm text-neutral-600 sm:max-w-[11rem]">A payroll was built from this file, so it can’t be deleted.</p>;
+  return <Button variant="ghost" size="sm" className="text-red-600 hover:text-red-700" onClick={onDelete}>
+    <Trash2 className="mr-2 h-4 w-4" />
+    Delete
+  </Button>;
+}
+
 // The server names each batch "Pay period files · Jan 1 – Jan 14 · revision 2".
 // A file kept through a resend is in several batches, so the payday shows once.
 function paydayLine(document: ClientDocument): string | null {
@@ -521,32 +536,30 @@ export function AdminClientDocumentsPage() {
                           <FileText className="h-5 w-5" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{document.title}</p>
+                          <p className="break-words font-semibold text-neutral-950 [overflow-wrap:anywhere]">{fileTitle(document)}</p>
                           <FileFacts document={document} />
                           <div className="mt-4 grid grid-cols-2 gap-3">
                             <MobileField label="Kind of file" value={categoryLabel(document.category)} />
                             <MobileField label="Who can see it" value={clientVisibilityLabel(document)} />
-                            <MobileField label="Employee" value={document.employee_name || '—'} />
-                            <MobileField label="Added by" value={document.uploaded_by_name || '—'} />
+                            {document.employee_name && <MobileField label="Employee" value={document.employee_name} />}
+                            {document.uploaded_by_name && <MobileField label="Added by" value={document.uploaded_by_name} />}
                             <MobileField label="Added" value={formatGuamDateTime(document.created_at)} />
                           </div>
                           {document.notes && (
                             <p className="mt-3 whitespace-pre-wrap rounded-xl bg-neutral-50 p-3 text-sm text-neutral-600 [overflow-wrap:anywhere]">{document.notes}</p>
                           )}
                           <MobileCardActions>
-                            <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
-                              <Eye className="mr-2 h-4 w-4" />
-                              Preview
-                            </Button>
-                            <Button variant="outline" size="sm" onClick={() => void downloadDocument(document)}>
-                              <Download className="mr-2 h-4 w-4" />
-                              Download
-                            </Button>
-                            {document.archived_at && <Button variant="outline" size="sm" onClick={() => void unarchiveDocument(document)}>Unarchive</Button>}
-                            <Button variant="ghost" size="sm" className="text-red-600 hover:text-red-700" disabled={!!document.archived_at} onClick={() => void deleteDocument(document)}>
-                              <Trash2 className="mr-2 h-4 w-4" />
-                              Delete
-                            </Button>
+                            <div className="grid grid-cols-2 gap-2">
+                              <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
+                                <Eye className="mr-2 h-4 w-4" />
+                                Preview
+                              </Button>
+                              <Button variant="outline" size="sm" onClick={() => void downloadDocument(document)}>
+                                <Download className="mr-2 h-4 w-4" />
+                                Download
+                              </Button>
+                            </div>
+                            <RemoveFile document={document} onDelete={() => void deleteDocument(document)} onUnarchive={() => void unarchiveDocument(document)} />
                           </MobileCardActions>
                         </div>
                       </div>
@@ -571,7 +584,7 @@ export function AdminClientDocumentsPage() {
                           {/* Preview and Download sit under the file name, so a wide row never hides them off to the right. */}
                           <TableCell className="min-w-[14rem] whitespace-normal!">
                             <div>
-                              <p className="font-medium text-gray-900 [overflow-wrap:anywhere]">{document.title}</p>
+                              <p className="font-medium text-gray-900 [overflow-wrap:anywhere]">{fileTitle(document)}</p>
                               <FileFacts document={document} />
                               <div className="mt-2 flex flex-wrap gap-2">
                                 <Button variant="outline" size="sm" onClick={() => void previewDocumentFile(document)}>
@@ -595,13 +608,9 @@ export function AdminClientDocumentsPage() {
                           </TableCell>
                           <TableCell className="whitespace-normal!">{document.employee_name || '—'}</TableCell>
                           <TableCell className="max-w-xs whitespace-pre-wrap! text-sm text-neutral-600 [overflow-wrap:anywhere]">{document.notes || '—'}</TableCell>
-                          <TableCell className="text-right">
+                          <TableCell className="whitespace-normal! text-right">
                             <div className="flex justify-end gap-2">
-                              {document.archived_at && <Button variant="outline" size="sm" onClick={() => void unarchiveDocument(document)}>Unarchive</Button>}
-                              <Button variant="ghost" size="sm" className="text-red-600 hover:text-red-700" disabled={!!document.archived_at} onClick={() => void deleteDocument(document)}>
-                                <Trash2 className="mr-2 h-4 w-4" />
-                                Delete
-                              </Button>
+                              <RemoveFile document={document} onDelete={() => void deleteDocument(document)} onUnarchive={() => void unarchiveDocument(document)} />
                             </div>
                           </TableCell>
                         </TableRow>

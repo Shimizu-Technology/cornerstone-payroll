@@ -56,6 +56,7 @@ import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSe
 import type { PayPeriod, PayRunPurpose } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { describeNthWeekdayShort } from '@/lib/nthWeekdaySchedule';
+import { UsualDeductionsNotice } from '@/components/payroll/UsualDeductionsNotice';
 import { allowsSingleDay, payRunDateError } from '@/lib/pay-run-dates';
 
 const PAY_PERIODS_POLL_MS = 60_000;
@@ -1085,7 +1086,7 @@ export function PayPeriods() {
         actions={
           readOnlyWorkspace || trainingReplayWorkspace || recordedHistoryCount !== null ? undefined : (
             <Button onClick={openCreateModal}>
-              {goLiveGate?.comparison_only ? 'New Comparison Run' : 'New Pay Period'}
+              {goLiveGate?.comparison_only ? 'New comparison run' : 'New pay period'}
             </Button>
           )
         }
@@ -1542,11 +1543,11 @@ export function PayPeriods() {
         <DialogContent>
           <form onSubmit={handleCreate}>
             <DialogHeader>
-              <DialogTitle>{comparisonOnlyForSelectedPayDate ? 'New Comparison Run' : 'New Pay Period'}</DialogTitle>
+              <DialogTitle>{comparisonOnlyForSelectedPayDate ? 'New comparison run' : creatingBonus ? 'New bonus payday' : 'New pay period'}</DialogTitle>
               <DialogDescription>
                 {comparisonOnlyForSelectedPayDate
                   ? 'Build and reconcile payroll safely. This run cannot be committed while cutover approval is open.'
-                  : 'Create a payroll run with an explicit purpose and verified dates.'}
+                  : 'Choose what this payroll is for and when people get paid.'}
               </DialogDescription>
             </DialogHeader>
             {unconfirmedChanges != null && unconfirmedChanges > 0 && (
@@ -1558,7 +1559,7 @@ export function PayPeriods() {
             <div className="grid gap-4 py-4">
               {!creatingBonus && <div className="rounded-lg border border-primary-100 bg-primary-50 px-3 py-2 text-xs font-medium leading-5 text-primary-800">{scheduleContext}</div>}
               <div className="rounded-xl border border-neutral-200 bg-neutral-50/80 p-4">
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="run_purpose">Run purpose</Label>
                     <Select
@@ -1590,27 +1591,28 @@ export function PayPeriods() {
                       disabled={formData.run_purpose === 'off_cycle_tips'}
                       onChange={(event) => setFormData({ ...formData, includes_base_salary: event.target.checked })}
                     />
-                    <span><span className="block text-sm font-semibold text-neutral-900">Include ordinary base salary</span><span className="mt-1 block text-xs leading-5 text-neutral-500">Regular payroll includes it by default. Non-regular runs do not.</span></span>
+                    <span><span className="block text-sm font-semibold text-neutral-900">Pay regular salaries</span><span className="mt-1 block text-sm leading-5 text-neutral-600">On for a regular payday. Off for a bonus or other extra run.</span></span>
                   </label>
-                  <label className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:col-span-2">
+                  <label className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3">
                     <input
                       type="checkbox"
                       className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-600"
                       checked={formData.includes_recurring_items}
                       onChange={(event) => setFormData({ ...formData, includes_recurring_items: event.target.checked })}
                     />
-                    <span><span className="block text-sm font-semibold text-neutral-900">Include recurring employee setup</span><span className="mt-1 block text-xs leading-5 text-neutral-500">Adds each employee’s recurring earnings, deductions, loans, retirement, employer contributions, and extra withholding. Special runs leave these out unless you choose this.</span></span>
+                    <span><span className="block text-sm font-semibold text-neutral-900">Include everyone’s usual deductions and extras</span><span className="mt-1 block text-sm leading-5 text-neutral-600">Loans, retirement, other deductions, repeating pay, what the employer adds and extra tax withheld.</span></span>
                   </label>
                 </div>
                 {creatingBonus && <p className="mt-3 text-sm text-neutral-600">After you create this pay period, choose who gets a bonus and enter each amount.</p>}
-                {formData.run_purpose === 'off_cycle_tips' && <p className="mt-3 text-xs font-medium text-primary-800">Tips-only runs exclude ordinary salary and automatic flat-fee contractor pay.</p>}
-                {formData.run_purpose !== 'regular' && formData.run_purpose !== 'off_cycle_tips' && formData.includes_base_salary && <p className="mt-3 text-xs font-medium text-warning-800">You deliberately enabled base salary for a non-regular run. Verify this is intended before calculating payroll.</p>}
-                {formData.run_purpose !== 'regular' && formData.includes_recurring_items && <p className="mt-3 text-xs font-medium text-warning-800">You deliberately enabled recurring employee setup for a special run. Review every recurring item before calculating payroll.</p>}
-                {formData.run_purpose === 'regular' && !formData.includes_recurring_items && <p className="mt-3 text-xs font-medium text-warning-800">Recurring employee setup is excluded from this regular payroll. Confirm that every recurring deduction and contribution should be skipped.</p>}
+                {formData.run_purpose === 'off_cycle_tips' && <p className="mt-3 text-sm text-primary-800">A tips-only run leaves out salaries and automatic flat-fee contractor pay.</p>}
+                {formData.run_purpose !== 'regular' && formData.run_purpose !== 'off_cycle_tips' && formData.includes_base_salary && <p className="mt-3 text-sm font-medium text-warning-800">Salaries will be paid again on this run. Keep this on only if they weren’t paid on another payday.</p>}
+                {formData.run_purpose !== 'regular' && activeCompanyId && <UsualDeductionsNotice companyId={activeCompanyId} startDate={formData.start_date} endDate={formData.end_date}
+                  payDate={formData.pay_date} included={formData.includes_recurring_items} />}
+                {formData.run_purpose === 'regular' && !formData.includes_recurring_items && <p className="mt-3 text-sm font-medium text-warning-800">Nobody’s loans, retirement or other usual deductions will come out on this payday. Keep this off only if they should all be skipped.</p>}
               </div>
               {!creatingBonus && <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="start_date">Start Date</Label>
+                  <Label htmlFor="start_date">Start date</Label>
                   <Input
                     id="start_date"
                     type="date"
@@ -1623,7 +1625,7 @@ export function PayPeriods() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="end_date">End Date</Label>
+                  <Label htmlFor="end_date">End date</Label>
                   <Input
                     id="end_date"
                     type="date"
@@ -1639,7 +1641,7 @@ export function PayPeriods() {
               </div>}
               <div className="space-y-2">
                 {(!creatingBonus || formData.pay_date) && <TaxYearWarning companyId={activeCompanyId} payDate={formData.pay_date} />}
-                <Label htmlFor="pay_date">{creatingBonus ? 'Bonus payday' : 'Pay Date'}</Label>
+                <Label htmlFor="pay_date">{creatingBonus ? 'Bonus payday' : 'Pay date'}</Label>
                 <Input
                   id="pay_date"
                   type="date"
@@ -1667,37 +1669,36 @@ export function PayPeriods() {
                 regular={formData.run_purpose === 'regular'} confirmed={createPayDateConfirmed}
                 onConfirmedChange={setCreatePayDateConfirmed} onDecision={setCreatePaydayDecision}
                 onUseDate={(date) => { createDatesEditedRef.current = true; setFormData((current) => ({ ...current, pay_date: date })); setCreatePayDateConfirmed(false); }} />}
-              {!comparisonOnlyForSelectedPayDate && <div className="space-y-2">
-                <Label htmlFor="starting_check_number">Starting Check Number (optional)</Label>
+              {!comparisonOnlyForSelectedPayDate && canChangeCheckNumber && <div className="space-y-2">
+                <Label htmlFor="starting_check_number">Starting check number (optional)</Label>
                 <Input
                   id="starting_check_number"
-                  disabled={!canChangeCheckNumber}
                   inputMode="numeric"
                   value={formData.starting_check_number}
                   onChange={(e) => setFormData({ ...formData, starting_check_number: e.target.value })}
-                  placeholder="Use current check settings"
+                  placeholder={currentNextCheckNumber != null ? String(currentNextCheckNumber) : undefined}
                 />
                 <p className="text-xs text-neutral-600">
-                  {!canChangeCheckNumber ? 'A manager or admin can change the starting check number in check settings.' : loadingCheckSettings
-                    ? 'Checking current company check settings...'
+                  {loadingCheckSettings
+                    ? 'Looking up the next check number…'
                     : checkSettingsError
-                      ? 'Could not load the current next check number. You can still enter an unused check number; the server will reject duplicates.'
+                      ? 'We couldn’t look up the next check number. You can still enter one. A number that’s already used won’t be accepted.'
                       : currentNextCheckNumber != null
-                        ? `Current next check number is ${currentNextCheckNumber}. Leave blank to use that setting, or enter any unused check number if the physical stock is out of sequence.`
-                        : 'Sets the company’s next payroll check number before checks are assigned. Leave blank to use the current check settings.'}
+                        ? `The next check is #${currentNextCheckNumber}. Leave this blank to use it, or enter another number if your paper checks start somewhere else.`
+                        : 'Leave this blank to use the next number in check settings.'}
                 </p>
                 {checkSettingsError && !loadingCheckSettings && (
                   <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                     <div className="flex items-start gap-2">
                       <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <div className="space-y-1">
-                        <p>Current check-number settings did not load: {checkSettingsError}</p>
+                        <p>The next check number didn’t load: {checkSettingsError}</p>
                         <button
                           type="button"
                           className="font-medium underline decoration-amber-400 underline-offset-2 hover:text-amber-900"
                           onClick={() => void loadCurrentNextCheckNumber()}
                         >
-                          Try loading settings again
+                          Try again
                         </button>
                       </div>
                     </div>
@@ -1708,7 +1709,7 @@ export function PayPeriods() {
                   /^\d+$/.test(formData.starting_check_number.trim()) &&
                   Number(formData.starting_check_number.trim()) < currentNextCheckNumber && (
                     <p className="text-xs font-medium text-amber-700">
-                      This will move the sequence to a lower check number. That is allowed, but the number must not already be used.
+                      This is lower than the next number. That’s allowed if the number hasn’t been used.
                     </p>
                   )}
               </div>}
@@ -1718,16 +1719,16 @@ export function PayPeriods() {
                   id="notes"
                   value={formData.notes}
                   onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                  placeholder="Any notes about this pay period..."
+                  placeholder="Anything to remember about this payroll"
                 />
               </div>
             </div>
-            <DialogFooter className="sticky bottom-0 -mx-4 !flex-row gap-2 border-t border-neutral-200 bg-white px-4 pb-1 sm:-mx-6 sm:px-6">
+            <DialogFooter className="sticky -bottom-4 -mx-4 -mb-4 !flex-row gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6">
               <Button className="flex-1 sm:flex-none" type="button" variant="outline" onClick={() => handleCreateOpenChange(false)}>
                 Cancel
               </Button>
               <Button className="flex-1 sm:flex-none" type="submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Creating...' : comparisonOnlyForSelectedPayDate ? 'Create Comparison Run' : 'Create Pay Period'}
+                {isSubmitting ? 'Creating…' : comparisonOnlyForSelectedPayDate ? 'Create comparison run' : creatingBonus ? 'Create bonus payday' : 'Create pay period'}
               </Button>
             </DialogFooter>
           </form>
@@ -1739,9 +1740,9 @@ export function PayPeriods() {
         <DialogContent>
           <form onSubmit={handleEdit}>
             <DialogHeader>
-              <DialogTitle>Edit Pay Period</DialogTitle>
+              <DialogTitle>Edit pay period</DialogTitle>
               <DialogDescription>
-                Update pay period dates and notes before commit.
+                Change the dates or notes. You can do this until the payroll is committed.
               </DialogDescription>
             </DialogHeader>
             {editError && <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />}
@@ -1750,15 +1751,17 @@ export function PayPeriods() {
                 <div className="rounded-xl border border-neutral-200 bg-neutral-50/80 p-4">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-2"><Label htmlFor="edit_run_purpose">Run purpose</Label><Select id="edit_run_purpose" value={editFormData.run_purpose} onChange={(event) => { const runPurpose = event.target.value as PayRunPurpose; setEditFormData({ ...editFormData, run_purpose: runPurpose, includes_base_salary: runPurpose === 'regular', includes_recurring_items: runPurpose === 'regular' }); }}>{Object.entries(RUN_PURPOSE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select></div>
-                    <label className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3"><input type="checkbox" className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-600" checked={editFormData.includes_base_salary} disabled={editFormData.run_purpose === 'off_cycle_tips'} onChange={(event) => setEditFormData({ ...editFormData, includes_base_salary: event.target.checked })} /><span><span className="block text-sm font-semibold text-neutral-900">Include ordinary base salary</span><span className="mt-1 block text-xs leading-5 text-neutral-500">Locked after payroll is calculated.</span></span></label>
-                    <label className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:col-span-2"><input type="checkbox" className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-600" checked={editFormData.includes_recurring_items} onChange={(event) => setEditFormData({ ...editFormData, includes_recurring_items: event.target.checked })} /><span><span className="block text-sm font-semibold text-neutral-900">Include recurring employee setup</span><span className="mt-1 block text-xs leading-5 text-neutral-500">Includes recurring earnings, deductions, loans, retirement, employer contributions, and extra withholding. Locked after payroll is calculated.</span></span></label>
+                    <label className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3"><input type="checkbox" className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-600" checked={editFormData.includes_base_salary} disabled={editFormData.run_purpose === 'off_cycle_tips'} onChange={(event) => setEditFormData({ ...editFormData, includes_base_salary: event.target.checked })} /><span><span className="block text-sm font-semibold text-neutral-900">Pay regular salaries</span><span className="mt-1 block text-sm leading-5 text-neutral-600">Can’t be changed once the payroll is calculated.</span></span></label>
+                    <label className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:col-span-2"><input type="checkbox" className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-600" checked={editFormData.includes_recurring_items} onChange={(event) => setEditFormData({ ...editFormData, includes_recurring_items: event.target.checked })} /><span><span className="block text-sm font-semibold text-neutral-900">Include everyone’s usual deductions and extras</span><span className="mt-1 block text-sm leading-5 text-neutral-600">Loans, retirement, other deductions, repeating pay, what the employer adds and extra tax withheld. Can’t be changed once the payroll is calculated.</span></span></label>
                   </div>
-                  {editFormData.run_purpose === 'off_cycle_tips' && <p className="mt-3 text-xs font-medium text-primary-800">Tips-only runs exclude ordinary salary and automatic flat-fee contractor pay.</p>}
+                  {editFormData.run_purpose === 'off_cycle_tips' && <p className="mt-3 text-sm text-primary-800">A tips-only run leaves out salaries and automatic flat-fee contractor pay.</p>}
+                  {editFormData.run_purpose !== 'regular' && activeCompanyId && <UsualDeductionsNotice companyId={activeCompanyId} startDate={editFormData.start_date} endDate={editFormData.end_date}
+                    payDate={editFormData.pay_date} runId={editingPayPeriod?.id} included={editFormData.includes_recurring_items} />}
                 </div>
               )}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="edit_start_date">Start Date</Label>
+                  <Label htmlFor="edit_start_date">Start date</Label>
                   <Input
                     id="edit_start_date"
                     type="date"
@@ -1768,7 +1771,7 @@ export function PayPeriods() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="edit_end_date">End Date</Label>
+                  <Label htmlFor="edit_end_date">End date</Label>
                   <Input
                     id="edit_end_date"
                     type="date"
@@ -1781,7 +1784,7 @@ export function PayPeriods() {
               </div>
               <div className="space-y-2">
                 <TaxYearWarning companyId={activeCompanyId} payDate={editFormData.pay_date} />
-                <Label htmlFor="edit_pay_date">Pay Date</Label>
+                <Label htmlFor="edit_pay_date">Pay date</Label>
                 <Input
                   id="edit_pay_date"
                   type="date"
@@ -1811,16 +1814,16 @@ export function PayPeriods() {
                   id="edit_notes"
                   value={editFormData.notes}
                   onChange={(e) => setEditFormData({ ...editFormData, notes: e.target.value })}
-                  placeholder="Any notes about this pay period..."
+                  placeholder="Anything to remember about this payroll"
                 />
               </div>
             </div>
-            <DialogFooter className="sticky bottom-0 -mx-4 !flex-row gap-2 border-t border-neutral-200 bg-white px-4 pb-1 sm:-mx-6 sm:px-6">
+            <DialogFooter className="sticky -bottom-4 -mx-4 -mb-4 !flex-row gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6">
               <Button className="flex-1 sm:flex-none" type="button" variant="outline" onClick={() => handleEditOpenChange(false)}>
                 Cancel
               </Button>
               <Button className="flex-1 sm:flex-none" type="submit" disabled={isEditSubmitting}>
-                {isEditSubmitting ? 'Saving...' : 'Save Changes'}
+                {isEditSubmitting ? 'Saving…' : 'Save changes'}
               </Button>
             </DialogFooter>
           </form>

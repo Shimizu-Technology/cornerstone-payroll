@@ -2017,6 +2017,8 @@ export interface PayPeriod {
   pay_changes_after_period?: (PayrollRateChange & { employee_id: number; employee_name: string })[];
   unverified_employee_changes?: UnverifiedEmployeeChange[];
   client_files?: { period_id: number; revision: number; submission_id: number; submitted_at: string; status: string; blocks_calculation: boolean } | null;
+  /** People whose raise is on the client's files and still waits for a yes or no. Empty once committed. */
+  client_raises_waiting?: { employee_id: number; period_id: number }[];
   prior_provider_history_available?: boolean;
   /** Initial roster defaults; explicit operator selections remain authoritative. */
   default_employee_ids?: number[];

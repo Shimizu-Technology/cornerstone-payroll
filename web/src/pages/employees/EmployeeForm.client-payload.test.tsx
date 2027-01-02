@@ -294,7 +294,7 @@ describe('Client employee form payload', () => {
       readiness: { status: 'incomplete', rates_on: '2026-11-28', w4_on: '2026-12-04', items: [] },
     } });
     view(7);
-    expect(await screen.findByRole('button', { name: 'Update Employee' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Save employee' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Pay setup' })).toBeNull();
     expect(screen.queryByLabelText('Record a received W-4')).toBeNull();
     expect((screen.getByLabelText('How this employee is paid') as HTMLSelectElement).disabled).toBe(true);

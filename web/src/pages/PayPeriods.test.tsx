@@ -137,7 +137,7 @@ describe('PayPeriods test workspaces', () => {
       expect.objectContaining({ direction: 'asc', sort: 'pay_period' }),
       11,
     ));
-    expect(screen.queryByRole('button', { name: 'New Pay Period' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New pay period' })).toBeNull();
     expect(screen.getAllByText('Locked reference history')).toHaveLength(2);
     expect(screen.getAllByText('Practice payroll')).toHaveLength(2);
     const baselineRow = screen.getByRole('row', { name: /Aug 10 – 23, 2026/ });
@@ -171,7 +171,7 @@ describe('PayPeriods test workspaces', () => {
     expect(await screen.findByText('Recorded previous-provider pay runs appear here after year-to-date is turned on.')).toBeTruthy();
     expect(screen.queryByText(/Create your first pay period/)).toBeNull();
     expect(screen.queryByText(/Were these already paid/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'New Pay Period' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New pay period' })).toBeNull();
   });
 
   it.each(['year=2025', 'status=committed', 'source=cornerstone'])('keeps the recorded-history notice but not its list text when filtered by %s', async (filter) => {
@@ -189,7 +189,7 @@ describe('PayPeriods test workspaces', () => {
     apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
     expect(await screen.findByText('No pay periods found. Create your first pay period to get started.')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'New Pay Period' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New pay period' })).toBeTruthy();
     expect(screen.queryByText(/recorded as previous-provider history/)).toBeNull();
   });
 
@@ -285,7 +285,7 @@ describe('PayPeriods test workspaces', () => {
 
     expect((await screen.findAllByText('Read only')).length).toBe(2);
     expect(screen.getAllByRole('button', { name: 'View' })).toHaveLength(2);
-    for (const action of ['New Pay Period', 'Edit', 'Delete', 'Enter Hours', 'Recalculate', 'Approve', 'Commit']) {
+    for (const action of ['New pay period', 'Edit', 'Delete', 'Enter Hours', 'Recalculate', 'Approve', 'Commit']) {
       expect(screen.queryByRole('button', { name: action })).toBeNull();
     }
     expect(screen.queryByText('Payroll Workflow')).toBeNull();
@@ -300,7 +300,7 @@ describe('PayPeriods test workspaces', () => {
     apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([editablePeriod]));
     render(<MemoryRouter><PayPeriods /></MemoryRouter>);
     expect(await screen.findAllByRole('button', { name: 'View' })).toHaveLength(2);
-    for (const action of ['New Pay Period', 'Edit', 'Delete', 'Recalculate', 'Approve', 'Commit']) {
+    for (const action of ['New pay period', 'Edit', 'Delete', 'Recalculate', 'Approve', 'Commit']) {
       expect(screen.queryByRole('button', { name: action })).toBeNull();
     }
     expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
@@ -314,7 +314,7 @@ describe('PayPeriods test workspaces', () => {
     apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
     apiMocks.payScheduleGet.mockResolvedValue({ pay_schedule_settings: { pay_schedule: { confirmation_status: 'pending' } } });
     const view = render(<MemoryRouter><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
     fireEvent.change(await screen.findByLabelText('Notes (optional)'), { target: { value: 'Retained operator draft' } });
     apiMocks.activeCompany = { ...apiMocks.activeCompany, workspace_can_write: false };
     view.rerender(<MemoryRouter><PayPeriods /></MemoryRouter>);
@@ -359,12 +359,12 @@ it('warns at eight days in the pay-period forms and skips off-cycle runs', async
   apiMocks.payScheduleGet.mockResolvedValue({ pay_schedule_settings: { pay_schedule: { period_rule: 'manual' } } });
   render(<MemoryRouter><PayPeriods /></MemoryRouter>);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
   let form = screen.getByRole('dialog');
-  fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-09-06' } });
-  fireEvent.change(within(form).getByLabelText('Pay Date'), { target: { value: '2026-09-13' } });
+  fireEvent.change(within(form).getByLabelText('End date'), { target: { value: '2026-09-06' } });
+  fireEvent.change(within(form).getByLabelText('Pay date'), { target: { value: '2026-09-13' } });
   expect(within(form).queryByText(/22 GCA § 3201/)).toBeNull();
-  fireEvent.change(within(form).getByLabelText('Pay Date'), { target: { value: '2026-09-14' } });
+  fireEvent.change(within(form).getByLabelText('Pay date'), { target: { value: '2026-09-14' } });
   expect(within(form).getByText(/8 days after the period ends/)).toBeTruthy();
   fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'off_cycle_tips' } });
   expect(within(form).queryByText(/22 GCA § 3201/)).toBeNull();
@@ -373,8 +373,8 @@ it('warns at eight days in the pay-period forms and skips off-cycle runs', async
   const row = await screen.findByRole('row', { name: /Aug 24 – Sep 6/ });
   fireEvent.click(within(row).getByRole('button', { name: /More actions for/ }));
   fireEvent.click(within(await screen.findByRole('dialog', { name: 'Pay period actions' })).getByRole('button', { name: 'Edit' }));
-  form = await screen.findByRole('dialog', { name: 'Edit Pay Period' });
-  fireEvent.change(within(form).getByLabelText('Pay Date'), { target: { value: '2026-09-14' } });
+  form = await screen.findByRole('dialog', { name: 'Edit pay period' });
+  fireEvent.change(within(form).getByLabelText('Pay date'), { target: { value: '2026-09-14' } });
   expect(within(form).getByText(/8 days after the period ends/)).toBeTruthy();
 });
 
@@ -400,10 +400,10 @@ describe('fixed semimonthly paydays', () => {
     } } });
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
-    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe(payday));
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe(start);
-    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe(end);
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
+    await waitFor(() => expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe(payday));
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe(start);
+    expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe(end);
     expect(screen.getByText(/scheduled paydays are the 15th and month end/)).toBeTruthy();
   });
 });
@@ -437,29 +437,29 @@ describe('payday rule', () => {
     apiMocks.payPeriodCreate.mockResolvedValue({ pay_period: { id: 99 } });
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
-    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-31'));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
+    await waitFor(() => expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('2026-12-31'));
     expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-12-13', '2026-12-26');
     const notice = await screen.findByRole('status', { name: 'Payday rule' });
     expect(within(notice).getByText(/New Year's Day/)).toBeTruthy();
     expect(within(notice).getByText(/2026 has 27 biweekly pay dates/)).toBeTruthy();
 
-    const form = screen.getByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
-    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    const form = screen.getByRole('dialog', { name: /New pay period|New bonus payday/ });
+    fireEvent.submit(within(form).getByLabelText('Pay date').closest('form') as HTMLFormElement);
     expect(await screen.findByText(/Confirm the pay date under Pay Date/)).toBeTruthy();
     expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
 
     fireEvent.click(within(notice).getByRole('checkbox', { name: /These wages count in 2026/ }));
     // Changing the period clears a confirmation given for the old one.
-    fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-12-27' } });
+    fireEvent.change(within(form).getByLabelText('End date'), { target: { value: '2026-12-27' } });
     await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-12-13', '2026-12-27'));
     const refreshed = await screen.findByRole('status', { name: 'Payday rule' });
     expect((within(refreshed).getByRole('checkbox', { name: /These wages count in 2026/ }) as HTMLInputElement).checked).toBe(false);
-    fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-12-26' } });
+    fireEvent.change(within(form).getByLabelText('End date'), { target: { value: '2026-12-26' } });
     const restored = await screen.findByRole('status', { name: 'Payday rule' });
     await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenLastCalledWith('2026-12-13', '2026-12-26'));
     fireEvent.click(within(restored).getByRole('checkbox', { name: /These wages count in 2026/ }));
-    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    fireEvent.submit(within(form).getByLabelText('Pay date').closest('form') as HTMLFormElement);
     await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ pay_date: '2026-12-31' }), true));
   });
 });
@@ -590,8 +590,8 @@ describe('PayPeriods check numbering', () => {
 
   const openNewPayPeriod = async () => {
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
-    return (await screen.findByLabelText(/Starting Check Number/)) as HTMLInputElement;
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
+    return (await screen.findByLabelText(/Starting check number/)) as HTMLInputElement;
   };
 
   it('lets a user with the client check-settings grant set the starting check number', async () => {
@@ -599,11 +599,26 @@ describe('PayPeriods check numbering', () => {
     expect((await openNewPayPeriod()).disabled).toBe(false);
   });
 
-  it('disables the starting check number without the client grant', async () => {
+  it('leaves the starting check number out for someone who can’t change it', async () => {
     apiMocks.activeCompany = { id: 11, client_capabilities: [] };
-    const input = await openNewPayPeriod();
-    expect(input.disabled).toBe(true);
-    expect(screen.getByText(/A manager or admin can change the starting check number/)).toBeTruthy();
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
+    await screen.findByLabelText('Pay date');
+    expect(screen.queryByLabelText(/Starting check number/)).toBeNull();
+  });
+
+  it('says on a bonus payday that loans and retirement already came out on the regular one', async () => {
+    apiMocks.activeCompany = { id: 11, client_capabilities: [] };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([{ ...editablePeriod, id: 40, status: 'committed' as const, parallel_run: false, test_workspace_role: null,
+      start_date: '2026-12-14', end_date: '2026-12-27', pay_date: '2026-12-31', includes_recurring_items: true }]));
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
+    fireEvent.change(await screen.findByLabelText('Run purpose'), { target: { value: 'bonus' } });
+    fireEvent.change(screen.getByLabelText('Bonus payday'), { target: { value: '2026-12-31' } });
+    expect(await screen.findByText(/already taken on the .*Dec 31, 2026 payday for this pay period\. This run leaves them out\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /usual deductions and extras/ }));
+    expect(screen.getByText(/already taken on the .*They’ll come out again on this one\. Untick the box above/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Create bonus payday' })).toBeTruthy();
   });
 
   it('reviews check numbering before committing from the list', async () => {
@@ -657,7 +672,7 @@ describe('PayPeriods final paycheck query parameters', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
     expect(await screen.findByText('Loading this client’s pay-schedule rules…')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open final from link' }));
@@ -678,7 +693,7 @@ describe('PayPeriods final paycheck query parameters', () => {
     });
 
     expect((screen.getByLabelText('Run purpose') as HTMLSelectElement).value).toBe('final');
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('');
     expect(screen.queryByText(/boundary rule applied/)).toBeNull();
   });
 
@@ -692,9 +707,9 @@ describe('PayPeriods final paycheck query parameters', () => {
 
     await waitFor(() => expect(screen.getByLabelText('PayPeriods query').textContent).toBe('?year=2026'));
     expect((screen.getByLabelText('Run purpose') as HTMLSelectElement).value).toBe('final');
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('');
-    expect((screen.getByRole('checkbox', { name: /Include ordinary base salary/ }) as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByRole('checkbox', { name: /Include recurring employee setup/ }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByRole('checkbox', { name: /Pay regular salaries/ }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: /Include everyone’s usual deductions and extras/ }) as HTMLInputElement).checked).toBe(false);
 
     cleanup();
     render(
@@ -706,9 +721,9 @@ describe('PayPeriods final paycheck query parameters', () => {
 
     await waitFor(() => expect(screen.getByLabelText('PayPeriods query').textContent).toBe('?year=2026'));
     expect((screen.getByLabelText('Run purpose') as HTMLSelectElement).value).toBe('regular');
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-01');
-    expect((screen.getByRole('checkbox', { name: /Include ordinary base salary/ }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole('checkbox', { name: /Include recurring employee setup/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('2026-11-01');
+    expect((screen.getByRole('checkbox', { name: /Pay regular salaries/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: /Include everyone’s usual deductions and extras/ }) as HTMLInputElement).checked).toBe(true);
   });
 
   it.each([
@@ -735,8 +750,8 @@ describe('PayPeriods final paycheck query parameters', () => {
     );
 
     expect(await screen.findByRole('button', { name: 'Create pay run' })).toBeTruthy();
-    const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
-    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    const form = await screen.findByRole('dialog', { name: /New pay period|New bonus payday/ });
+    fireEvent.submit(within(form).getByLabelText('Pay date').closest('form') as HTMLFormElement);
 
     await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-11-16', end_date: '2026-11-30' }), false));
     await waitFor(() => expect(apiMocks.readiness).toHaveBeenCalledTimes(2));
@@ -766,7 +781,7 @@ describe('PayPeriods final paycheck query parameters', () => {
         <PayPeriods />
       </MemoryRouter>,
     );
-    const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+    const form = await screen.findByRole('dialog', { name: /New pay period|New bonus payday/ });
     fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'bonus' } });
     const bonusPayday = within(form).getByLabelText('Bonus payday');
     fireEvent.change(bonusPayday, { target: { value: '2026-12-15' } });
@@ -789,14 +804,14 @@ describe('PayPeriods final paycheck query parameters', () => {
 
     await waitFor(() => expect(screen.getByLabelText('PayPeriods query').textContent).toBe('?year=2026'));
     expect((screen.getByLabelText('Run purpose') as HTMLSelectElement).value).toBe('regular');
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-16');
-    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-11-30');
-    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-15');
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('2026-11-16');
+    expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe('2026-11-30');
+    expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('2026-12-15');
     expect(screen.getByText('Dates from this client’s confirmed pay schedule. Check them, then create the pay run.')).toBeTruthy();
   });
 });
 
-describe('twice a month on set weekdays (New Pay Period defaults)', () => {
+describe('twice a month on set weekdays (New pay period defaults)', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());
 
@@ -846,11 +861,11 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     });
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
 
-    await waitFor(() => expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-05-13'));
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-04-23');
-    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-05-13');
+    await waitFor(() => expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe('2026-05-13'));
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('2026-04-23');
+    expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('2026-05-13');
     expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-04-23', '2026-05-13');
     expect(screen.getByText('Confirmed: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
 
@@ -877,11 +892,11 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
 
-    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2027-01-13'));
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-12-24');
-    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2027-01-13');
+    await waitFor(() => expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('2027-01-13'));
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('2026-12-24');
+    expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe('2027-01-13');
     expect(screen.getByText('Confirmed: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
   });
 
@@ -902,9 +917,9 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
 
-    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-23'));
+    await waitFor(() => expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('2026-12-23'));
     expect(screen.getByText('Needs confirmation: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
   });
 
@@ -943,9 +958,9 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     });
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
 
-    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-11-12'));
+    await waitFor(() => expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('2026-11-12'));
     expect(screen.getByText('Confirmed: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.')).toBeTruthy();
   });
 
@@ -967,12 +982,12 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     });
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
 
     expect(await screen.findByText('Confirmed: no scheduled pay period is available for this date. Enter and verify the pay period dates manually.')).toBeTruthy();
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('');
     expect(apiMocks.paydayProposal).not.toHaveBeenCalled();
   });
 
@@ -994,13 +1009,13 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     apiMocks.paydayProposal.mockImplementationOnce(() => new Promise((resolve) => { resolveProposal = resolve; }));
 
     render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New pay period' }));
     await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-10-29', '2026-11-11'));
 
     // Operator enters manual dates before paydayProposal resolves
-    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
-    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-15' } });
-    fireEvent.change(screen.getByLabelText('Pay Date'), { target: { value: '2026-11-18' } });
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End date'), { target: { value: '2026-11-15' } });
+    fireEvent.change(screen.getByLabelText('Pay date'), { target: { value: '2026-11-18' } });
 
     await act(async () => {
       resolveProposal({
@@ -1024,9 +1039,9 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
       });
     });
 
-    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-01');
-    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-11-15');
-    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-11-18');
+    expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('2026-11-01');
+    expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe('2026-11-15');
+    expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe('2026-11-18');
     expect(screen.getByText('Confirmed: your entered dates were kept.')).toBeTruthy();
     expect(screen.queryByText(/dates filled from your schedule/i)).toBeNull();
   });
@@ -1081,7 +1096,7 @@ describe('PayPeriods live refresh', () => {
     expect(screen.queryByText('Background payroll refresh failed')).toBeNull();
   });
 
-  it('pauses live polling while the New Pay Period modal is open and resumes once closed', async () => {
+  it('pauses live polling while the New pay period modal is open and resumes once closed', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const draftPeriod: PayrollHistoryRecord = { ...editablePeriod, status: 'draft', test_workspace_role: null, parallel_run: false };
     apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([draftPeriod]));
@@ -1101,7 +1116,7 @@ describe('PayPeriods live refresh', () => {
     expect(await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeTruthy();
     expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'New Pay Period' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New pay period' }));
     expect(await screen.findByRole('dialog')).toBeTruthy();
 
     await act(async () => {
@@ -1208,15 +1223,15 @@ describe('PayPeriods usability 4a-ii', () => {
         <FeedbackProvider><PayPeriods /></FeedbackProvider>
       </MemoryRouter>,
     );
-    const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
-    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    const form = await screen.findByRole('dialog', { name: /New pay period|New bonus payday/ });
+    fireEvent.submit(within(form).getByLabelText('Pay date').closest('form') as HTMLFormElement);
 
     expect((await screen.findAllByText(/Only a bonus, commission or off-cycle tips run can be a single day/)).length).toBeGreaterThan(0);
     expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
 
     fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'bonus' } });
-    expect(within(form).queryByLabelText('Start Date')).toBeNull();
-    expect(within(form).queryByLabelText('End Date')).toBeNull();
+    expect(within(form).queryByLabelText('Start date')).toBeNull();
+    expect(within(form).queryByLabelText('End date')).toBeNull();
     const bonusPayday = within(form).getByLabelText('Bonus payday');
     expect(bonusPayday).toHaveProperty('value', '');
     fireEvent.change(bonusPayday, { target: { value: '2026-12-24' } });

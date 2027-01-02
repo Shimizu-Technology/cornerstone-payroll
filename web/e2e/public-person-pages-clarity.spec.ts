@@ -187,7 +187,7 @@ for (const width of [390, 1280]) {
       await section.getByRole('button', { name: 'Stop', exact: true }).press('Enter');
       await expect(section.getByText('Stopped. Saved.')).toBeVisible();
       expect(writes).toEqual([{ kind: 'pay-item', payload: null }]);
-      await page.getByRole('button', { name: 'Update Employee' }).click();
+      await page.getByRole('button', { name: 'Save employee' }).click();
       expect(writes[1]).toMatchObject({ kind: 'employee', payload: { employee: { pay_rate: 18, compensation_effective_on: '2027-01-04' } } });
     });
 
@@ -281,6 +281,6 @@ test('an employee edit link stays read-only for a view-only client', async ({ pa
   const writes = await mockStaff(page, true);
   await page.goto(`${employeePath}/edit`);
   await expect(page.getByRole('heading', { name: 'Employee details are read-only' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Show Social Security number|Update Employee/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Show Social Security number|Save employee/ })).toHaveCount(0);
   expect(writes).toEqual([]);
 });

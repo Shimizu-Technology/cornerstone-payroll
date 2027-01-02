@@ -62,6 +62,7 @@ import {
 import { CONTRACTOR_W9_FIELD_ID, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, EMPLOYEE_WORK_PROFILE_ID, EMPLOYMENT_STATUS_ID, PAY_ITEMS_ID, safeInternalReturnPath } from '@/lib/routes';
 import { filingStatusLabels, formatCurrency } from '@/lib/utils';
 import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
+import { NewRateStart } from '@/components/employees/NewRateStart';
 import { PayChangeEffectiveDate } from '@/components/employees/PayChangeEffectiveDate';
 import {
   emptyPayChangeEffectiveDate,
@@ -390,6 +391,8 @@ export function EmployeeForm() {
   const [employeeDocumentsOpen, setEmployeeDocumentsOpen] = useState(false);
   const location = useLocation();
   const openedDocumentsForRef = useRef<string | null>(null);
+  // Closed for someone with no plan, until they open it or a box in it needs fixing.
+  const [retirementChoice, setRetirementChoice] = useState<boolean | null>(null);
   const [classificationTransitionOpen, setClassificationTransitionOpen] = useState(false);
   const employeeRequestIdRef = useRef(0);
   const departmentsRequestIdRef = useRef(0);
@@ -977,6 +980,12 @@ export function EmployeeForm() {
   if (scalarPayChanged && !changedRates.some((rate) => rate.label === formPrimaryRate?.label || scalarOnly)) {
     changedRates.unshift({ label: undefined, from: priorPayRate, to: formPayRate });
   }
+  const retirementSet = Boolean(form.retirement_rate || form.roth_retirement_rate || form.employer_retirement_match_rate || form.employer_roth_match_rate);
+  const retirementOpen = Boolean(errors.retirement_rate || errors.employer_retirement_match_rate || errors.employer_roth_match_rate) || (retirementChoice ?? retirementSet);
+  const newRateIds = new Set(formWageRates.filter((rate) => {
+    const prior = savedRates.find((saved) => saved.id === rate.id);
+    return Number(rate.rate) !== (prior ? roundCurrencyValue(toNumberOrZero(prior.rate)) : scalarOnly ? savedPayRate : 0);
+  }).map((rate) => rate.temp_id));
   const clientW4Date = w4ElectionReceived ? form.w4_effective_on || '' : '';
   const canCorrectPay = !isClient && (compensationHistory?.can_correct ?? canManageClientConfiguration);
   const wageCheckDate = chosenPayDate || form.hire_date || guamBusinessDate();
@@ -2096,7 +2105,7 @@ export function EmployeeForm() {
         {/* Personal Information */}
         <Card id="employee-personal" tabIndex={clientManaged ? -1 : undefined} className="mb-6 scroll-mt-28">
           <CardHeader>
-            <CardTitle>Personal Information</CardTitle>
+            <CardTitle>Personal information</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -2240,7 +2249,7 @@ export function EmployeeForm() {
         {/* Employment Information */}
         <Card id="employee-employment" tabIndex={clientManaged ? -1 : undefined} className="mb-6 scroll-mt-28">
           <CardHeader>
-            <CardTitle>Employment Information</CardTitle>
+            <CardTitle>Employment information</CardTitle>
             {loadedEmployee?.configuration_review_status === 'needs_review' && <p className="mt-1 text-sm text-gray-600">Save verified details as you receive them. Missing imported details remain in Setup Review until confirmed.</p>}
           </CardHeader>
           <CardContent>
@@ -2379,6 +2388,7 @@ export function EmployeeForm() {
                     className={getFieldError('pay_rate') ? 'border-danger-300 focus-visible:border-danger-500 focus-visible:ring-danger-200' : undefined}
                   />
                   {getFieldError('pay_rate') && <p className="mt-1 text-sm text-red-600">{getFieldError('pay_rate')}</p>}
+                  <NewRateStart dates={scalarPayChanged || payBasisChanged ? payChangeDates : undefined} startsOn={chosenPayDate} />
                   {(scalarPayChanged || payBasisChanged) && wageEntryWarning(
                     form.employment_type === 'salary' ? salaryEquivalent : form.employment_type === 'hourly' ? formPayRate : undefined,
                     form.employment_type === 'salary',
@@ -2453,9 +2463,9 @@ export function EmployeeForm() {
                     <LockKeyhole className="h-4 w-4" />
                   </div>
                   <div>
-                    <p className="text-sm font-semibold text-neutral-900">W-2 / 1099 classification is locked</p>
+                    <p className="text-sm font-semibold text-neutral-900">Employee or contractor can’t be switched here</p>
                     <p className="mt-1 max-w-2xl text-xs leading-5 text-neutral-600">
-                      Hourly and salary may change within W-2 treatment. Moving across the W-2/1099 boundary creates a second payroll record for the same person—not a second login—so prior payroll and tax reporting remain intact.
+                      Hourly and salary can. Someone who changes from employee (W-2) to contractor (1099), or back, gets a second payroll record, so past pay and tax forms stay right. They keep one login.
                     </p>
                     {(loadedEmployee?.classification_history?.previous_employee || loadedEmployee?.classification_history?.next_employee) && (
                       <div className="mt-3 rounded-xl border border-neutral-200 bg-white p-3">
@@ -2503,14 +2513,14 @@ export function EmployeeForm() {
               <div className="mt-6 pt-4 border-t border-gray-200">
                 <div className="flex items-center justify-between gap-3 mb-3">
                   <div>
-                    <h4 className="text-sm font-semibold text-gray-900">Hourly Pay Rates</h4>
+                    <h4 className="text-sm font-semibold text-gray-900">Hourly pay rates</h4>
                     <p className="text-xs text-gray-500 mt-0.5">
-                      Add one or more labeled rates. The primary rate remains the default rate for imports and single-rate payroll.
+                      Add one or more labeled rates. The primary rate is used when hours don’t name a rate.
                     </p>
                   </div>
                   <Button type="button" variant="outline" size="sm" onClick={addWageRate}>
                     <Plus className="w-4 h-4 mr-1" />
-                    Add Rate
+                    Add rate
                   </Button>
                 </div>
 
@@ -2546,6 +2556,7 @@ export function EmployeeForm() {
                           min={0}
                           fixedDecimalsOnBlur={2}
                         />
+                        <NewRateStart dates={newRateIds.has(rate.temp_id) ? payChangeDates : undefined} startsOn={chosenPayDate} />
                         {form.employment_type === 'hourly' && (scalarPayChanged || wageRateEdits.length > 0) && wageEntryWarning(Number(rate.rate))}
                       </div>
                       <label className="flex items-center gap-2 text-sm text-gray-700 h-10">
@@ -2557,16 +2568,15 @@ export function EmployeeForm() {
                         />
                         Primary
                       </label>
-                      <Button
+                      {wageRates.length > 1 && <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         onClick={() => removeWageRate(rate.temp_id)}
-                        aria-label={`Remove hourly rate ${rate.label.trim() || index + 1}`}
-                        disabled={wageRates.length === 1}
+                        aria-label={`Remove this rate: ${rate.label.trim() || index + 1}`}
                       >
-                        <X className="w-4 h-4" />
-                      </Button>
+                        <X className="h-4 w-4" aria-hidden="true" /><span className="ml-2 md:hidden">Remove this rate</span>
+                      </Button>}
                     </div>
                   ))}
                 </div>
@@ -3068,15 +3078,17 @@ export function EmployeeForm() {
               )}
               {/* Retirement Contributions */}
               <div className="mt-6 pt-4 border-t border-gray-200">
-                <h4 className="text-sm font-semibold text-gray-800 mb-1">Retirement Contributions</h4>
+                <h4 className="text-sm font-semibold text-gray-800 mb-1">Retirement contributions</h4>
                 {isEditing && loadedEmployee?.current_retirement_election ? (
                   <div className="rounded-2xl border border-primary-100 bg-primary-50/60 p-4">
                     <p className="text-sm font-semibold text-neutral-900">Managed as a dated retirement election</p>
                     <p className="mt-1 text-xs leading-5 text-neutral-600">Use the employee Pay setup workspace to change contribution amounts, annual limits, eligible pay, or employer match. This keeps prior elections intact.</p>
                     <Link className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800" to={employeePath(companyId, Number(id), 'pay-setup', { returnTo })}>Open retirement setup</Link>
                   </div>
-                ) : <>
-                <p className="mb-3 text-xs leading-5 text-gray-500">Basic percentage setup for a new employee. After saving, use Pay setup for fixed amounts, catch-up rules, caps, and employer match formulas.</p>
+                ) : <details className="group/retirement" open={retirementOpen} onToggle={(event) => setRetirementChoice(event.currentTarget.open)}>
+                <summary className="flex min-h-11 cursor-pointer items-center text-sm text-neutral-700">{retirementSet
+                  ? 'Percentages are set' : 'Nothing is taken for retirement'}<span className="ml-2 font-semibold text-primary-700 underline">{retirementOpen ? 'Close' : 'Show'}</span></summary>
+                <p className="mb-3 mt-1 text-xs leading-5 text-gray-500">Percentages only. For fixed amounts, yearly limits or an employer match formula, {isEditing ? 'use their Pay setup page' : 'save first, then use their Pay setup page'}.</p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="employee-field-22">
@@ -3139,7 +3151,7 @@ export function EmployeeForm() {
                     {getFieldError('employer_roth_match_rate') && <p className="mt-1 text-sm text-red-600">{getFieldError('employer_roth_match_rate')}</p>}
                   </div>
                 </div>
-                </>}
+                </details>}
               </div>
             </CardContent>
           </Card>
@@ -3150,7 +3162,7 @@ export function EmployeeForm() {
           <CardHeader>
             <CardTitle>Address</CardTitle>
             <CardDescription>
-              Used on payroll checks and required for W-2/1099 filing. Missing address lines are omitted from checks when incomplete entry is authorized.
+              Used on payroll checks and required for W-2/1099 filing. Anything left blank is left off the check.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -3235,27 +3247,6 @@ export function EmployeeForm() {
 
           </CardContent>
         </Card>
-
-        {showEmploymentStatus && (
-          <div ref={employmentStatusRef} id={EMPLOYMENT_STATUS_ID} tabIndex={-1} role="group" aria-label="Employment status" className="flex flex-wrap items-center gap-3">
-            {employeeStatus === 'active' && canChangeEmployeeStatus && <>
-              <Button type="button" variant="outline" onClick={() => setStatusTransitionMode('deactivate')}>Mark inactive</Button>
-            </>}
-            {canManageClientConfiguration && <Button
-              type="button"
-              variant="danger"
-              onClick={() => setStatusTransitionMode('terminate')}
-            >
-              <Trash2 className="mr-2 h-4 w-4" />
-              {`Terminate ${form.employment_type === 'contractor' ? 'Contractor' : 'Employee'}`}
-            </Button>}
-            <p className="w-full text-sm text-neutral-600">
-              {canManageClientConfiguration
-                ? 'Inactive: not paid until reactivated. Use Terminate when employment has ended.'
-                : 'Inactive: not paid until reactivated. A manager or admin can terminate a worker whose employment has ended.'}
-            </p>
-          </div>
-        )}
       </form>
 
       <div
@@ -3265,7 +3256,7 @@ export function EmployeeForm() {
       >
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-4 pt-3 [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between lg:px-8">
           <p className="hidden text-sm text-neutral-600 sm:block">
-            {staffEdit ? 'Update saves your employee details.' : <>Required fields are marked <span className="font-semibold text-danger-600">*</span></>}
+            {staffEdit ? 'Saves everything above. Pay items, documents and notes below save on their own.' : <>Required fields are marked <span className="font-semibold text-danger-600">*</span></>}
           </p>
           <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] gap-3 sm:flex sm:justify-end">
             <Button type="button" variant="outline" className="h-11 w-full sm:w-auto" onClick={() => navigate(returnTo)} disabled={isSaving || payItemPending || showQuickPayrollField}>
@@ -3273,7 +3264,7 @@ export function EmployeeForm() {
             </Button>
             <Button type="submit" form="employee-form" className="h-11 w-full sm:w-auto" disabled={isSaving || !canSaveFix || payItemPending || showQuickPayrollField || quickPayrollFieldSaving}>
               <Save className="mr-2 h-4 w-4" />
-              {isSaving ? 'Saving...' : clientManaged ? `Save ${form.employment_type === 'contractor' ? 'contractor' : 'employee'}` : isEditing ? `Update ${form.employment_type === 'contractor' ? 'Contractor' : 'Employee'}` : `Create ${form.employment_type === 'contractor' ? 'Contractor' : 'Employee'}`}
+              {isSaving ? 'Saving...' : clientManaged || isEditing ? `Save ${form.employment_type === 'contractor' ? 'contractor' : 'employee'}` : `Create ${form.employment_type === 'contractor' ? 'Contractor' : 'Employee'}`}
             </Button>
           </div>
         </div>
@@ -3424,7 +3415,7 @@ export function EmployeeForm() {
                   </div>
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle>Employee Documents</CardTitle>
+                      <CardTitle>Employee documents</CardTitle>
                       {loadedEmployee?.document_readiness && loadedEmployee.document_readiness.required > 0 && (
                         <span className={`rounded-full px-4 py-2 text-xs font-semibold ${loadedEmployee.document_readiness.ready_for_payroll ? 'bg-success-50 text-success-800' : 'bg-warning-50 text-warning-900'}`}>
                           {loadedEmployee.document_readiness.ready_for_payroll ? 'Payroll ready' : `${loadedEmployee.document_readiness.required - loadedEmployee.document_readiness.satisfied} item${loadedEmployee.document_readiness.required - loadedEmployee.document_readiness.satisfied === 1 ? '' : 's'} blocking approval`}
@@ -3467,6 +3458,30 @@ export function EmployeeForm() {
             canRevealHidden={canRevealHiddenNotes}
             className="max-w-4xl"
           />
+        </div>
+      )}
+
+      {showEmploymentStatus && (
+        <div className="px-6 pb-8 lg:px-8">
+          <div ref={employmentStatusRef} id={EMPLOYMENT_STATUS_ID} tabIndex={-1} role="group" aria-label="Employment status" className="flex max-w-4xl scroll-mt-28 flex-wrap items-center gap-3 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-6">
+            <h2 className="w-full text-base font-semibold text-neutral-900">If they stop working here</h2>
+            {employeeStatus === 'active' && canChangeEmployeeStatus && <>
+              <Button type="button" variant="outline" onClick={() => setStatusTransitionMode('deactivate')}>Mark inactive</Button>
+            </>}
+            {canManageClientConfiguration && <Button
+              type="button"
+              variant="danger"
+              onClick={() => setStatusTransitionMode('terminate')}
+            >
+              <Trash2 className="mr-2 h-4 w-4" />
+              {`Terminate ${form.employment_type === 'contractor' ? 'contractor' : 'employee'}`}
+            </Button>}
+            <p className="w-full text-sm text-neutral-600">
+              {canManageClientConfiguration
+                ? 'Inactive: not paid until reactivated. Use Terminate when employment has ended.'
+                : 'Inactive: not paid until reactivated. A manager or admin can terminate a worker whose employment has ended.'}
+            </p>
+          </div>
         </div>
       )}
 
