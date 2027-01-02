@@ -48,7 +48,7 @@ RSpec.describe "Kiosk scheduled clocking rules", type: :request do
       category = assignments.create_work_category!(company: company, params: { name: "Front Desk", code: "FD" }, authorize: auth)[:id]
       [ employee_a, employee_b ].each do |employee|
         assignments.assign_worker!(company: company, employee_id: employee.id,
-          params: { site_ids: [ @site.id ], primary_site_id: @site.id, work_category_ids: [ category ] }, authorize: auth)
+          params: { site_ids: [ @site.id ], primary_site_id: @site.id, work_category_ids: [ category ], flexible_hours: false }, authorize: auth)
       end
     end
     { employee_a => [ "W101", "2468" ], employee_b => [ "W102", "1357" ] }.each do |employee, (code, pin)|

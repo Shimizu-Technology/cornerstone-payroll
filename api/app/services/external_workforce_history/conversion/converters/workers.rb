@@ -50,7 +50,7 @@ module ExternalWorkforceHistory
           facts = {
             "aire_role" => role, "suggested_payroll_role" => PAYROLL_ROLE_FOR[role], "privilege_granted" => false,
             "login_link_status" => worker.mapping.login_link_status, "approval_group" => group_name,
-            "review_group_id" => group&.id, "assignment_id" => assignment&.id
+            "review_group_id" => group&.id, "assignment_id" => assignment&.id, "flexible_hours" => assignment&.flexible_hours
           }
           result(worker.subject, facts, children)
         end
@@ -101,7 +101,7 @@ module ExternalWorkforceHistory
 
           group = TimekeepingReviewGroup.find_by(id: parent_item.facts["review_group_id"], company_id: ctx.company.id)
           assignment = create_assignment!(worker, group, [])
-          parent_item.update!(facts: parent_item.facts.merge("assignment_id" => assignment.id))
+          parent_item.update!(facts: parent_item.facts.merge("assignment_id" => assignment.id, "flexible_hours" => assignment.flexible_hours))
           assignment
         end
 
@@ -152,7 +152,8 @@ module ExternalWorkforceHistory
           version = TimekeepingWorkerAssignment.where(company_id: ctx.company.id, clock_subject_id: worker.subject.id).maximum(:version).to_i + 1
           assignment = TimekeepingWorkerAssignment.create!(
             company_id: ctx.company.id, clock_subject: worker.subject, employee: worker.employee, review_group: group, status: "active",
-            version: version, assigned_by_user_id: ctx.actor.id, assigned_at: ctx.now, flexible_hours: false
+            version: version, assigned_by_user_id: ctx.actor.id, assigned_at: ctx.now,
+            flexible_hours: flexible_hours?(worker)
           )
           site = converted_site
           if site
@@ -162,6 +163,19 @@ module ExternalWorkforceHistory
             TimekeepingWorkerAssignmentCategory.create!(company_id: ctx.company.id, worker_assignment: assignment, work_category: category)
           end
           assignment
+        end
+
+        # AIRE has no such setting. With no schedule to hold a worker to, their
+        # ordinary shifts shouldn't each wait for review (FlexibleHoursDefault).
+        def flexible_hours?(worker)
+          Timekeeping::FlexibleHoursDefault.schedules_optional?(ctx.company) && !scheduled?(worker)
+        end
+
+        # On the schedule lately or ahead, in AIRE or already in Payroll.
+        def scheduled?(worker)
+          since = PayrollBusinessClock.date_for(ctx.now) - Timekeeping::FlexibleHoursDefault::RECENT_DAYS
+          ctx.scheduled_since?(worker.mapping.source_worker_id, since) ||
+            TimekeepingScheduledShift.scheduled.where(company_id: ctx.company.id, clock_subject_id: worker.subject.id, work_date: since..).exists?
         end
 
         def converted_site

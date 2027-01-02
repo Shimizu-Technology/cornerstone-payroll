@@ -126,6 +126,14 @@ export interface NativeHoursWorkweekSummary {
   exact_overtime?: boolean | null;
   overtime_counted_once?: boolean | null;
   crosses_period_boundary: boolean;
+  // Only in the one week the company's clock changed hands: what the old clock
+  // adds to this week's overtime, or why it can't be read yet.
+  old_clock?: {
+    from: string;
+    to: string;
+    hours: string | null;
+    message: string;
+  };
 }
 
 export interface NativeHoursRateSegment {
@@ -140,6 +148,8 @@ export interface NativeHoursRateSegment {
   period_worked_hours: number;
   period_straight_time_pay: number;
   dates: string[];
+  // Hours the old clock's payroll already paid; they only set the week's rate.
+  old_clock?: boolean;
 }
 
 export interface NativeHoursWorkweekRateCalculation {
@@ -285,6 +295,14 @@ export interface NativeHoursWorksheetPreviewResponse {
   // always keeps on_duty_meal_seconds and paid_meal_seconds apart.
   meal_pay_reporting_mode?: 'separate' | 'combined';
   manifest: NativeHoursPreviewManifest;
+  // Present when this payroll needs the old clock's hours for overtime.
+  old_clock_hours?: {
+    status: 'final' | 'not_final';
+    reason: string | null;
+    message: string | null;
+    from: string;
+    to: string;
+  };
   employees: NativeHoursEmployeePreview[];
 }
 
