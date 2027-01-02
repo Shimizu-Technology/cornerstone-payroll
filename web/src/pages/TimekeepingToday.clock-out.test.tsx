@@ -65,7 +65,9 @@ function renderToday(clockOut: ClockOutApi, audience: 'staff' | 'supervisor' = '
 
 async function fillAndSubmit(time: string, reason: string) {
   const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-  fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: time } });
+  const [day, clock] = time.split('T');
+  fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: day } });
+  fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: clock } });
   fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: reason } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Clock out' }));
   return dialog;
@@ -90,7 +92,8 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
     // Nothing is filled in for them: the button waits for both the time and a reason.
     const submit = within(dialog).getByRole('button', { name: 'Clock out' });
     expect(submit.hasAttribute('disabled')).toBe(true);
-    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-16T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: '2026-12-16' } });
+    fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '17:00' } });
     expect(submit.hasAttribute('disabled')).toBe(true);
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
     expect(submit.hasAttribute('disabled')).toBe(false);
@@ -111,10 +114,11 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
     renderToday(vi.fn<ClockOutApi>(), 'supervisor', onLunch());
     fireEvent.click(await screen.findByRole('button', { name: 'Riley Tan: clock out' }));
     const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-    const time = within(dialog).getByLabelText('Stopped working (Guam time)');
-    fireEvent.change(time, { target: { value: '2026-12-16T17:00' } });
+    const time = within(dialog).getByLabelText('Time');
+    fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: '2026-12-16' } });
+    fireEvent.change(time, { target: { value: '17:00' } });
     expect(within(dialog).getByTestId('clock-out-break-note').textContent).toBe('Their lunch wasn’t ended. It ends at the same time and isn’t paid.');
-    fireEvent.change(time, { target: { value: '2026-12-16T18:00' } });
+    fireEvent.change(time, { target: { value: '18:00' } });
     expect(within(dialog).getByTestId('clock-out-break-note').textContent)
       .toBe('Their lunch wasn’t ended. It ends at the same time. At 2\u00a0h it’s over the company’s 1\u00a0h 30\u00a0min limit, so it stays paid until a reviewer checks it in Review shifts.');
   });
@@ -125,7 +129,8 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
     renderToday(clockOut);
     fireEvent.click(await screen.findByRole('button', { name: 'Riley Tan: clock out' }));
     const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-16T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: '2026-12-16' } });
+    fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '17:00' } });
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
     const form = within(dialog).getByLabelText('Reason').closest('form')!;
     fireEvent.submit(form);
@@ -144,7 +149,7 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
     renderToday(clockOut);
     fireEvent.click(await screen.findByRole('button', { name: 'Fix clock-out for Riley Tan' }));
     const dialog = await fillAndSubmit('2026-12-16T12:00', 'Left early');
-    expect(await within(dialog).findByText('Enter a time after they clocked in at Dec 16, 1:00 PM.')).toBeTruthy();
+    expect(await within(dialog).findByText('Enter a time after they clocked in at Dec 16, 1:00 PM. If they worked past midnight, change the day.')).toBeTruthy();
     expect(clockOut).not.toHaveBeenCalled();
   });
 
@@ -181,7 +186,9 @@ describe("Who's working: a supervisor clocks out someone who forgot", () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Fix clock-out for Riley Tan' }));
     const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-    expect((within(dialog).getByLabelText('Stopped working (Guam time)') as HTMLInputElement).value).toBe('');
+    // The day they started is filled in, so nobody has to guess the year; only the time is asked for.
+    expect((within(dialog).getByLabelText('Day') as HTMLInputElement).value).toBe('2026-12-16');
+    expect((within(dialog).getByLabelText('Time') as HTMLInputElement).value).toBe('');
     await fillAndSubmit('2026-12-16T17:00', 'Forgot');
     await waitFor(() => expect(clockOut).toHaveBeenCalledTimes(1));
     expect(clockOut.mock.calls[0][0]).toMatchObject({ employee_id: 101, shift_id: '501', clocked_out_at: '2026-12-16T17:00:00+10:00' });
