@@ -33,7 +33,7 @@ import type {
 } from '@/types';
 
 type Props = {
-  payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'updated_at'>;
+  payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'updated_at' | 'payroll_review'>;
   // Approving or linking a late-correction plan needs admin authority on a writable client.
   canApprovePlan: boolean;
   // Confirming which time a committed payroll already paid (W-F): an
@@ -129,10 +129,12 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
     }
   }, [payPeriod.id, payPeriod.company_id, onFreshness, onReleaseChanged]);
 
+  // The client's answer is part of the check, and doesn't change the pay period's own updated_at.
+  const review = payPeriod.payroll_review;
   useEffect(() => {
     if (!hidden) void load();
     return () => { requestRef.current += 1; };
-  }, [load, hidden, payPeriod.status, payPeriod.updated_at, refreshKey]);
+  }, [load, hidden, payPeriod.status, payPeriod.updated_at, review?.id, review?.status, refreshKey]);
 
   // A refused commit or payment release elsewhere on the page means the
   // time check may have changed; reload so this panel never stays green.

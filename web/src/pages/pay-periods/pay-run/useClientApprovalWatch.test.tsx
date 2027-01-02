@@ -14,7 +14,9 @@ const approved = { ...sent, status: 'approved' } as PayrollReviewPackage;
 const payday = (review: PayrollReviewPackage | null, extra: Partial<PayPeriod> = {}) =>
   ({ id: 12, company_id: 7, status: 'approved', client_payroll_approval_required: true, payroll_review: review, ...extra }) as PayPeriod;
 
-const reload = vi.fn(async () => true);
+// What the page shows after the reload.
+const loads = (review: PayrollReviewPackage | null) => reload.mockImplementation(async () => payday(review));
+const reload = vi.fn(async (): Promise<PayPeriod | null> => null);
 const onAnswer = vi.fn();
 const render = (payPeriod: PayPeriod | null, paused = false) => renderHook(
   (props: { payPeriod: PayPeriod | null; paused: boolean }) => useClientApprovalWatch({ ...props, companyId: 7, enabled: true, reload, onAnswer }),
@@ -23,7 +25,7 @@ const render = (payPeriod: PayPeriod | null, paused = false) => renderHook(
 const tenSeconds = () => act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
 
 beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); reload.mockImplementation(async () => true); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); reload.mockReset(); });
 
 describe('useClientApprovalWatch', () => {
   it('waits only on a payday the client can still answer', () => {
@@ -43,6 +45,7 @@ describe('useClientApprovalWatch', () => {
     expect(reload).not.toHaveBeenCalled();
 
     clientReview.mockResolvedValue({ payroll_review: approved });
+    loads(approved);
     await tenSeconds();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(onAnswer).toHaveBeenCalledWith(approved);
@@ -55,6 +58,7 @@ describe('useClientApprovalWatch', () => {
 
   it.each([['asks for changes', sent, asked], ['takes the request back', asked, sent]])('notices when the client %s', async (_what, before, after) => {
     clientReview.mockResolvedValue({ payroll_review: after });
+    loads(after);
     render(payday(before));
     await tenSeconds();
     expect(onAnswer).toHaveBeenCalledWith(after);
@@ -62,15 +66,26 @@ describe('useClientApprovalWatch', () => {
 
   it('reloads without an announcement when the payroll sent to the client is gone', async () => {
     clientReview.mockResolvedValue({ payroll_review: null });
+    loads(null);
     render(payday(sent));
     await tenSeconds();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
+  it('says what the page shows when the client answers again during the reload', async () => {
+    const takenBack = { ...sent, id: 10, revision: 2 } as PayrollReviewPackage;
+    clientReview.mockResolvedValue({ payroll_review: asked });
+    loads(takenBack);
+    render(payday(sent));
+    await tenSeconds();
+    expect(onAnswer.mock.calls).toEqual([[takenBack]]);
+  });
+
   it('tries the reload again after it fails, and not again once it has worked', async () => {
     clientReview.mockResolvedValue({ payroll_review: approved });
-    reload.mockResolvedValueOnce(false);
+    loads(approved);
+    reload.mockResolvedValueOnce(null);
     render(payday(sent));
     await tenSeconds();
     expect(onAnswer).not.toHaveBeenCalled();

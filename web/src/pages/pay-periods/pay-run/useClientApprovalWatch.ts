@@ -22,8 +22,8 @@ interface Options {
   enabled: boolean;
   /** Something is being saved or filled in, so the page must not change under it. */
   paused: boolean;
-  /** Reloads the payday; true once the new copy is on screen. */
-  reload: () => Promise<boolean>;
+  /** Reloads the payday and returns the new copy, or null if it didn't load. */
+  reload: () => Promise<PayPeriod | null>;
   onAnswer: (review: PayrollReviewPackage) => void;
 }
 
@@ -46,9 +46,11 @@ export function useClientApprovalWatch({ payPeriod, companyId, enabled, paused, 
       const { payroll_review: latest } = await payPeriodsApi.clientReview(payPeriod.id, companyId);
       const change = `${scope}>${answer(latest)}`;
       if (signal.aborted || answer(latest) === shown || reloadedFor.current === change) return;
-      if (!await reload()) return;
+      const loaded = await reload();
+      if (!loaded) return;
       reloadedFor.current = change;
-      if (latest) onAnswer(latest);
+      // The client may have answered again meanwhile: say what the page now shows.
+      if (loaded.payroll_review && answer(loaded.payroll_review) !== shown) onAnswer(loaded.payroll_review);
     },
   });
 }

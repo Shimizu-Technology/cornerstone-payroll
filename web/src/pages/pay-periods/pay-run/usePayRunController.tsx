@@ -419,6 +419,7 @@ export function usePayRunController({
         ),
       );
       const keepLocalInputs = retainInputs && !(remoteDraftChanged && !worksheetDraftUnsavedRef.current);
+      payPeriodRef.current = ppResponse.pay_period;
       setPayPeriod(ppResponse.pay_period);
       setLoanSchedule(loanScheduleResponse?.loan_schedule ?? null);
       setPayrollItems(ppResponse.pay_period.payroll_items || []);
@@ -1233,7 +1234,7 @@ export function usePayRunController({
   useClientApprovalWatch({
     payPeriod, companyId, enabled: active && payPeriod?.id === payRunId,
     paused: loading || processing || clientApprovalOpen || clientApprovalLoading || clientOverrideOpen || unapproveAction !== null || savedImportReloadRequired,
-    reload: async () => await loadPayPeriod(payRunId, true, true) === 'loaded',
+    reload: async () => await loadPayPeriod(payRunId, true, true) === 'loaded' ? payPeriodRef.current : null,
     onAnswer: review => {
       if (hasOpenChangeRequest(review)) notify({ tone: 'info', message: 'The client asked for changes.' });
       else if (review.status === 'approved') {

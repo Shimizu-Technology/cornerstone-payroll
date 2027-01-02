@@ -9,8 +9,8 @@ const sent = { id: 9, revision: 1, status: 'pending', published_at: '2027-01-09T
 const payday = (review: object) => ({ id: 2, company_id: 1, start_date: '2026-12-20', end_date: '2027-01-02', pay_date: '2027-01-15', status: 'approved',
   cycle: 'regular', run_purpose: 'regular', client_payroll_approval_required: true, payroll_items: [item], payroll_review: review });
 
-async function open(page: Page, extra: object = {}) {
-  const server = { review: sent as object, paydayReads: 0, reviewReads: 0 };
+async function open(page: Page, extra: object = {}, timeCheck = false) {
+  const server = { review: sent as object, paydayReads: 0, reviewReads: 0, timeCheck };
   await page.clock.install({ time: new Date('2027-01-09T02:00:00Z') });
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname.replace(/^.*\/api\/v1/, '');
@@ -22,6 +22,12 @@ async function open(page: Page, extra: object = {}) {
     if (path.endsWith('/companies/1')) return answer({ company: { id: 1, name: 'Synthetic Payroll' } });
     if (path === '/admin/pay_periods/2') { server.paydayReads += 1; return answer({ pay_period: { ...payday(server.review), ...extra } }); }
     if (path === '/admin/pay_periods/2/client_review') { server.reviewReads += 1; return answer({ payroll_review: server.review, client_approval_required: true, authorized_client_approvers: [] }); }
+    if (path === '/admin/pay_periods/2/source_freshness' && server.timeCheck) {
+      const waiting = (server.review as { status: string }).status !== 'approved';
+      return answer({ source_freshness: waiting
+        ? { applies: true, state: 'awaiting_client_approval', code: null, message: 'Waiting for client approval of this payroll.', commit_allowed: false, disposition_allowed: false, changes: [], dispositions: [] }
+        : { applies: true, state: 'fresh', code: null, message: 'Time is up to date.', commit_allowed: true, changes: [], dispositions: [] } });
+    }
     if (path.endsWith('/checks')) return answer({ checks: [], meta: { total: 0 } });
     if (path.endsWith('/non_employee_checks')) return answer({ non_employee_checks: [] });
     if (path.endsWith('/supplemental_pay_periods')) return answer({ supplemental_pay_periods: [] });
@@ -104,4 +110,15 @@ test('another admin approving for the client is not called the client’s approv
   await untilAskedAgain(page, server);
   await expect(page.getByText('Your firm approved for the client.', { exact: true })).toBeVisible();
   await expect(page.getByText('Client approved.', { exact: true })).toHaveCount(0);
+});
+
+test('the time check lets go of Commit when the client approves', async ({ page }) => {
+  const server = await open(page, {}, true);
+  const commit = page.locator('#payroll-commit');
+  await expect(commit.getByText(/Commit is on hold until the client approves this payroll/).first()).toBeVisible();
+  server.review = { ...sent, status: 'approved', approval_method: 'client_portal', approved_by_name: 'Ari Sample' };
+  await untilAskedAgain(page, server);
+  await expect(page.getByLabel('Payroll status and attention')).toContainText('Client approved');
+  await expect(commit.getByRole('button', { name: 'Commit', exact: true })).toBeEnabled();
+  await expect(page.getByText(/Commit is on hold until the client approves/)).toHaveCount(0);
 });
