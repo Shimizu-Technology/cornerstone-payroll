@@ -1,0 +1,27 @@
+# The nightly database backup, as its own small job so the web service and
+# worker don't need the database owner's address. Created once by the operator;
+# docs/runbooks/DATABASE_BACKUP.md has the steps. Secrets are set in Render.
+services:
+  - type: cron
+    name: cornerstone-payroll-usw-database-backup
+    runtime: ruby
+    region: oregon
+    plan: starter
+    repo: https://github.com/Shimizu-Technology/cornerstone-payroll
+    branch: main
+    autoDeploy: false
+    # 3:00 AM Guam, after the day's work and before the 3:30 document backup.
+    schedule: "0 17 * * *"
+    buildCommand: "true"
+    startCommand: bash ops/database-backup/backup.sh
+    envVars:
+      - key: MIGRATION_DATABASE_URL
+        sync: false
+      - key: BACKUP_S3_BUCKET
+        sync: false
+      - key: BACKUP_S3_REGION
+        value: us-west-2
+      - key: BACKUP_S3_ACCESS_KEY_ID
+        sync: false
+      - key: BACKUP_S3_SECRET_ACCESS_KEY
+        sync: false
