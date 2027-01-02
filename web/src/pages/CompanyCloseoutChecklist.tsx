@@ -30,7 +30,7 @@ const DRAFT_PREFIX = 'company-checklist-draft:';
 const MAX_ITEMS = 100;
 const control = 'block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base disabled:bg-neutral-100 disabled:text-neutral-600 focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10 sm:text-sm';
 
-/** One checklist line as edited here. A firm item is a company override once changed, until "Use firm default". */
+/** One checklist line as edited here. A firm item is a company override once changed, until "Match your firm". */
 interface Row {
   item_key: string;
   firm: boolean;
@@ -401,7 +401,7 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved, onRefresh 
                       </td>
                       <td className={BODY_CELL}>
                         {canEdit
-                          ? <select aria-label={`Due days from payday for ${name}`} disabled={!editable} className={cn(control, 'w-48')}
+                          ? <select aria-label={`Due days from payday for ${name}`} disabled={!editable} className={cn(control, 'w-48 min-w-48')}
                             value={row.due_offset_days_from_payday ?? ''}
                             onChange={(event) => change(index, { due_offset_days_from_payday: event.target.value === '' ? null : Number(event.target.value) })}>
                             <option value="">No due date</option>

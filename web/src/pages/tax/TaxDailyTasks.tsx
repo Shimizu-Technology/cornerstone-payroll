@@ -537,7 +537,7 @@ export function TaxDailyTasks(): ReactElement {
                   <TableHeader>
                     <TableRow>
                       <TableHead stickyLeft className="min-w-56 bg-neutral-50 print:static">Task</TableHead>
-                      <TableHead className="min-w-40 bg-neutral-50 print:min-w-0">Status</TableHead>
+                      <TableHead className="min-w-48 bg-neutral-50 print:min-w-0">Status</TableHead>
                       <TableHead className="whitespace-nowrap bg-neutral-50">Due and priority</TableHead>
                       <TableHead className="bg-neutral-50">Client</TableHead>
                       <TableHead className="bg-neutral-50">Staff</TableHead>

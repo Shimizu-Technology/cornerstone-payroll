@@ -288,7 +288,7 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
                     </td>
                     <td className={BODY_CELL}>
                       {canManage
-                        ? <select aria-label={`Due days from payday for ${label}`} disabled={!editable} className={cn(control, 'w-48')}
+                        ? <select aria-label={`Due days from payday for ${label}`} disabled={!editable} className={cn(control, 'w-48 min-w-48')}
                           value={settings.due_offset_days_from_payday} onChange={(event) => setCore(step, { due_offset_days_from_payday: Number(event.target.value) })}>
                           {Array.from({ length: data.catalog.due_offset_range[1] - data.catalog.due_offset_range[0] + 1 }, (_, index) => data.catalog.due_offset_range[0] + index)
                             .map((days) => <option key={days} value={days}>{dueFromPaydayLabel(days)}</option>)}

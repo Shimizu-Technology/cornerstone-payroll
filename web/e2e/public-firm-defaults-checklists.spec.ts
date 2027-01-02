@@ -744,6 +744,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       const [core, items] = await page.getByRole('table').all();
       await expectStickyTable(core);
       await expectStickyTable(items);
+      // The Due choice stays wide enough to read, however narrow the table's box.
+      expect((await core.getByRole('combobox', { name: /^Due days from payday for/ }).first().boundingBox())!.width).toBeGreaterThan(150);
       await expectNoHorizontalOverflow(page);
 
       await page.goto('/companies/7/closeout-checklist');
