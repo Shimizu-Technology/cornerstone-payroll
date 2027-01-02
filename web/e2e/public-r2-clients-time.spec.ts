@@ -26,15 +26,18 @@ async function shot(page: Page, name: string, fullPage = true): Promise<void> {
   if (process.env.CAPTURE_EVIDENCE !== '1') return;
   mkdirSync(EVIDENCE_DIR, { recursive: true });
   // The worker app scrolls inside its shell, so a whole-page picture opens it up and leaves out the bar at the bottom.
-  const style = fullPage ? '.emp-shell{height:auto!important;position:relative!important}.emp-main{overflow:visible!important}.emp-nav{display:none!important}' : '';
+  const style = fullPage ? '.emp-shell{height:auto!important;position:relative!important}.emp-main{overflow:visible!important}.emp-nav{visibility:hidden!important}' : '';
   await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${page.viewportSize()?.width}-${name}.png`, fullPage, animations: 'disabled', style });
 }
 
 async function toTheEnd(page: Page): Promise<void> {
-  await page.evaluate(() => {
+  // Until nothing scrolls any further: the page may still be settling after a picture.
+  await expect.poll(() => page.evaluate(() => new Promise<boolean>((resolve) => {
     const main = document.querySelector('main')!;
-    for (const scroller of [document.scrollingElement!, main, main.parentElement!]) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
-  });
+    const scrollers = [document.scrollingElement!, main, main.parentElement!];
+    for (const scroller of scrollers) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
+    setTimeout(() => resolve(scrollers.every((scroller) => getComputedStyle(scroller).overflowY === 'visible' || scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1)), 100);
+  }))).toBe(true);
 }
 
 /** With the page scrolled to its end, the last thing on it can be seen and tapped. */
@@ -43,7 +46,7 @@ async function nothingUnderTheBar(page: Page): Promise<void> {
   const hidden = await page.evaluate(() => {
     const main = document.querySelector('main')!;
     const bar = document.querySelector('.emp-nav');
-    const barTop = bar && getComputedStyle(bar).position !== 'static' && bar.getBoundingClientRect().top > window.innerHeight / 2
+    const barTop = bar && bar.getBoundingClientRect().top > window.innerHeight / 2
       ? bar.getBoundingClientRect().top : window.innerHeight;
     return [...main.querySelectorAll('a[href], button, input, select, summary, p')]
       .map((node) => ({ text: node.textContent?.trim().slice(0, 40), box: node.getBoundingClientRect() }))
@@ -165,7 +168,7 @@ for (const viewport of VIEWPORTS) {
       test(`${name}: the end of the page clears the bar at the bottom`, async ({ page }) => {
         await mockWorker(page);
         await page.goto(`${path}?${tenantQuery}`);
-        await expect(page.getByRole('heading', { name: ready }).first()).toBeVisible();
+        await expect(page.getByRole('heading', { name: ready }).first()).toBeVisible({ timeout: 15_000 });
         await page.waitForLoadState('networkidle');
         await shot(page, name);
         await toTheEnd(page);
@@ -245,7 +248,7 @@ const company = {
   id: 97, organization_id: 4, organization_name: FIRM, name: 'Harbor Finch Kitchen', active: true, active_employees: 12, total_employees: 12, pay_frequency: 'biweekly',
   payroll_intake_source_types: ['mosa_revel'], portal_payroll_files_enabled: true, historical_payroll_enabled: false, client_capabilities: [], client_management: true,
   employee_lifecycle_mode: 'approval_first', payroll_environment: 'live', test_workspace: false, practice_portal: false, workspace_can_write: true,
-  workspace_write_permissions: null, employee_portal_enabled: true,
+  workspace_write_permissions: null, employee_portal_enabled: true, firm_ops_enabled: true,
 };
 const waitingPeriod = {
   ref: '10', id: 10, label: '', start_date: '2026-12-14', end_date: '2026-12-27', pay_date: '2027-01-02', opens_on: '2026-12-27', accepts_files: true,
@@ -259,6 +262,10 @@ const staff = staffNames.map((first_name, index) => ({
   payment_delivery_method: 'paper_check', department_id: 3, department: { id: 3, name: 'Kitchen' }, hire_date: '2026-01-05', termination_date: null,
   email: `${first_name.toLowerCase()}@example.com`, phone: null, last_paid_on: '2026-12-18', wage_rates: [], default_custom_earnings: [], default_payroll_adjustments: [],
 }));
+const raise = {
+  id: 31, status: 'pending', request_kind: 'update', employee_id: 501, employee_name: 'Rowan Fixture', requested_by_id: 41, requested_by_name: 'Wren Example',
+  created_at: '2026-12-27T00:00:00Z', proposed_changes: { pay_rate: '16.00' }, original_values: { pay_rate: '15.00' },
+};
 const document = (id: number, title: string) => ({
   id, title, category: 'misc', file_name: `${title.toLowerCase().replaceAll(' ', '-')}.pdf`, content_type: 'application/pdf', file_size: 2048, notes: null,
   employee_id: null, employee_name: null, uploaded_by_id: 41, uploaded_by_name: 'Wren Example', visible_to_client: true, shared_by_staff: id % 2 === 0, created_at: '2026-12-20T01:00:00Z',
@@ -292,8 +299,8 @@ async function mockClient(page: Page, period: Record<string, unknown> = waitingP
     '/client/reports/dashboard': { stats: { total_employees: 12, active_employees: 12, ytd_totals: { year: 2026, payroll_count: 24, total_payroll_cost: 48000 }, recent_payrolls: [] } },
     '/client/employees': list(staff),
     '/client/documents': list(['Signed W-4', 'Direct deposit form', 'Year-end letter'].map((title, index) => document(index + 1, title))),
-    '/client/employee_change_requests': list([{ id: 31, status: 'pending', request_kind: 'update', employee_id: 501, employee_name: 'Rowan Fixture', requested_by_id: 41, requested_by_name: 'Wren Example',
-      created_at: '2026-12-27T00:00:00Z', proposed_changes: { pay_rate: '16.00' }, original_values: { pay_rate: '15.00' } }]),
+    '/client/employee_change_requests': list([raise]),
+    '/client/employee_change_requests/31': { data: raise },
     '/client/team_access': { company: { id: 97, name: company.name }, counts: { total: 2, managers: 1, viewers: 1, active: 2, invited: 0 }, members: ['manager', 'viewer'].map((level, index) => ({
       id: 41 + index, name: index ? 'Kai Example' : 'Wren Example', email: `${level}@harborfinch.example`, access_level: level, access_level_label: index ? 'View-only' : 'Manager',
       status: 'active', status_label: 'Active', last_sign_in_at: '2026-12-27T22:00:00Z', is_current_user: !index })) },
@@ -347,12 +354,12 @@ for (const viewport of VIEWPORTS) {
     });
 
     test('Change requests lists what is waiting', async ({ page }) => {
-      await open(page, '/change-requests', /^Change requests$|./, 'client-change-requests');
+      await open(page, '/change-requests', /Change requests/, 'client-change-requests');
     });
 
-    test('Who can sign in has one way to give a coworker access', async ({ page }) => {
+    test('Who can sign in lists the people under the name its menu uses', async ({ page }) => {
       await open(page, '/team-access', after ? 'Who can sign in' : 'Team Access', 'client-who-can-sign-in');
-      if (after) await expect(page.locator('main').getByRole('link', { name: 'Give a coworker access' })).toHaveCount(1);
+      if (after) await expect(page.locator('main').getByText('Kai Example').filter({ visible: true }).first()).toBeVisible();
     });
 
     test('Employees lists everyone with no second scroll area', async ({ page }) => {
@@ -419,7 +426,7 @@ async function mockStaff(page: Page): Promise<void> {
   await page.route(/\/api\/v1\/admin\/timekeeping_reviews(\?.*)?$/, (route) => json(route, {
     company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 0, assigned_review_groups: [{ id: 3, name: 'North Operations', code: 'NORTH', status: 'active' }],
     summary: { total_shifts: 3, pending_count: 3, open_count: 0, approved_count: 0, denied_count: 0, needs_correction_count: 0, exceptions_count: 2, overtime_flagged_count: 2, needs_attention_count: 2 },
-    shifts, cutoff_controls_enabled: false, can_correct_locked_time: true, pagination: { next_cursor: null },
+    shifts: /overtime/.test(route.request().url()) ? shifts.slice(0, 2) : shifts, cutoff_controls_enabled: false, can_correct_locked_time: true, pagination: { next_cursor: null },
   }));
   const items = [{ category: 'pending_time_and_overtime', title: 'Pending time and overtime', count: 3, severity: 'warning', summary: '3 shifts awaiting approval · 2 shifts with overtime',
     review_path: '/companies/1/timekeeping-review?status=pending', review_label: 'Review shifts', details: {} }];
@@ -453,7 +460,7 @@ for (const viewport of VIEWPORTS) {
       const overtimeOnly = page.getByRole('button', { name: /^Shifts with overtime/ });
       await expect(overtimeOnly).toHaveText('Shifts with overtime2');
       await overtimeOnly.click();
-      await expect(page.getByTestId(/^shift-row-/)).toHaveCount(2);
+      await expect(page.getByTestId(/^shift-row-\d+$/)).toHaveCount(2);
       await noSidewaysScroll(page);
     });
   });

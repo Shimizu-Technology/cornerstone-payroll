@@ -369,7 +369,7 @@ export function ClientTeamAccess(): ReactElement {
         {directory && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-2xl border border-neutral-200/80 bg-white p-4">
-              <p className="text-xs font-semibold text-neutral-600">Portal users</p>
+              <p className="text-xs font-semibold text-neutral-600">People</p>
               <p className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">{directory.counts.total}</p>
             </div>
             <div className="rounded-2xl border border-neutral-200/80 bg-white p-4">
@@ -395,17 +395,17 @@ export function ClientTeamAccess(): ReactElement {
                   <div>
                     <CardTitle className="flex items-center gap-2">
                       <Users aria-hidden="true" className="h-5 w-5 text-primary-700" />
-                      <span>Portal users for {companyName}</span>
+                      <span>People who can sign in for {companyName}</span>
                     </CardTitle>
                     <CardDescription className="mt-1">
-                      Read-only directory of active and invited client portal logins assigned to your company. {Firm} makes every role and account change after confirming your request.
+                      To add someone or change what they can do, ask below. {Firm} checks with you, then makes the change.
                     </CardDescription>
                   </div>
                 </div>
               </CardHeader>
               <CardContent>
                 {loading ? (
-                  <p className="py-6 text-sm text-neutral-600">Loading team directory...</p>
+                  <p className="py-6 text-sm text-neutral-600">Loading…</p>
                 ) : loadError ? (
                   <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50/70 p-4 text-sm text-danger-800">
                     <p>{loadError}</p>
@@ -421,7 +421,7 @@ export function ClientTeamAccess(): ReactElement {
                   </div>
                 ) : members.length === 0 ? (
                   <p className="py-6 text-sm text-neutral-600">
-                    No active or invited portal users were found for this company.
+                    Nobody can sign in for this company yet.
                   </p>
                 ) : (
                   <>
@@ -509,7 +509,7 @@ export function ClientTeamAccess(): ReactElement {
                   <span>Request a change</span>
                 </CardTitle>
                 <CardDescription>
-                  Send a message to {firm} to add a new portal user, change someone’s access level, or remove access. Nothing changes until {firm} makes the change.
+                  Send a message to {firm} to add someone, change what they can do, or stop them signing in. Nothing changes until {firm} makes the change.
                 </CardDescription>
               </CardHeader>
               <CardContent>

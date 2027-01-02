@@ -136,7 +136,7 @@ describe('ClientTeamAccess', () => {
   it('lists the team during Sign in as but sends no access request, and says why once', async () => {
     setClerkImpersonating(true);
     renderPage();
-    expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
+    expect(await screen.findByText('People who can sign in for Harbor Finch Bakery')).toBeTruthy();
     expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
     expect(screen.queryByLabelText('What would you like to request?')).toBeNull();
     expect(apiMocks.createChangeRequest).not.toHaveBeenCalled();
@@ -145,7 +145,7 @@ describe('ClientTeamAccess', () => {
   it('says managers add and update employees themselves when the client manages its own staff', async () => {
     companyState.lifecycleMode = 'client_managed';
     renderPage();
-    expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
+    expect(await screen.findByText('People who can sign in for Harbor Finch Bakery')).toBeTruthy();
     const roles = screen.getByTestId('team-access-roles').textContent;
     expect(roles).toContain('Managers can send files and messages, approve payroll, and add and update employees, which Tasa Bookkeeping then checks.');
     expect(roles).not.toContain('ask for employee changes');
@@ -156,7 +156,7 @@ describe('ClientTeamAccess', () => {
 
     await waitFor(() => expect(apiMocks.get).toHaveBeenCalledTimes(1));
 
-    expect(await screen.findByText('Portal users for Harbor Finch Bakery')).toBeTruthy();
+    expect(await screen.findByText('People who can sign in for Harbor Finch Bakery')).toBeTruthy();
     expect(screen.getByTestId('team-access-roles').textContent).toBe('Managers can send files and messages, approve payroll and ask for employee changes. View-only people can see payroll, pay stubs and files, and send messages. They can’t send files, approve or change anything, and don’t see birth dates.');
     expect(screen.queryByText(/Cornerstone/)).toBeNull();
 
@@ -183,7 +183,7 @@ describe('ClientTeamAccess', () => {
     );
 
     renderPage();
-    await screen.findByText('Portal users for Harbor Finch Bakery');
+    await screen.findByText('People who can sign in for Harbor Finch Bakery');
 
     const submitButton = screen.getByRole('button', { name: 'Send request' });
     const feedbackRegion = screen.getByTestId('team-access-request-feedback');
