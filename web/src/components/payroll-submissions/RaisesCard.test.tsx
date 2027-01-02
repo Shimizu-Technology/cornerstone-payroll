@@ -4,6 +4,7 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { webcrypto } from 'node:crypto';
+import { MemoryRouter } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { SubmissionForm } from './SubmissionForm';
 import { loadAllEmployees, type ChangeRow, type PeriodDetail, type PickerEmployee, type SubmissionRevision } from '@/services/payrollSubmissions';
@@ -25,7 +26,7 @@ const period = { ref: '9', start_date: '2026-12-14', end_date: '2026-12-27', sub
 const sent = (changes: ChangeRow[]) => ({ id: 1, revision: 1, current: true, superseded: false, submitted_at: '2026-12-28T00:00:00Z', no_changes: false, workbook_choice: 'none', changes,
   documents: [{ role: 'revel_payroll', file_size: 1, file_name: 'revel.pdf', document: { id: 1 } }] }) as unknown as SubmissionRevision;
 
-const render = (ui: ReactElement) => rtlRender(ui, { wrapper: FeedbackProvider });
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: ({ children }) => <MemoryRouter><FeedbackProvider>{children}</FeedbackProvider></MemoryRouter> });
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks();
   mocks.employees.mockResolvedValue(people); mocks.loans.mockResolvedValue([]);

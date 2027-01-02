@@ -34,7 +34,7 @@ module PayrollRunReceipts
       snapshot = receipt.snapshot.is_a?(Hash) ? receipt.snapshot : {}
       pay_period = receipt.pay_period
       voided = staff? && pay_period.voided?
-      voided_at_chst = voided ? PayrollRunReceipt.format_chst(pay_period.voided_at) : nil
+      voided_at_chst = voided ? guam_time(PayrollRunReceipt.format_chst(pay_period.voided_at)) : nil
       client_approved = snapshot.dig("lifecycle", "client_approved") || {}
       committed = snapshot.dig("lifecycle", "committed") || {}
 
@@ -50,7 +50,7 @@ module PayrollRunReceipts
         review_calculation_checksum: receipt.review_calculation_checksum,
         review_checksum_short: receipt.review_calculation_checksum&.first(12),
         issued_at: receipt.issued_at&.utc&.iso8601,
-        issued_at_chst: PayrollRunReceipt.format_chst(receipt.issued_at),
+        issued_at_chst: guam_time(PayrollRunReceipt.format_chst(receipt.issued_at)),
         voided: voided,
         company: snapshot["company"] || { "id" => receipt.company_id, "name" => receipt.company.name, "demo" => receipt.company.demo? },
         pay_period: snapshot["pay_period"] || {
@@ -71,14 +71,14 @@ module PayrollRunReceipts
           review_calculation_checksum: receipt.review_calculation_checksum,
           generated_by_name: client_approved["generated_by_name"],
           generated_at: client_approved["generated_at"],
-          generated_at_chst: client_approved["generated_at_chst"],
+          generated_at_chst: guam_time(client_approved["generated_at_chst"]),
           approved_by_name: client_approved["approved_by_name"],
           approval_recorded_by_name: client_approved["approval_recorded_by_name"],
           override_reason: client_approved["override_reason"],
           approval_notes: client_approved["approval_notes"],
           approval_evidence_reference: client_approved["approval_evidence_reference"],
           approved_at: client_approved["at"],
-          approved_at_chst: client_approved["at_chst"]
+          approved_at_chst: guam_time(client_approved["at_chst"])
         }
       }
 
@@ -93,13 +93,13 @@ module PayrollRunReceipts
             actor_id: calculated["actor_id"],
             actor_name: calculated["actor_name"],
             at: calculated["at"],
-            at_chst: calculated["at_chst"]
+            at_chst: guam_time(calculated["at_chst"])
           },
           staff_approved: {
             actor_id: staff_approved["actor_id"],
             actor_name: staff_approved["actor_name"],
             at: staff_approved["at"],
-            at_chst: staff_approved["at_chst"]
+            at_chst: guam_time(staff_approved["at_chst"])
           },
           client_approved: {
             approval_method: client_approved["approval_method"] || "not_required",
@@ -113,13 +113,13 @@ module PayrollRunReceipts
             approval_notes: client_approved["approval_notes"],
             approval_evidence_reference: client_approved["approval_evidence_reference"],
             at: client_approved["at"],
-            at_chst: client_approved["at_chst"]
+            at_chst: guam_time(client_approved["at_chst"])
           },
           committed: {
             actor_id: committed["actor_id"],
             actor_name: committed["actor_name"],
             at: committed["at"],
-            at_chst: committed["at_chst"]
+            at_chst: guam_time(committed["at_chst"])
           }
         }
       else
@@ -133,12 +133,12 @@ module PayrollRunReceipts
             approval_notes: client_approved["approval_notes"],
             approval_evidence_reference: client_approved["approval_evidence_reference"],
             at: client_approved["at"],
-            at_chst: client_approved["at_chst"]
+            at_chst: guam_time(client_approved["at_chst"])
           },
           committed: {
             actor_name: "Cornerstone Payroll",
             at: committed["at"],
-            at_chst: committed["at_chst"]
+            at_chst: guam_time(committed["at_chst"])
           }
         }
       end
@@ -149,6 +149,8 @@ module PayrollRunReceipts
     private
 
     attr_reader :receipt, :audience
+
+    def guam_time(text) = PayrollRunReceipt.guam_time_text(text)
 
     def staff?
       audience == :staff

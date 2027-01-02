@@ -2,7 +2,8 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { claimOfferedDraft, readDraft } from '@/components/client-portal/messageDrafts';
 import { CommandPalette } from './CommandPalette';
 
 const mocks = vi.hoisted(() => ({ access: 'manager', sendsFiles: true, entitlements: undefined as unknown }));
@@ -57,7 +58,8 @@ it.each(['W-2', 'w2', 'W-2GU'])('answers "%s" with where the staff W-2s are, in 
 
 it.each([
   ['bookkeeper', 'Messages'], ['accountant', 'Messages'], ['phone number', 'Employee contact details'],
-  ['owner pay', 'Owner pay and other changes'], ['recurring', 'Owner pay and other changes'], ['same every payday', 'Owner pay and other changes'],
+  ['owner pay', 'Owner pay and other changes'], ['recurring', 'Owner pay and other changes'], ['same every payday', 'Same every payday?'],
+  ['reminder', 'Do we get a reminder email?'], ['reminder email', 'Do we get a reminder email?'], ['email me', 'Do we get a reminder email?'], ['day before', 'Do we get a reminder email?'],
 ])('answers a client typing "%s" with %s first', async (query, page) => {
   const user = userEvent.setup();
   renderPalette();
@@ -85,4 +87,28 @@ it('suggests words that find something for a client', async () => {
   renderPalette();
   await user.type(screen.getByRole('textbox', { name: 'Find a page' }), 'zzqx');
   expect(screen.getByText('Try another word, like payroll, W-2, or deadline.')).toBeTruthy();
+});
+
+it('opens a ready message, unsent, for pay that is the same every payday', async () => {
+  const user = userEvent.setup();
+  const Messages = () => { claimOfferedDraft(useLocation().state); return <p>{readDraft('anonymous:1:new').body}</p>; };
+  render(
+    <MemoryRouter>
+      <Routes>
+        <Route path="/" element={<CommandPalette open onOpenChange={vi.fn()} />} />
+        <Route path="/messages" element={<Messages />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), 'every payday');
+  await user.click(screen.getByRole('button', { name: /^Same every payday\?/ }));
+  expect(screen.getByText(/Please set this up so it repeats every payday/)).toBeTruthy();
+});
+
+it('offers no message where this person can’t send one', async () => {
+  mocks.entitlements = { enforcement_mode: 'enforced', company_modules: ['core.payroll'] };
+  const user = userEvent.setup();
+  renderPalette();
+  await user.type(screen.getByRole('textbox', { name: 'Find a page' }), 'every payday');
+  expect(screen.queryByText(/^Same every payday/)).toBeNull();
 });

@@ -102,7 +102,12 @@ function preview(message?: ClientPortalMessage | null): string {
 
 export function PortalMessagesPanel(props: Props): ReactElement {
   const { activeCompanyId, refreshCompanies } = useCompany();
-  return <PortalMessagesContent key={activeCompanyId} {...props} companyId={activeCompanyId} refreshCompanies={refreshCompanies} />;
+  // A message offered while this page is already open (from Find) starts it again, so the
+  // new message opens with its text. Later address changes drop the offer and keep the page.
+  const arriving = (useLocation().state as { offeredDraft?: string } | null)?.offeredDraft;
+  const [offer, setOffer] = useState(arriving);
+  if (arriving && arriving !== offer) setOffer(arriving);
+  return <PortalMessagesContent key={`${activeCompanyId}:${offer ?? ''}`} {...props} companyId={activeCompanyId} refreshCompanies={refreshCompanies} />;
 }
 
 function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDocumentsApi, audience = 'client', initialThreadId = null, audienceLabel, description, canResolve = false, companyId, refreshCompanies }: Props & {

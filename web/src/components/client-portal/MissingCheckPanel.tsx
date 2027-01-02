@@ -1,16 +1,13 @@
 import { useId, useState, type ReactElement } from 'react';
-import { useNavigate } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
-import { useOptionalAuth } from '@/contexts/AuthContext';
-import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import type { PayrollItem } from '@/types';
-import { messageDraftScope, startDraft } from './messageDrafts';
+import { useMessageAboutPayday } from './useMessageAboutPayday';
 import { WhoToCall } from './WhoToCall';
 
 export const MISSING_CHECK_ANCHOR = 'missing-check';
@@ -108,10 +105,8 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
   /** False while the payday's conversation is still being looked up: Tell waits, so the draft lands in it. */
   conversationKnown?: boolean;
 }): ReactElement {
-  const navigate = useNavigate();
+  const write = useMessageAboutPayday(threadId);
   const firm = useFirmName();
-  const auth = useOptionalAuth();
-  const { activeCompanyId } = useCompany();
   const blocked = useMessageFirmBlock();
   const selectId = useId();
   const people = [...(payday.payroll_items ?? [])].sort((a, b) => (a.employee_name ?? '').localeCompare(b.employee_name ?? ''));
@@ -123,15 +118,7 @@ export function MissingCheckPanel({ payday, threadId = null, conversationKnown =
 
   const tellFirm = (): void => {
     if (!chosen || !conversationKnown) return;
-    const message = missingCheckMessage(chosen, payday, today);
-    const scope = messageDraftScope(auth?.user?.id, activeCompanyId);
-    if (threadId) {
-      startDraft(`${scope}:thread:${threadId}`, { body: message.body });
-      navigate(`/messages?thread_id=${threadId}`);
-    } else {
-      startDraft(`${scope}:new`, message);
-      navigate('/messages');
-    }
+    write(missingCheckMessage(chosen, payday, today));
   };
 
   return (

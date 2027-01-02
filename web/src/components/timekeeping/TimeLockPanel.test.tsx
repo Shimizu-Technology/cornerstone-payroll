@@ -219,4 +219,22 @@ describe('TimeLockPanel (W-D)', () => {
     await waitFor(() => expect(card.querySelector('[data-time-lock-part]')).toBeNull());
     expect(api.get).not.toHaveBeenCalled();
   });
+
+  // Round 3 testers: an accountant couldn't tell what unlocking opens.
+  it('says what changing one shift, one person and everyone’s hours takes, only while dates are locked and to someone who can unlock', async () => {
+    vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValue(locks({ locks: [lock()] }));
+    const { rerender } = render(<TimeLockPanel key="a" audience="staff" showLocks onLocksChanged={vi.fn()} />);
+    const text = (await screen.findByTestId('tk-locks-what-opens')).textContent;
+    expect(text).toContain('To change one shiftDon’t unlock. Fix it in Review shifts and give a reason. Everyone else’s hours stay locked.');
+    expect(text).toContain('Dates can’t be unlocked for just one person.');
+    expect(text).toContain('Unlock opens those dates for all staff until they’re locked again.');
+
+    rerender(<TimeLockPanel key="b" audience="staff" showLocks canFixShifts={false} onLocksChanged={vi.fn()} />);
+    expect((await screen.findByTestId('tk-locks-what-opens')).textContent).toContain('Someone with time-lock rights who reviews this client’s shifts can fix it');
+
+    vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValue(locks({ locks: [lock()], can_unlock: false }));
+    rerender(<TimeLockPanel key="c" audience="staff" showLocks onLocksChanged={vi.fn()} />);
+    await screen.findByText(/Only people allowed to lock time/);
+    expect(screen.queryByTestId('tk-locks-what-opens')).toBeNull();
+  });
 });

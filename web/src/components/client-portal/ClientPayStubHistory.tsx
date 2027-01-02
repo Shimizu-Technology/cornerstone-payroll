@@ -34,8 +34,8 @@ export function ClientPayStubHistory({ employeeId }: { employeeId: number }) {
   const hasAny = rows.length > 0 || quickbooksPaychecks.length > 0;
 
   return (
-    <section aria-label="Pay history" className="space-y-4">
-      <h2 className="text-lg font-semibold">Pay history &amp; stubs</h2>
+    <section aria-label="Pay stubs" className="space-y-4">
+      <h2 className="text-lg font-semibold">Pay stubs</h2>
       {loading ? (
         <p role="status">Loading pay history…</p>
       ) : error ? (
@@ -44,7 +44,7 @@ export function ClientPayStubHistory({ employeeId }: { employeeId: number }) {
           <button className="min-h-11 underline" onClick={() => setAttempt(value => value + 1)}>Try again</button>
         </div>
       ) : !hasAny ? (
-        <p>No finished payroll is available for this employee yet.</p>
+        <p>No pay stubs yet. They show here once a payday is finished.</p>
       ) : (
         <div className="space-y-6">
           {rows.length > 0 && (
@@ -54,7 +54,7 @@ export function ClientPayStubHistory({ employeeId }: { employeeId: number }) {
                   <div className="min-w-0">
                     <p className="font-medium">{formatDateRange(row.start_date, row.end_date) || row.period_description}</p>
                     {row.corrected && <Badge variant="warning">Corrected</Badge>}
-                    <p className="text-sm">Pay date {formatDate(row.pay_date)} · Net {formatCurrency(Number(row.net_pay))}</p>
+                    <p className="text-sm">Pay date {formatDate(row.pay_date)} · Take-home pay {formatCurrency(Number(row.net_pay))}</p>
                   </div>
                   <ClientPayStubButton itemId={row.id} />
                 </div>
@@ -79,8 +79,8 @@ export function ClientPayStubHistory({ employeeId }: { employeeId: number }) {
                         <p className="font-medium text-neutral-900">{periodLabel}</p>
                         <p className="text-sm text-neutral-700">
                           Pay date {formatDate(check.pay_date)}
-                          {check.gross_pay != null ? ` · Gross ${formatCurrency(Number(check.gross_pay))}` : ''}
-                          {check.net_pay != null ? ` · Net ${formatCurrency(Number(check.net_pay))}` : ''}
+                          {check.gross_pay != null ? ` · Pay before taxes ${formatCurrency(Number(check.gross_pay))}` : ''}
+                          {check.net_pay != null ? ` · Take-home pay ${formatCurrency(Number(check.net_pay))}` : ''}
                         </p>
                         {check.adjustment_note && <p className="mt-1 text-xs text-neutral-600">{check.adjustment_note}</p>}
                       </div>

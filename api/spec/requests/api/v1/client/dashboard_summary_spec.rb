@@ -197,7 +197,7 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
     it "shows an unopened period as read-only schedule info with firm dates in Guam time" do
       data = summary
       expect(data).to include("enabled" => true, "can_act" => true, "accepts_files" => true,
-        "time_zone" => "Pacific/Guam", "time_zone_label" => "ChST")
+        "time_zone" => "Pacific/Guam", "time_zone_label" => "Guam time")
       expect(data.fetch("next_action")).to include(
         "kind" => "schedule_only", "status" => "not_open", "can_act" => false, "period_ref" => nil,
         "start_date" => "2026-11-29", "end_date" => "2026-12-12", "opens_on" => "2026-12-12", "pay_date" => "2026-12-18"

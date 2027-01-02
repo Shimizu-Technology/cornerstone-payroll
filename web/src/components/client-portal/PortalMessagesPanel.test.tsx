@@ -90,6 +90,19 @@ it('opens a new message with the question another page sent here, once', async (
   expect(screen.queryByDisplayValue('Which day should we send our payroll files?')).toBeNull();
 });
 
+it('opens a new message picked in Find while Messages is already open, and keeps it as the address changes', async () => {
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll question')] });
+  api.get.mockResolvedValue({ data: thread(2, 'Payroll question') });
+  let go: ReturnType<typeof useNavigate> = () => {};
+  const Go = (): null => { go = useNavigate(); return null; };
+  render(<MemoryRouter initialEntries={['/messages']}><Go /><PortalMessagesPanel api={api} documents={[]} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  await screen.findAllByText('Payroll question');
+  act(() => { go('/messages?compose=1', { state: offerDraft('5:2:new', { subject: 'Same every payday', body: 'Please set this up so it repeats every payday.' }) }); });
+  const message = await screen.findByDisplayValue('Please set this up so it repeats every payday.');
+  act(() => { go('/messages?compose=1&conversations=open', { replace: true }); });
+  expect(screen.getByDisplayValue('Please set this up so it repeats every payday.')).toBe(message);
+});
+
 it('clears revoked conversations, blocks sending, and lets the operator refresh access', async () => {
   api.list.mockResolvedValue({ data: [thread(2, 'Former client conversation')] });
   api.get.mockResolvedValue({ data: thread(2, 'Former client conversation') });
@@ -526,12 +539,12 @@ it('answers a file request outside the conversation, with one upload button and 
 
   // Sent: the time, a way to send a different file, and the reply box is back.
   const sent = await screen.findByRole('region', { name: 'Tasa Bookkeeping asked for: Riley timesheet' });
-  expect(await screen.findByText('Sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
+  expect(await screen.findByText('Sent Nov 12, 10:33 AM Guam time.')).toBeTruthy();
   expect(sent.textContent).not.toMatch(/opened/);
   expect(document.body.textContent).not.toContain('You send the file below the messages.');
   expect(await screen.findByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Wrong file? Send a different one' }));
-  expect(screen.getByText('The file you send now replaces the one you sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
+  expect(screen.getByText('The file you send now replaces the one you sent Nov 12, 10:33 AM Guam time.')).toBeTruthy();
   expect(screen.queryByPlaceholderText('Reply Tasa Bookkeeping')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }));
   expect(screen.getByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();

@@ -751,7 +751,7 @@ class PayStubGenerator
   end
 
   def guam_generated_timestamp
-    Time.current.in_time_zone(GUAM_TIME_ZONE).strftime("%B %d, %Y at %I:%M %p ChST")
+    Time.current.in_time_zone(GUAM_TIME_ZONE).strftime("%B %d, %Y at %I:%M %p Guam time")
   end
 
   def pay_ytd_total

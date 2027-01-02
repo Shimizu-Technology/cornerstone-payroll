@@ -80,7 +80,7 @@ it('asks a client manager to approve payroll first, with firm schedule dates in 
   expect(within(region).getByText('Mon, Dec 14, 2026')).toBeTruthy();
   expect(within(region).getByText('Wed, Dec 16, 2026')).toBeTruthy();
   expect(within(region).getByText('Fri, Dec 18, 2026')).toBeTruthy();
-  expect(within(region).getByText(/Guam time \(ChST\).*separate from IRS and Guam statutory tax deposit due dates/)).toBeTruthy();
+  expect(within(region).getByText(/Guam time.*separate from IRS and Guam statutory tax deposit due dates/)).toBeTruthy();
   // One next action: the old approval and files cards are gone.
   expect(screen.queryByText('Legacy pay period files card')).toBeNull();
   expect(screen.queryByText('No payroll needs your approval right now.')).toBeNull();
@@ -169,7 +169,7 @@ it('says Files sent after upload with no Send payroll files card anywhere', asyn
   // The status shows once, as the badge, not repeated as the heading.
   expect(within(region).getAllByText('Sent')).toHaveLength(1);
   // Only what the app knows: when the files went, and that the firm hasn't confirmed yet.
-  expect(within(region).getByText(/Sent Dec 13, 11:00 AM ChST\. Waiting for Cornerstone to confirm they have your files\./)).toBeTruthy();
+  expect(within(region).getByText(/Sent Dec 13, 11:00 AM Guam time\. Waiting for Cornerstone to confirm they have your files\./)).toBeTruthy();
   expect(region.textContent).not.toMatch(/opened|has your files/);
   expect(within(region).getByRole('link', { name: 'View what you sent' }).getAttribute('href')).toBe('/payroll-files/41');
   expect(screen.queryByText(/Send payroll files/)).toBeNull();

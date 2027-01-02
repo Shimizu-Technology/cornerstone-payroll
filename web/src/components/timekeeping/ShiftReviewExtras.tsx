@@ -681,6 +681,7 @@ export function PeriodLocksPanel({
   onChanged,
   onDialogOpenChange,
   onUnavailable,
+  canFixShifts = true,
 }: {
   audience?: 'staff' | 'client';
   /** The cutoff's pay period, which the lock form starts with once its last day is over. */
@@ -689,6 +690,8 @@ export function PeriodLocksPanel({
   onDialogOpenChange?: (open: boolean) => void;
   /** Called when this person may not see the locks, or time tracking is off. Pass a stable function. */
   onUnavailable?: () => void;
+  /** Whether this person can open this company's shifts in Review shifts. */
+  canFixShifts?: boolean;
 }) {
   const locks = audience === 'client' ? clientTimekeepingPeriodLocksApi : timekeepingPeriodLocksApi;
   const postWithStepUp = useStepUpPost();
@@ -862,6 +865,23 @@ export function PeriodLocksPanel({
       {active.length === 0 ? (
         <p className="text-sm text-neutral-600">No dates are locked.</p>
       ) : (
+        <>
+        {workspace.can_unlock && (
+          <dl data-testid="tk-locks-what-opens" className="space-y-2 rounded-lg bg-neutral-50 p-3 text-sm text-neutral-700">
+            <div>
+              <dt className="font-semibold text-neutral-900">To change one shift</dt>
+              <dd>{canFixShifts ? 'Don’t unlock. Fix it in Review shifts and give a reason.' : 'Don’t unlock. Someone with time-lock rights who reviews this client’s shifts can fix it in Review shifts.'} Everyone else’s hours stay locked.</dd>
+            </div>
+            <div>
+              <dt className="font-semibold text-neutral-900">To change one person’s hours</dt>
+              <dd>Fix their shifts one at a time, the same way. Dates can’t be unlocked for just one person.</dd>
+            </div>
+            <div>
+              <dt className="font-semibold text-neutral-900">To change everyone’s hours</dt>
+              <dd>Unlock opens those dates for all staff until they’re locked again.</dd>
+            </div>
+          </dl>
+        )}
         <ul className="divide-y divide-neutral-200 text-sm" aria-label="Locked dates">
           {active.map((lock) => (
             <li key={lock.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
@@ -890,6 +910,7 @@ export function PeriodLocksPanel({
             </li>
           ))}
         </ul>
+        </>
       )}
       {past.length > 0 && (
         <details className="text-sm">
@@ -912,7 +933,7 @@ export function PeriodLocksPanel({
         <DialogContent className="w-full max-w-lg">
           <DialogHeader>
             <DialogTitle>Unlock {unlockTarget ? formatDateRange(unlockTarget.starts_on, unlockTarget.ends_on) : 'dates'}</DialogTitle>
-            <DialogDescription>Routine time changes open again for these dates. Your name and reason are kept with the lock.</DialogDescription>
+            <DialogDescription>This opens these dates for all staff, not one person, until they’re locked again. Your name and reason are kept with the lock.</DialogDescription>
           </DialogHeader>
           <form className="space-y-3" onSubmit={(event) => void unlock(event)}>
             {unlockError && <Alert tone="error">{unlockError}</Alert>}

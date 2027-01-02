@@ -419,7 +419,7 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
             <Button type="button" variant="outline" disabled={saving || !edited} onClick={discard}>Discard changes</Button>
           </div>
           {error && <Alert tone="error" role="alert">{error}</Alert>}
-          {data.updated_at && <p className="text-sm text-neutral-600">Last changed {formatGuamDateTime(data.updated_at, { second: undefined })}{data.updated_by_name ? ` by ${data.updated_by_name}` : ''} (Guam time, ChST).</p>}
+          {data.updated_at && <p className="text-sm text-neutral-600">Last changed {formatGuamDateTime(data.updated_at, { second: undefined })}{data.updated_by_name ? ` by ${data.updated_by_name}` : ''}.</p>}
         </div>
       )}
     </div>

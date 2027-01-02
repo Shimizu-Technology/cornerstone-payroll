@@ -1444,7 +1444,7 @@ RSpec.describe PayStubGenerator do
       pdf = described_class.new(payroll_item).generate
       text = PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join("\n")
 
-      expect(text).to include("Generated on April 30, 2026 at 05:48 AM ChST")
+      expect(text).to include("Generated on April 30, 2026 at 05:48 AM Guam time")
     end
   end
 
