@@ -323,9 +323,9 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await seen(page, 'button', /^Reissue/).click();
       const dialog = page.getByRole('dialog', { name: 'Reissue Check #5101' });
       await expect(dialog).toContainText("This payroll is on hold. The new check can't be made until the hold is cleared.");
+      await shot(page, 'reissue');
       await dialog.getByLabel(/^Reason/).fill('Damaged check stock');
       await expect(dialog.getByRole('button', { name: 'Reissue Check' })).toBeDisabled();
-      await shot(page, 'reissue');
       await dialog.getByRole('link', { name: 'Review time for this payroll' }).press('Enter');
       await expectOnTimeCheck(page);
     });
