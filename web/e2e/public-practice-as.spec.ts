@@ -171,9 +171,13 @@ for (const width of [390, 1280]) {
       await mockStaff(page, state);
       await page.goto(`/app#practice=${pass}`);
       await checkBar(page, 'Marisol Example');
-      state.over = true;
       if (width < 1024) await page.getByRole('button', { name: 'Open navigation' }).click();
-      await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
+      const documents = page.getByRole('link', { name: 'Documents', exact: true }).first();
+      // The menu has stopped moving and Home has finished loading, so the next request is the one that's refused.
+      await documents.click({ trial: true });
+      await page.waitForLoadState('networkidle');
+      state.over = true;
+      await documents.click();
       await expect(page.getByText('This practice session has ended.')).toBeVisible();
       await shot(page, 'ended');
       await page.reload();
