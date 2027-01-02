@@ -9,7 +9,7 @@ const sent = { id: 9, revision: 1, status: 'pending', published_at: '2027-01-09T
 const payday = (review: object) => ({ id: 2, company_id: 1, start_date: '2026-12-20', end_date: '2027-01-02', pay_date: '2027-01-15', status: 'approved',
   cycle: 'regular', run_purpose: 'regular', client_payroll_approval_required: true, payroll_items: [item], payroll_review: review });
 
-async function open(page: Page) {
+async function open(page: Page, extra: object = {}) {
   const server = { review: sent as object, paydayReads: 0, reviewReads: 0 };
   await page.clock.install({ time: new Date('2027-01-09T02:00:00Z') });
   await page.route('**/api/v1/**', async route => {
@@ -20,7 +20,7 @@ async function open(page: Page) {
     if (path.endsWith('/auth/me')) return answer({ user: { id: 1, name: 'Review Admin', email: 'review@example.test', role: 'admin', company_id: 1, assigned_company_ids: [1], capabilities: ['payroll_operations'] } });
     if (path.endsWith('/companies')) return answer({ companies: [{ id: 1, name: 'Synthetic Payroll', active: true, payroll_environment: 'live' }], current_company_id: 1, can_switch_company: false });
     if (path.endsWith('/companies/1')) return answer({ company: { id: 1, name: 'Synthetic Payroll' } });
-    if (path === '/admin/pay_periods/2') { server.paydayReads += 1; return answer({ pay_period: payday(server.review) }); }
+    if (path === '/admin/pay_periods/2') { server.paydayReads += 1; return answer({ pay_period: { ...payday(server.review), ...extra } }); }
     if (path === '/admin/pay_periods/2/client_review') { server.reviewReads += 1; return answer({ payroll_review: server.review, client_approval_required: true, authorized_client_approvers: [] }); }
     if (path.endsWith('/checks')) return answer({ checks: [], meta: { total: 0 } });
     if (path.endsWith('/non_employee_checks')) return answer({ non_employee_checks: [] });
@@ -31,6 +31,13 @@ async function open(page: Page) {
   });
   await page.goto('/companies/1/pay-runs/2/work');
   return server;
+}
+
+// Moves time on, a second at a time, until the page has asked again. One big
+// jump can land before the page has set its timer, or outlast its message.
+async function untilAskedAgain(page: Page, server: { reviewReads: number }): Promise<void> {
+  const before = server.reviewReads;
+  await expect.poll(async () => { await page.clock.runFor(1_000); return server.reviewReads; }, { intervals: [50] }).toBeGreaterThan(before);
 }
 
 for (const width of [390, 1280]) {
@@ -44,12 +51,11 @@ for (const width of [390, 1280]) {
 
     // Nothing new from the client: the page asks, and stays as it is.
     const reads = server.paydayReads;
-    await page.clock.runFor(11_000);
-    await expect.poll(() => server.reviewReads).toBeGreaterThan(0);
+    await untilAskedAgain(page, server);
     expect(server.paydayReads).toBe(reads);
 
     server.review = { ...sent, status: 'approved', approval_method: 'client_portal', approved_by_name: 'Ari Sample' };
-    await page.clock.runFor(11_000);
+    await untilAskedAgain(page, server);
     await expect(page.getByText('Client approved.', { exact: true })).toBeVisible();
     await expect(header).toContainText('Client approved');
     await expect(header).not.toContainText('Waiting for the client to approve');
@@ -67,8 +73,35 @@ test('the page says so when the client asks for changes', async ({ page }) => {
   const server = await open(page);
   await expect(page.getByLabel('Payroll status and attention')).toContainText('Waiting for the client to approve');
   server.review = { ...sent, status: 'changes_requested', change_request_open: true, changes_requested_by_name: 'Ari Sample', change_request_note: 'Please check the kitchen hours.' };
-  await page.clock.runFor(11_000);
+  await untilAskedAgain(page, server);
   await expect(page.getByText('The client asked for changes.', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Payroll status and attention')).toContainText('Client asked for changes');
   await expect(page.getByText(/Please check the kitchen hours/).first()).toBeVisible();
+});
+
+test('nothing typed is lost when the client answers during “Approve for client”', async ({ page }) => {
+  const server = await open(page, { can_override_client_approval: true });
+  await page.getByRole('button', { name: 'Approve for client', exact: true }).click();
+  const reason = page.getByLabel(/Override reason/);
+  await reason.fill('Ari said yes by phone');
+  const asked = server.reviewReads;
+  server.review = { ...sent, status: 'approved', approval_method: 'client_portal', approved_by_name: 'Ari Sample' };
+  await page.clock.runFor(31_000);
+  await expect(reason).toHaveValue('Ari said yes by phone');
+  await expect(reason).toBeFocused();
+  expect(server.reviewReads).toBe(asked);
+
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Approve for client', exact: true })).toBeVisible();
+  await untilAskedAgain(page, server);
+  await expect(page.getByLabel('Payroll status and attention')).toContainText('Client approved');
+});
+
+test('another admin approving for the client is not called the client’s approval', async ({ page }) => {
+  const server = await open(page);
+  await expect(page.getByLabel('Payroll status and attention')).toContainText('Waiting for the client to approve');
+  server.review = { ...sent, status: 'approved', approval_method: 'cornerstone_override' };
+  await untilAskedAgain(page, server);
+  await expect(page.getByText('Your firm approved for the client.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Client approved.', { exact: true })).toHaveCount(0);
 });
