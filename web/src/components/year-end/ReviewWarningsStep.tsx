@@ -133,7 +133,7 @@ function WarningCard({ checklist, warning, onSaved, onRefresh }: {
       )}
       {(warning.code === 'tip_classification_unreviewed' || warning.code === 'qualified_overtime_unreviewed') && (
         <a href="#box12-classifications" className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline">
-          Review Box 12 TP &amp; TT classifications
+          Check tips and overtime on the W-2
         </a>
       )}
       {warning.code === 'tip_wage_misclassification' && (

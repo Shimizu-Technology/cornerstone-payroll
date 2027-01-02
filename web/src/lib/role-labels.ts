@@ -6,7 +6,7 @@ const ROLE_LABELS: Record<string, string> = {
   admin: 'Organization Admin',
   manager: 'Manager',
   accountant: 'Accountant',
-  client: 'Client Portal User',
+  client: 'Client',
   employee: 'Employee',
   tax_only: 'Tax-Only Staff',
   website_editor: 'Website Editor',

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import type { ActiveYearEndStep, YearEndChecklist, YearEndPerson } from '@/lib/year-end';
@@ -43,4 +43,15 @@ it('never claims a check on someone whose details were not checked', () => {
   cleanup();
   renderPeople([person(1, {}), person(2, { kind: 'contractor', details_checked: false })]);
   expect(screen.getByText(/We checked for a valid SSN or tax ID and a full address\./)).toBeTruthy();
+});
+
+it('finds one person in a long list, and opens them so the way back lands on their row', () => {
+  renderPeople(Array.from({ length: 25 }, (_, index) => person(index + 1, {})));
+  expect(screen.queryByText('Worker 25')).toBeNull();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find a person' }), { target: { value: 'worker 25' } });
+  expect(screen.getByText('Worker 25')).toBeTruthy();
+  expect(screen.queryByText('Worker 1')).toBeNull();
+  expect(decodeURIComponent(screen.getByRole('link', { name: 'Open Worker 25' }).getAttribute('href')!)).toContain('#employee-25');
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find a person' }), { target: { value: 'nobody' } });
+  expect(screen.getByRole('status').textContent).toContain('No one on the forms matches');
 });

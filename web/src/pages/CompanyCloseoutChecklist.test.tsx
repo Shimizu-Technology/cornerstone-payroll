@@ -22,7 +22,7 @@ const actor = vi.hoisted(() => ({ canConfigure: true, viewAs: false, orgAdmin: t
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => actor.canConfigure }));
 vi.mock('@/hooks/useEntitlements', () => ({ useEntitlements: () => ({ viewAs: actor.viewAs }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  user: { id: 2 }, hasCapability: (capability: string) => capability !== 'manage_organization_modules' || actor.orgAdmin,
+  user: { id: 2 }, isAdmin: actor.orgAdmin, hasCapability: (capability: string) => capability !== 'manage_organization_modules' || actor.orgAdmin,
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   loading: actor.companyLoading, activeCompanyId: actor.activeCompany.id, activeCompany: actor.activeCompany,
@@ -84,8 +84,8 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
   it('shows inherited firm items as Firm default and links back to the firm defaults', async () => {
     open();
     const table = await screen.findByRole('table');
-    expect(within(within(table).getByRole('row', { name: /Confirm EFTPS deposit/ })).getByText('Firm default')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Firm checklists' }).getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
+    expect(within(within(table).getByRole('row', { name: /Confirm EFTPS deposit/ })).getByText('Your firm')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Payday checklist for all clients' }).getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
     expect(screen.getByRole('link', { name: 'How this client runs' }).getAttribute('href')).toBe('/companies/7/operating-profile');
     expect(closeoutChecklistsApi.getCompany).toHaveBeenCalledWith(7, expect.any(AbortSignal));
   });
@@ -99,7 +99,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     const user = userEvent.setup();
     const table = await screen.findByRole('table');
     await user.click(within(table).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
-    expect(within(within(table).getByRole('row', { name: /Send client summary/ })).getByText('Company override')).toBeTruthy();
+    expect(within(within(table).getByRole('row', { name: /Send client summary/ })).getByText('Changed here')).toBeTruthy();
     const add = screen.getByRole('group', { name: 'Add a client item' });
     await user.type(within(add).getByLabelText('Item name'), '401(k) remittance');
     // No category is picked for them: Add waits until one is chosen.
@@ -108,7 +108,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     await user.selectOptions(within(add).getByLabelText('Category'), 'benefits_remittance');
     await user.click(within(add).getByRole('button', { name: 'Add item' }));
     expect((within(add).getByLabelText('Category') as HTMLSelectElement).value).toBe('');
-    expect(within(screen.getByRole('table')).getByText('Client item')).toBeTruthy();
+    expect(within(screen.getByRole('table')).getByText('This client only')).toBeTruthy();
     const save = screen.getByRole('button', { name: 'Save checklist' });
     await user.click(save);
 
@@ -117,11 +117,11 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
       { item_key: 'send_client_summary', enabled: false, label: null, category: null, auto_check_signal: null, proof_required: null, due_offset_days_from_payday: null, default_assignee_id: null },
       { item_key: 'company_401_k_remittance', enabled: true, label: '401(k) remittance', category: 'benefits_remittance', auto_check_signal: 'none', proof_required: false, due_offset_days_from_payday: null, default_assignee_id: null, position: 0 },
     ], REVISION);
-    const saved = await screen.findByText(/Close-out checklist saved/);
+    const saved = await screen.findByText(/Payday checklist saved/);
     // The saved message shows below the Save button, where the person is, not at the top of the page.
     expect(screen.getByRole('button', { name: 'Save checklist' }).compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The saved client item comes back from payroll and stays listed as this client's own.
-    expect(within(within(screen.getByRole('table')).getByRole('row', { name: /401\(k\) remittance/ })).getByText('Client item')).toBeTruthy();
+    expect(within(within(screen.getByRole('table')).getByRole('row', { name: /401\(k\) remittance/ })).getByText('This client only')).toBeTruthy();
   });
 
   it('puts a customized firm item back on the firm default', async () => {
@@ -132,9 +132,9 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     open();
     const user = userEvent.setup();
     const row = within(await screen.findByRole('table')).getByRole('row', { name: /Confirm EFTPS and file receipt/ });
-    expect(within(row).getByText('Company override')).toBeTruthy();
+    expect(within(row).getByText('Changed here')).toBeTruthy();
     expect(within(row).getByText('Firm name: Confirm EFTPS deposit')).toBeTruthy();
-    await user.click(within(row).getByRole('button', { name: 'Use firm default' }));
+    await user.click(within(row).getByRole('button', { name: 'Match your firm' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist' }));
     expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledWith(7, [], REVISION);
   });
@@ -171,9 +171,9 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     const checkbox = within(table).getByRole('checkbox', { name: 'Include Send client summary on pay runs' });
     await user.click(checkbox);
     const row = () => within(table).getByRole('row', { name: /Send client summary/ });
-    expect(within(row()).getByText('Company override')).toBeTruthy();
+    expect(within(row()).getByText('Changed here')).toBeTruthy();
     await user.click(checkbox);
-    expect(within(row()).getByText('Firm default')).toBeTruthy();
+    expect(within(row()).getByText('Your firm')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Save checklist' })).toHaveProperty('disabled', true);
   });
 
@@ -190,23 +190,23 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     const user = userEvent.setup();
     await user.click(within(await screen.findByRole('table')).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist' }));
-    expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
+    expect(await screen.findByText(/Payday checklist saved/)).toBeTruthy();
 
     let resolve: (value: CompanyChecklist) => void = () => undefined;
     vi.mocked(closeoutChecklistsApi.getCompany).mockReturnValue(new Promise((done) => { resolve = done; }));
     await user.click(screen.getByRole('button', { name: 'Switch to client 8' }));
     // While client 8 loads: none of client 7's rows, and no saved banner.
-    expect(await screen.findByText('Loading close-out checklist')).toBeTruthy();
+    expect(await screen.findByText('Loading payday checklist')).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByText('Confirm EFTPS deposit')).toBeNull();
-    expect(screen.queryByText(/Close-out checklist saved/)).toBeNull();
+    expect(screen.queryByText(/Payday checklist saved/)).toBeNull();
     expect(closeoutChecklistsApi.getCompany).toHaveBeenLastCalledWith(8, expect.any(AbortSignal));
 
     resolve({ ...checklist([{ ...firmItem(summary, 0), label: 'Second client summary' }]), company_id: 8, company_name: 'Second Client' });
     const table = await screen.findByRole('table');
     expect(within(table).getByRole('row', { name: /Second client summary/ })).toBeTruthy();
     expect(within(table).queryByRole('row', { name: /Confirm EFTPS deposit/ })).toBeNull();
-    expect(screen.queryByText(/Close-out checklist saved/)).toBeNull();
+    expect(screen.queryByText(/Payday checklist saved/)).toBeNull();
   });
 
   it('says payroll is paused for maintenance and nothing was saved on a 503', async () => {
@@ -229,14 +229,14 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     const user = userEvent.setup();
     await user.click(within(await screen.findByRole('table')).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist' }));
-    expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
+    expect(await screen.findByText(/Payday checklist saved/)).toBeTruthy();
     expect(vi.mocked(closeoutChecklistsApi.updateCompany).mock.calls[0][2]).toBe(REVISION);
 
     await user.click(within(screen.getByRole('table')).getByRole('checkbox', { name: 'Include Confirm EFTPS deposit on pay runs' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist' }));
     expect(vi.mocked(closeoutChecklistsApi.updateCompany).mock.calls[1][2]).toBe(saved);
     const conflict = await screen.findByRole('alert');
-    expect(conflict.textContent).toContain('Someone else changed this client’s close-out checklist after you opened it, so nothing was saved.');
+    expect(conflict.textContent).toContain('Someone else changed this client’s payday checklist after you opened it, so nothing was saved.');
     // The stale edit can't be saved again or kept editing; only a refresh moves on.
     expect((screen.getByRole('button', { name: 'Save checklist' }) as HTMLButtonElement).disabled).toBe(true);
     expect((within(screen.getByRole('table')).getByRole('checkbox', { name: 'Include Confirm EFTPS deposit on pay runs' }) as HTMLInputElement).disabled).toBe(true);
@@ -294,7 +294,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     await screen.findByText(/Someone else changed/);
     vi.mocked(closeoutChecklistsApi.getCompany).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await user.click(screen.getByRole('button', { name: 'Refresh checklist' }));
-    expect(await screen.findByText('The close-out checklist could not be loaded. Check your connection and try again.')).toBeTruthy();
+    expect(await screen.findByText('The payday checklist could not be loaded. Check your connection and try again.')).toBeTruthy();
     expect(screen.getByText(/Someone else changed/)).toBeTruthy();
     expect(screen.getByRole('table')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Refresh checklist' }) as HTMLButtonElement).disabled).toBe(false);
@@ -303,14 +303,30 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
   it('shows the four core fulfillment steps above custom checklist items using the firm-checklist names', async () => {
     open();
     const coreCard = await screen.findByTestId('fulfillment-step-defaults');
-    const customHeading = await screen.findByRole('heading', { name: 'Checklist items' });
+    const customHeading = await screen.findByRole('heading', { name: 'Other items' });
     expect(Boolean(coreCard.compareDocumentPosition(customHeading) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(within(coreCard).getByText('Core steps')).toBeTruthy();
+    expect(within(coreCard).getByText('Standard steps')).toBeTruthy();
     expect(within(coreCard).getByText('Prepare tax checks')).toBeTruthy();
     expect(within(coreCard).getByText('Drop off tax checks')).toBeTruthy();
     expect(within(coreCard).getByText('Prepare payroll checks')).toBeTruthy();
     expect(within(coreCard).getByText('Deliver payroll checks')).toBeTruthy();
     expect(fulfillmentDefaults.defaults).toHaveBeenCalledWith(7);
+  });
+
+  it('says once that the checklist is off, who turns it on, and gives one button', async () => {
+    vi.mocked(closeoutChecklistsApi.getCompany).mockResolvedValue({ ...checklist([firmItem(eftps, 0)]), generation: { active: false } });
+    fulfillmentDefaults.defaults.mockResolvedValue({ ...coreStepsResponse(7), firm_ops_enabled: false });
+    open();
+    expect(await screen.findByText('The payday checklist is off for your firm')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Go to the switch' }).getAttribute('href')).toBe('/settings/organization-package?tab=switches');
+    expect(await screen.findByText(/These steps are off for Example Client too/)).toBeTruthy();
+    expect(screen.getByText(/they’re saved, and start once the checklist is on/)).toBeTruthy();
+    cleanup();
+
+    actor.orgAdmin = false;
+    open();
+    expect((await screen.findByRole('link', { name: 'Ask an admin' })).getAttribute('href')).toMatch(/^mailto:\?subject=/);
+    expect(screen.queryByRole('link', { name: 'Go to the switch' })).toBeNull();
   });
 
   it('is read only in a support view and for staff without client configuration', async () => {
@@ -332,7 +348,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
   it('waits for the client list before loading, so nothing flickers', () => {
     actor.companyLoading = true;
     open();
-    expect(screen.getByText('Loading close-out checklist')).toBeTruthy();
+    expect(screen.getByText('Loading payday checklist')).toBeTruthy();
     expect(closeoutChecklistsApi.getCompany).not.toHaveBeenCalled();
   });
 });

@@ -12,10 +12,15 @@ import { AuditChangeLines } from './AuditChangeLines';
 
 interface AuditEventDetailsProps {
   group: AuditEntryGroup;
+  /** Every sentence the entry kept, for a list that only shows the first ones. */
+  showDetailLines?: boolean;
 }
 
-export function AuditEventDetails({ group }: AuditEventDetailsProps): ReactElement {
+export function AuditEventDetails({ group, showDetailLines = false }: AuditEventDetailsProps): ReactElement {
   const log = group.primary;
+  const detailLines = showDetailLines ? log.detail_lines ?? [] : [];
+  // The server keeps a set number of lines, and the full count.
+  const linesNotKept = detailLines.length > 0 ? Math.max(Number(log.metadata?.input_change_count ?? 0) - detailLines.length, 0) : 0;
   const facts = auditBusinessFacts(log);
   const hasChangeLines = Boolean(log.changes?.groups.length || log.changes?.notes.length);
   const changes = hasChangeLines ? [] : meaningfulAuditChanges(log);
@@ -29,6 +34,16 @@ export function AuditEventDetails({ group }: AuditEventDetailsProps): ReactEleme
         <section aria-label="What changed" className="rounded-xl border border-neutral-200 bg-white p-3">
           <h3 className="text-sm font-semibold text-neutral-700">What changed</h3>
           <AuditChangeLines log={log} />
+        </section>
+      )}
+
+      {detailLines.length > 0 && (
+        <section aria-label="Entries that changed" className="rounded-xl border border-neutral-200 bg-white p-3">
+          <h3 className="text-sm font-semibold text-neutral-700">Entries that changed</h3>
+          <ul className="mt-1 space-y-1 text-sm text-neutral-800">
+            {detailLines.map((line, index) => <li key={`${log.id}-${index}`} className="break-words">{line}</li>)}
+            {linesNotKept > 0 && <li className="text-neutral-600">and {linesNotKept} more</li>}
+          </ul>
         </section>
       )}
 
@@ -86,7 +101,7 @@ export function AuditEventDetails({ group }: AuditEventDetailsProps): ReactEleme
       )}
 
       {hasTechnicalEvidence && (
-        <Disclosure label="Technical evidence">
+        <Disclosure label="Technical details">
           <div className="space-y-3 rounded-xl bg-neutral-50 p-4 text-sm">
             {group.entries.map((entry) => (
               <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2" key={entry.id}>

@@ -43,9 +43,9 @@ describe('invitation delivery outcomes', () => {
       invitation_sent: status === 'submitted', invitation_error: status === 'failed' ? 'Synthetic failure' : null });
     render(<Users />);
     await screen.findAllByText('Synthetic Invitee');
-    fireEvent.click(screen.getByRole('button', { name: 'Invite User' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Invite user' }));
     fireEvent.change(screen.getByLabelText('Email address'), { target: { value: invitee.email } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
     expect(await screen.findByText(new RegExp(message.replace(/[()]/g, '\\$&')))).toBeTruthy();
     expect(screen.queryByText(/Invitation (?:re)?sent to/)).toBeNull();
   });
@@ -55,9 +55,9 @@ describe('invitation delivery outcomes', () => {
     mocks.users.resendInvitation.mockResolvedValue({ data: invitee, invitation_delivery_status: 'submitted', invitation_sent: true });
     render(<Users />);
     await screen.findAllByText('Synthetic Invitee');
-    fireEvent.click(screen.getByRole('button', { name: 'Invite User' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Invite user' }));
     fireEvent.change(screen.getByLabelText('Email address'), { target: { value: invitee.email } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
     expect(await screen.findByText(/Invitation email failed: Clerk API not configured\./)).toBeTruthy();
     expect(screen.getByText(/has an account, but cannot sign in yet because no invitation was sent/)).toBeTruthy();
     expect(screen.queryByText(/^Account created\./)).toBeNull();

@@ -89,6 +89,7 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
   for (const copy of list?.documents ?? []) {
     copiesPerEmployee.set(copy.employee_id, (copiesPerEmployee.get(copy.employee_id) ?? 0) + 1);
   }
+  const postedCount = (list?.documents ?? []).filter((copy) => copy.status === 'posted').length;
   const delivery = deliveryDraft ?? list?.w2_delivery ?? '';
   const busy = checklistLoading || loading || pending;
   const canChange = canWrite && !busy && !loadError;
@@ -204,7 +205,8 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
                 <p className="text-sm text-neutral-700"><EmployeeAppTurnOnStep companyId={companyId} audience="admin" /></p>
               )}
               {!canWrite && <p className="text-sm text-neutral-700">You have read-only access to these copies.</p>}
-              {canWrite && <Button type="button" onClick={postCopies} disabled={!canChange || !list.can_post}>Post {year} copies</Button>}
+              {postedCount > 0 && <p className="text-sm font-semibold text-success-800">{postedCount} posted in the app.</p>}
+              {canWrite && <Button type="button" variant="outline" onClick={postCopies} disabled={!canChange || !list.can_post}>Post {year} copies</Button>}
             </div>
           </>
         )}

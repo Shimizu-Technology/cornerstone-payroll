@@ -218,19 +218,9 @@ for (const width of [1280, 390]) {
       await expect(page.getByText('Updated employee details and their mailing address for year-end forms').filter({ visible: true }).first()).toBeVisible();
 
       if (width === 1280) {
-        const table = page.getByRole('table');
-        await expect(table).toBeVisible();
-        for (const column of ['When and who', 'What happened', 'Client']) {
-          await expect(table.getByRole('columnheader', { name: column })).toBeVisible();
-        }
-        const clipped = await table.evaluate((element) => {
-          const scroller = element.parentElement!;
-          return scroller.scrollWidth > scroller.clientWidth;
-        });
-        expect(clipped).toBe(false);
-      } else {
-        await expect(page.getByRole('table')).toBeHidden();
-        await expect(page.getByText('Ada Perez').filter({ visible: true }).first()).toBeVisible();
+        // One line for each event on a wide screen.
+        const line = page.getByRole('main').getByRole('button', { expanded: false }).filter({ hasText: 'Updated employee details' }).first();
+        expect((await line.boundingBox())!.height).toBeLessThan(56);
       }
       await expectNoSidewaysScroll(page);
 

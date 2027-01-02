@@ -87,7 +87,7 @@ async function openMixedReview() {
   const user = userEvent.setup();
   renderPage();
   await screen.findByText('Reese Synthetic Contractor');
-  await user.click(screen.getByRole('button', { name: 'Select missing W-9s (1)' }));
+  await user.click(screen.getByRole('button', { name: 'Pick missing W-9s (1)' }));
   await user.click(screen.getByRole('button', { name: 'Review and send 3 invites' }));
   const dialog = await screen.findByRole('dialog');
   await within(dialog).findByText('W-4 for employees (2)');
@@ -109,7 +109,7 @@ describe('FormsTrackerPage sending W-4s and W-9s together', () => {
     await screen.findByText('Reese Synthetic Contractor');
     expect(screen.getByRole('button', { name: 'Review and send W-4 invites' })).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'Select missing W-9s (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Pick missing W-9s (1)' }));
     expect(screen.getByRole('button', { name: 'Review and send 3 invites' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Review and send W-4 invites' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Review and send W-9 invites' })).toBeNull();

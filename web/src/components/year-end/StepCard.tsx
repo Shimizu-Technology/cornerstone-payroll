@@ -1,15 +1,15 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
-import { CheckCircle2, ChevronDown, Circle, CircleAlert, FileDown, MinusCircle } from 'lucide-react';
+import { ChevronDown, CircleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { YearEndStep } from '@/lib/year-end';
 
 const STATUS = {
-  done: { label: 'Done', variant: 'success' as const, icon: CheckCircle2, tone: 'bg-success-50 text-success-800' },
-  action_needed: { label: 'Needs action', variant: 'warning' as const, icon: CircleAlert, tone: 'bg-warning-50 text-warning-800' },
-  waiting: { label: 'After step 1', variant: 'default' as const, icon: Circle, tone: 'bg-neutral-100 text-neutral-500' },
-  not_needed: { label: 'Not needed', variant: 'default' as const, icon: MinusCircle, tone: 'bg-neutral-100 text-neutral-500' },
-  available: { label: 'Downloads', variant: 'info' as const, icon: FileDown, tone: 'bg-primary-50 text-primary-800' },
+  done: { label: 'Done', variant: 'success' as const, tone: 'bg-success-50 text-success-800' },
+  action_needed: { label: 'Needs action', variant: 'warning' as const, tone: 'bg-warning-50 text-warning-800' },
+  waiting: { label: 'After step 1', variant: 'default' as const, tone: 'bg-neutral-100 text-neutral-500' },
+  not_needed: { label: 'Not needed', variant: 'default' as const, tone: 'bg-neutral-100 text-neutral-500' },
+  available: { label: 'Downloads', variant: 'info' as const, tone: 'bg-primary-50 text-primary-800' },
 };
 
 interface StepCardProps {
@@ -40,7 +40,6 @@ export function StepCard({ step, isNext, defaultOpen = false, keepMounted = fals
     setOpenedFor(defaultOpen);
     if (defaultOpen) setOpen(true);
   }
-  const Icon = status.icon;
   const headingId = `year-end-step-${step.key}`;
 
   return (
@@ -54,7 +53,7 @@ export function StepCard({ step, isNext, defaultOpen = false, keepMounted = fals
     >
       <div className="flex items-start gap-3 p-4 sm:p-5">
         <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold', status.tone)} aria-hidden="true">
-          {step.status === 'done' ? <Icon className="h-5 w-5" /> : step.number}
+          {step.number}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -64,7 +63,7 @@ export function StepCard({ step, isNext, defaultOpen = false, keepMounted = fals
             <Badge variant={status.variant}>{step.key === 'people' && step.status === 'done' ? 'Details entered' : status.label}</Badge>
             {isNext && <Badge variant="info">Next</Badge>}
           </div>
-          <p className="mt-1 text-sm leading-6 text-neutral-600">{step.summary}</p>
+          {step.status !== 'waiting' && <p className="mt-1 text-sm leading-6 text-neutral-600">{step.summary}</p>}
         </div>
         {expandable && (
           <button

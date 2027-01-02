@@ -151,7 +151,7 @@ describe('Pay-run close-out checklist', { timeout: 15_000 }, () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue(run([item({ category: null as unknown as string })]));
     open();
-    expect((await screen.findByRole('alert')).textContent).toContain('The close-out checklist couldn’t be shown.');
+    expect((await screen.findByRole('alert')).textContent).toContain('The payday checklist couldn’t be shown.');
     error.mockRestore();
   });
 

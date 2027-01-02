@@ -81,7 +81,7 @@ describe('Invite User with a practice copy', () => {
     render(<Users />);
     await waitFor(() => expect(apiMocks.companies.list).toHaveBeenCalledTimes(1));
 
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     await user.type(screen.getByLabelText('Email address'), 'practice-b@example.invalid');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
 
@@ -93,7 +93,7 @@ describe('Invite User with a practice copy', () => {
     const copy = screen.getByRole('checkbox', { name: /Synthetic Bakery practice B/ });
     expect(copy.closest('section')?.textContent).toContain('Practice copies');
     await user.click(copy);
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
 
     await waitFor(() => expect(apiMocks.users.create).toHaveBeenCalledExactlyOnceWith({
       email: 'practice-b@example.invalid', name: 'practice-b', role: 'client', client_access_level: 'manager', company_ids: [3],
@@ -111,7 +111,7 @@ describe('Invite User with a practice copy', () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       render(<Users />);
 
-      await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+      await user.click(await screen.findByRole('button', { name: 'Invite user' }));
       await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
       await waitFor(() => expect((screen.getByRole('checkbox', { name: /practice B/ }) as HTMLInputElement).disabled).toBe(true));
       // Mount, Invite and the role change each loaded the list; the next load is the poll's, and it fails.
@@ -130,7 +130,7 @@ describe('Invite User with a practice copy', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
 
     const production = (await screen.findByText('Clients')).closest('section') as HTMLElement;

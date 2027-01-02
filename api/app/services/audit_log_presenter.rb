@@ -86,7 +86,7 @@ class AuditLogPresenter
     "payroll_submission_drafts#create" => "saved a staff-only draft for",
     "payroll_submission_drafts#post" => "posted a draft for review for",
     "notification_settings#update" => "updated email alert settings for",
-    "portal_notification_recipients#update" => "updated the Cornerstone account team for",
+    "portal_notification_recipients#update" => "updated the account team for",
     "employees#create" => "added",
     "employees#update" => "updated",
     "employee_organization#update" => "updated roles or departments for",
@@ -492,7 +492,17 @@ class AuditLogPresenter
     elsif record_kind.match?(/\A[aeio]/i) then "an"
     else "a"
     end
+    return [ "the", record_kind, own_record_name ].join(" ") if own_record_name && !subject_person
+
     [ article, record_kind, ("for #{subject_person}" if subject_person) ].compact.join(" ")
+  end
+
+  # The name the changed record kept for itself, when the entry has no subject:
+  # "added the work type Front desk", not "added a work type".
+  def own_record_name
+    changes = (log.metadata || {})["record_changes"]
+    own = Array(changes).grep(Hash).select { |record| AuditChangeList.record_kind(record["record_type"]) == AuditChangeList.record_kind(log.record_type) }
+    own.first["name"].presence if own.one? && own.first["employee_id"].blank?
   end
 
   # "report" or "settings" alone, with no record behind it, names nothing.

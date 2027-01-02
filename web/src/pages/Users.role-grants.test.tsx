@@ -52,7 +52,7 @@ describe('Users role grants', () => {
       const user = userEvent.setup();
       render(<Users />);
 
-      await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+      await user.click(await screen.findByRole('button', { name: 'Invite user' }));
       const invite = screen.getByRole('combobox', { name: 'Role' });
       expect(optionLabels(invite)).not.toContain('Organization Admin');
       expect(optionLabels(invite)).not.toContain('Super Admin');
@@ -90,7 +90,7 @@ describe('Users role grants', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     expect(optionLabels(screen.getByRole('combobox', { name: 'Role' }))).toEqual(expect.arrayContaining(['Organization Admin', 'Super Admin']));
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 

@@ -281,7 +281,7 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(response).to have_http_status(:created), response.body
       notice = response.parsed_body.fetch("data")
       expect(notice["routing_warning"]).to be(true)
-      expect(notice["routing_warning_message"]).to include("Cornerstone Tax")
+      expect(notice["routing_warning_message"]).to include("Tax Practice")
       expect(notice["events"].map { |e| e["event_type"] }).to eq(%w[created assigned])
 
       # Add note

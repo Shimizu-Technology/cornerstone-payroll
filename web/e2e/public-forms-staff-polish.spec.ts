@@ -29,7 +29,7 @@ const trackerRows = [
     open_request_on: '2026-12-18', review_id: 41 },
   { ...base, employee_id: 3, name: 'Casey Synthetic', status: 'paper_on_file', status_label: 'Paper on file', request_line: 'Paper received' },
   { ...base, employee_id: 4, name: 'Devon Synthetic', status: 'on_file_elsewhere', status_label: 'On file elsewhere — find or upload the paper',
-    next_action: 'Upload the paper, or mark Searched, not found' },
+    next_action: 'Upload the paper, or say you can’t find it' },
   { ...base, employee_id: contractorId, name: 'Contractor Synthetic', form: 'w9', status: 'ready_to_review', status_label: 'Ready to review',
     next_action: 'Review', request_line: 'Signed, ready to review', review_id: 52, wording: null,
     send_block: 'W-9 requests are sent from the employee page' },
@@ -152,13 +152,13 @@ for (const width of [390, 1280]) {
       const list = page.getByRole('list', { name: 'Workers and their forms' });
       await expect(list.getByText('Blake Synthetic')).toBeVisible();
       const chips = page.getByTestId('forms-filter-chips');
-      await expect(chips.getByRole('tab', { name: /Open request\s*2/ })).toBeVisible();
-      await expect(chips.getByRole('tab', { name: /Done\s*1/ })).toBeVisible();
+      await expect(chips.getByRole('button', { name: /Open request\s*2/ })).toBeVisible();
+      await expect(chips.getByRole('button', { name: /Done\s*1/ })).toBeVisible();
 
       const blake = list.getByTestId('forms-row').filter({ hasText: 'Blake Synthetic' });
       await expect(blake.getByText('Signed, needs your review')).toHaveCount(1);
       await expect(blake.getByText('On file elsewhere — find or upload the paper')).toHaveCount(0);
-      await expect(blake.getByRole('button', { name: 'Searched, not found' })).toHaveCount(0);
+      await expect(blake.getByRole('button', { name: 'I looked and can’t find it' })).toHaveCount(0);
       await expect(blake.getByRole('link', { name: 'Upload paper' })).toHaveCount(0);
       await expect(blake.getByRole('link', { name: 'Review W-4' })).toHaveAttribute('href', `/companies/${companyId}/employees/w4-reviews/41`);
       const contractorRow = list.getByTestId('forms-row').filter({ hasText: 'Contractor Synthetic' });
@@ -166,7 +166,7 @@ for (const width of [390, 1280]) {
       await expect(list.getByRole('checkbox')).toHaveCount(4); // W-4 rows only
       await shot(page, '01-tracker', width);
 
-      await chips.getByRole('tab', { name: /Open request/ }).click();
+      await chips.getByRole('button', { name: /Open request/ }).click();
       await expect(list.getByTestId('forms-row')).toHaveCount(2);
       await expect(list.getByText('Avery Synthetic')).toBeVisible();
       await expect(list.getByText('Emery Synthetic Contractor')).toBeVisible();

@@ -82,7 +82,7 @@ for (const width of [390, 1280]) {
 
     // A selection hidden by the current tab: the bar says so and offers Show all.
     await page.getByLabel('Select Avery Synthetic for a W-4 invite').check();
-    await page.getByTestId('forms-filter-chips').getByRole('tab', { name: /^Ready to review/ }).click();
+    await page.getByTestId('forms-filter-chips').getByRole('button', { name: /^Ready to review/ }).click();
     await expect(list).toHaveCount(1);
     const hidden = page.getByTestId('hidden-selected-count');
     await expect(hidden).toContainText('It isn’t shown in this view.');

@@ -4,7 +4,10 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Expense } from '@/services/api';
-import { ExpenseLedger } from './ExpenseLedger';
+import { MemoryRouter } from 'react-router';
+import { ExpenseLedger as Ledger } from './ExpenseLedger';
+
+const ExpenseLedger = () => <MemoryRouter><Ledger /></MemoryRouter>;
 
 const state = vi.hoisted(() => ({
   testWorkspace: true,
@@ -107,14 +110,16 @@ describe('ExpenseLedger read access in payroll test workspaces', () => {
     expect(detail.getByRole('button', { name: 'synthetic-bill.pdf' })).toBeTruthy();
     expect(screen.queryByText('Select a bill or purchase')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
-    for (const name of ['Vendor', 'Bill or purchase']) {
-      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
-      expect(button.disabled).toBe(true);
-      await userEvent.click(button);
-    }
+    const add = screen.getByRole('button', { name: 'Bill or purchase' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    await userEvent.click(add);
+    await userEvent.click(screen.getByRole('button', { name: 'More for bills and purchases' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: /Add a vendor/ }));
+    expect(screen.queryByRole('region', { name: 'Add vendor' })).toBeNull();
+    await userEvent.keyboard('{Escape}');
     expect(detail.queryByText('Attach PDF or image')).toBeNull();
     await userEvent.type(detail.getByRole('spinbutton', { name: 'Amount' }), '10');
-    const payment = detail.getByRole('button', { name: 'Record verified payment' }) as HTMLButtonElement;
+    const payment = detail.getByRole('button', { name: 'Record payment' }) as HTMLButtonElement;
     expect(payment.disabled).toBe(true);
     await userEvent.click(payment);
     if (paid) {
@@ -169,7 +174,8 @@ describe('ExpenseLedger read access in payroll test workspaces', () => {
     state.testWorkspace = false;
     const view = render(<ExpenseLedger />);
     await screen.findByRole('button', { name: /Open Synthetic vendor/ });
-    await user.click(screen.getByRole('button', { name: 'Vendor' }));
+    await user.click(screen.getByRole('button', { name: 'More for bills and purchases' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Add a vendor' }));
     const vendor = within(screen.getByRole('region', { name: 'Add vendor' }));
     await user.type(vendor.getByRole('textbox', { name: 'Vendor name' }), 'Unsaved QA vendor');
     await user.type(vendor.getByRole('textbox', { name: 'Email (optional)' }), 'draft@example.invalid');
@@ -199,7 +205,7 @@ describe('ExpenseLedger read access in payroll test workspaces', () => {
     expect(currentDetail.getByRole('textbox', { name: 'Reference' })).toHaveProperty('value', 'UNSAVED-PAYMENT');
     for (const button of [currentVendor.getByRole('button', { name: 'Save vendor' }),
       currentExpense.getByRole('button', { name: 'Save vendor bill' }),
-      currentDetail.getByRole('button', { name: 'Record verified payment' })]) {
+      currentDetail.getByRole('button', { name: 'Record payment' })]) {
       expect(button).toHaveProperty('disabled', true);
       await user.click(button);
     }
@@ -213,5 +219,29 @@ describe('ExpenseLedger read access in payroll test workspaces', () => {
     expect(currentDetail.getByRole('spinbutton', { name: 'Amount' })).toHaveProperty('value', '12.34');
     expect(currentDetail.getByRole('textbox', { name: 'Reference' })).toHaveProperty('value', 'UNSAVED-PAYMENT');
     expectNoWrites();
+  });
+
+  it('says there is nothing yet, offers Add a bill, and hides the empty panel and page buttons', async () => {
+    state.testWorkspace = false;
+    state.list.mockResolvedValue({ expenses: [], meta: { page: 1, per_page: 50, total_count: 0 }, summary: { currencies: [], overdue_count: 0 } });
+    render(<ExpenseLedger />);
+    await screen.findByRole('heading', { name: 'No bills or purchases yet' });
+    expect(screen.queryByText('Select a bill or purchase')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+    expect(screen.getAllByText('All vendors').length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Add a bill' }));
+    expect(screen.getByRole('region', { name: 'Add expense' })).toBeTruthy();
+  });
+
+  it('offers to clear the filters, not to add a bill, when a filter hides everything', async () => {
+    state.testWorkspace = false;
+    render(<ExpenseLedger />);
+    await screen.findByRole('button', { name: /Open Synthetic vendor/ });
+    state.list.mockResolvedValue({ expenses: [], meta: { page: 1, per_page: 50, total_count: 0 }, summary: { currencies: [], overdue_count: 0 } });
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter expenses by status' }), 'overdue');
+    await screen.findByRole('heading', { name: 'Nothing matches' });
+    respondWithBill();
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search and filters' }));
+    expect(await screen.findByRole('button', { name: /Open Synthetic vendor/ })).toBeTruthy();
   });
 });

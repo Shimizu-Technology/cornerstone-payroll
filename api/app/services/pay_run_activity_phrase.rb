@@ -138,7 +138,7 @@ class PayRunActivityPhrase
     when "payroll_review#withdrawn" then "withdrew #{revision_label} from client review"
     when "payroll_review#changes_requested" then "asked for changes to #{revision_label}"
     when "payroll_review#change_request_withdrawn" then "took back the change request on #{revision_label}"
-    when "payroll_review#overridden" then "approved #{revision_label} for the client (Cornerstone override)"
+    when "payroll_review#overridden" then "approved #{revision_label} for the client, instead of waiting for them"
     when "payroll_review#approved" then "recorded client approval of #{revision_label}"
     when "client_pay_stubs#download" then "downloaded the pay stub for #{name || 'an employee'} from the client portal"
     end

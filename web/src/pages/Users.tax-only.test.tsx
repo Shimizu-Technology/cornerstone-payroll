@@ -93,12 +93,12 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     await user.type(screen.getByLabelText('Email address'), 'new-tax@example.test');
     await user.type(screen.getByLabelText('Name (optional)'), 'New Tax Staff');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'tax_only');
 
-    expect(screen.queryByText('Assign Payroll Clients')).toBeNull();
+    expect(screen.queryByText('Which clients can they see?')).toBeNull();
     const taxRoleSelect = screen.getByRole('combobox', { name: 'Tax staff role' });
     await user.selectOptions(taxRoleSelect, 'admin');
 
@@ -106,25 +106,25 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     expect(screen.getByText('Copy the Tax User ID from Cornerstone Tax → Admin → Users.')).toBeTruthy();
 
     // Missing Tax User ID is blocked client-side before sending.
-    await user.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    await user.click(screen.getByRole('button', { name: 'Send invitation' }));
     expect(taxUserIdInput.getAttribute('aria-invalid')).toBe('true');
     expect(screen.getByText('Enter a valid positive Tax User ID from Cornerstone Tax.')).toBeTruthy();
     expect(mocks.users.createWithToken).not.toHaveBeenCalled();
 
     // Invalid (zero / negative / non-numeric) Tax User ID is also blocked.
     await user.type(taxUserIdInput, '0');
-    await user.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    await user.click(screen.getByRole('button', { name: 'Send invitation' }));
     expect(mocks.users.createWithToken).not.toHaveBeenCalled();
 
     await user.clear(taxUserIdInput);
     await user.type(taxUserIdInput, '-5');
-    await user.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    await user.click(screen.getByRole('button', { name: 'Send invitation' }));
     expect(mocks.users.createWithToken).not.toHaveBeenCalled();
 
     // Valid positive integer submits cleanly.
     await user.clear(taxUserIdInput);
     await user.type(taxUserIdInput, '4101');
-    await user.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    await user.click(screen.getByRole('button', { name: 'Send invitation' }));
 
     // Tax-only invites go out through the step-up request (fresh second factor).
     expect(mocks.users.create).not.toHaveBeenCalled();
@@ -230,11 +230,11 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     await user.type(screen.getByLabelText('Email address'), 'overflow-tax@example.test');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'tax_only');
     await user.type(screen.getByLabelText('Tax User ID'), '4101');
-    await user.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    await user.click(screen.getByRole('button', { name: 'Send invitation' }));
 
     expect(await screen.findByText('Tax User ID must be a positive integer within the supported range.')).toBeTruthy();
     expect(screen.getByLabelText('Tax User ID').getAttribute('aria-invalid')).toBe('true');
@@ -314,11 +314,11 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     await user.type(screen.getByLabelText('Email address'), 'new-tax@example.test');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'tax_only');
     await user.type(screen.getByLabelText('Tax User ID'), '4101');
-    await user.click(screen.getByRole('button', { name: 'Send Invitation' }));
+    await user.click(screen.getByRole('button', { name: 'Send invitation' }));
 
     expect(await screen.findByText('Set up two-step sign-in on your own account before managing Tax staff access.')).toBeTruthy();
     expect(mocks.users.list).toHaveBeenCalledTimes(1);
@@ -350,7 +350,7 @@ describe('Users Tax-only invitations, badges, and grant editing', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     const roleSelect = screen.getByRole('combobox', { name: 'Role' }) as HTMLSelectElement;
     expect(Array.from(roleSelect.options).map((option) => option.value)).not.toContain('tax_only');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));

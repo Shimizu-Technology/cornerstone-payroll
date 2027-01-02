@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,7 +58,7 @@ beforeEach(() => {
 async function openInvite() {
   const user = userEvent.setup();
   render(<Users />);
-  await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+  await user.click(await screen.findByRole('button', { name: 'Invite user' }));
   return user;
 }
 
@@ -74,7 +74,7 @@ describe('Invite User field errors', () => {
     expect(screen.getByLabelText('Name (optional)')).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Role' })).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
 
     expect(email.getAttribute('aria-invalid')).toBe('true');
     expect(describedBy(email)).toBe('Enter the email address to send the invitation to.');
@@ -84,7 +84,7 @@ describe('Invite User field errors', () => {
 
     await user.type(email, 'not-an-email');
     expect(email.getAttribute('aria-invalid')).toBe('false');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     expect(describedBy(email)).toBe('Enter a full email address, like name@example.com.');
   });
 
@@ -95,17 +95,36 @@ describe('Invite User field errors', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
     expect(screen.getByText('(choose at least one)')).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
-    expect((await screen.findByRole('alert')).textContent).toBe('Choose at least one client for a client portal user.');
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Choose at least one company for this client login.');
     expect(apiMocks.users.create).not.toHaveBeenCalled();
 
     await user.click(await screen.findByRole('checkbox', { name: /Sample Bakery/ }));
-    expect(screen.queryByText('Choose at least one client for a client portal user.')).toBeNull();
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    expect(screen.queryByText('Choose at least one company for this client login.')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await waitFor(() => expect(apiMocks.users.create).toHaveBeenCalledExactlyOnceWith({
       email: 'portal@example.test', name: 'portal', role: 'client', client_access_level: 'manager', company_ids: [1],
     }));
     expect((await screen.findByRole('status')).textContent).toMatch(/Account created\./);
+  });
+
+  it('clears a search and filter that would hide the new person', async () => {
+    const before = { id: 41, name: 'Mina Example', email: 'mina@example.test', role: 'client', active: true, assigned_companies: [] } as never;
+    const invited = { id: 42, name: null, email: 'newhire@example.test', role: 'accountant', active: true, assigned_companies: [] } as never;
+    apiMocks.users.list.mockResolvedValue({ data: [before] });
+    apiMocks.users.create.mockResolvedValue({ data: invited, invitation_delivery_status: 'queued', invitation_sent: false });
+    const user = await openInvite();
+    await user.type(screen.getByRole('searchbox', { name: 'Find a person' }), 'mina');
+    await user.click(screen.getByRole('button', { name: /^Client logins/ }));
+    apiMocks.users.list.mockResolvedValue({ data: [before, invited] });
+    await user.type(screen.getByLabelText('Email address'), 'newhire@example.test');
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
+    await waitFor(() => expect(document.getElementById('user-row-42')).toBeTruthy());
+    expect((screen.getByRole('searchbox', { name: 'Find a person' }) as HTMLInputElement).value).toBe('');
+
+    // A person with no name yet opens with an empty name, not a broken box.
+    await user.click(within(document.getElementById('user-row-42')!).getByRole('button', { name: 'Edit' }));
+    expect(screen.getAllByDisplayValue('').length).toBeGreaterThan(0);
   });
 
   it('puts server refusals that name a field under that field', async () => {
@@ -113,7 +132,7 @@ describe('Invite User field errors', () => {
     const user = await openInvite();
     const email = screen.getByLabelText('Email address');
     await user.type(email, 'taken@example.test');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
 
     await waitFor(() => expect(describedBy(email)).toBe('This email can’t be invited right now. Try another email or contact support.'));
     expect(screen.queryByText('Email has already been taken')).toBeNull();
@@ -130,7 +149,7 @@ describe('Invite User field errors', () => {
     const user = await openInvite();
     const email = screen.getByLabelText('Email address');
     await user.type(email, 'mina@example.test');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
 
     await waitFor(() => expect(describedBy(email)).toBe('Mina Cruz already has a login with this email.'));
     expect(document.activeElement).toBe(email);
@@ -146,7 +165,7 @@ describe('Invite User field errors', () => {
     }));
     const user = await openInvite();
     await user.type(screen.getByLabelText('Email address'), 'mina@example.test');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     const listCalls = apiMocks.users.list.mock.calls.length;
 
     await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
@@ -165,7 +184,7 @@ describe('Invite User field errors', () => {
     }));
     const user = await openInvite();
     await user.type(screen.getByLabelText('Email address'), 'mina@example.test');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
 
     await waitFor(() => expect(document.activeElement?.id).toMatch(/^user-(row|card)-41$/));
@@ -179,11 +198,11 @@ describe('Invite User field errors', () => {
     }));
     const user = await openInvite();
     await user.type(screen.getByLabelText('Email address'), 'mina@example.test');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await screen.findByRole('button', { name: 'Show Mina Cruz in the list' });
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
     expect(screen.queryByRole('button', { name: /in the list$/ })).toBeNull();
   });
 
@@ -204,12 +223,12 @@ describe('Invite User field errors', () => {
     await user.type(email, 'mina@example.test');
     const isRow = (): boolean => /^user-(row|card)-41$/.test(document.activeElement?.id ?? '');
 
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
     await waitFor(() => expect(isRow()).toBe(true));
 
     // Pressed again after another answer: it moves again.
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await waitFor(() => expect(document.activeElement).toBe(email));
     await user.click(await screen.findByRole('button', { name: 'Show Mina Cruz in the list' }));
     await waitFor(() => expect(isRow()).toBe(true));
@@ -218,7 +237,7 @@ describe('Invite User field errors', () => {
     await user.clear(email);
     await user.type(email, 'new@example.test');
     const listCalls = apiMocks.users.list.mock.calls.length;
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await waitFor(() => expect(apiMocks.users.list.mock.calls.length).toBeGreaterThan(listCalls));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(isRow()).toBe(false);
@@ -231,7 +250,7 @@ describe('Invite User field errors', () => {
     const user = await openInvite();
     const email = screen.getByLabelText('Email address');
     await user.type(email, 'elsewhere@example.test');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
 
     await waitFor(() => expect(describedBy(email)).toBe('This email can’t be invited right now. Try another email or contact support.'));
     expect(screen.queryByRole('button', { name: /in the list$/ })).toBeNull();
@@ -247,7 +266,7 @@ describe('Invite email that never went out', () => {
     });
     const user = await openInvite();
     await user.type(screen.getByLabelText('Email address'), 'new@example.test');
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
 
     expect((await screen.findAllByText(/cannot sign in yet because no invitation was sent/)).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Email delivery isn't set up on this server/).length).toBeGreaterThan(0);

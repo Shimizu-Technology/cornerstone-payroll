@@ -92,11 +92,12 @@ describe('FormsTrackerPage', () => {
     expect(await screen.findByText('Avery Synthetic')).toBeTruthy();
     expect(screen.getByText('On file elsewhere — find or upload the paper')).toBeTruthy();
     const chips = screen.getByTestId('forms-filter-chips');
-    expect(chips.className).toContain('flex-nowrap');
-    expect(chips.className).toContain('overflow-x-auto');
-    expect(within(chips).getByRole('tab', { name: /No W-4 ever received\s*2/ })).toBeTruthy();
+    const line = within(chips).getByRole('group', { name: 'Filter forms' });
+    expect(line.className).toContain('flex-nowrap');
+    expect(line.className).toContain('overflow-x-auto');
+    expect(within(chips).getByRole('button', { name: /No W-4 ever received\s*2/ })).toBeTruthy();
     expect(screen.getByText(/No W-4 ever received: 2/)).toBeTruthy();
-    expect(screen.getByText('1 selected for a W-4 invite')).toBeTruthy();
+    expect(screen.getByText('1 picked for a W-4 invite')).toBeTruthy();
     expect((screen.getByLabelText('Select Casey Synthetic for a W-4 invite') as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText(/Online W-4 signing isn't on for this company yet/)).toBeTruthy();
     expect(vi.mocked(useLiveRefresh)).toHaveBeenCalledWith(expect.objectContaining({ intervalMs: 15_000 }));
@@ -110,12 +111,12 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByTestId('hidden-selected-count')).toBeNull();
 
     // The W-9 tab shows none of the selected W-4 rows: the bar still counts Avery, and says so.
-    await user.click(within(screen.getByTestId('forms-filter-chips')).getByRole('tab', { name: /^W-9/ }));
+    await user.click(within(screen.getByTestId('forms-filter-chips')).getByRole('button', { name: /^W-9/ }));
     expect(screen.queryByText('Avery Synthetic')).toBeNull();
     expect(screen.getByTestId('hidden-selected-count').textContent).toMatch(/^It isn’t shown in this view\./);
 
     // Some selected rows visible, some not.
-    await user.click(within(screen.getByTestId('forms-filter-chips')).getByRole('tab', { name: /^All/ }));
+    await user.click(within(screen.getByTestId('forms-filter-chips')).getByRole('button', { name: /^All/ }));
     await user.click(screen.getByLabelText('Select Blake Synthetic for a W-4 invite'));
     await user.type(screen.getByPlaceholderText(/Search/i), 'Blake');
     expect(screen.getByTestId('hidden-selected-count').textContent).toMatch(/^1 of them isn’t shown in this view\./);
@@ -147,7 +148,7 @@ describe('FormsTrackerPage', () => {
       search: { id: 1, reason: 'Checked the files', recorded_at: '2026-12-21T14:30:00Z', recorded_by: 'Cornerstone' } })] }) });
     renderPage();
 
-    expect(await screen.findByText(/Searched, not found: Cornerstone looked for the signed paper W-4 on Dec 22, 2026 and/)).toBeTruthy();
+    expect(await screen.findByText(/Cornerstone looked for the signed paper W-4 on Dec 22, 2026 and/)).toBeTruthy();
   });
 
   it('filters to the no-email pile', async () => {
@@ -155,7 +156,7 @@ describe('FormsTrackerPage', () => {
     renderPage();
     await screen.findByText('Avery Synthetic');
 
-    await userEvent.click(screen.getByRole('tab', { name: /No email/ }));
+    await userEvent.click(screen.getByRole('button', { name: /No email/ }));
     expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
     expect(screen.getByText('Casey Synthetic')).toBeTruthy();
     expect(screen.getByText('Add email first')).toBeTruthy();
@@ -189,7 +190,7 @@ describe('FormsTrackerPage', () => {
     await screen.findByText('Blake Synthetic');
 
     const blake = screen.getAllByTestId('forms-row').find((item) => item.textContent?.includes('Blake Synthetic'));
-    await userEvent.click(within(blake as HTMLElement).getByRole('button', { name: 'Searched, not found' }));
+    await userEvent.click(within(blake as HTMLElement).getByRole('button', { name: 'I looked and can’t find it' }));
     await userEvent.click(screen.getByRole('button', { name: 'Record' }));
     expect(screen.getByText('Say where you looked.')).toBeTruthy();
     await userEvent.type(screen.getByLabelText('Where did you look?'), 'Office files and the prior processor box');
@@ -251,12 +252,13 @@ describe('FormsTrackerPage', () => {
       .mockResolvedValueOnce({ data: tracker() })
       .mockResolvedValueOnce({ data: tracker({ rows: [row({ send_block: 'Signed, ready to review', default_selected: false })] }) });
     renderPage();
-    expect(await screen.findByText('1 selected for a W-4 invite')).toBeTruthy();
+    expect(await screen.findByText('1 picked for a W-4 invite')).toBeTruthy();
 
     const refresh = vi.mocked(useLiveRefresh).mock.calls.at(-1)?.[0].onRefresh as () => Promise<void>;
     await refresh();
-    expect(await screen.findByText('0 selected for a W-4 invite')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Review and send W-4 invites/ }).hasAttribute('disabled')).toBe(true);
+    // Nobody is ticked any more, so the send bar goes away.
+    await waitFor(() => expect(screen.queryByText(/picked for a W-4 invite/)).toBeNull());
+    expect(screen.queryByRole('button', { name: /Review and send W-4 invites/ })).toBeNull();
   });
 
   it('says when a blank-form packet holds only the first 100 people', async () => {
@@ -343,7 +345,7 @@ describe('FormsTrackerPage', () => {
     await screen.findByText('Devon Synthetic');
 
     expect(screen.getByRole('button', { name: 'Send W-4 invite' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'I looked and can’t find it' })).toBeNull();
   });
 
   it('turns on asking everyone for a new form', async () => {
@@ -357,10 +359,10 @@ describe('FormsTrackerPage', () => {
     const after = tracker({ setting: { redo_all: true, redo_all_since: '2026-12-21T00:00:00Z' } });
     after.rows = after.rows.map((item) => (item.employee_id === 2 ? { ...item, redo_needed: true, default_selected: true } : item));
     api.get.mockResolvedValue({ data: after });
-    expect(screen.getByText('1 selected for a W-4 invite')).toBeTruthy();
+    expect(screen.getByText('1 picked for a W-4 invite')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
     await waitFor(() => expect(api.updateSetting).toHaveBeenCalledWith(true));
-    expect(await screen.findByText('2 selected for a W-4 invite')).toBeTruthy();
+    expect(await screen.findByText('2 picked for a W-4 invite')).toBeTruthy();
   });
 
   it('counts only requests still waiting on the worker, and never a row as both open and done', async () => {
@@ -379,13 +381,13 @@ describe('FormsTrackerPage', () => {
     await screen.findByText('Avery Synthetic');
 
     const chips = screen.getByTestId('forms-filter-chips');
-    expect(within(chips).getByRole('tab', { name: /Open request\s*2/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
-    await userEvent.click(within(chips).getByRole('tab', { name: /Open request/ }));
+    expect(within(chips).getByRole('button', { name: /Open request\s*2/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Done\s*1/ })).toBeTruthy();
+    await userEvent.click(within(chips).getByRole('button', { name: /Open request/ }));
     expect(screen.getAllByTestId('forms-row').map((item) => item.textContent)).toEqual([
       expect.stringContaining('Avery Synthetic'), expect.stringContaining('Finley Synthetic'),
     ]);
-    await userEvent.click(within(chips).getByRole('tab', { name: /Done/ }));
+    await userEvent.click(within(chips).getByRole('button', { name: /Done/ }));
     expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
     expect(screen.getByText('Blake Synthetic')).toBeTruthy();
   });
@@ -404,7 +406,7 @@ describe('FormsTrackerPage', () => {
     await screen.findByText('Avery Synthetic');
 
     expect(screen.queryByText('On file elsewhere — find or upload the paper')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'I looked and can’t find it' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review W-4' }).getAttribute('href')).toBe('/companies/7/employees/w4-reviews/41');
     expect(screen.getByRole('link', { name: 'Review W-9' }).getAttribute('href')).toBe('/companies/7/employees/w9-reviews/52');
@@ -437,7 +439,7 @@ describe('FormsTrackerPage', () => {
     await screen.findByText('Avery Synthetic');
     expect(screen.queryByRole('link', { name: /^Review W-/ })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'I looked and can’t find it' })).toBeNull();
     // Not told to review what they can't open.
     expect(screen.getAllByText('Your payroll firm is checking this. Nothing for you to do.')).toHaveLength(2);
     expect(screen.queryByText('Review the signed W-4')).toBeNull();
@@ -461,14 +463,14 @@ describe('FormsTrackerPage', () => {
     renderPage();
     await screen.findByText('Avery Synthetic');
     const chips = screen.getByTestId('forms-filter-chips');
-    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Ready to review\s*2/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Done\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Ready to review\s*2/ })).toBeTruthy();
 
-    await userEvent.click(within(chips).getByRole('tab', { name: /Done/ }));
+    await userEvent.click(within(chips).getByRole('button', { name: /Done/ }));
     expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
     expect(screen.getByText('Casey Synthetic')).toBeTruthy();
 
-    await userEvent.click(within(chips).getByRole('tab', { name: /Ready to review/ }));
+    await userEvent.click(within(chips).getByRole('button', { name: /Ready to review/ }));
     const listed = screen.getAllByTestId('forms-row');
     expect(listed).toHaveLength(2);
     for (const item of listed) {
@@ -507,7 +509,7 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('button', { name: /Send W-4 invite|Send again/ })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
-    expect(screen.queryByText(/selected for a W-4 invite/)).toBeNull();
+    expect(screen.queryByText(/picked for a W-4 invite/)).toBeNull();
     // Not a view-only session: names still open the worker's page.
     expect(screen.getByRole('link', { name: 'Finley Synthetic' })).toBeTruthy();
   });
@@ -524,9 +526,9 @@ describe('FormsTrackerPage', () => {
     const { unmount } = renderPage();
     await screen.findByText('Drew Synthetic Contractor');
     let chips = screen.getByTestId('forms-filter-chips');
-    expect(within(chips).getByRole('tab', { name: /Open request\s*1/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
-    await userEvent.click(within(chips).getByRole('tab', { name: /Done/ }));
+    expect(within(chips).getByRole('button', { name: /Open request\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Done\s*1/ })).toBeTruthy();
+    await userEvent.click(within(chips).getByRole('button', { name: /Done/ }));
     expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
     expect(screen.getByText('Emery Synthetic Contractor')).toBeTruthy();
     unmount();
@@ -536,8 +538,8 @@ describe('FormsTrackerPage', () => {
     renderPage();
     await screen.findByText('Drew Synthetic Contractor');
     chips = screen.getByTestId('forms-filter-chips');
-    expect(within(chips).getByRole('tab', { name: /Open request\s*0/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Done\s*2/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Open request\s*0/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Done\s*2/ })).toBeTruthy();
   });
 
   it('counts an unanswered redo request as open, not done, though an earlier W-4 is on file', async () => {
@@ -548,9 +550,9 @@ describe('FormsTrackerPage', () => {
     renderPage();
     await screen.findByText('Avery Synthetic');
     const chips = screen.getByTestId('forms-filter-chips');
-    expect(within(chips).getByRole('tab', { name: /Open request\s*1/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Needs new form/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Done\s*0/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Open request\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Needs new form/ })).toBeTruthy();
+    expect(within(chips).getByRole('button', { name: /Done\s*0/ })).toBeTruthy();
     expect(screen.getByText('New form requested')).toBeTruthy();
   });
 
@@ -567,7 +569,7 @@ describe('FormsTrackerPage', () => {
       expect(within(avery).queryByRole('link', { name: 'Upload paper' })).toBeNull();
       const blake = screen.getByText('Blake Synthetic').closest('li') as HTMLElement;
       expect(within(blake).getByRole('link', { name: 'They gave me a paper W-4 for Blake Synthetic' })).toBeTruthy();
-      expect(within(blake).getByText(/Searched, not found: use it when you looked for their signed paper W-4 and it isn’t anywhere\./)).toBeTruthy();
+      expect(within(blake).getByRole('button', { name: 'I looked and can’t find it' })).toBeTruthy();
       expect(within(screen.getByText('Drew Synthetic Contractor').closest('li') as HTMLElement).queryByRole('link', { name: /paper W-4/ })).toBeNull();
     });
 

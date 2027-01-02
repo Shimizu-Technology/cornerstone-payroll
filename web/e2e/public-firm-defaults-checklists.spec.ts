@@ -497,6 +497,9 @@ async function expectStickyTable(table: Locator) {
   return result;
 }
 
+const OVERTIME_QUESTION = 'How is overtime worked out?';
+const DOCUMENTS_QUESTION = 'Can client users see documents marked sensitive?';
+
 test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
   test.use({ timezoneId: 'Pacific/Guam' });
   test.beforeEach(async ({ page }) => {
@@ -513,19 +516,19 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await expect(form.getByLabel('Effective date · Guam (ChST)')).toHaveValue(today);
 
     // A portal preference saves for today.
-    const years = form.getByRole('region', { name: 'Former employee portal access window (years)' });
-    await years.getByLabel('Set a firm default').check();
+    const years = form.getByRole('region', { name: 'How long can former employees still sign in?' });
+    await years.getByLabel('Choose for your firm').check();
     await years.getByRole('spinbutton').fill('5');
     // 29 CFR §778.104: Warn if offset needs Source reports, caught before submit.
-    const overtime = form.getByRole('region', { name: 'Overtime and workweek alignment' });
-    await expect(overtime.getByText(/29 CFR §778.104:/)).toBeVisible();
-    await overtime.getByLabel('Set a firm default').check();
+    const overtime = form.getByRole('region', { name: OVERTIME_QUESTION });
+    await overtime.getByLabel('Choose for your firm').check();
+    await expect(overtime.getByText(/Overtime is counted one week at a time/)).toBeVisible();
     await overtime.getByRole('combobox', { name: 'Workweek alignment policy' }).selectOption('warn_if_offset');
     await expect(overtime.getByRole('alert')).toContainText('Warn if offset only works with Source reports overtime');
     await form.getByLabel('Reason for this change').fill('Firm access policy');
     await expect(form.getByRole('button', { name: 'Save firm defaults' })).toBeDisabled();
     await overtime.getByRole('button', { name: 'Use Aligned workweeks' }).click();
-    await overtime.getByLabel('Set a firm default').uncheck();
+    await overtime.getByLabel('Choose for your firm').uncheck();
     await form.getByRole('button', { name: 'Save firm defaults' }).click();
     await expect(page.getByText(/Firm defaults saved, in effect today \(Dec 7, 2026 · Guam \(ChST\)\)/)).toBeVisible();
     expect(world.writes.at(-1)!.body).toEqual({ effective_on: today, options: { 'tips.default': 'paid_in_check', 'employee_portal.former_access_years': 5 }, reason: 'Firm access policy', expected_version: 1 });
@@ -535,8 +538,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await form.getByLabel('Reason for this change').fill('New tip policy');
     await form.getByRole('button', { name: 'Save firm defaults' }).click();
     const overlap = form.getByRole('alert');
-    await expect(overlap).toContainText('Blocking client: Example Client B');
-    await expect(overlap).toContainText('Earliest safe effective date: Dec 14, 2026 · Guam (ChST)');
+    await expect(overlap).toContainText('Client in the way: Example Client B');
+    await expect(overlap).toContainText('Earliest date that works: Dec 14, 2026 · Guam (ChST)');
     await overlap.getByRole('button', { name: 'Use Dec 14, 2026 as the effective date' }).click();
     await expect(form.getByLabel('Effective date · Guam (ChST)')).toHaveValue('2026-12-14');
     await form.getByRole('button', { name: 'Save firm defaults' }).click();
@@ -575,14 +578,14 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.goto('/companies/8/operating-profile');
     await openPart(page, 'Client portal', { edit: true });
     const sensitiveB = page.locator('[data-setting-meta="client_portal.sensitive_documents_visible"]');
-    await expect(sensitiveB.getByText('Source: Client override', { exact: true })).toBeVisible();
+    await expect(sensitiveB.getByText('Source: Client’s own setting', { exact: true })).toBeVisible();
     await sensitiveB.getByRole('button', { name: 'Reset Sensitive documents visible to client users to inherited' }).click();
     const dialog = page.getByRole('dialog', { name: 'Reset Sensitive documents visible to client users to inherited?' });
     await expect(dialog.getByLabel('Effective date · Guam (ChST)')).toHaveValue(today);
     await dialog.getByLabel('Reason for this change').fill('Follow the platform again');
     await dialog.getByRole('button', { name: 'Reset to inherited' }).click();
-    await expect(page.getByText(/reset to inherited, in effect today\. Sensitive documents visible to client users: Hidden from client users \(Platform default\)/)).toBeVisible();
-    await expect(sensitiveB.getByText('Source: Platform default', { exact: true })).toBeVisible();
+    await expect(page.getByText(/reset to inherited, in effect today\. Sensitive documents visible to client users: Hidden from client users \(Standard setting\)/)).toBeVisible();
+    await expect(sensitiveB.getByText('Source: Standard setting', { exact: true })).toBeVisible();
     expect(world.writes.at(-1)!.body).toEqual({ effective_on: today, reason: 'Follow the platform again', lock_version: 5, reset_override_keys: ['client_portal.sensitive_documents_visible'] });
 
     // Then Client B overrides its access window while its employee app is still off, from the next draft period.
@@ -601,7 +604,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     const metaB = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
     await expect(employeeApp.getByText(/A change is already set to start Dec 14, 2026/)).toBeVisible();
     await employeeApp.getByRole('button', { name: /^Edit / }).click();
-    await expect(metaB.getByText('Source: Client override', { exact: true })).toBeVisible();
+    await expect(metaB.getByText('Source: Client’s own setting', { exact: true })).toBeVisible();
     await expect(metaB.getByText('Inherited value: 5 years.')).toBeVisible();
     await expect(yearsB).toHaveValue('3');
     expect(world.profiles[8].explicit).toEqual({});
@@ -610,9 +613,9 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // A legacy-pinned client adopts the firm defaults; its tip value moves, so it starts at the next draft period.
     await page.goto('/companies/10/operating-profile');
     await openPart(page, 'Firm defaults');
-    await expect(page.getByText(/This client is kept at its earlier values \(Pinned to client\)/)).toBeVisible();
+    await expect(page.getByText(/This client is kept at its earlier settings/)).toBeVisible();
     await openPart(page, 'Payroll files you import', { edit: true });
-    await expect(page.getByText('Source: Pinned to client', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await expect(page.getByText('Source: Kept its earlier setting', { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await openPart(page, 'Firm defaults');
     await page.getByRole('button', { name: 'Adopt firm defaults' }).click();
     const adopt = page.getByRole('dialog', { name: 'Adopt firm defaults for Harbor Bakery?' });
@@ -637,7 +640,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // No category is picked for a new item; the person chooses one.
     await expect(add.getByRole('button', { name: 'Add item' })).toBeDisabled();
     await add.getByLabel('Category').selectOption('tax_remittance');
-    await add.getByLabel('Status hint').selectOption('eftps_recorded');
+    await add.getByLabel('Show from records').selectOption('eftps_recorded');
     await add.getByLabel('Proof required').check();
     await add.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist defaults' }).click();
@@ -648,22 +651,22 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // Client B inherits it and adds its own item.
     await page.goto('/companies/8/closeout-checklist');
     const table = page.getByRole('table');
-    await expect(table.getByRole('row', { name: /Confirm EFTPS deposit/ }).getByText('Firm default')).toBeVisible();
-    await expect(page.getByRole('main').getByRole('link', { name: 'Firm checklists', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
+    await expect(table.getByRole('row', { name: /Confirm EFTPS deposit/ }).getByText('Your firm', { exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('link', { name: 'Payday checklist for all clients', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
     const own = page.getByRole('group', { name: 'Add a client item' });
     await own.getByLabel('Item name').fill('401(k) remittance');
     await own.getByLabel('Category').selectOption('benefits_remittance');
     await own.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist' }).click();
-    await expect(page.getByText(/Close-out checklist saved/)).toBeVisible();
+    await expect(page.getByText(/Payday checklist saved/)).toBeVisible();
     expect(world.writes.at(-1)!.body).toEqual({ items: [expect.objectContaining({ item_key: 'company_401_k_remittance', label: '401(k) remittance' })],
       expected_revision: '0'.repeat(64) });
 
     // A firm item added later still reaches Client B next to its own item.
     world.templates = [...world.templates, { item_key: 'file_guam_w_1', label: 'File Guam W-1', category: 'filing', default_enabled: true, auto_check_signal: 'guam_withholding_recorded', proof_required: false }];
     await page.reload();
-    await expect(table.getByRole('row', { name: /File Guam W-1/ }).getByText('Firm default')).toBeVisible();
-    await expect(table.getByRole('row', { name: /401\(k\) remittance/ }).getByText('Client item')).toBeVisible();
+    await expect(table.getByRole('row', { name: /File Guam W-1/ }).getByText('Your firm', { exact: true })).toBeVisible();
+    await expect(table.getByRole('row', { name: /401\(k\) remittance/ }).getByText('This client only')).toBeVisible();
     await expectStickyTable(table);
 
     // The committed pay run: complete with proof, then reopen.
@@ -705,7 +708,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await mockApi(page, world);
     await page.goto('/settings/organization-package?tab=firm-defaults');
     await expect(page.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('table')).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Used now' })).toBeVisible();
     await expect(page.getByRole('form', { name: 'Change firm defaults' })).toHaveCount(0);
     await page.getByRole('tab', { name: 'Payday checklist (all clients)' }).click();
     await expect(page.getByText('To change these defaults, switch to a live client first.')).toBeVisible();
@@ -722,19 +725,18 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       await mockApi(page, world);
       await page.setViewportSize({ width, height });
       await page.goto('/settings/organization-package?tab=firm-defaults');
-      await expect(page.getByRole('table')).toBeVisible();
+      await expect(page.getByRole('form', { name: 'Change firm defaults' })).toBeVisible();
       await expectTabsInView(page, width);
-      await expectStickyTable(page.getByRole('table'));
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
-      // Checking a box never moves the controls below it (UI-07).
-      const reason = page.getByLabel('Reason for this change');
+      // Ticking a box never moves the box itself: its choices open below it (UI-07).
+      const documents = page.getByRole('region', { name: DOCUMENTS_QUESTION }).getByLabel('Choose for your firm');
       // Measured inside the form: the app scrolls its main column, not the window.
-      const top = () => reason.evaluate((element) => element.getBoundingClientRect().top - element.closest('form')!.getBoundingClientRect().top);
+      const top = () => documents.evaluate((element) => element.getBoundingClientRect().top - element.closest('form')!.getBoundingClientRect().top);
       // Web fonts change text wrapping, so measure once they are in.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const at = await top();
-      await page.getByRole('region', { name: 'Sensitive documents visible to client users' }).getByLabel('Set a firm default').check();
+      await documents.check();
       expect(await top()).toBeCloseTo(at, 0);
 
       await page.getByRole('tab', { name: 'Payday checklist (all clients)' }).click();
@@ -742,6 +744,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       const [core, items] = await page.getByRole('table').all();
       await expectStickyTable(core);
       await expectStickyTable(items);
+      // The Due choice stays wide enough to read, however narrow the table's box.
+      expect((await core.getByRole('combobox', { name: /^Due days from payday for/ }).first().boundingBox())!.width).toBeGreaterThan(150);
       await expectNoHorizontalOverflow(page);
 
       await page.goto('/companies/7/closeout-checklist');
@@ -758,7 +762,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       world.checklistSaves[7] = 1;
       await page.getByRole('table').getByRole('checkbox', { name: 'Include Confirm EFTPS deposit on pay runs' }).uncheck();
       await page.getByRole('button', { name: 'Save checklist' }).click();
-      const conflict = page.getByRole('alert').filter({ hasText: 'Someone else changed this client’s close-out checklist' });
+      const conflict = page.getByRole('alert').filter({ hasText: 'Someone else changed this client’s payday checklist' });
       await expect(conflict).toBeVisible();
       expect(world.overrides[7]).toEqual([theirs]);
       await expect(page.getByRole('button', { name: 'Save checklist' })).toBeDisabled();

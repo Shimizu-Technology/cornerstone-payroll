@@ -89,12 +89,12 @@ for (const width of [390, 1280]) {
     await capture(page, '01-tracker', width);
 
     // "No W-4 ever received" is its own pile, a staff decision.
-    await chips.getByRole('tab', { name: /No W-4 ever received/ }).click();
+    await chips.getByRole('button', { name: /No W-4 ever received/ }).click();
     await expect(list.getByText('Avery Synthetic')).toBeVisible();
     await expect(list.getByText('Casey Synthetic')).toBeVisible();
     await expect(list.getByText('Blake Synthetic')).toHaveCount(0);
     await capture(page, '02-never-received', width);
-    await chips.getByRole('tab', { name: /^All/ }).click();
+    await chips.getByRole('button', { name: /^All/ }).click();
 
     // Ask everyone is on, so the people who need a new form start selected.
     await expect(page.getByRole('checkbox', { name: 'Select Blake Synthetic for a W-4 invite' })).toBeChecked();

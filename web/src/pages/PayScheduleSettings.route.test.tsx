@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapabilityRoute } from '@/components/routing/CapabilityRoute';
@@ -56,6 +56,7 @@ vi.mock('@/services/api', () => ({
     get: mocks.get,
     update: vi.fn(),
     paydayCalendar: mocks.paydayCalendar,
+    paydayPreview: vi.fn(() => Promise.resolve({ current_paydays: [], proposed_paydays: [], reason: null })),
     upcomingPaydays: vi.fn(() => Promise.resolve({ upcoming_paydays: [], firm_ops_enabled: false, reason: 'No automatic pay schedule is set up.' })),
   },
 }));
@@ -188,7 +189,8 @@ describe('/pay-schedule-settings route access for accountants', () => {
       mocks.clientCapabilities = ['manage_client_configuration'];
       renderPayScheduleRoute();
 
-      expect(await screen.findByRole('button', { name: 'Confirm & save schedule' })).toBeTruthy();
+      fireEvent.click(await screen.findByRole('button', { name: 'Change schedule or workweek' }));
+      expect(screen.getByRole('button', { name: 'Confirm & save schedule' })).toBeTruthy();
       expect(screen.queryByText('Redirected to dashboard')).toBeNull();
       expect(screen.queryByText('Read-only schedule.')).toBeNull();
     },

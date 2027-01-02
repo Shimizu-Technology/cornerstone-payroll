@@ -344,7 +344,7 @@ test('landscape printing includes every Daily tasks row and the final column', a
     }
     const printed = content.join(' ');
     for (const title of titles) expect(printed).toContain(title);
-    expect(printed).toContain('Priority');
+    expect(printed).toContain('Due and priority');
     expect(printed).toContain('Urgent');
     expect(printed).not.toContain('Sample release banner');
   } finally {

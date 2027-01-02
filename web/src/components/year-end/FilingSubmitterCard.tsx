@@ -5,8 +5,8 @@ import { Input } from '@/components/ui/input';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 const fields: Record<string, string> = {
-  ein: 'Submitter EIN',
-  name: 'Practice name',
+  ein: 'Your firm’s EIN',
+  name: 'Your firm’s name',
   address_line1: 'Street address',
   address_line2: 'Suite or unit (optional)',
   city: 'City',
@@ -15,9 +15,19 @@ const fields: Record<string, string> = {
   contact_name: 'Contact name',
   contact_phone: 'Contact phone',
   contact_email: 'Contact email',
-  tcc: 'Transmitter control code (TCC, 5 characters, optional)',
-  bso_user_id: 'BSO User ID (8 characters)',
+  bso_user_id: 'Social Security login ID (BSO User ID)',
+  tcc: 'Guam e-file code (TCC)',
 };
+const placeholders: Record<string, string> = { ein: 'XX-XXXXXXX', state: 'GU', zip: '96910' };
+const hints: Record<string, string> = {
+  bso_user_id: '8 characters. The ID your firm signs in to Social Security’s Business Services Online with, not the password.',
+  tcc: '5 characters, from Guam DRT. Needed for final 1099 e-files. You can add it later.',
+};
+const groups: Array<{ title: string; keys: string[] }> = [
+  { title: 'Your firm', keys: ['ein', 'name', 'address_line1', 'address_line2', 'city', 'state', 'zip'] },
+  { title: 'Who the agencies can call', keys: ['contact_name', 'contact_phone', 'contact_email'] },
+  { title: 'Codes for sending files', keys: ['bso_user_id', 'tcc'] },
+];
 export function FilingSubmitterCard({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
   // The firm's own name: another firm's staff see this card too.
   const firm = useFirmName();
@@ -103,18 +113,18 @@ export function FilingSubmitterCard({ initiallyOpen = false }: { initiallyOpen?:
       className="scroll-mt-24 space-y-3 rounded-xl border border-neutral-200 bg-white p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm">
-          {sentenceStart(firm)}'s e-file details
-        </p>
+        <h2 className="font-display text-base font-bold text-neutral-950">
+          {sentenceStart(firm)}&rsquo;s e-file details
+        </h2>
         <Button aria-expanded={open && !loading && !restricted && !loadFailed} disabled={saving || loading || restricted || loadFailed} variant="outline" onClick={() => setOpen(!open)}>
-          {open ? 'Close e-file details' : 'Your firm’s e-file details'}
+          {open ? 'Close e-file details' : canEdit && (!exists || missing.length > 0 || !hasTransmitterCode) ? 'Add e-file details' : 'See e-file details'}
         </Button>
       </div>
-      <p className="text-sm text-neutral-600">Used in every client's W-2 and 1099 e-files. The BSO User ID is your SSA login ID, not a password.</p>
-      {!loading && !restricted && !loadFailed && !hasTransmitterCode && <p className="text-sm text-neutral-600">Missing: transmitter control code (TCC) from Guam DRT. Add it to download final 1099 e-files. A client’s Print and file step can still offer a draft.</p>}
+      <p className="text-sm text-neutral-600">Used in every client's W-2 and 1099 e-files. Add them once for the whole firm.</p>
+      {!open && !loading && !restricted && !loadFailed && exists && !hasTransmitterCode && <p className="text-sm text-neutral-600">Still needed for final 1099 e-files: the Guam e-file code (TCC) from Guam DRT. A client’s Print and file step can still offer a draft.</p>}
       {loading && <p role="status">Loading e-file details…</p>}
       {!loading && restricted && <p className="text-sm text-neutral-600">Ask an admin to complete {firm}'s e-file details.</p>}
-      {!loading && !restricted && !loadFailed && !exists && <p className="text-sm text-neutral-600">Not set up yet — add {firm}'s e-file details</p>}
+      {!open && !loading && !restricted && !loadFailed && !exists && <p className="text-sm text-neutral-600">Not set up yet. Add {firm}'s e-file details</p>}
       {!loading && !restricted && !loadFailed && exists && hasTransmitterCode && missing.length === 0 && problems.length === 0 && <p className="text-sm text-neutral-600">E-file details complete.</p>}
       {!loading && !restricted && !loadFailed && exists && (missing.length > 0 || problems.length > 0) && <ul className="list-disc pl-5 text-sm">
         {missing.map((key) => <li key={key}>Add {fields[key] ?? key}.</li>)}
@@ -129,29 +139,36 @@ export function FilingSubmitterCard({ initiallyOpen = false }: { initiallyOpen?:
             void save();
           }}
         >
-          <div className="grid gap-3 sm:grid-cols-2">
-            {Object.entries(fields).map(([key, label]) => (
-              key === 'tcc' && !canEdit ? <p key={key} className="text-sm">{label}: {profile[key]?.trim() || 'Not set'}.</p> : <Input
-                key={key}
-                label={label}
-                value={profile[key] ?? ''}
-                disabled={saving || !canEdit}
-                onChange={(e) =>
-                  setProfile({ ...profile, [key]: e.target.value })
-                }
-              />
-            ))}
-          </div>
+          {groups.map((group) => (
+            <fieldset key={group.title} className="space-y-3 border-t border-neutral-200 pt-3">
+              <legend className="float-left mb-3 w-full text-sm font-semibold text-neutral-950">{group.title}</legend>
+              <div className="clear-both grid gap-3 sm:grid-cols-2">
+                {group.keys.map((key) => (
+                  key === 'tcc' && !canEdit ? <p key={key} className="text-sm">{fields[key]}: {profile[key]?.trim() || 'Not set'}.</p> : <Input
+                      key={key}
+                      label={fields[key]}
+                      value={profile[key] ?? ''}
+                      placeholder={canEdit ? placeholders[key] : undefined}
+                      disabled={saving || !canEdit}
+                      helperText={hints[key]}
+                      onChange={(e) =>
+                        setProfile({ ...profile, [key]: e.target.value })
+                      }
+                    />
+                ))}
+              </div>
+            </fieldset>
+          ))}
           {canEdit ? (
-            <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save submitter profile'}</Button>
+            <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save e-file details'}</Button>
           ) : (
             <p className="text-sm text-neutral-700">
               {containedCompany && canManageOrganization
                 ? `Switch to a live client company to edit ${firm}'s organization-wide e-file details.`
-                : 'An organization admin can edit this profile.'}
+                : 'Someone with the Admin role at your firm can change these.'}
             </p>
           )}
-          {saved && <p role="status">Submitter profile saved.</p>}
+          {saved && <p role="status">E-file details saved.</p>}
         </form>
       )}
       {loadFailed && <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>}

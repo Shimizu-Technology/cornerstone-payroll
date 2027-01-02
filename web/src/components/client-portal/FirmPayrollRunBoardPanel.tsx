@@ -32,7 +32,7 @@ const STAGE_LABELS: Record<RunBoardStage, string> = {
   tax_checks_pending: 'Tax checks',
   payroll_checks_pending: 'Payroll checks',
   delivery_pending: 'Check delivery',
-  checklist_pending: 'Close-out checklist',
+  checklist_pending: 'Payday checklist',
 };
 
 /** Stage filter value covering every committed run still in fulfillment. */

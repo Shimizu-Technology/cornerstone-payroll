@@ -291,9 +291,9 @@ module YearEnd
 
     def w2_checks
       @w2_checks ||= [
-        w2_step("reconciliation", "Reconcile W-2s to the 941s and W-1s") { reconciliation_step },
+        w2_step("reconciliation", "Check W-2 totals match the tax returns") { reconciliation_step },
         w2_step("review_warnings", "Review warnings") { review_warnings_step },
-        w2_step("prior_provider", "Prior provider overlap") { prior_provider_step }
+        w2_step("prior_provider", "Wages paid by an earlier payroll company") { prior_provider_step }
       ]
     end
 
@@ -869,7 +869,7 @@ module YearEnd
       when "unavailable" then "The totals could not be compared yet."
       else "Totals differ by more than a cent. Fix the payroll or return named on each line."
       end
-      step("reconciliation", "Reconcile W-2s to the 941s and W-1s", issues, summary: summary, data: reconciliation)
+      step("reconciliation", "Check W-2 totals match the tax returns", issues, summary: summary, data: reconciliation)
     end
 
     def judgment_warnings
@@ -921,7 +921,7 @@ module YearEnd
     def prior_provider_step
       through = responsibilities["w2_gu"].prior_provider_through
       unless through
-        return step("prior_provider", "Prior provider overlap", [],
+        return step("prior_provider", "Wages paid by an earlier payroll company", [],
                     summary: "No prior provider files #{year} W-2s for this client.",
                     data: { prior_provider_through: nil, overlaps: [] })
       end
@@ -931,7 +931,7 @@ module YearEnd
         issue("PRIOR_PROVIDER_OVERLAP", overlap[:message], source: overlap[:source])
       end
       step(
-        "prior_provider", "Prior provider overlap", issues,
+        "prior_provider", "Wages paid by an earlier payroll company", issues,
         summary: issues.empty? ? "Nothing in these W-2 totals was paid on or before #{through.strftime('%b %-d, %Y')}." : "These wages would be reported twice, once by the prior provider and once here.",
         data: { prior_provider_through: through.iso8601, overlaps: overlaps }
       )
@@ -1206,7 +1206,7 @@ module YearEnd
         document = {
           key: path, title: title, format: format, draft: !final,
           description: efile ? "Upload to GuamTax after the 1099s are marked ready." : "For your records — not for filing.",
-          detail: "Totals use reportable payees only. Each download is recorded in the activity log.",
+          detail: "Totals cover only the people who get a 1099. Each download is recorded in the activity log.",
           contains_full_ssn: efile, contains_full_tin: efile, available: unavailable.nil? && !missing_transmitter_code,
           unavailable_reason: unavailable,
           missing_firm_fields: missing_fields,
@@ -1272,7 +1272,7 @@ module YearEnd
         {
           key: "w2_efile", title: "W-2 e-file (SSA and GuamTax)", format: "txt",
           description: "One wage file to upload to SSA (BSO) and GuamTax after the W-2s are marked ready.",
-          detail: "Check a draft in AccuWage first. Each download is recorded in the activity log.",
+          detail: "Check a draft in AccuWage, Social Security's free checking tool, first. Each download is recorded in the activity log.",
           contains_full_ssn: true, draft_confirmation: confirmation, path: "/admin/reports/w2_gu_efw2"
         },
         {
