@@ -207,11 +207,11 @@ RSpec.describe "Books QuickBooks file writers" do
 
     csv_journal = QuickbooksFileParsers.parse_qbo_csv(csv_result.bytes).sole
     expect(csv_journal.lines.find { |line| line.debit_cents == 10_000 }.account).to eq("Payroll:Contractors")
-    expect(csv_journal.lines.find { |line| line.credit_cents == 10_000 }.name).to start_with("'=SUM(A1)")
+    expect(csv_journal.lines.find { |line| line.credit_cents == 10_000 }.name).to eq("SUM(A1) OConnor Line Break")
     expect(csv_journal.lines.find { |line| line.credit_cents == 10_000 }.name).not_to match(/[\r\n\t]/)
 
     iif_journal = QuickbooksFileParsers.parse_qbd_iif(iif_result.bytes).sole
-    expect(iif_journal.lines.find { |line| line.credit_cents == 10_000 }.name).to eq("=SUM(A1) OConnor Line Break")
+    expect(iif_journal.lines.find { |line| line.credit_cents == 10_000 }.name).to eq("SUM(A1) OConnor Line Break")
     expect(iif_result.bytes).not_to include('"')
   end
 
@@ -402,7 +402,7 @@ RSpec.describe "Books QuickBooks file writers" do
         expect(name).not_to include("Cruz", "Santos")
         expect(name).to start_with("Jose's Pacific Island Contractors")
       end
-      expect(ap_names).to contain_exactly(a_string_ending_with("##{contractor1.id}"), a_string_ending_with("##{contractor2.id}"))
+      expect(ap_names).to contain_exactly("Jose's Pacific Island Contractors & Build", a_string_ending_with("##{contractor2.id}"))
 
       # Both CSV and Desktop IIF succeed without refusing either contractor name.
       csv_result = Books::QuickbooksOnlineCsv.write([ entry ])
@@ -411,6 +411,53 @@ RSpec.describe "Books QuickBooks file writers" do
         .to match_array(ap_names)
       expect(QuickbooksFileParsers.parse_qbd_iif(iif_result.bytes).sole.lines.select { |l| l.account == "Accounts Payable" }.map(&:name))
         .to match_array(ap_names)
+    end
+
+    it "keeps the plain name for the lowest record id, strips leading formula chars so page and CSV match, and handles non-Latin names" do
+      c1 = create(:employee, company: company, employment_type: "contractor", first_name: "Ana", middle_name: nil,
+        last_name: "One", business_name: "Pacific Island Marine Maintenance Services North")
+      c2 = create(:employee, company: company, employment_type: "contractor", first_name: "Ben", middle_name: nil,
+        last_name: "Two", business_name: "pacific island marine maintenance services south")
+      c_formula = create(:employee, company: company, employment_type: "contractor", first_name: "Dan", middle_name: nil,
+        last_name: "Three", business_name: "+=ACME Repairs")
+      c_nonlatin_biz = create(:employee, company: company, employment_type: "contractor", first_name: "Kenji", middle_name: nil,
+        last_name: "Sato", business_name: "株式会社")
+      c_nonlatin_all = create(:employee, company: company, employment_type: "contractor", first_name: "太郎", middle_name: nil,
+        last_name: "山田", business_name: "株式会社テスト")
+
+      period = books_run(0)
+      [ c1, c2, c_formula, c_nonlatin_biz, c_nonlatin_all ].each do |emp|
+        books_paycheck(period, employee: emp, earnings: { "contract_fee" => 100 }, gross_pay: 100, net_pay: 100)
+      end
+      post_books_run!(period)
+
+      choose_books_account("category:contractor_contract_fee", books_account("Payroll:Contract Labor", "expense"))
+      choose_books_account("category:contractor_net_pay", books_account("Accounts Payable", "liability"))
+      copy = sign_books_entry!(period)
+
+      reader = Books::ExportReader.new(company: company)
+      entry = reader.read([ copy ]).sole.with(journal_number: "PR-0001")
+      preflight = reader.preflight([ copy ]).fetch(copy.id)
+      ap_names = entry.lines.select { |line| line.account_name == "Accounts Payable" }.map(&:name)
+
+      # Lowest record id keeps the plain name (no suffix); later colliding id gets its fixed ending.
+      expect(ap_names).to include("Pacific Island Marine Maintenance Service")
+      expect(ap_names).to include(a_string_ending_with("##{c2.id}"))
+      expect(ap_names.none? { |name| name&.end_with?("##{c1.id}") }).to be(true)
+
+      # Leading =, +, -, @ stripped so page quickbooks_names and Online CSV write the exact same string.
+      expect(ap_names).to include("ACME Repairs")
+      expect(preflight[:quickbooks_names]).to include("ACME Repairs")
+      csv_names = QuickbooksFileParsers.parse_qbo_csv(Books::QuickbooksOnlineCsv.write([ entry ]).bytes).sole
+        .lines.select { |l| l.account == "Accounts Payable" }.map(&:name)
+      expect(csv_names).to include("ACME Repairs")
+      expect(csv_names.none? { |n| n.start_with?("'") }).to be(true)
+
+      # Non-Latin business name falls back to contractor's own Latin name.
+      expect(ap_names).to include("Kenji Sato")
+
+      # When both business name and person name have no Latin letters, warning explains it can't be written in plain letters.
+      expect(preflight[:missing_name_warnings]).to include(a_string_matching(/can't be written in plain letters/i))
     end
   end
 end

@@ -28,7 +28,9 @@ module Books
 
     # Deterministic US-ASCII form of a person/business/payee name for the
     # QuickBooks Name column: accents transliterated to plain letters, quotes,
-    # tabs and line breaks removed, cut to 41 characters.
+    # tabs and line breaks removed, leading spreadsheet formula characters
+    # (=, +, -, @) stripped so the export page and QuickBooks Online CSV show
+    # the exact same name, cut to 41 characters.
     def self.plain_name(value, max_length: MAX_NAME_LENGTH)
       text = value.to_s
         .tr("\u2013\u2014", "-")
@@ -37,6 +39,7 @@ module Books
         .gsub(/[[:cntrl:]]+/, " ")
       text = ActiveSupport::Inflector.transliterate(text, "") unless text.ascii_only?
       text = text.gsub(/[ \t]+/, " ").strip
+      text = text.sub(/\A[=+\-@]+/, "").strip
       return nil if text.empty?
 
       text[0, max_length].strip.presence
@@ -56,10 +59,12 @@ module Books
       return [] if ordered.empty?
 
       line_sets = ordered.map(&:lines)
-      names, authorities = export_names_for(line_sets)
+      lookup = export_names_for(line_sets)
       period_map = periods || pay_periods(ordered)
 
-      ordered.map { |copy| build_entry(copy, names:, authorities:, period: period_map[copy.pay_period_id]) }
+      ordered.map do |copy|
+        build_entry(copy, names: lookup[:employees], authorities: lookup[:authorities], period: period_map[copy.pay_period_id])
+      end
     end
 
     # Bounded pre-download diagnostics for the export page: exact Names that
@@ -70,16 +75,16 @@ module Books
       return {} if ordered.empty?
 
       line_sets = ordered.map(&:lines)
-      names, authorities = export_names_for(line_sets)
+      lookup = export_names_for(line_sets)
       period_map = periods || pay_periods(ordered)
 
       ordered.each_with_object({}) do |copy, out|
         period = period_map[copy.pay_period_id]
-        entry = build_entry(copy, names:, authorities:, period: period)
+        entry = build_entry(copy, names: lookup[:employees], authorities: lookup[:authorities], period: period)
         label = Exports.payday_label(copy, period)
         out[copy.id] = {
           quickbooks_names: entry.lines.filter_map(&:name).uniq.sort_by(&:downcase),
-          missing_name_warnings: missing_name_warnings_for(copy, names:, authorities:),
+          missing_name_warnings: missing_name_warnings_for(copy, lookup: lookup),
           online_blockers: QuickbooksOnlineCsv.blockers_for(entry, label: label),
           desktop_blockers: QuickbooksDesktopIif.blockers_for(entry, label: label)
         }
@@ -143,19 +148,30 @@ module Books
     # Only warn on accounts that are clearly Accounts Receivable or Accounts
     # Payable to vendors/customers. Suggested payroll liability names like
     # "Payroll taxes payable" or "Take-home pay payable" never trigger one.
-    def missing_name_warnings_for(copy, names:, authorities:)
+    def missing_name_warnings_for(copy, lookup:)
       warnings = []
       displayed = EntryReview.display_lines(copy.lines || [])
       displayed.each do |line|
         account_name = line.dig("account", "name").to_s.strip
         next unless account_name.match?(AR_AP_ACCOUNT)
 
-        entity_name = line_name(line, account_name, names:, authorities:)
+        entity_name = line_name(line, account_name, names: lookup[:employees], authorities: lookup[:authorities])
         next if entity_name.present?
 
         category = line["category"].to_s
         label = line["label"].to_s.strip.presence || line["description"].to_s.strip.presence || ChoiceRules.label(category)
-        warnings << "Name is blank on #{account_name} (#{label}) because no payee or person is recorded on that line. QuickBooks requires a Name on Accounts Receivable and Accounts Payable lines."
+        employee_id = line.dig("source_ids", "employee_id")
+        liability_id = line.dig("source_ids", "liability_entry_id")
+
+        unwritable = lookup[:unwritable_employees].include?(employee_id) ||
+          lookup[:unwritable_liabilities].include?(liability_id) ||
+          (%w[garnishment child_support].include?(category) && line["label"].to_s.strip.present? && self.class.plain_name(line["label"]).nil?)
+
+        if unwritable
+          warnings << "Name is blank on #{account_name} (#{label}) because the saved name can't be written in plain letters. QuickBooks requires a Name on Accounts Receivable and Accounts Payable lines."
+        else
+          warnings << "Name is blank on #{account_name} (#{label}) because no payee or person is recorded on that line. QuickBooks requires a Name on Accounts Receivable and Accounts Payable lines."
+        end
       end
       warnings.uniq
     end
@@ -213,68 +229,96 @@ module Books
 
     # Loads deterministic, plain-ASCII (<= 41 char) export names for all people
     # and payees in the client ONLY when at least one line uses an A/R or A/P
-    # account. When two different names in the same client produce the same
-    # plain form (case-insensitively), each gets a fixed ending from its record
-    # ID so it stays unique and identical on every download.
+    # account. Rows are ordered by record ID; the lowest record ID in any
+    # case-insensitive collision keeps the plain name, and only later IDs get
+    # a fixed record-ID ending so existing QuickBooks names stay put.
     def export_names_for(line_sets)
+      empty = { employees: {}, authorities: {}, unwritable_employees: Set.new, unwritable_liabilities: Set.new }
       has_ar_ap = line_sets.any? do |lines|
         Array(lines).any? { |line| line.dig("account", "name").to_s.match?(AR_AP_ACCOUNT) }
       end
-      return [ {}, {} ] unless has_ar_ap
+      return empty unless has_ar_ap
 
       candidates = []
+      unwritable_employees = Set.new
       Employee.where(company_id: @company.id)
+        .order(:id)
         .pluck(:id, :first_name, :middle_name, :last_name, :business_name, :employment_type)
         .each do |id, first_name, middle_name, last_name, business_name, employment_type|
           full_name = [ first_name, middle_name, last_name ].map { |part| part.to_s.strip }.reject(&:empty?).join(" ")
-          raw = employment_type == "contractor" ? (business_name.to_s.strip.presence || full_name) : full_name
-          base = self.class.plain_name(raw)
-          next if base.blank?
+          biz_name = business_name.to_s.strip
+          base = if employment_type == "contractor"
+            self.class.plain_name(biz_name) || self.class.plain_name(full_name)
+          else
+            self.class.plain_name(full_name)
+          end
 
-          candidates << { kind: :employee, key: id, base: base, suffix: " ##{id}" }
+          if base.blank?
+            unwritable_employees << id if biz_name.present? || full_name.present?
+            next
+          end
+
+          candidates << { kind: :employee, id: id, key: id, base: base, suffix: " ##{id}" }
         end
 
-      authority_min_ids = PayrollLiabilityEntry.where(company_id: @company.id)
+      # Collapse case and outer-space differences on authority names, keeping the lowest record ID.
+      authority_by_norm = {}
+      PayrollLiabilityEntry.where(company_id: @company.id)
         .where.not(authority: [ nil, "", *ChoiceLabels::NO_PAYEE ])
-        .group(:authority)
-        .minimum(:id)
-      authority_min_ids.each do |authority, min_id|
-        cleaned_key = authority.to_s.strip
-        base = self.class.plain_name(cleaned_key)
+        .order(:id)
+        .pluck(:id, :authority)
+        .each do |id, authority|
+          stripped = authority.to_s.strip
+          next if stripped.empty?
+
+          norm = stripped.downcase
+          authority_by_norm[norm] ||= { id: id, raw: stripped }
+        end
+
+      authority_by_norm.each do |norm, info|
+        base = self.class.plain_name(info[:raw])
         next if base.blank?
 
-        candidates << { kind: :authority, key: cleaned_key, base: base, suffix: " #P#{min_id}" }
+        candidates << { kind: :authority, id: info[:id], key: norm, base: base, suffix: " #P#{info[:id]}" }
       end
 
       employee_names = {}
       authority_names = {}
       candidates.group_by { |item| item[:base].downcase }.each_value do |group|
-        if group.one?
-          item = group.first
-          assign_export_name(item, item[:base], employee_names, authority_names)
-        else
-          group.each do |item|
-            resolved = self.class.suffixed_name(item[:base], item[:suffix])
-            assign_export_name(item, resolved, employee_names, authority_names)
-          end
+        ordered_group = group.sort_by { |item| [ item[:kind] == :employee ? 0 : 1, item[:id] ] }
+        ordered_group.each_with_index do |item, index|
+          resolved = index.zero? ? item[:base] : self.class.suffixed_name(item[:base], item[:suffix])
+          assign_export_name(item, resolved, employee_names, authority_names)
         end
       end
 
       liability_ids = line_sets.flat_map { |lines| Array(lines).filter_map { |line| line.dig("source_ids", "liability_entry_id") } }.uniq
-      authorities = if liability_ids.empty?
-        {}
-      else
+      authorities = {}
+      unwritable_liabilities = Set.new
+      if liability_ids.any?
         PayrollLiabilityEntry.where(company_id: @company.id, id: liability_ids)
           .where.not(authority: [ nil, "", *ChoiceLabels::NO_PAYEE ])
+          .order(:id)
           .pluck(:id, :authority)
-          .each_with_object({}) do |(id, authority), out|
-            key = authority.to_s.strip
-            resolved = authority_names[key] || self.class.plain_name(key)
-            out[id] = resolved if resolved.present?
+          .each do |id, authority|
+            stripped = authority.to_s.strip
+            next if stripped.empty?
+
+            resolved = authority_names[stripped.downcase] || self.class.plain_name(stripped)
+            if resolved.present?
+              authorities[id] = resolved
+            else
+              unwritable_liabilities << id
+            end
           end
       end
 
-      [ employee_names, authorities ]
+      {
+        employees: employee_names,
+        authorities: authorities,
+        unwritable_employees: unwritable_employees,
+        unwritable_liabilities: unwritable_liabilities
+      }
     end
 
     def assign_export_name(item, resolved, employee_names, authority_names)

@@ -29,6 +29,7 @@ export interface PriorRevisionExport {
   signed_entry_id: number;
   journal_number: string;
   import_status: ImportOutcome;
+  all_refused?: boolean;
   by: string;
   at: string;
 }
@@ -100,6 +101,7 @@ export interface BookedCopy extends EntryIdentity {
   export_status?: ExportStatus;
   export_count?: number;
   latest_export?: LatestExport | null;
+  seen_token?: string | null;
 }
 export interface BooksEntry extends EntryIdentity {
   date: string;
@@ -175,6 +177,7 @@ export interface ExportableEntry extends EntryIdentity {
   export_status: ExportStatus;
   export_count: number;
   latest_export: LatestExport | null;
+  seen_token?: string | null;
   payroll_changed?: boolean;
   prior_revision_exports?: PriorRevisionExport[];
   quickbooks_names?: string[];
@@ -204,6 +207,7 @@ export interface ExportBatchEntry {
   import_note: string | null;
   import_status_updated_by: string | null;
   import_status_updated_at: string | null;
+  seen_token?: string | null;
   can_retry: boolean;
 }
 export interface ExportBatch {
@@ -230,21 +234,18 @@ export interface BooksExportsResponse {
   batches: ExportBatch[];
   has_more_batches?: boolean;
 }
-export interface ConfirmedRepeatItem {
+export interface ExportEntryRequest {
   signed_entry_id: number;
-  latest_batch_id: number | null;
-  export_status: ExportStatus;
-  prior_journal_numbers: string[];
+  seen_token: string;
+  confirmed?: boolean;
 }
 export interface ExportDownloadRequest {
   edition: QuickBooksEdition;
-  signed_entry_ids: number[];
-  confirmed_repeats?: ConfirmedRepeatItem[];
+  entries: ExportEntryRequest[];
   retry_batch_id?: number;
 }
 export interface WithdrawOptions {
-  expectedExportStatus?: ExportStatus;
-  expectedJournalNumber?: string | null;
+  seenToken?: string | null;
   acknowledgeImported?: boolean;
   acknowledgeExported?: boolean;
 }
@@ -255,6 +256,7 @@ export interface ImportStatusUpdateItem {
 }
 export interface ImportStatusUpdateOptions {
   markWaitingImported?: boolean;
+  markNotSent?: boolean;
   changeRefused?: boolean;
 }
 
@@ -285,8 +287,7 @@ export function booksApi(companyId: number) {
     withdraw: (id: number, reason: string, options: WithdrawOptions = {}) =>
       api.post(`${base}/signed_entries/${id}/withdraw`, {
         reason,
-        ...(options.expectedExportStatus ? { expected_export_status: options.expectedExportStatus } : {}),
-        ...(options.expectedJournalNumber ? { expected_journal_number: options.expectedJournalNumber } : {}),
+        ...(options.seenToken ? { seen_token: options.seenToken } : {}),
         ...(options.acknowledgeImported ? { acknowledge_imported: true } : {}),
         ...(options.acknowledgeExported ? { acknowledge_exported: true } : {}),
       }, { companyId }),
@@ -308,7 +309,11 @@ export function booksApi(companyId: number) {
       api.post<{ batch: ExportBatch }>(
         `${base}/exports/${batchId}/import_status`,
         {
-          ...(options.markWaitingImported ? { mark_waiting_imported: true } : { entries }),
+          ...(options.markNotSent
+            ? { mark_not_sent: true }
+            : options.markWaitingImported
+              ? { mark_waiting_imported: true }
+              : { entries }),
           ...(options.changeRefused ? { change_refused: true } : {}),
         },
         { companyId },

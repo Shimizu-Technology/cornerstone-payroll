@@ -67,7 +67,8 @@ function makeDetail(exportStatus: ExportStatus, journalNumber: string | null): P
           export_status: exportStatus,
           export_count: exportStatus === 'not_exported' ? 0 : 1,
           latest_export: null,
-        },
+          seen_token: `tok-${exportStatus}`,
+        } as PaydayDetail['entries'][number]['signed'],
       },
     ],
     summaries: [
@@ -124,8 +125,7 @@ describe('PaydayReview withdraw warnings', () => {
     expect(confirmBtn.disabled).toBe(false);
     fireEvent.click(confirmBtn);
     await waitFor(() => expect(withdraw).toHaveBeenCalledWith(501, 'Updating account', {
-      expectedExportStatus: 'downloaded',
-      expectedJournalNumber: 'PR-0001',
+      seenToken: 'tok-downloaded',
       acknowledgeImported: false,
       acknowledgeExported: true,
     }));

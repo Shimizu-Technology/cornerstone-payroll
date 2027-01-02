@@ -195,9 +195,10 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
   it "lets only one of two people downloading at once take the same entry as new, and only one retry a refusal" do
     period = simple_books_run
     copy = sign_books_entry!(period)
+    initial_token = Books::Exports.summary_for(@company, [ copy.id ]).fetch(copy.id).fetch(:seen_token)
 
     results = together(*[ @actor, @second ].map do |user|
-      -> { Books::Exports.export!(user: user, company: @company, edition: "quickbooks_online", signed_entry_ids: [ copy.id ]) }
+      -> { Books::Exports.export!(user: user, company: @company, edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: initial_token } ]) }
     end)
     winner = results.grep(Books::Exports::Download).sole
     loser = results.grep(Books::Exports::AlreadyExported).sole
@@ -209,8 +210,9 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
       user: @actor, company: @company, batch_id: winner.batch.id,
       entries: [ { signed_entry_id: copy.id, status: "refused", note: "Account mismatch" } ]
     )
+    refused_token = Books::Exports.summary_for(@company, [ copy.id ]).fetch(copy.id).fetch(:seen_token)
     retry_results = together(*[ @actor, @second ].map do |user|
-      -> { Books::Exports.export!(user: user, company: @company, edition: "quickbooks_online", signed_entry_ids: [ copy.id ], retry_batch_id: winner.batch.id) }
+      -> { Books::Exports.export!(user: user, company: @company, edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: refused_token } ], retry_batch_id: winner.batch.id) }
     end)
     expect(retry_results.grep(Books::Exports::Download).size).to eq(1)
     expect(retry_results.grep(Books::Exports::AlreadyExported).size).to eq(1)
@@ -220,11 +222,12 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
   it "returns no file and names the payday when payroll changes while export waits for the lock" do
     period = simple_books_run(0) # pay_date 2026-01-08
     copy = sign_books_entry!(period)
+    initial_token = Books::Exports.summary_for(@company, [ copy.id ]).fetch(copy.id).fetch(:seen_token)
     exporting = nil
     ActiveRecord::Base.transaction do
       ActiveRecord::Base.connection.execute("SELECT pg_advisory_xact_lock(hashtextextended('books:#{@company.id}', 0))")
       exporting = start_blocked do
-        Books::Exports.export!(user: @actor, company: @company, edition: "quickbooks_online", signed_entry_ids: [ copy.id ])
+        Books::Exports.export!(user: @actor, company: @company, edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: initial_token } ])
       end
       period.payroll_items.sole.payroll_item_earnings.sole.update_columns(category: "overtime")
     end

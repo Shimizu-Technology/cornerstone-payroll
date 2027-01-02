@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import type { BooksExportsResponse, ConfirmedRepeatItem, ExportBatch, ExportableEntry, PaydayDetail, QuickBooksEdition, StaffImportOutcome } from '../src/services/books';
+import type { BooksExportsResponse, ExportBatch, ExportEntryRequest, ExportableEntry, PaydayDetail, QuickBooksEdition, StaffImportOutcome } from '../src/services/books';
 import recorded from './fixtures/accounting-entries.json' with { type: 'json' };
 
 const books = '/admin/books';
@@ -40,14 +40,14 @@ function initialEntries(): ExportableEntry[] {
       id: 701, pay_period_id: recorded.signed.detail.pay_period_id, pay_date: '2026-01-08', start_date: '2026-01-01', end_date: '2026-01-07',
       run_type: null, kind: 'payday', source_id: recorded.signed.detail.pay_period_id, date: '2026-01-08',
       debit_cents: 10_000, credit_cents: 10_000, signed_by: recorded.actor_name, signed_at: '2026-01-09T01:00:00Z',
-      person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+      person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null, seen_token: 'tok-701-v1',
       payroll_changed: false, prior_revision_exports: [], quickbooks_names: ['Sample Repairs'], missing_name_warnings: [], online_blockers: [], desktop_blockers: [],
     },
     {
       id: 702, pay_period_id: recorded.signed.detail.pay_period_id + 1, pay_date: '2026-01-15', start_date: '2026-01-08', end_date: '2026-01-14',
       run_type: 'bonus', kind: 'payday', source_id: recorded.signed.detail.pay_period_id + 1, date: '2026-01-15',
       debit_cents: 20_000, credit_cents: 20_000, signed_by: recorded.actor_name, signed_at: '2026-01-16T01:00:00Z',
-      person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+      person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null, seen_token: 'tok-702-v1',
       payroll_changed: false, prior_revision_exports: [], quickbooks_names: ['Sample Repairs'], missing_name_warnings: [], online_blockers: [], desktop_blockers: [],
     },
   ];
@@ -63,7 +63,7 @@ async function mockExportFlow(page: Page, options: {
   const entries = [...initialEntries(), ...(options.extraEntries ?? [])];
   const batches: ExportBatch[] = [];
   const olderBatches = options.olderBatches ?? [];
-  const downloads: { edition: QuickBooksEdition; signed_entry_ids: number[]; confirmed_repeats?: ConfirmedRepeatItem[]; retry_batch_id?: number }[] = [];
+  const downloads: { edition: QuickBooksEdition; entries: ExportEntryRequest[]; retry_batch_id?: number }[] = [];
   let withdrawAcknowledged = false;
 
   const baseDetail = structuredClone(recorded.void.detail) as unknown as PaydayDetail;
@@ -118,19 +118,21 @@ async function mockExportFlow(page: Page, options: {
     }
 
     if (path === `${books}/exports` && req.method() === 'POST') {
-      const body = req.postDataJSON();
+      const body = req.postDataJSON() as { edition: QuickBooksEdition; entries: ExportEntryRequest[]; retry_batch_id?: number };
       downloads.push(body);
       edition = body.edition;
-      const picked = entries.filter((item) => body.signed_entry_ids.includes(item.id));
+      const requestedIds = body.entries.map((e) => e.signed_entry_id);
+      const picked = entries.filter((item) => requestedIds.includes(item.id));
       const batchId = ++nextBatchId;
       const isIif = edition === 'quickbooks_desktop';
       const filename = isIif ? 'quickbooks-desktop-journals-2026-01-15.iif' : 'quickbooks-online-journals-2026-01-15.csv';
-      const isRepeat = Boolean(body.retry_batch_id || (body.confirmed_repeats?.length ?? 0) > 0);
+      const isRepeat = Boolean(body.retry_batch_id || body.entries.some((e) => e.confirmed));
       const batchEntries = picked.map((item, idx) => {
         const journalNo = item.journal_number ?? (item.id === 701 ? 'PR-0001' : item.id === 702 ? 'PR-0002' : 'PR-0003');
         item.journal_number = journalNo;
         item.export_status = 'downloaded';
         item.export_count += 1;
+        item.seen_token = `tok-${item.id}-b${batchId}`;
         item.latest_export = {
           batch_id: batchId, edition, by: recorded.actor_name, at: '2026-01-16T02:00:00Z',
           import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null,
@@ -143,13 +145,14 @@ async function mockExportFlow(page: Page, options: {
           credit_cents: item.credit_cents, re_export: isRepeat,
           re_export_reason: body.retry_batch_id ? 'retry_refused' : null,
           import_status: 'downloaded' as const, import_note: null, import_status_updated_by: null, import_status_updated_at: null,
+          seen_token: item.seen_token,
           can_retry: false,
         };
       });
       if (body.retry_batch_id) {
         const prev = batches.find((b) => b.id === body.retry_batch_id);
         prev?.entries.forEach((entry) => {
-          if (body.signed_entry_ids.includes(entry.signed_entry_id)) entry.can_retry = false;
+          if (requestedIds.includes(entry.signed_entry_id)) entry.can_retry = false;
         });
       }
       batches.unshift({
@@ -249,7 +252,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       await expect(page.getByText('Debits $300.00 · Credits $300.00')).toBeVisible();
       await page.getByRole('button', { name: /Download QuickBooks Online file/ }).click();
       await expect(page.getByText(/Downloaded quickbooks-online-journals-2026-01-15\.csv/)).toBeVisible();
-      expect(downloads[0]).toEqual({ edition: 'quickbooks_online', signed_entry_ids: [701, 702] });
+      expect(downloads[0]).toEqual({
+        edition: 'quickbooks_online',
+        entries: [
+          { signed_entry_id: 701, seen_token: 'tok-701-v1' },
+          { signed_entry_id: 702, seen_token: 'tok-702-v1' },
+        ],
+      });
 
       // Mark ONLY the second entry refused in the results dialog (nothing chosen by default, first stays waiting).
       await page.getByRole('button', { name: 'QuickBooks refused some' }).click();
@@ -273,7 +282,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
 
       await page.getByRole('button', { name: 'Retry 1 refused entry' }).click();
       await expect(page.getByText(/Downloaded quickbooks-desktop-journals-2026-01-15\.iif/)).toBeVisible();
-      expect(downloads[1]).toEqual({ edition: 'quickbooks_desktop', signed_entry_ids: [702], retry_batch_id: 901 });
+      expect(downloads[1]).toEqual({
+        edition: 'quickbooks_desktop',
+        entries: [{ signed_entry_id: 702, seen_token: 'tok-702-b901' }],
+        retry_batch_id: 901,
+      });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
     });
 
@@ -304,16 +317,16 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
             id: 703, pay_period_id: 503, pay_date: '2026-01-22', start_date: '2026-01-15', end_date: '2026-01-21',
             run_type: null, kind: 'payday', source_id: 503, date: '2026-01-22',
             debit_cents: 15_000, credit_cents: 15_000, signed_by: recorded.actor_name, signed_at: '2026-01-23T01:00:00Z',
-            person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+            person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null, seen_token: 'tok-703-v1',
             payroll_changed: false,
-            prior_revision_exports: [{ signed_entry_id: 699, journal_number: 'PR-0001', import_status: 'downloaded', by: recorded.actor_name, at: '2026-01-22T01:00:00Z' }],
+            prior_revision_exports: [{ signed_entry_id: 699, journal_number: 'PR-0001', import_status: 'downloaded', all_refused: false, by: recorded.actor_name, at: '2026-01-22T01:00:00Z' }],
             missing_name_warnings: [], desktop_blockers: [],
           },
           {
             id: 704, pay_period_id: 504, pay_date: '2026-01-29', start_date: '2026-01-22', end_date: '2026-01-28',
             run_type: null, kind: 'payday', source_id: 504, date: '2026-01-29',
             debit_cents: 12_000, credit_cents: 12_000, signed_by: recorded.actor_name, signed_at: '2026-01-30T01:00:00Z',
-            person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+            person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null, seen_token: 'tok-704-v1',
             payroll_changed: true, prior_revision_exports: [], missing_name_warnings: [], desktop_blockers: [],
           },
         ],
@@ -327,7 +340,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
 
       // Re-signed entry 703 names PR-0001 and requires its own confirmation checkbox.
       await checkboxes.nth(2).check();
-      await expect(page.getByText(/Delete or reverse PR-0001 in QuickBooks first/).first()).toBeVisible();
+      await expect(page.getByText(/never marked.*PR-0001/i).first()).toBeVisible();
       const downloadBtn = page.getByRole('button', { name: /Download QuickBooks Online file/ });
       await expect(downloadBtn).toBeDisabled();
       await page.getByLabel(/Yes, include Jan 22, 2026 payday.*PR-0001/).check();
@@ -335,12 +348,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       await downloadBtn.click();
       expect(downloads[0]).toEqual({
         edition: 'quickbooks_online',
-        signed_entry_ids: [703],
-        confirmed_repeats: [{
+        entries: [{
           signed_entry_id: 703,
-          latest_batch_id: null,
-          export_status: 'not_exported',
-          prior_journal_numbers: ['PR-0001'],
+          seen_token: 'tok-703-v1',
+          confirmed: true,
         }],
       });
 

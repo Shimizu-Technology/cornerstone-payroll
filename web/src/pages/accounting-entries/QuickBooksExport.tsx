@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { formatDate } from '@/lib/display-date';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import type {
-  BooksApi, ConfirmedRepeatItem, ExportBatch, ExportBatchEntry, ExportableEntry, ImportStatusUpdateItem, QuickBooksEdition, StaffImportOutcome,
+  BooksApi, ExportBatch, ExportBatchEntry, ExportEntryRequest, ExportableEntry, ImportStatusUpdateItem, QuickBooksEdition, StaffImportOutcome,
 } from '@/services/books';
 import { entryName, errorMessage, field, money, panel, signerDate, target, useBooksLoad, useBooksSave, withRunType } from './review';
 
@@ -42,7 +42,75 @@ export function QuickBooksExport({ api, support, readOnly }: {
   support: boolean;
   readOnly: boolean;
 }) {
-  const load = useCallback((signal: AbortSignal) => api.exports(signal), [api]);
+  // Refs mirror tick-time tokens so any reload (from "I imported this", "Save results",
+  // "Not sent", or a failed download) immediately unticks rows whose seen_token changed.
+  const selectedIdsRef = useRef<number[]>([]);
+  const savedTokensRef = useRef<Record<number, string>>({});
+  const confirmedTokensRef = useRef<Record<number, string>>({});
+  const knownEntriesRef = useRef<Map<number, ExportableEntry>>(new Map());
+
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [savedTokens, setSavedTokens] = useState<Record<number, string>>({});
+  const [confirmedTokens, setConfirmedTokens] = useState<Record<number, string>>({});
+  const [changedNotices, setChangedNotices] = useState<Record<number, string>>({});
+
+  const reconcileTicksAgainst = useCallback((freshEntries: ExportableEntry[]) => {
+    const freshById = new Map(freshEntries.map((entry) => [entry.id, entry]));
+    const ticked = selectedIdsRef.current;
+    if (ticked.length === 0) {
+      knownEntriesRef.current = freshById;
+      return;
+    }
+
+    const dropped = new Set<number>();
+    const nextNotes: Record<number, string> = {};
+    for (const id of ticked) {
+      const fresh = freshById.get(id);
+      const savedToken = savedTokensRef.current[id];
+      const confirmedToken = confirmedTokensRef.current[id];
+      const freshToken = fresh?.seen_token ?? '';
+      const tokenChanged = !fresh
+        || (savedToken !== undefined && freshToken !== savedToken)
+        || (confirmedToken !== undefined && freshToken !== confirmedToken);
+
+      if (tokenChanged) {
+        dropped.add(id);
+        const refEntry = fresh ?? knownEntriesRef.current.get(id);
+        const title = refEntry ? exportEntryTitle(refEntry) : `Entry #${id}`;
+        nextNotes[id] = `This changed since you ticked it: ${title} (${describeChangedEntry(fresh)}).`;
+      }
+    }
+
+    knownEntriesRef.current = freshById;
+    if (dropped.size === 0) return;
+
+    const nextSelected = ticked.filter((id) => !dropped.has(id));
+    const nextSaved: Record<number, string> = {};
+    for (const [key, value] of Object.entries(savedTokensRef.current)) {
+      if (!dropped.has(Number(key))) nextSaved[Number(key)] = value;
+    }
+    const nextConfirmed: Record<number, string> = {};
+    for (const [key, value] of Object.entries(confirmedTokensRef.current)) {
+      if (!dropped.has(Number(key))) nextConfirmed[Number(key)] = value;
+    }
+
+    selectedIdsRef.current = nextSelected;
+    savedTokensRef.current = nextSaved;
+    confirmedTokensRef.current = nextConfirmed;
+    setSelectedIds(nextSelected);
+    setSavedTokens(nextSaved);
+    setConfirmedTokens(nextConfirmed);
+    setChangedNotices((old) => ({ ...old, ...nextNotes }));
+  }, []);
+
+  const load = useCallback(async (signal: AbortSignal) => {
+    const response = await api.exports(signal);
+    if (!signal.aborted) {
+      reconcileTicksAgainst(response.signed_entries);
+    }
+    return response;
+  }, [api, reconcileTicksAgainst]);
+
   const { data, error, loading, reload } = useBooksLoad(load, 'Could not load QuickBooks files. Try again.');
   // Track the last successfully saved edition separately from optimistic selection
   // so a failed switch rolls back to the actual saved edition, not stale initial data.
@@ -50,8 +118,6 @@ export function QuickBooksExport({ api, support, readOnly }: {
   const [editionOverride, setEditionOverride] = useState<QuickBooksEdition | null>(null);
   const [editionNote, setEditionNote] = useState('');
   const [filter, setFilter] = useState<FilterChip>('ready');
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [confirmedRepeatIds, setConfirmedRepeatIds] = useState<number[]>([]);
   const [selectionLimitNote, setSelectionLimitNote] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [refusalBatch, setRefusalBatch] = useState<ExportBatch | null>(null);
@@ -116,10 +182,14 @@ export function QuickBooksExport({ api, support, readOnly }: {
     [selectedEntries],
   );
 
-  const activeConfirmedRepeats = useMemo(() => {
-    const repeatSet = new Set(repeatSelected.map((entry) => entry.id));
-    return confirmedRepeatIds.filter((id) => repeatSet.has(id));
-  }, [repeatSelected, confirmedRepeatIds]);
+  const activeConfirmedRepeats = useMemo(() => (
+    repeatSelected
+      .filter((entry) => (
+        confirmedTokens[entry.id] !== undefined
+        && confirmedTokens[entry.id] === (savedTokens[entry.id] ?? entry.seen_token ?? '')
+      ))
+      .map((entry) => entry.id)
+  ), [repeatSelected, confirmedTokens, savedTokens]);
 
   const allRepeatsConfirmed = repeatSelected.every((entry) => activeConfirmedRepeats.includes(entry.id));
 
@@ -141,6 +211,23 @@ export function QuickBooksExport({ api, support, readOnly }: {
   const totalDebitCents = selectedEntries.reduce((sum, entry) => sum + entry.debit_cents, 0);
   const totalCreditCents = selectedEntries.reduce((sum, entry) => sum + entry.credit_cents, 0);
 
+  const applySelection = (
+    nextSelected: number[],
+    nextSaved: Record<number, string>,
+    nextConfirmed: Record<number, string>,
+  ) => {
+    selectedIdsRef.current = nextSelected;
+    savedTokensRef.current = nextSaved;
+    confirmedTokensRef.current = nextConfirmed;
+    setSelectedIds(nextSelected);
+    setSavedTokens(nextSaved);
+    setConfirmedTokens(nextConfirmed);
+  };
+
+  const clearSelection = () => {
+    applySelection([], {}, {});
+  };
+
   const chooseEdition = (next: QuickBooksEdition) => {
     if (!canChangeEdition || next === edition) return;
     const previousSaved = effectiveSavedEdition;
@@ -161,24 +248,50 @@ export function QuickBooksExport({ api, support, readOnly }: {
     );
   };
 
-  const toggleEntry = (id: number) => {
+  const toggleEntry = (entry: ExportableEntry) => {
+    const id = entry.id;
     setNotice(null);
     setSelectionLimitNote(null);
-    setSelectedIds((old) => {
-      if (old.includes(id)) {
-        setConfirmedRepeatIds((prev) => prev.filter((item) => item !== id));
-        return old.filter((item) => item !== id);
-      }
-      if (activeSelected.length >= maxEntries) {
-        setSelectionLimitNote(`Up to ${maxEntries} entries can go in one download. Download these ${maxEntries} first, then select the rest.`);
-        return old;
-      }
-      return [...old, id];
+    setChangedNotices((old) => {
+      if (!(id in old)) return old;
+      const copy = { ...old };
+      delete copy[id];
+      return copy;
     });
+
+    const current = selectedIdsRef.current;
+    if (current.includes(id)) {
+      const nextSelected = current.filter((item) => item !== id);
+      const nextSaved = { ...savedTokensRef.current };
+      const nextConfirmed = { ...confirmedTokensRef.current };
+      delete nextSaved[id];
+      delete nextConfirmed[id];
+      applySelection(nextSelected, nextSaved, nextConfirmed);
+      return;
+    }
+
+    if (activeSelected.length >= maxEntries) {
+      setSelectionLimitNote(`Up to ${maxEntries} entries can go in one download. Download these ${maxEntries} first, then select the rest.`);
+      return;
+    }
+
+    // Save the seen_token at the moment the person ticks this entry.
+    const nextSelected = [...current, id];
+    const nextSaved = { ...savedTokensRef.current, [id]: entry.seen_token ?? '' };
+    applySelection(nextSelected, nextSaved, confirmedTokensRef.current);
   };
 
-  const toggleConfirmRepeat = (id: number) => {
-    setConfirmedRepeatIds((old) => (old.includes(id) ? old.filter((item) => item !== id) : [...old, id]));
+  const toggleConfirmRepeat = (entry: ExportableEntry) => {
+    const id = entry.id;
+    const nextConfirmed = { ...confirmedTokensRef.current };
+    if (id in nextConfirmed) {
+      delete nextConfirmed[id];
+    } else {
+      // Save the token at the moment the person ticks the confirmation.
+      nextConfirmed[id] = savedTokensRef.current[id] ?? entry.seen_token ?? '';
+    }
+    confirmedTokensRef.current = nextConfirmed;
+    setConfirmedTokens(nextConfirmed);
   };
 
   const selectAllVisible = () => {
@@ -186,19 +299,39 @@ export function QuickBooksExport({ api, support, readOnly }: {
     setSelectionLimitNote(null);
     const ids = visibleSelectable.map((entry) => entry.id);
     if (allShownSelected) {
-      setSelectedIds((old) => old.filter((id) => !ids.includes(id)));
-      setConfirmedRepeatIds((old) => old.filter((id) => !ids.includes(id)));
-    } else {
-      const merged = Array.from(new Set([...activeSelected, ...ids]));
-      if (merged.length > maxEntries) {
-        setSelectedIds(merged.slice(0, maxEntries));
-        setSelectionLimitNote(
-          `Selected the first ${maxEntries} entries (the limit per download). Download these ${maxEntries} first, then select the remaining ${merged.length - maxEntries}.`,
-        );
-      } else {
-        setSelectedIds(merged);
+      const drop = new Set(ids);
+      const nextSelected = selectedIdsRef.current.filter((id) => !drop.has(id));
+      const nextSaved = { ...savedTokensRef.current };
+      const nextConfirmed = { ...confirmedTokensRef.current };
+      for (const id of ids) {
+        delete nextSaved[id];
+        delete nextConfirmed[id];
+      }
+      applySelection(nextSelected, nextSaved, nextConfirmed);
+      return;
+    }
+
+    const merged = Array.from(new Set([...activeSelected, ...ids]));
+    const picked = merged.length > maxEntries ? merged.slice(0, maxEntries) : merged;
+    if (merged.length > maxEntries) {
+      setSelectionLimitNote(
+        `Selected the first ${maxEntries} entries (the limit per download). Download these ${maxEntries} first, then select the remaining ${merged.length - maxEntries}.`,
+      );
+    }
+    const visibleById = new Map(visibleSelectable.map((entry) => [entry.id, entry]));
+    const nextSaved = { ...savedTokensRef.current };
+    for (const id of picked) {
+      if (!(id in nextSaved)) {
+        const entry = visibleById.get(id);
+        if (entry) nextSaved[id] = entry.seen_token ?? '';
       }
     }
+    setChangedNotices((old) => {
+      const copy = { ...old };
+      for (const id of picked) delete copy[id];
+      return copy;
+    });
+    applySelection(picked, nextSaved, confirmedTokensRef.current);
   };
 
   const refreshAll = async () => {
@@ -242,8 +375,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
   };
 
   const download = (request: {
-    signed_entry_ids: number[];
-    confirmed_repeats?: ConfirmedRepeatItem[];
+    entries: ExportEntryRequest[];
     retry_batch_id?: number;
   }) => {
     void run(async () => {
@@ -253,14 +385,14 @@ export function QuickBooksExport({ api, support, readOnly }: {
         const fallbackName = edition === 'quickbooks_desktop' ? 'quickbooks-desktop-journals.iif' : 'quickbooks-online-journals.csv';
         const filename = result.filename || fallbackName;
         triggerBrowserDownload(result.blob, filename);
-        setSelectedIds([]);
-        setConfirmedRepeatIds([]);
+        clearSelection();
+        setChangedNotices({});
         setSelectionLimitNote(null);
         setSavedEdition(edition);
         setEditionOverride(null);
         await refreshAll();
         setNotice({
-          text: `Downloaded ${filename} (${request.signed_entry_ids.length} ${request.signed_entry_ids.length === 1 ? 'entry' : 'entries'}). Follow the steps below to import it, then mark the result under Recent downloads.`,
+          text: `Downloaded ${filename} (${request.entries.length} ${request.entries.length === 1 ? 'entry' : 'entries'}). Follow the steps below to import it, then mark the result under Recent downloads.`,
         });
         statusRef.current?.focus();
       } catch (problem) {
@@ -271,10 +403,17 @@ export function QuickBooksExport({ api, support, readOnly }: {
             : [];
           if (affectedIds.length > 0) {
             const drop = new Set(affectedIds);
-            setSelectedIds((old) => old.filter((id) => !drop.has(id)));
-            setConfirmedRepeatIds((old) => old.filter((id) => !drop.has(id)));
+            const nextSelected = selectedIdsRef.current.filter((id) => !drop.has(id));
+            const nextSaved = { ...savedTokensRef.current };
+            const nextConfirmed = { ...confirmedTokensRef.current };
+            for (const id of affectedIds) {
+              delete nextSaved[id];
+              delete nextConfirmed[id];
+            }
+            applySelection(nextSelected, nextSaved, nextConfirmed);
           } else {
-            setConfirmedRepeatIds([]);
+            confirmedTokensRef.current = {};
+            setConfirmedTokens({});
           }
         }
         setNotice({ text: errorMessage(problem, 'Could not build the QuickBooks file. Try again.'), error: true });
@@ -305,6 +444,23 @@ export function QuickBooksExport({ api, support, readOnly }: {
     });
   };
 
+  const markBatchNotSent = (batch: ExportBatch) => {
+    void run(async () => {
+      setNotice(null);
+      try {
+        const updated = await api.updateImportStatus(batch.id, [], { markNotSent: true });
+        setOlderBatches((old) => old.map((item) => (item.id === batch.id ? updated.batch : item)));
+        await reload();
+        setNotice({
+          text: `Marked ${batch.filename} as not sent. Those entries can be downloaded fresh above.`,
+        });
+        statusRef.current?.focus();
+      } catch (problem) {
+        setNotice({ text: errorMessage(problem, 'Could not mark this file as not sent. Try again.'), error: true });
+      }
+    });
+  };
+
   const savePartialStatus = async (batch: ExportBatch, updates: ImportStatusUpdateItem[]) => {
     await run(async () => {
       setDialogError(null);
@@ -331,6 +487,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
   };
 
   const activeMeta = editionMeta(edition);
+  const changedNoticeList = Object.entries(changedNotices);
 
   return (
     <div className="space-y-4">
@@ -373,7 +530,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
         </div>
 
         <p className="mt-2 text-sm text-gray-600">
-          Cornerstone fills the Name column only on Accounts Receivable and Accounts Payable accounts (named Accounts Receivable, Accounts Payable, A/R, or A/P).
+          Cornerstone fills the Name column only on Accounts Receivable and Accounts Payable accounts (named Accounts Receivable, Accounts Payable, A/R, or A/P). Renaming a person or business changes the name in later files.
         </p>
 
         <div role="group" aria-label="Filter signed entries"
@@ -418,6 +575,14 @@ export function QuickBooksExport({ api, support, readOnly }: {
           </p>
         )}
 
+        {changedNoticeList.length > 0 && (
+          <div role="alert" className="mt-3 space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+            {changedNoticeList.map(([id, text]) => (
+              <p key={id}>{text}</p>
+            ))}
+          </div>
+        )}
+
         {payrollChangedEntries.length > 0 && (
           <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
             Payroll changed after signing for {payrollChangedEntries.map((entry) => exportEntryTitle(entry)).join(', ')}. Those entries can’t be ticked — open Paydays to withdraw them and sign the new ones.
@@ -454,7 +619,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
                       type="checkbox"
                       checked={checked}
                       disabled={disabled}
-                      onChange={() => toggleEntry(entry.id)}
+                      onChange={() => toggleEntry(entry)}
                       className="mt-1 size-5 shrink-0 rounded border-gray-400"
                     />
                     <span className="min-w-0 flex-1 space-y-1 break-words text-sm">
@@ -554,7 +719,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
                           <input
                             type="checkbox"
                             checked={isConfirmed}
-                            onChange={() => toggleConfirmRepeat(entry.id)}
+                            onChange={() => toggleConfirmRepeat(entry)}
                             className="mt-1 size-5 shrink-0 rounded border-amber-700"
                           />
                           <span className="min-w-0 break-words">
@@ -579,19 +744,13 @@ export function QuickBooksExport({ api, support, readOnly }: {
                   || !allRepeatsConfirmed
                 }
                 onClick={() => {
-                  const confirmedRepeats: ConfirmedRepeatItem[] = repeatSelected
-                    .filter((entry) => activeConfirmedRepeats.includes(entry.id))
-                    .map((entry) => ({
-                      signed_entry_id: entry.id,
-                      latest_batch_id: entry.latest_export?.batch_id ?? null,
-                      export_status: entry.export_status,
-                      prior_journal_numbers: Array.from(
-                        new Set((entry.prior_revision_exports ?? []).map((item) => item.journal_number)),
-                      ).sort(),
-                    }));
+                  const confirmedSet = new Set(activeConfirmedRepeats);
                   download({
-                    signed_entry_ids: selectedEntries.map((entry) => entry.id),
-                    ...(confirmedRepeats.length > 0 ? { confirmed_repeats: confirmedRepeats } : {}),
+                    entries: selectedEntries.map((entry) => ({
+                      signed_entry_id: entry.id,
+                      seen_token: savedTokens[entry.id] ?? '',
+                      ...(confirmedSet.has(entry.id) ? { confirmed: true } : {}),
+                    })),
                   });
                 }}
               >
@@ -620,7 +779,9 @@ export function QuickBooksExport({ api, support, readOnly }: {
               <ul className="mt-3 divide-y divide-gray-200">
                 {allBatches.map((batch) => {
                   const sentEntries = batch.entries.filter((entry) => entry.import_status !== 'not_sent');
+                  const allNotSent = batch.entries.length > 0 && sentEntries.length === 0;
                   const waitingEntries = sentEntries.filter((entry) => entry.import_status === 'downloaded');
+                  const allWaiting = batch.entries.length > 0 && waitingEntries.length === batch.entries.length;
                   const refusedEntries = sentEntries.filter((entry) => entry.import_status === 'refused');
                   const retryable = sentEntries.filter((entry) => entry.can_retry);
                   return (
@@ -629,7 +790,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
                         <div className="min-w-0 space-y-1 break-words">
                           <p className="font-semibold text-gray-950">{batch.filename}</p>
                           <p className="text-sm text-gray-600">
-                            {editionMeta(batch.edition).label} · Downloaded {formatGuamDateTimeShort(batch.downloaded_at)} by {batch.downloaded_by}
+                            {editionMeta(batch.edition).label} · {allNotSent ? 'Started' : 'Downloaded'} {formatGuamDateTimeShort(batch.downloaded_at)} by {batch.downloaded_by}
                           </p>
                           <p className="text-sm tabular-nums text-gray-700">
                             {batch.entry_count} {batch.entry_count === 1 ? 'entry' : 'entries'}
@@ -655,12 +816,20 @@ export function QuickBooksExport({ api, support, readOnly }: {
                             >
                               QuickBooks refused some
                             </Button>
+                            {allWaiting && (
+                              <Button variant="ghost" className={target} disabled={saving} onClick={() => markBatchNotSent(batch)}>
+                                Not sent
+                              </Button>
+                            )}
                             {retryable.length > 0 && (
                               <Button
                                 className={target}
                                 disabled={saving}
                                 onClick={() => download({
-                                  signed_entry_ids: retryable.map((entry) => entry.signed_entry_id),
+                                  entries: retryable.map((entry) => ({
+                                    signed_entry_id: entry.signed_entry_id,
+                                    seen_token: entry.seen_token ?? '',
+                                  })),
                                   retry_batch_id: batch.id,
                                 })}
                               >
@@ -670,6 +839,12 @@ export function QuickBooksExport({ api, support, readOnly }: {
                           </div>
                         )}
                       </div>
+
+                      {canDownload && allWaiting && (
+                        <p className="text-xs text-gray-600">
+                          If you didn’t get this file, choose Not sent.
+                        </p>
+                      )}
 
                       {refusedEntries.length > 0 && (
                         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
@@ -862,18 +1037,41 @@ function ImportOutcomeDialog({ batch, saving, errorText, onClose, onSave }: {
   );
 }
 
+function describeChangedEntry(entry: ExportableEntry | undefined) {
+  if (!entry) return 'it is no longer available';
+  const priorImported = (entry.prior_revision_exports ?? []).find((item) => item.import_status === 'imported');
+  if (entry.export_status === 'imported') {
+    return `now marked imported (${entry.journal_number ?? 'in QuickBooks'})`;
+  }
+  if (priorImported) {
+    return `earlier version ${priorImported.journal_number} is now marked imported`;
+  }
+  if (entry.export_status === 'downloaded') {
+    return `now downloaded (${entry.journal_number ?? 'in a file'})${entry.latest_export?.by ? ` by ${entry.latest_export.by}` : ''}`;
+  }
+  if (entry.export_status === 'refused') {
+    return `now marked refused (${entry.journal_number ?? 'in a file'})`;
+  }
+  return 'download status changed';
+}
+
 function needsRepeatConfirmation(entry: ExportableEntry) {
   return entry.export_status !== 'not_exported' || (entry.prior_revision_exports?.length ?? 0) > 0;
 }
 
+function allPriorDownloadsRefused(priorRevs: NonNullable<ExportableEntry['prior_revision_exports']>) {
+  return priorRevs.length > 0 && priorRevs.every((item) => item.all_refused ?? item.import_status === 'refused');
+}
+
 function priorRevisionSummary(priorRevs: NonNullable<ExportableEntry['prior_revision_exports']>) {
   const nums = Array.from(new Set(priorRevs.map((item) => item.journal_number))).join(', ');
-  if (priorRevs.every((item) => item.import_status === 'refused')) {
+  if (allPriorDownloadsRefused(priorRevs)) {
     return `Earlier signed version (${nums}) was marked refused and shouldn’t be in QuickBooks. Take a look before including this version.`;
   }
-  const anyImported = priorRevs.some((item) => item.import_status === 'imported');
-  const statusDetail = anyImported ? 'marked imported' : 'import status not marked';
-  return `Earlier signed version (${nums}, ${statusDetail}) was in a QuickBooks file. Delete or reverse ${nums} in QuickBooks first.`;
+  if (priorRevs.some((item) => item.import_status === 'imported')) {
+    return `Earlier signed version (${nums}, marked imported) was in a QuickBooks file. Delete or reverse ${nums} in QuickBooks first.`;
+  }
+  return `Earlier signed version (${nums}) had at least one download that was never marked. Check QuickBooks and delete or reverse ${nums} if it was imported.`;
 }
 
 function repeatConfirmationText(
@@ -890,7 +1088,7 @@ function repeatConfirmationText(
     return `Yes, include ${title} (${num}) again — QuickBooks Desktop does not block duplicate journal numbers, so I checked QuickBooks first.`;
   }
   const nums = Array.from(new Set(priorRevs.map((item) => item.journal_number))).join(', ');
-  if (priorRevs.every((item) => item.import_status === 'refused')) {
+  if (allPriorDownloadsRefused(priorRevs)) {
     return `Yes, include ${title} — earlier journal ${nums} was marked refused and I checked that it is not in QuickBooks.`;
   }
   return `Yes, include ${title} — I deleted or reversed earlier journal ${nums} in QuickBooks (or confirmed it was not imported).`;

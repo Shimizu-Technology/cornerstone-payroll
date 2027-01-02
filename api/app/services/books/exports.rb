@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
+require "digest"
+require "json"
+
 module Books
   # Coordinates QuickBooks file exports: remembers each client's edition,
   # verifies live payroll before and after writing, assigns stable per-client
-  # journal numbers, prevents concurrent double-downloads as new, validates
-  # state-bound repeat confirmations under lock, tracks prior exported
-  # revisions across withdraw/re-sign cycles, records every download, and
-  # tracks per-entry import outcomes.
+  # journal numbers, guards every download/retry/withdrawal with one seen_token
+  # digest recomputed under lock, tracks prior exported revisions across
+  # withdraw/re-sign cycles, records every download, and tracks per-entry
+  # import outcomes.
   module Exports
     MAX_ENTRIES_PER_EXPORT = 50
     SIGNED_ENTRIES_PAGE_SIZE = 50
@@ -57,13 +60,14 @@ module Books
       edition = setting&.edition || BooksExportSetting::DEFAULT_EDITION
 
       standing, has_more_entries = load_standing_entries_page(company)
-      serialized, periods, names = serialize_standing_entries(company:, user:, standing:)
+      serialized, periods, names, states = serialize_standing_entries(company:, user:, standing:)
       standing_ids = standing.map(&:id)
       batches, has_more_batches = load_batches_page(
         company,
         known_periods: periods,
         known_names: names,
-        known_standing_ids: standing_ids
+        known_standing_ids: standing_ids,
+        known_states: states
       )
 
       {
@@ -87,15 +91,14 @@ module Books
       end
     end
 
-    def export!(user:, company:, edition:, signed_entry_ids:, confirmed_repeats: [], retry_batch_id: nil)
+    def export!(user:, company:, edition:, entries: nil, signed_entry_ids: nil, retry_batch_id: nil)
       edition = edition.to_s
       raise Write::Invalid, "Choose QuickBooks Online or QuickBooks Desktop." unless BooksExportSetting::EDITIONS.include?(edition)
 
-      ids = Array(signed_entry_ids).map { |value| Integer(value, exception: false) }.compact.uniq
+      requested = parse_export_entries(entries: entries, signed_entry_ids: signed_entry_ids)
+      ids = requested.keys
       raise Write::Invalid, "Choose at least one signed entry to download." if ids.empty?
       raise Write::Invalid, "Choose at most #{MAX_ENTRIES_PER_EXPORT} entries at a time." if ids.size > MAX_ENTRIES_PER_EXPORT
-
-      confirmed_by_id = parse_confirmed_repeats(confirmed_repeats)
 
       copies = BooksSignedEntry.where(company_id: company.id, id: ids).includes(:event).to_a
       if copies.size != ids.size
@@ -126,7 +129,7 @@ module Books
           company: locked,
           copies: ordered_copies,
           periods: periods,
-          confirmed_by_id: confirmed_by_id,
+          requested: requested,
           retry_batch_id: retry_batch_id
         )
         journal_numbers = assign_journal_numbers!(locked, ordered_ids)
@@ -196,7 +199,10 @@ module Books
       download
     end
 
-    def update_import_status!(user:, company:, batch_id:, entries: [], mark_waiting_imported: false, change_refused: false)
+    def update_import_status!(user:, company:, batch_id:, entries: [], mark_waiting_imported: false, mark_not_sent: false, change_refused: false)
+      if mark_not_sent
+        return mark_batch_not_sent!(user: user, company: company, batch_id: batch_id)
+      end
       if mark_waiting_imported
         return mark_waiting_batch_imported!(user: user, company: company, batch_id: batch_id)
       end
@@ -287,6 +293,33 @@ module Books
       end
     end
 
+    def mark_batch_not_sent!(user:, company:, batch_id:)
+      Write.call(user: user, company: company) do |actor, locked, switch|
+        batch = BooksExportBatch.where(company_id: locked.id).includes(:batch_entries).find(batch_id)
+        unless batch.batch_entries.any? && batch.batch_entries.all? { |row| row.import_status == "downloaded" }
+          raise Write::Invalid, "Only a download where every entry is still waiting can be marked not sent."
+        end
+
+        now = Time.current
+        batch.batch_entries.each do |row|
+          row.update!(
+            import_status: "not_sent",
+            import_note: "Marked not sent — file was not received.",
+            import_status_updated_by: actor,
+            import_status_updated_by_name: actor.name,
+            import_status_updated_at: now
+          )
+        end
+
+        Write.audit!(actor, locked, switch, "books_export_batch#mark_not_sent", batch,
+          subject: "Marked #{batch.filename} not sent",
+          edition: batch.edition,
+          journal_numbers: batch.batch_entries.map(&:journal_number))
+
+        { batch: serialize_single_batch(locked, batch.reload) }
+      end
+    end
+
     def mark_unsent_after_second_read!(user:, company:, batch_id:, error:)
       note = if error.is_a?(PayrollChanged)
         "No file was sent: payroll changed while preparing the file."
@@ -311,32 +344,89 @@ module Books
       end
     end
 
-    # Bounded export summary for a set of signed_entry_ids (sent downloads only).
-    def summary_for(company, signed_entry_ids)
-      ids = Array(signed_entry_ids).compact.uniq
-      return {} if ids.empty?
+    # One authoritative state computation for a set of signed entries:
+    # computes each entry's export summary, every earlier revision's sent
+    # downloads, and one deterministic `seen_token` digest covering the entry's
+    # latest sent download id & marking, every sent download's marking, and
+    # every earlier version's journal number & marking.
+    def export_states_for(company, copies)
+      list = Array(copies).compact
+      return {} if list.empty?
 
-      numbers = BooksJournalNumber.where(company_id: company.id, signed_entry_id: ids).pluck(:signed_entry_id, :journal_number).to_h
+      ids = list.map(&:id).uniq
+      numbers = BooksJournalNumber.where(company_id: company.id, signed_entry_id: ids)
+        .pluck(:signed_entry_id, :journal_number).to_h
       rows_by_entry = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: ids)
         .includes(:export_batch)
         .order(:id)
         .group_by(&:signed_entry_id)
 
-      ids.index_with do |id|
-        rows = rows_by_entry[id] || []
-        latest = rows.last
-        status = if rows.empty?
+      identities = list.map { |copy| identity_key(copy) }.uniq
+      period_ids = list.map(&:pay_period_id).uniq
+      siblings = BooksSignedEntry.where(company_id: company.id, pay_period_id: period_ids)
+        .select(:id, :pay_period_id, :kind, :source_id)
+        .select { |sibling| identities.include?(identity_key(sibling)) }
+      siblings_by_identity = siblings.group_by { |sibling| identity_key(sibling) }
+
+      other_sibling_ids = siblings.map(&:id) - ids
+      rows_by_sibling = if other_sibling_ids.empty?
+        rows_by_entry
+      else
+        extra = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: other_sibling_ids)
+          .includes(:export_batch)
+          .order(:id)
+          .group_by(&:signed_entry_id)
+        rows_by_entry.merge(extra)
+      end
+
+      list.each_with_object({}) do |copy, out|
+        sent_rows = rows_by_entry[copy.id] || []
+        latest = sent_rows.last
+        status = if sent_rows.empty?
           "not_exported"
-        elsif rows.any? { |row| row.import_status == "imported" }
+        elsif sent_rows.any? { |row| row.import_status == "imported" }
           "imported"
         else
           latest.import_status
         end
 
-        {
-          journal_number: numbers[id],
+        prior_siblings = (siblings_by_identity[identity_key(copy)] || []).reject { |s| s.id == copy.id }.sort_by(&:id)
+        prior_raw_rows = []
+        prior_revisions = []
+        prior_siblings.each do |sibling|
+          s_rows = rows_by_sibling[sibling.id]
+          next if s_rows.blank?
+
+          prior_raw_rows.concat(s_rows)
+          s_latest = s_rows.last
+          all_refused = s_rows.all? { |row| row.import_status == "refused" }
+          imported_row = s_rows.find { |row| row.import_status == "imported" }
+          s_status = if imported_row
+            "imported"
+          elsif all_refused
+            "refused"
+          else
+            "downloaded"
+          end
+          prior_revisions << {
+            signed_entry_id: sibling.id,
+            journal_number: s_latest.journal_number,
+            import_status: s_status,
+            all_refused: all_refused,
+            by: s_latest.export_batch.downloaded_by_name,
+            updated_by: (imported_row || s_latest).import_status_updated_by_name,
+            at: s_latest.export_batch.created_at.iso8601
+          }
+        end
+        prior_revisions.sort_by! { |item| item[:at] }.reverse!
+
+        token = seen_token_for(entry_id: copy.id, sent_rows: sent_rows, prior_rows: prior_raw_rows)
+
+        out[copy.id] = {
+          journal_number: numbers[copy.id],
           export_status: status,
-          export_count: rows.size,
+          export_count: sent_rows.size,
+          seen_token: token,
           latest_export: latest && {
             batch_id: latest.export_batch_id,
             edition: latest.export_batch.edition,
@@ -347,49 +437,39 @@ module Books
             import_status_updated_by: latest.import_status_updated_by_name,
             import_status_updated_at: latest.import_status_updated_at&.iso8601,
             re_export: latest.re_export
-          }
+          },
+          sent_rows: sent_rows,
+          prior_revision_exports: prior_revisions
         }
       end
     end
 
-    # Bounded lookup of earlier signed revisions of the same (pay_period_id,
-    # kind, source_id) that were ever sent in a QuickBooks file.
-    def prior_revision_exports_for(company, copies)
-      return {} if copies.empty?
+    def seen_token_for(entry_id:, sent_rows:, prior_rows:)
+      latest = sent_rows.last
+      payload = {
+        v: 1,
+        entry_id: entry_id,
+        latest: latest ? [ latest.export_batch_id, latest.import_status ] : nil,
+        sent: sent_rows.map { |row| [ row.export_batch_id, row.id, row.import_status ] },
+        prior: prior_rows.map { |row| [ row.signed_entry_id, row.journal_number, row.id, row.import_status ] }
+      }
+      Digest::SHA256.hexdigest(JSON.generate(payload))[0, 24]
+    end
 
-      current_ids = copies.map(&:id)
-      identities = copies.map { |copy| identity_key(copy) }.uniq
-      period_ids = copies.map(&:pay_period_id).uniq
+    # Bounded export summary for a set of signed_entry_ids (sent downloads only).
+    def summary_for(company, signed_entry_ids)
+      ids = Array(signed_entry_ids).compact.uniq
+      return {} if ids.empty?
 
-      siblings = BooksSignedEntry.where(company_id: company.id, pay_period_id: period_ids)
-        .where.not(id: current_ids)
-        .select(:id, :pay_period_id, :kind, :source_id)
-        .select { |sibling| identities.include?(identity_key(sibling)) }
-      return {} if siblings.empty?
+      copies = BooksSignedEntry.where(company_id: company.id, id: ids)
+        .select(:id, :pay_period_id, :kind, :source_id).to_a
+      states = export_states_for(company, copies)
+      ids.index_with do |id|
+        state = states[id]
+        next { journal_number: nil, export_status: "not_exported", export_count: 0, latest_export: nil, seen_token: nil } unless state
 
-      sibling_ids = siblings.map(&:id)
-      rows_by_sibling = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: sibling_ids)
-        .includes(:export_batch)
-        .order(:id)
-        .group_by(&:signed_entry_id)
-
-      by_identity = Hash.new { |hash, key| hash[key] = [] }
-      siblings.each do |sibling|
-        rows = rows_by_sibling[sibling.id]
-        next if rows.blank?
-
-        latest = rows.last
-        status = rows.any? { |row| row.import_status == "imported" } ? "imported" : latest.import_status
-        by_identity[identity_key(sibling)] << {
-          signed_entry_id: sibling.id,
-          journal_number: latest.journal_number,
-          import_status: status,
-          by: latest.export_batch.downloaded_by_name,
-          at: latest.export_batch.created_at.iso8601
-        }
+        state.slice(:journal_number, :export_status, :export_count, :latest_export, :seen_token)
       end
-      by_identity.each_value { |list| list.sort_by! { |item| item[:at] }.reverse! }
-      by_identity
     end
 
     def identity_key(copy)
@@ -410,25 +490,24 @@ module Books
     end
 
     def serialize_standing_entries(company:, user:, standing:)
-      standing_ids = standing.map(&:id)
-      summaries = summary_for(company, standing_ids)
+      states = export_states_for(company, standing)
       periods = pay_period_info(company, standing.map(&:pay_period_id))
       names = EntryReview.names(company, standing.select { |copy| copy.kind == "paycheck_reversal" }.map(&:lines))
-      prior_revisions = prior_revision_exports_for(company, standing)
 
       # Never reread payroll for entries already marked imported in QuickBooks.
-      unimported = standing.reject { |copy| summaries[copy.id][:export_status] == "imported" }
+      unimported = standing.reject { |copy| states[copy.id][:export_status] == "imported" }
       changed_ids = user ? payroll_changed_ids(user: user, company: company, copies: unimported) : Set.new
       diagnostics = ExportReader.new(company: company).preflight(standing, periods: periods)
 
       serialized = standing.map do |copy|
+        state = states.fetch(copy.id)
         diag = diagnostics[copy.id] || {}
         signed_entry_json(
           copy,
           periods[copy.pay_period_id],
-          summaries[copy.id],
+          state.slice(:journal_number, :export_status, :export_count, :latest_export, :seen_token),
           names,
-          prior_revision_exports: prior_revisions.fetch(identity_key(copy), []),
+          prior_revision_exports: state[:prior_revision_exports].map { |item| item.except(:updated_by) },
           payroll_changed: changed_ids.include?(copy.id),
           quickbooks_names: diag[:quickbooks_names] || [],
           missing_name_warnings: diag[:missing_name_warnings] || [],
@@ -437,7 +516,7 @@ module Books
         )
       end
 
-      [ serialized, periods, names ]
+      [ serialized, periods, names, states ]
     end
 
     def payroll_changed_ids(user:, company:, copies:)
@@ -495,31 +574,52 @@ module Books
       raise PayrollChanged.new(message, entries: changed)
     end
 
-    def parse_confirmed_repeats(raw_items)
-      Array(raw_items).each_with_object({}) do |item, out|
-        next unless item.respond_to?(:to_h)
+    def parse_export_entries(entries:, signed_entry_ids:)
+      out = {}
+      if entries.present?
+        Array(entries).each do |item|
+          next unless item.respond_to?(:to_h)
 
-        hash = item.to_h.symbolize_keys
-        id = Integer(hash[:signed_entry_id], exception: false)
-        next unless id&.positive?
+          hash = item.to_h.symbolize_keys
+          id = Integer(hash[:signed_entry_id], exception: false)
+          next unless id&.positive?
 
-        batch_id = hash[:latest_batch_id].nil? || hash[:latest_batch_id].to_s.empty? ? nil : Integer(hash[:latest_batch_id], exception: false)
-        out[id] = {
-          latest_batch_id: batch_id,
-          export_status: hash[:export_status].to_s,
-          prior_journal_numbers: Array(hash[:prior_journal_numbers]).map(&:to_s).reject(&:empty?).uniq.sort
-        }
+          out[id] = {
+            seen_token: hash[:seen_token].to_s.strip.presence,
+            confirmed: ActiveModel::Type::Boolean.new.cast(hash[:confirmed]) == true
+          }
+        end
+      else
+        Array(signed_entry_ids).each do |value|
+          id = Integer(value, exception: false)
+          next unless id&.positive?
+
+          out[id] ||= { seen_token: nil, confirmed: false }
+        end
       end
+      out
     end
 
-    def classify_exports!(company:, copies:, periods:, confirmed_by_id:, retry_batch_id:)
+    def classify_exports!(company:, copies:, periods:, requested:, retry_batch_id:)
       signed_entry_ids = copies.map(&:id)
       copies_by_id = copies.index_by(&:id)
-      existing_by_entry = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: signed_entry_ids)
-        .includes(:export_batch)
-        .order(:id)
-        .group_by(&:signed_entry_id)
-      prior_revisions = prior_revision_exports_for(company, copies)
+      live_states = export_states_for(company, copies)
+
+      # Recompute and compare seen_token for EVERY requested entry under lock.
+      stale = []
+      signed_entry_ids.each do |id|
+        copy = copies_by_id.fetch(id)
+        label = payday_label(copy, periods[copy.pay_period_id])
+        state = live_states.fetch(id)
+        submitted_token = requested.fetch(id)[:seen_token]
+        next if submitted_token.present? && submitted_token == state[:seen_token]
+
+        stale << { id: id, message: stale_token_message(label: label, state: state) }
+      end
+      if stale.any?
+        message = "#{stale.map { |item| item[:message] }.join('; ')}. Reload and review before downloading again."
+        raise AlreadyExported.new(message, entries: stale.map { |item| item[:id] }, code: "stale_confirmation")
+      end
 
       if retry_batch_id.present?
         batch = BooksExportBatch.where(company_id: company.id).includes(:batch_entries).find(retry_batch_id)
@@ -528,15 +628,25 @@ module Books
         signed_entry_ids.index_with do |id|
           copy = copies_by_id.fetch(id)
           label = payday_label(copy, periods[copy.pay_period_id])
+          state = live_states.fetch(id)
           original = in_batch[id]
           unless original&.import_status == "refused"
             raise Write::Invalid, "Only entries marked refused in that download can be retried."
           end
 
-          all_rows = existing_by_entry.fetch(id, [])
+          all_rows = state[:sent_rows]
           if all_rows.any? { |row| row.import_status == "imported" }
             raise AlreadyExported.new(
-              "#{label} (#{original.journal_number}) is already marked imported in another download, so it can't be retried here.",
+              "#{label} (#{original.journal_number}) is already marked imported in another download, so it can't be retried here. Pick and confirm it from the list above if you still need a new file.",
+              entries: [ id ]
+            )
+          end
+
+          imported_prior = state[:prior_revision_exports].select { |item| item[:import_status] == "imported" }
+          if imported_prior.any?
+            nums = imported_prior.map { |item| item[:journal_number] }.uniq.join(", ")
+            raise AlreadyExported.new(
+              "#{label} can't be retried here because earlier version #{nums} is marked imported in QuickBooks. Pick and confirm it from the list above if you still need a new file.",
               entries: [ id ]
             )
           end
@@ -551,43 +661,18 @@ module Books
           [ true, "retry_refused" ]
         end
       else
-        stale = []
         unconfirmed = []
 
         result = signed_entry_ids.index_with do |id|
           copy = copies_by_id.fetch(id)
           label = payday_label(copy, periods[copy.pay_period_id])
-          prior_same = existing_by_entry[id] || []
+          state = live_states.fetch(id)
+          prior_same = state[:sent_rows]
           latest_same = prior_same.last
-          live_batch_id = latest_same&.export_batch_id
-          live_status = if prior_same.empty?
-            "not_exported"
-          elsif prior_same.any? { |row| row.import_status == "imported" }
-            "imported"
-          else
-            latest_same.import_status
-          end
-          prior_rev = prior_revisions.fetch(identity_key(copy), [])
-          live_prior_nums = prior_rev.map { |item| item[:journal_number] }.uniq.sort
+          prior_rev = state[:prior_revision_exports]
+          confirmed = requested.fetch(id)[:confirmed]
 
-          confirmation = confirmed_by_id[id]
-          if confirmation
-            if confirmation[:latest_batch_id] != live_batch_id ||
-                confirmation[:export_status] != live_status ||
-                confirmation[:prior_journal_numbers] != live_prior_nums
-              stale << {
-                id: id,
-                message: stale_confirmation_message(
-                  label: label,
-                  confirmation: confirmation,
-                  latest_same: latest_same,
-                  live_batch_id: live_batch_id,
-                  live_status: live_status,
-                  live_prior_nums: live_prior_nums
-                )
-              }
-            end
-          elsif prior_same.any?
+          if !confirmed && prior_same.any?
             unconfirmed << {
               id: id,
               reason: :same_entry,
@@ -595,13 +680,14 @@ module Books
               journal_number: latest_same.journal_number,
               by: latest_same.export_batch.downloaded_by_name
             }
-          elsif prior_rev.any?
+          elsif !confirmed && prior_rev.any?
             unconfirmed << {
               id: id,
               reason: :prior_revision,
               label: label,
               journal_numbers: prior_rev.map { |item| item[:journal_number] }.uniq,
-              all_refused: prior_rev.all? { |item| item[:import_status] == "refused" }
+              all_refused: prior_rev.all? { |item| item[:all_refused] },
+              any_imported: prior_rev.any? { |item| item[:import_status] == "imported" }
             }
           end
 
@@ -614,19 +700,16 @@ module Books
           end
         end
 
-        if stale.any?
-          message = "#{stale.map { |item| item[:message] }.join('; ')}. Reload and review before downloading again."
-          raise AlreadyExported.new(message, entries: stale.map { |item| item[:id] }, code: "stale_confirmation")
-        end
-
         if unconfirmed.any?
           parts = unconfirmed.map do |item|
             if item[:reason] == :prior_revision
               nums = item[:journal_numbers].join(", ")
               if item[:all_refused]
                 "#{item[:label]} has an earlier signed version (#{nums}) that was marked refused by QuickBooks and shouldn't be in QuickBooks — take a quick look before including this version"
+              elsif item[:any_imported]
+                "#{item[:label]} has an earlier signed version already marked imported in QuickBooks (#{nums}) — delete or reverse #{nums} in QuickBooks first"
               else
-                "#{item[:label]} has an earlier signed version already in a QuickBooks file (#{nums}) — delete or reverse #{nums} in QuickBooks first"
+                "#{item[:label]} has an earlier signed version (#{nums}) where at least one download was never marked — check QuickBooks and delete or reverse #{nums} if it was imported"
               end
             else
               "#{item[:label]} (#{item[:journal_number]}, downloaded by #{item[:by]}) is already in a file"
@@ -640,22 +723,30 @@ module Books
       end
     end
 
-    def stale_confirmation_message(label:, confirmation:, latest_same:, live_batch_id:, live_status:, live_prior_nums:)
-      if live_batch_id != confirmation[:latest_batch_id] && latest_same
-        "#{label} (#{latest_same.journal_number}) was downloaded by #{latest_same.export_batch.downloaded_by_name} since you opened this page"
-      elsif live_status != confirmation[:export_status]
-        who = latest_same&.import_status_updated_by_name || latest_same&.export_batch&.downloaded_by_name
-        status_text = case live_status
-        when "imported" then "marked imported"
-        when "refused" then "marked refused"
-        when "downloaded" then "changed back to waiting"
-        else "changed"
+    def stale_token_message(label:, state:)
+      sent_rows = state[:sent_rows]
+      latest_row = sent_rows.last
+      imported_row = sent_rows.find { |row| row.import_status == "imported" }
+      imported_prior = state[:prior_revision_exports].find { |item| item[:import_status] == "imported" }
+
+      if imported_row
+        who = imported_row.import_status_updated_by_name
+        "#{label} (#{imported_row.journal_number}) is now marked imported#{who ? " by #{who}" : ''} since you loaded this page"
+      elsif imported_prior
+        who = imported_prior[:updated_by]
+        "#{label}: earlier version #{imported_prior[:journal_number]} is now marked imported#{who ? " by #{who}" : ''} since you loaded this page"
+      elsif latest_row
+        if latest_row.import_status == "refused"
+          who = latest_row.import_status_updated_by_name
+          "#{label} (#{latest_row.journal_number}) was marked refused#{who ? " by #{who}" : ''} since you loaded this page"
+        else
+          "#{label} (#{latest_row.journal_number}) was downloaded by #{latest_row.export_batch.downloaded_by_name} since you loaded this page"
         end
-        journal = latest_same ? " (#{latest_same.journal_number})" : ""
-        "#{label}#{journal} was #{status_text}#{who ? " by #{who}" : ''} since you opened this page"
+      elsif state[:prior_revision_exports].any?
+        nums = state[:prior_revision_exports].map { |item| item[:journal_number] }.uniq.join(", ")
+        "#{label}: earlier version #{nums} changed status since you loaded this page"
       else
-        nums = live_prior_nums.any? ? live_prior_nums.join(", ") : "none"
-        "#{label} has different earlier downloads (#{nums}) than when you opened this page"
+        "#{label} changed download status since you loaded this page"
       end
     end
 
@@ -689,7 +780,7 @@ module Books
       setting
     end
 
-    def load_batches_page(company, before_id: nil, known_periods: {}, known_names: {}, known_standing_ids: [])
+    def load_batches_page(company, before_id: nil, known_periods: {}, known_names: {}, known_standing_ids: [], known_states: {})
       scope = BooksExportBatch.where(company_id: company.id).includes(:batch_entries).order(id: :desc)
       scope = scope.where("id < ?", before_id) if before_id
       rows = scope.limit(RECENT_BATCHES_LIMIT + 1).to_a
@@ -702,13 +793,11 @@ module Books
       batch_periods = known_periods.merge(pay_period_info(company, missing_periods))
       extra_reversals = batch_copies.values.select { |copy| copy.kind == "paycheck_reversal" && !known_standing_ids.include?(copy.id) }
       batch_names = known_names.merge(EntryReview.names(company, extra_reversals.map(&:lines)))
-      latest_entry_ids = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: batch_signed_ids)
-        .group(:signed_entry_id).maximum(:id)
-      imported_entry_ids = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: batch_signed_ids, import_status: "imported")
-        .distinct.pluck(:signed_entry_id).to_set
+      missing_state_copies = batch_copies.values.reject { |copy| known_states.key?(copy.id) }
+      batch_states = known_states.merge(export_states_for(company, missing_state_copies))
 
       serialized = recent_batches.map do |batch|
-        batch_json(batch, batch_copies, batch_periods, batch_names, latest_entry_ids, imported_entry_ids)
+        batch_json(batch, batch_copies, batch_periods, batch_names, batch_states)
       end
       [ serialized, has_more ]
     end
@@ -718,10 +807,8 @@ module Books
       copies = BooksSignedEntry.where(company_id: company.id, id: signed_ids).includes(:event).index_by(&:id)
       periods = pay_period_info(company, copies.values.map(&:pay_period_id))
       names = EntryReview.names(company, copies.values.select { |copy| copy.kind == "paycheck_reversal" }.map(&:lines))
-      latest_ids = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: signed_ids).group(:signed_entry_id).maximum(:id)
-      imported_ids = BooksExportBatchEntry.sent.where(company_id: company.id, signed_entry_id: signed_ids, import_status: "imported")
-        .distinct.pluck(:signed_entry_id).to_set
-      batch_json(batch, copies, periods, names, latest_ids, imported_ids)
+      states = export_states_for(company, copies.values)
+      batch_json(batch, copies, periods, names, states)
     end
 
     def edition_label(edition)
@@ -780,10 +867,15 @@ module Books
       }.merge(export_summary)
     end
 
-    def batch_json(batch, copies, periods, names, latest_entry_ids, imported_entry_ids)
+    def batch_json(batch, copies, periods, names, states)
       entries = batch.batch_entries.sort_by { |row| [ row.part_index, row.id ] }.map do |row|
         copy = copies[row.signed_entry_id]
         period = copy && periods[copy.pay_period_id]
+        state = states[row.signed_entry_id]
+        sent_rows = state ? state[:sent_rows] : []
+        latest_sent_id = sent_rows.last&.id
+        any_imported = state ? (state[:export_status] == "imported") : false
+        prior_imported = state ? state[:prior_revision_exports].any? { |item| item[:import_status] == "imported" } : false
         {
           id: row.id,
           signed_entry_id: row.signed_entry_id,
@@ -806,10 +898,12 @@ module Books
           import_note: row.import_note,
           import_status_updated_by: row.import_status_updated_by_name,
           import_status_updated_at: row.import_status_updated_at&.iso8601,
+          seen_token: state&.dig(:seen_token),
           can_retry: row.import_status == "refused" &&
-            latest_entry_ids[row.signed_entry_id] == row.id &&
+            latest_sent_id == row.id &&
             !(copy&.withdrawn?) &&
-            !imported_entry_ids.include?(row.signed_entry_id)
+            !any_imported &&
+            !prior_imported
         }
       end
 

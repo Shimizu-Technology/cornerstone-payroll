@@ -52,7 +52,7 @@ module Books
       PaydayEntries.new(user: user, company: company).current(signed)
     end
 
-    def withdraw!(user:, company:, id:, reason:, acknowledge_imported: false, acknowledge_exported: false, expected_export_status: nil, expected_journal_number: nil)
+    def withdraw!(user:, company:, id:, reason:, acknowledge_imported: false, acknowledge_exported: false, seen_token: nil)
       reason = reason.to_s.delete("\0").strip
       raise Write::Invalid, "Enter a reason of up to 500 characters." unless reason.length.between?(1, 500)
 
@@ -63,23 +63,14 @@ module Books
           raise Write::Conflict, "Withdraw the signed reversing entry first."
         end
 
-        batch_rows = BooksExportBatchEntry.sent.where(company_id: locked.id, signed_entry_id: copy.id)
-          .includes(:export_batch).order(id: :desc).to_a
+        state = Exports.export_states_for(locked, [ copy ]).fetch(copy.id)
+        batch_rows = state[:sent_rows]
         imported_row = batch_rows.find { |row| row.import_status == "imported" }
-        exported_row = imported_row || batch_rows.first
-        live_status = if imported_row
-          "imported"
-        elsif exported_row
-          exported_row.import_status
-        else
-          "not_exported"
-        end
-        live_journal_number = exported_row&.journal_number
+        exported_row = imported_row || batch_rows.last
+        live_status = state[:export_status]
 
-        stale_status = expected_export_status.present? && expected_export_status.to_s != live_status
-        stale_journal = expected_journal_number.present? && live_journal_number.present? && expected_journal_number.to_s != live_journal_number
-        if stale_status || stale_journal
-          raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:)
+        if seen_token.present? && seen_token.to_s != state[:seen_token]
+          raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:, state:)
         end
 
         if imported_row && !acknowledge_imported
@@ -115,7 +106,7 @@ module Books
       end
     end
 
-    def raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:)
+    def raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:, state:)
       if live_status == "imported" && imported_row
         who = imported_row.import_status_updated_by_name
         raise ImportedWarning.new(
@@ -140,12 +131,19 @@ module Books
           code: "exported_in_quickbooks",
           export_status: "refused"
         )
+      elsif (imported_prior = state[:prior_revision_exports].find { |item| item[:import_status] == "imported" })
+        raise ImportedWarning.new(
+          "Earlier version #{imported_prior[:journal_number]} was marked imported since you opened this page. Reload and try again.",
+          journal_number: imported_prior[:journal_number],
+          code: "imported_in_quickbooks",
+          export_status: live_status
+        )
       else
         raise ImportedWarning.new(
           "This entry's QuickBooks export status changed since you opened this page. Reload and try again.",
-          journal_number: nil,
+          journal_number: exported_row&.journal_number,
           code: "exported_in_quickbooks",
-          export_status: "not_exported"
+          export_status: live_status
         )
       end
     end

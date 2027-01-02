@@ -151,7 +151,7 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
     }
     if (path === `${books}/signed_entries/${recorded.sign.signed.id}/withdraw`) {
       withdrawals++;
-      expect(req.postDataJSON()).toEqual({ reason: 'Payroll was corrected', expected_export_status: 'not_exported' });
+      expect(req.postDataJSON()).toEqual({ reason: 'Payroll was corrected' });
       state = 'ready_again';
       return json(route, recorded.withdraw);
     }

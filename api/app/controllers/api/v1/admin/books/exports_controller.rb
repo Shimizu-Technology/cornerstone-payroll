@@ -19,9 +19,9 @@ module Api
           end
 
           def create
-            permitted_repeats = Array(params[:confirmed_repeats]).map do |item|
+            permitted_entries = Array(params[:entries]).map do |item|
               if item.respond_to?(:permit)
-                item.permit(:signed_entry_id, :latest_batch_id, :export_status, prior_journal_numbers: []).to_h
+                item.permit(:signed_entry_id, :seen_token, :confirmed).to_h
               else
                 item
               end
@@ -30,8 +30,8 @@ module Api
               user: current_user,
               company: current_company,
               edition: params[:edition],
+              entries: permitted_entries.presence,
               signed_entry_ids: params[:signed_entry_ids],
-              confirmed_repeats: permitted_repeats,
               retry_batch_id: params[:retry_batch_id]
             )
             response.set_header("X-Books-Export-Batch-Id", download.batch.id.to_s)
@@ -50,6 +50,7 @@ module Api
               batch_id: params[:id],
               entries: permitted,
               mark_waiting_imported: ActiveModel::Type::Boolean.new.cast(params[:mark_waiting_imported]) == true,
+              mark_not_sent: ActiveModel::Type::Boolean.new.cast(params[:mark_not_sent]) == true,
               change_refused: ActiveModel::Type::Boolean.new.cast(params[:change_refused]) == true
             )
           end

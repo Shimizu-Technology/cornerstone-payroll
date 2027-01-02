@@ -26,6 +26,7 @@ function makeEntry(overrides: Partial<ExportableEntry> = {}): ExportableEntry {
     export_status: 'not_exported',
     export_count: 0,
     latest_export: null,
+    seen_token: `tok-${overrides.id ?? 10}`,
     ...overrides,
   };
 }
@@ -49,13 +50,13 @@ function makeBatch(overrides: Partial<ExportBatch> = {}): ExportBatch {
         id: 1, signed_entry_id: 10, pay_period_id: 100, pay_date: '2026-01-08', run_type: null, kind: 'payday', source_id: 100,
         date: '2026-01-08', person: null, withdrawn: false, journal_number: 'PR-0001', part_index: 1, row_count: 3,
         debit_cents: 10_000, credit_cents: 10_000, re_export: false, re_export_reason: null,
-        import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, can_retry: false,
+        import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, seen_token: 'tok-10', can_retry: false,
       },
       {
         id: 2, signed_entry_id: 11, pay_period_id: 101, pay_date: '2026-01-15', run_type: 'bonus', kind: 'payday', source_id: 101,
         date: '2026-01-15', person: null, withdrawn: false, journal_number: 'PR-0002', part_index: 1, row_count: 3,
         debit_cents: 20_000, credit_cents: 20_000, re_export: false, re_export_reason: null,
-        import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, can_retry: false,
+        import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, seen_token: 'tok-11', can_retry: false,
       },
     ],
     ...overrides,
@@ -105,7 +106,10 @@ describe('QuickBooksExport', () => {
     fireEvent.click(screen.getByRole('button', { name: /Download QuickBooks Desktop file/ }));
     await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
       edition: 'quickbooks_desktop',
-      signed_entry_ids: [10, 11],
+      entries: [
+        { signed_entry_id: 10, seen_token: 'tok-10' },
+        { signed_entry_id: 11, seen_token: 'tok-11' },
+      ],
     }));
   });
 
@@ -142,12 +146,10 @@ describe('QuickBooksExport', () => {
     fireEvent.click(downloadBtn);
     await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
       edition: 'quickbooks_online',
-      signed_entry_ids: [10],
-      confirmed_repeats: [{
+      entries: [{
         signed_entry_id: 10,
-        latest_batch_id: 50,
-        export_status: 'downloaded',
-        prior_journal_numbers: [],
+        seen_token: 'tok-10',
+        confirmed: true,
       }],
     }));
   });
@@ -192,7 +194,7 @@ describe('QuickBooksExport', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry 1 refused entry' }));
     await waitFor(() => expect(retryApi.downloadExport).toHaveBeenCalledWith({
       edition: 'quickbooks_online',
-      signed_entry_ids: [11],
+      entries: [{ signed_entry_id: 11, seen_token: 'tok-11' }],
       retry_batch_id: 50,
     }));
     expect(downloadExport).not.toHaveBeenCalled();
@@ -322,12 +324,10 @@ describe('QuickBooksExport', () => {
       fireEvent.click(downloadBtn);
       await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
         edition: 'quickbooks_online',
-        signed_entry_ids: [10],
-        confirmed_repeats: [{
+        entries: [{
           signed_entry_id: 10,
-          latest_batch_id: null,
-          export_status: 'not_exported',
-          prior_journal_numbers: ['PR-0001'],
+          seen_token: 'tok-10',
+          confirmed: true,
         }],
       }));
 
@@ -476,17 +476,15 @@ describe('QuickBooksExport', () => {
       expect(screen.getByText('Sample Repairs')).toBeTruthy();
       expect(screen.getByText('Jose Cruz')).toBeTruthy();
 
-      // Confirm entry 10 and attempt download -> sends shown state, then 409 stale_confirmation unticks it.
+      // Confirm entry 10 and attempt download -> sends saved seen_token, then 409 stale_confirmation unticks it.
       fireEvent.click(screen.getByLabelText(/Yes, include Jan 8, 2026 payday.*PR-0001/));
       fireEvent.click(screen.getByRole('button', { name: /Download QuickBooks Online file/ }));
       await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
         edition: 'quickbooks_online',
-        signed_entry_ids: [10],
-        confirmed_repeats: [{
+        entries: [{
           signed_entry_id: 10,
-          latest_batch_id: null,
-          export_status: 'not_exported',
-          prior_journal_numbers: ['PR-0001'],
+          seen_token: 'tok-10',
+          confirmed: true,
         }],
       }));
       await waitFor(() => expect((screen.getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(false));
@@ -495,6 +493,96 @@ describe('QuickBooksExport', () => {
       expect(screen.getByText(/· No file was sent$/)).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'I imported this' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'QuickBooks refused some' })).toBeNull();
+    });
+
+    it('saves seen_token at tick time, unticks and explains changes after reload from I imported this or failed download, supports Not sent on waiting batch with Started by heading, and notes person renames once', async () => {
+      const entry10V1 = makeEntry({ id: 10, seen_token: 'tok-10-v1' } as Partial<ExportableEntry>);
+      const entry10V2 = makeEntry({
+        id: 10, journal_number: 'PR-0001', export_status: 'downloaded', export_count: 1,
+        seen_token: 'tok-10-v2',
+        latest_export: {
+          batch_id: 77, edition: 'quickbooks_online', by: 'Second Signer', at: '2026-01-09T04:00:00Z',
+          import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, re_export: false,
+        },
+      } as Partial<ExportableEntry>);
+      const entry11V1 = makeEntry({
+        id: 11, pay_period_id: 101, pay_date: '2026-01-15', date: '2026-01-15',
+        seen_token: 'tok-11-v1',
+        prior_revision_exports: [{
+          signed_entry_id: 5, journal_number: 'PR-0001', import_status: 'downloaded', all_refused: false,
+          by: 'Sample Signer', at: '2026-01-08T01:00:00Z',
+        } as unknown as NonNullable<ExportableEntry['prior_revision_exports']>[number]],
+      } as Partial<ExportableEntry>);
+      const entry11V2 = makeEntry({
+        id: 11, pay_period_id: 101, pay_date: '2026-01-15', date: '2026-01-15',
+        seen_token: 'tok-11-v2',
+        prior_revision_exports: [{
+          signed_entry_id: 5, journal_number: 'PR-0001', import_status: 'imported', all_refused: false,
+          by: 'Sample Signer', at: '2026-01-08T01:00:00Z',
+        } as unknown as NonNullable<ExportableEntry['prior_revision_exports']>[number]],
+      } as Partial<ExportableEntry>);
+
+      const waitingBatch = makeBatch({
+        id: 61,
+        filename: 'waiting.csv',
+        entries: [{ ...makeBatch().entries[0], pay_date: '2026-01-01', date: '2026-01-01', import_status: 'downloaded', seen_token: 'tok-b61' } as unknown as ExportBatch['entries'][number]],
+      });
+      const notSentBatch = makeBatch({
+        id: 62,
+        filename: 'started-only.csv',
+        entries: [{ ...makeBatch().entries[0], pay_date: '2026-01-02', date: '2026-01-02', import_status: 'not_sent' as unknown as 'downloaded' }],
+      });
+
+      const exportsFn = vi.fn()
+        .mockResolvedValueOnce({
+          edition: 'quickbooks_online' as const, can_export: true,
+          signed_entries: [entry10V1, entry11V1], batches: [waitingBatch, notSentBatch],
+        })
+        .mockResolvedValueOnce({
+          edition: 'quickbooks_online' as const, can_export: true,
+          signed_entries: [entry10V2, entry11V1], batches: [waitingBatch, notSentBatch],
+        })
+        .mockResolvedValueOnce({
+          edition: 'quickbooks_online' as const, can_export: true,
+          signed_entries: [entry10V2, entry11V2], batches: [waitingBatch, notSentBatch],
+        })
+        .mockResolvedValue({
+          edition: 'quickbooks_online' as const, can_export: true,
+          signed_entries: [entry10V2, entry11V2], batches: [notSentBatch],
+        });
+      const updateImportStatus = vi.fn(async () => ({ batch: waitingBatch }));
+      const downloadExport = vi.fn().mockRejectedValueOnce(new Error('Other payday failed'));
+      const api = { exports: exportsFn, updateImportStatus, downloadExport, saveEdition: vi.fn() } as unknown as BooksApi;
+
+      render(<QuickBooksExport api={api} support={false} readOnly={false} />);
+      await screen.findByText('waiting.csv');
+
+      // Mentions renaming a person once on the page.
+      expect(screen.getAllByText(/renaming a person.*changes the name in later files/i)).toHaveLength(1);
+
+      // Not-sent batch uses "Started" (not "Downloaded"); waiting batch offers "Not sent".
+      expect(screen.getByText(/Started .* by Sample Signer/)).toBeTruthy();
+      expect(screen.getByText(/If you didn[’']t get this file, choose Not sent/)).toBeTruthy();
+
+      // Tick entry 10, then click "I imported this" on waitingBatch -> reload updates entry 10's token -> entry 10 is unticked and explained.
+      const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+      fireEvent.click(checkboxes[0]);
+      expect(checkboxes[0].checked).toBe(true);
+
+      fireEvent.click(screen.getByRole('button', { name: 'I imported this' }));
+      await waitFor(() => expect(screen.getByText(/This changed since you ticked it:.*Jan 8, 2026 payday/i)).toBeTruthy());
+      expect((screen.getByRole('button', { name: /Download QuickBooks Online file/ }) as HTMLButtonElement).disabled).toBe(true);
+
+      // Tick entry 11 (and confirm), then a failed download triggers reload where entry 11's earlier version became imported -> unticked and explained!
+      const afterCheckboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+      fireEvent.click(afterCheckboxes[0]);
+      fireEvent.click(screen.getByLabelText(/Yes, include Jan 15, 2026 payday/));
+      fireEvent.click(screen.getByRole('button', { name: /Download QuickBooks Online file/ }));
+      await waitFor(() => expect(screen.getByText(/This changed since you ticked it:.*Jan 15, 2026 payday/i)).toBeTruthy());
+
+      // Clicking "Not sent" on waitingBatch sends markNotSent: true.
+      fireEvent.click(screen.getByRole('button', { name: 'Not sent' }));
+      await waitFor(() => expect(updateImportStatus).toHaveBeenCalledWith(61, [], { markNotSent: true }));
     });
   });
 });

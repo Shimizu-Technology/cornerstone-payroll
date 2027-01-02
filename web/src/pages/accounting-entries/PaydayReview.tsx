@@ -152,8 +152,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
           }
         } else if (signed) {
           await api.withdraw(signed.id, reason.trim(), {
-            expectedExportStatus: signed.export_status ?? 'not_exported',
-            expectedJournalNumber: signed.journal_number ?? null,
+            seenToken: signed.seen_token ?? null,
             acknowledgeImported: isImported && acknowledgeExported,
             acknowledgeExported: !isImported && hasBeenInFile && acknowledgeExported,
           });
