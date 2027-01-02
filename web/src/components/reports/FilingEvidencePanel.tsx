@@ -426,14 +426,15 @@ function FilingEvidencePanelContent({
     <div className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-neutral-950">{LABELS[filingType]} {agency === 'ssa' ? 'Social Security (BSO)' : agency === 'drt' ? 'Guam DRT (GuamTax)' : ''} evidence</p>
-          <p aria-live="polite" className="mt-1 text-xs leading-5 text-neutral-600">{loading ? 'Loading evidence…' : messageForStatus(activeFiling, isPayment)}</p>
+          <p className="text-sm font-semibold text-neutral-950">{agency && AGENCY_LABELS[agency] ? `${filingType === 'form_1099_nec' ? '1099s' : 'W-2s'} to ${AGENCY_LABELS[agency]}` : `${LABELS[filingType]} evidence`}</p>
+          {/* A year-end filing not sent yet says so once, with its due date, below. */}
+          <p aria-live="polite" className={annual && !loading && !activeFiling ? 'sr-only' : 'mt-1 text-xs leading-5 text-neutral-600'}>{loading ? 'Loading receipts…' : messageForStatus(activeFiling, isPayment)}</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {hasMultipleAttempts && activeFiling && (
             <Badge variant="outline">Attempt #{currentAttemptNumber}</Badge>
           )}
-          <Badge variant={tone}>{activeFiling ? activeFiling.status.replaceAll('_', ' ') : 'not submitted'}</Badge>
+          {(activeFiling || !annual) && <Badge variant={tone}>{activeFiling ? statusText(activeFiling.status) : 'Not submitted'}</Badge>}
         </div>
       </div>
 

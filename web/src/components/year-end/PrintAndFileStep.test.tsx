@@ -66,9 +66,12 @@ describe('PrintAndFileStep', () => {
     const final = document('form_1099_pub1220', { title, format: 'txt', draft: false, available: false, missing_transmitter_code: true });
     const draft = document('form_1099_pub1220', { title: `Draft ${title}`, draft_confirmation: 'Test file only.' });
     render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [final, draft])} /></MemoryRouter>);
-    expect(within(row(title)).getByRole('link', { name: 'Your firm’s e-file details' }).getAttribute('href'))
+    expect(screen.getByText('1099 files and Form 1096 need: Guam e-file code (TCC).')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Add e-file details' }).getAttribute('href'))
       .toBe('/year-end?year=2026&efile_details=1#filing-submitter');
-    expect(within(row(title)).getByRole('button', { name: 'Download 1099 e-file for GuamTax' })).toHaveProperty('disabled', true);
+    // The blocked file has no dead button, only what it waits for.
+    expect(within(row(title)).queryByRole('button')).toBeNull();
+    expect(within(row(title)).getByText('Needs your firm’s e-file details')).toBeTruthy();
     fireEvent.click(within(row(draft.title)).getByRole('checkbox', { name: 'Test file only.' }));
     expect(within(row(draft.title)).getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveProperty('disabled', false);
   });
@@ -80,11 +83,10 @@ describe('PrintAndFileStep', () => {
     const page = (entry: YearEndDocument) => <MemoryRouter><PrintAndFileStep checklist={checklist} step={step(false, [entry])} /></MemoryRouter>;
     const { rerender } = render(page(draft));
     const filing = row(draft.title);
-    expect(within(filing).getByText('Missing firm details: contact name, street address.')).toBeTruthy();
-    expect(within(filing).getByRole('link', { name: 'Your firm’s e-file details' }).getAttribute('href'))
-      .toBe('/year-end?year=2026&efile_details=1#filing-submitter');
-    expect(within(filing).getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('1099 files and Form 1096 need: contact name, street address.')).toBeTruthy();
+    expect(within(filing).queryByRole('button')).toBeNull();
     rerender(page({ ...draft, missing_firm_fields: [] }));
+    expect(screen.queryByText('Add your firm’s e-file details first')).toBeNull();
     expect(within(filing).getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveProperty('disabled', false);
   });
 
@@ -94,12 +96,35 @@ describe('PrintAndFileStep', () => {
       missing_firm_fields: ['contact_phone'], missing_transmitter_code: true,
     });
     render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [totals])} /></MemoryRouter>);
+    // Said before the records are opened, not only beside the download at the end.
+    expect(screen.getByText('1099 files and Form 1096 need: contact phone, Guam e-file code (TCC).')).toBeTruthy();
     openRecords();
-    const record = within(row(totals.title));
-    expect(record.getByText('Missing firm details: contact phone, Guam DRT transmitter control code (TCC).')).toBeTruthy();
-    expect(record.getByRole('link', { name: 'Your firm’s e-file details' }).getAttribute('href'))
-      .toBe('/year-end?year=2026&efile_details=1#filing-submitter');
-    expect(record.getByRole('button', { name: 'Download 1096 totals (PDF)' })).toHaveProperty('disabled', true);
+    expect(within(row(totals.title)).queryByRole('button')).toBeNull();
+  });
+
+  it('says once what every file needs, and apart what only one kind needs', () => {
+    render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [
+      document('w2_efile', { title: 'W-2 e-file', format: 'txt', draft: false, missing_firm_fields: ['ein', 'bso_user_id'] }),
+      document('form_1099_pub1220', { title: '1099 e-file', format: 'txt', draft: false, available: false, missing_firm_fields: ['ein'], missing_transmitter_code: true }),
+    ])} /></MemoryRouter>);
+    expect(screen.getByText('W-2 and 1099 files need: firm EIN.')).toBeTruthy();
+    expect(screen.getByText('W-2 files need: Social Security login ID (BSO).')).toBeTruthy();
+    expect(screen.getByText('1099 files and Form 1096 need: Guam e-file code (TCC).')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Add e-file details' })).toHaveLength(1);
+  });
+
+  it('lists the upload steps in order, and none in a practice copy', () => {
+    const files = [document('w2_efile', { title: 'W-2 e-file', format: 'txt', draft: false }), document('form_1099_pub1220', { title: '1099 e-file', format: 'txt', draft: false })];
+    const { rerender } = render(<PrintAndFileStep checklist={checklist} step={step(true, files)} />);
+    const steps = within(screen.getByText('How to file').parentElement!).getAllByRole('listitem').map((item) => item.textContent);
+    expect(steps).toEqual([
+      expect.stringContaining('check it in AccuWage'),
+      expect.stringContaining('Business Services Online (BSO) and GuamTax.com'),
+      expect.stringContaining('It goes to Guam DRT, not the IRS'),
+      expect.stringContaining('Save each receipt in step 1'),
+    ]);
+    rerender(<PrintAndFileStep checklist={{ ...checklist, company: { ...checklist.company, test_workspace: true } }} step={step(false, files)} />);
+    expect(screen.queryByText(/How to file/)).toBeNull();
   });
 
   it('says on the closed records section that firm details are missing, and nothing once they are in', () => {
@@ -128,12 +153,12 @@ describe('PrintAndFileStep', () => {
 
     openRecords();
     const payerRow = row('1099-NEC payer record');
-    expect(within(payerRow).getByText(/Full TINs \(SSNs and EINs\)\. Keep the file and the printout somewhere secure\./)).toBeTruthy();
+    expect(within(payerRow).getByText(/It has full tax ID numbers \(SSNs and EINs\)\. Keep the file and the printout somewhere secure\./)).toBeTruthy();
     expect(within(payerRow).getByText('Needs client-management access (contains full TINs).')).toBeTruthy();
     expect(within(payerRow).getByRole('button', { name: 'Download 1099 payer copies (PDF)' })).toHaveProperty('disabled', true);
 
     const recipientRow = row('1099-NEC for each contractor (Copy B)');
-    expect(within(recipientRow).queryByText(/Full TINs/)).toBeNull();
+    expect(within(recipientRow).queryByText(/Do not email this file/)).toBeNull();
     fireEvent.click(within(recipientRow).getByRole('button', { name: 'Download 1099s for contractors (PDF)' }));
     await waitFor(() => expect(mocks.downloadDocument).toHaveBeenCalledWith({ path: '/admin/reports/form_1099_nec_recipient_copies', params: { year: 2026 } }, 7));
   });
@@ -144,13 +169,13 @@ describe('PrintAndFileStep', () => {
     const employee = row('Employee copies (B and C)');
     expect(within(employee).getByText('Print and give to each employee by Feb 1, 2027.')).toBeTruthy();
     expect(within(employee).getByText('Draft')).toBeTruthy();
-    expect(within(employee).queryByText(/Full SSNs/)).toBeNull();
+    expect(within(employee).queryByText(/Do not email this file/)).toBeNull();
     expect(within(employee).getByRole('button', { name: 'Download draft W-2s for employees (PDF)' })).toBeTruthy();
 
     openRecords();
     const drt = row('Copy 1 for Guam DRT');
     expect(within(drt).getByText('Your record; not mailed when you e-file.')).toBeTruthy();
-    expect(within(drt).getByText(/Full SSNs\. Keep the file and the printout somewhere secure\./)).toBeTruthy();
+    expect(within(drt).getByText(/It has full Social Security numbers\. Keep the file and the printout somewhere secure\./)).toBeTruthy();
   });
 
   it('requires opt-in confirmation only for the draft e-file and sends its scoped path and mode', async () => {
@@ -163,7 +188,7 @@ describe('PrintAndFileStep', () => {
     render(<PrintAndFileStep checklist={checklist} step={step(false, [document('w2_employee_copies'), document('w2_drt_copy_1'), efile, totals])} />);
     expect(screen.getByText('Keep for your records').closest('details')?.open).toBe(false);
     openRecords();
-    expect(screen.getAllByRole('listitem')).toHaveLength(4);
+    expect(screen.getAllByRole('listitem').filter((item) => item.hasAttribute('aria-labelledby'))).toHaveLength(4);
     const filing = row(efile.title);
     const button = within(filing).getByRole('button', { name: 'Download draft W-2 e-file' });
     expect(button.hasAttribute('disabled')).toBe(true);

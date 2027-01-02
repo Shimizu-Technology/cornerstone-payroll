@@ -104,9 +104,9 @@ const undecided = [
   }),
   step('employer', 2, 'Employer details', 'waiting'),
   step('people', 3, 'Employees and payees', 'waiting'),
-  step('reconciliation', 4, 'Reconcile W-2s to the 941s and W-1s', 'waiting'),
+  step('reconciliation', 4, 'Check W-2 totals match the tax returns', 'waiting'),
   step('review_warnings', 5, 'Review warnings', 'waiting'),
-  step('prior_provider', 6, 'Prior provider overlap', 'waiting'),
+  step('prior_provider', 6, 'Wages paid by an earlier payroll company', 'waiting'),
   step('mark_ready', 7, 'Mark W-2s ready', 'waiting'),
 ];
 
@@ -145,12 +145,12 @@ function working(overrides: { reconciliation?: 'match' | 'mismatch'; warnings?: 
     decided,
     step('employer', 2, 'Employer details', 'done', { data: employerData }),
     overrides.people ?? step('people', 3, 'Employees and payees', 'done', { data: { employees: [], contractors: [], one_off_payees: [], w2_employee_count: 4, contractor_count: 0, contractor_error: null } }),
-    step('reconciliation', 4, 'Reconcile W-2s to the 941s and W-1s', recon === 'match' ? 'done' : 'action_needed', {
+    step('reconciliation', 4, 'Check W-2 totals match the tax returns', recon === 'match' ? 'done' : 'action_needed', {
       issues: recon === 'match' ? [] : [{ code: 'RECONCILIATION_MISMATCH', line: 'social_security_wages', message: reconciliationLine('mismatch').message! }],
       data: { status: recon, tolerance: 0.01, quarters: [], opening_balances: { present: false, first_pay_date: null, last_pay_date: null }, lines: [reconciliationLine(recon)] },
     }),
     overrides.warnings ?? step('review_warnings', 5, 'Review warnings', 'done', { data: { warnings: [] } }),
-    step('prior_provider', 6, 'Prior provider overlap', 'done', { data: { prior_provider_through: null, overlaps: [] } }),
+    step('prior_provider', 6, 'Wages paid by an earlier payroll company', 'done', { data: { prior_provider_through: null, overlaps: [] } }),
     overrides.markReady ?? step('mark_ready', 7, 'Mark W-2s ready', 'action_needed', {
       issues: [{ code: 'W2_NOT_MARKED_READY', message: 'Mark the 2026 W-2s ready once everything above is done.' }],
       data: { filing: null, can_mark_ready: recon === 'match', remaining_before_ready: recon === 'match' ? 0 : 1 },
@@ -264,13 +264,13 @@ describe('Year-end checklist', () => {
     vi.spyOn(yearEnd, 'parseYearEndTaxYear').mockReturnValue(year);
     mocks.checklist.mockResolvedValue(checklist([], { tax_year: year, files_w2: true, files_1099: false }));
     renderPage(year);
-    await screen.findByText('File and confirm');
+    await screen.findByText('Save the receipts');
     await waitFor(() => expect(mocks.filingRecord).toHaveBeenCalledTimes(year < 2026 ? 1 : 2));
     expect(screen.getAllByText('No agency submission recorded.')).toHaveLength(year < 2026 ? 1 : 2);
     if (year < 2026) {
       expect(mocks.filingRecord).toHaveBeenCalledWith('w2_gu_w3_ss', 2025, undefined, 7, undefined);
-      expect(screen.queryByText(/Social Security \(BSO\) evidence/)).toBeNull();
-      expect(screen.queryByText(/Guam DRT \(GuamTax\) evidence/)).toBeNull();
+      expect(screen.queryByText(/W-2s to Social Security \(BSO\)/)).toBeNull();
+      expect(screen.queryByText(/W-2s to Guam DRT \(GuamTax\)/)).toBeNull();
     } else {
       expect(mocks.filingRecord).toHaveBeenCalledWith('w2_gu_w3_ss', 2026, undefined, 7, 'ssa');
       expect(mocks.filingRecord).toHaveBeenCalledWith('w2_gu_w3_ss', 2026, undefined, 7, 'drt');
@@ -302,9 +302,9 @@ describe('Year-end checklist', () => {
     mocks.listCopies.mockResolvedValue({ can_post: true, w2_delivery: null, documents: [] });
     mocks.checklist.mockResolvedValue(checklist(steps));
     renderPage();
-    const heading = await screen.findByText('File and confirm');
+    const heading = await screen.findByText('Save the receipts');
     // Same number style as the step cards, and it comes before the extra cards.
-    expect(heading.textContent).toBe(`Step ${steps.length + 1}: File and confirm`);
+    expect(heading.textContent).toBe(`Step ${steps.length + 1}: Save the receipts`);
     expect(screen.getByText(String(steps.length + 1), { selector: 'span[aria-hidden="true"]' })).toBeTruthy();
     const follows = (element: Element) => Boolean(heading.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(screen.getByText('Also for this year'))).toBe(true);
@@ -434,7 +434,7 @@ describe('Year-end checklist', () => {
 
     renderPage();
 
-    const recon = await screen.findByRole('region', { name: /Reconcile W-2s/ });
+    const recon = await screen.findByRole('region', { name: /Check W-2 totals match/ });
     expect(within(recon).getAllByText('Off by $200.00').length).toBeGreaterThan(0);
     expect(within(recon).getAllByText(/The Q2 941 shows \$2,000.00/).length).toBeGreaterThan(0);
     const ready = screen.getByRole('region', { name: /Mark W-2s ready/ });
@@ -481,7 +481,7 @@ describe('Year-end checklist', () => {
 
     renderPage();
 
-    const region = await screen.findByRole('region', { name: /Reconcile W-2s/ });
+    const region = await screen.findByRole('region', { name: /Check W-2 totals match/ });
     const form941 = within(region).getAllByRole('link', { name: 'Open the Q2 Form 941' });
     expect(form941.length).toBeGreaterThan(0);
     form941.forEach((link) => expect(link.getAttribute('href')).toBe('/reports?report=941-gu&year=2026&quarter=2'));
@@ -500,7 +500,7 @@ describe('Year-end checklist', () => {
 
     renderPage();
 
-    const region = await screen.findByRole('region', { name: /Reconcile W-2s/ });
+    const region = await screen.findByRole('region', { name: /Check W-2 totals match/ });
     expect(within(region).getAllByText('Quarters differ').length).toBeGreaterThan(0);
     expect(within(region).queryByText('Off by $0.00')).toBeNull();
     expect(within(region).getAllByRole('link', { name: 'Open the Q1 Form 941' }).length).toBeGreaterThan(0);
@@ -510,7 +510,7 @@ describe('Year-end checklist', () => {
     const base = working({ reconciliation: 'match' });
     const explained = { ...reconciliationLine('match'), w2_total: 184500, quarterly_total: 179500, difference: 5000, status: 'explained' as const,
       note: 'Box 3 and Box 7 split Social Security wages and tips differently from lines 5a and 5b by $5,000.00, because the W-2 applies the wage base to wages first. Box 3 + Box 7 equals lines 5a + 5b.' };
-    const recon = step('reconciliation', 4, 'Reconcile W-2s to the 941s and W-1s', 'action_needed', {
+    const recon = step('reconciliation', 4, 'Check W-2 totals match the tax returns', 'action_needed', {
       issues: [{ code: 'FORM_941_WITHHOLDING_MISMATCH', line: null, quarter: 2, message: 'The Q2 941: employee Social Security and Medicare withheld is $124.00 less than the employee share of the quarter\'s wages.' }],
       data: { status: 'mismatch', tolerance: 0.01, quarters: [], opening_balances: { present: false, first_pay_date: null, last_pay_date: null }, lines: [explained],
         form_941_reviews: [{ quarter: 2, status: 'unexplained', employee_difference: -124, expected_employee_total: 153, recorded_employee_total: 29, recorded_liability_residual: 0, message: 'The Q2 941: employee Social Security and Medicare withheld is $124.00 less than the employee share of the quarter\'s wages.' }] },
@@ -519,7 +519,7 @@ describe('Year-end checklist', () => {
 
     renderPage();
 
-    const region = await screen.findByRole('region', { name: /Reconcile W-2s/ });
+    const region = await screen.findByRole('region', { name: /Check W-2 totals match/ });
     expect(within(region).getAllByText('Matches in total').length).toBeGreaterThan(0);
     expect(within(region).getAllByText(/Box 3 \+ Box 7 equals lines 5a \+ 5b/).length).toBeGreaterThan(0);
     expect(within(within(region).getByRole('list', { name: '941 withholding problems' })).getByText(/The Q2 941: employee Social Security/)).toBeTruthy();
@@ -1049,9 +1049,9 @@ describe('Year-end checklist: 1099 payees and sign-off', () => {
       step('employer', 2, 'Employer details', 'done', { data: employerData }),
       people,
       ready,
-      step('reconciliation', 5, 'Reconcile W-2s to the 941s and W-1s', 'not_needed'),
+      step('reconciliation', 5, 'Check W-2 totals match the tax returns', 'not_needed'),
       step('review_warnings', 6, 'Review warnings', 'not_needed'),
-      step('prior_provider', 7, 'Prior provider overlap', 'not_needed'),
+      step('prior_provider', 7, 'Wages paid by an earlier payroll company', 'not_needed'),
       step('mark_ready', 8, 'Mark W-2s ready', 'not_needed'),
     ];
   }
