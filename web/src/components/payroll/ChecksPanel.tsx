@@ -923,7 +923,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       {/* Checks table */}
       {filteredChecks.length > 0 && <div>
         <h3 className="font-semibold text-neutral-950">Paper checks</h3>
-        <p className="mt-1 text-sm text-neutral-600">In check-number order. A lost or voided check is under More once it has been printed.</p>
+        <p className="mt-1 text-sm text-neutral-600">In check-number order. For a lost check, or to void one, use More.</p>
       </div>}
       {filteredChecks.length === 0 ? (
         <div className="py-8 text-center text-gray-500 text-sm">

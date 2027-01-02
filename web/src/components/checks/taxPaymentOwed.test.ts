@@ -3,7 +3,7 @@ import type { PayrollLiabilityCenter, PayrollLiabilityCenterObligation } from '@
 import { amountQuestion, paydayList, taxPaymentOwed } from './taxPaymentOwed';
 
 const row = (pay_date: string, unreserved_amount: number, more: Partial<PayrollLiabilityCenterObligation> = {}) => ({
-  key: pay_date, pay_date, unreserved_amount, authority: 'Guam Department of Revenue and Taxation', status: 'unpaid', entry_ids: [Number(pay_date.slice(8))], ...more,
+  key: pay_date, pay_date, unreserved_amount, outstanding_amount: unreserved_amount, authority: 'Guam Department of Revenue and Taxation', status: 'unpaid', entry_ids: [Number(pay_date.slice(8))], ...more,
 }) as PayrollLiabilityCenterObligation;
 const center = { company_id: 7, obligations: [
   row('2026-12-17', 200), row('2026-12-03', 100), row('2026-11-19', 0, { status: 'paid' }),
@@ -31,6 +31,29 @@ describe('taxPaymentOwed', () => {
   });
 });
 
+describe('taxes already in a payment that isn’t marked paid', () => {
+  const held = (obligations: PayrollLiabilityCenterObligation[]) => taxPaymentOwed({ ...center, obligations } as PayrollLiabilityCenter, 7, form)!;
+
+  it('are still owed, and a second payment for them is questioned', () => {
+    const owed = held([row('2026-12-17', 0, { status: 'prepared', outstanding_amount: 500 })]);
+    expect([owed.owed, owed.prepared, owed.paydays.length]).toEqual([0, 500, 0]);
+    expect(amountQuestion(owed, '500')).toBe('The $500.00 owed is already in a payment that isn’t marked paid. Check Payments before you save another.');
+  });
+
+  it('are kept apart from what is left on a partly prepared payday', () => {
+    const owed = held([row('2026-12-17', 200, { status: 'partially_prepared', outstanding_amount: 500 })]);
+    expect([owed.owed, owed.prepared]).toEqual([200, 300]);
+    expect(amountQuestion(owed, '200')).toBeNull();
+    expect(amountQuestion(owed, '500')).toBe('This is $300.00 more than is left to pay, and it doesn’t match a payday, month or quarter.');
+  });
+
+  it('are nothing once paid, or when more was prepared than is owed', () => {
+    expect(held([row('2026-12-17', 0, { status: 'paid' })]).prepared).toBe(0);
+    expect(held([row('2026-12-17', -20, { status: 'prepared', outstanding_amount: 500 })]).prepared).toBe(500);
+    expect(held([row('2026-12-17', -20, { outstanding_amount: -20 })]).prepared).toBe(0);
+  });
+});
+
 describe('amountQuestion', () => {
   const typed = taxPaymentOwed(center, 7, form)!;
   const linked = taxPaymentOwed(center, 7, { ...form, liability_entry_ids: [3, 17] })!;
@@ -40,8 +63,15 @@ describe('amountQuestion', () => {
     expect(amountQuestion(linked, '300.00')).toBeNull();
   });
 
+  it('is quiet for one month or one quarter of several', () => {
+    const several = { linked: false, office: 'x', prepared: 0, owed: 1000,
+      paydays: [row('2026-08-06', 400), row('2026-10-08', 100), row('2026-11-05', 200), row('2026-11-19', 300)] };
+    for (const amount of ['500', '600', '1000']) expect(amountQuestion(several, amount)).toBeNull();
+    expect(amountQuestion(several, '700')).toContain('This is $300.00 less than is owed');
+  });
+
   it('says how far off an amount is', () => {
-    expect(amountQuestion(typed, '310')).toBe('This is $10.00 more than is owed, and it doesn’t match any one payday.');
+    expect(amountQuestion(typed, '310')).toBe('This is $10.00 more than is owed, and it doesn’t match a payday, month or quarter.');
     expect(amountQuestion(linked, '250')).toBe('This is $50.00 less than is owed. The rest will still show on Taxes owed.');
     expect(amountQuestion(linked, '300.01')).toContain('This is $0.01 more than is owed for these paydays.');
   });

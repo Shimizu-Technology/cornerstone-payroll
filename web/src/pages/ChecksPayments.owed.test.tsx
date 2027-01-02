@@ -42,7 +42,7 @@ it('shows what is owed, for which paydays, and asks about an amount that matches
 
   const amount = screen.getByLabelText(/^Amount/);
   fireEvent.change(amount, { target: { value: '200' } });
-  expect(screen.getByText('This is $50.00 less than is owed, and it doesn’t match any one payday.')).toBeTruthy();
+  expect(screen.getByText('This is $50.00 less than is owed, and it doesn’t match a payday, month or quarter.')).toBeTruthy();
   // Paying one payday, or all of them, is ordinary.
   for (const value of ['150', '250']) {
     fireEvent.change(amount, { target: { value } });
@@ -51,4 +51,23 @@ it('shows what is owed, for which paydays, and asks about an amount that matches
 
   await user.click(screen.getByRole('button', { name: 'Choose from taxes owed' }));
   expect(screen.getByText('The list of taxes owed')).toBeTruthy();
+});
+
+it('says taxes in an unpaid payment are still owed, never that nothing is', async () => {
+  fetchMock.mockImplementation(async (url) => {
+    if (url.includes('/admin/non_employee_checks')) return json({ non_employee_checks: [] });
+    if (url.endsWith('/admin/payroll_liability_center')) return json({ payroll_liability_center: { ...center,
+      obligations: [{ ...payday(1, '2026-12-03', 0), status: 'prepared', outstanding_amount: 100 }] } });
+    return new Response(null, { status: 404 });
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={['/checks-payments']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+  await user.click(await screen.findByRole('button', { name: /New payment/ }));
+  await user.selectOptions(screen.getByLabelText(/^What is this payment for/), 'tax_deposit');
+  fireEvent.change(screen.getByLabelText(/^Payable to/), { target: { value: 'Treasurer of Guam' } });
+  expect(await screen.findByText(/\$100\.00 owed to .* is already in a payment that isn’t marked paid\./)).toBeTruthy();
+  expect(document.getElementById('new-payment-owed')!.textContent).toBe('Owed: $100.00, with $100.00 already in a payment');
+  expect(screen.queryByText(/nothing owed/)).toBeNull();
+  fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '100' } });
+  expect(screen.getByText(/Check Payments before you save another\./)).toBeTruthy();
 });

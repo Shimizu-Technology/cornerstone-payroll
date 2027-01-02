@@ -1498,7 +1498,7 @@ export function ChecksPayments() {
                   onValueChange={value => editForm(p => ({ ...p, amount: value == null ? '' : String(value) }))}
                 />
                 {showMissing && !form.amount && <p id={`${REQUIRED_IDS.amount}-error`} className="text-sm text-danger-600">Enter the amount.</p>}
-                {owedNow && <p id="new-payment-owed" className="text-sm text-neutral-700">Owed: <span className="font-semibold tabular-nums text-neutral-950">{formatCurrency(owedNow.owed)}</span></p>}
+                {owedNow && <p id="new-payment-owed" className="text-sm text-neutral-700">Owed: <span className="font-semibold tabular-nums text-neutral-950">{formatCurrency(owedNow.owed + owedNow.prepared)}</span>{owedNow.prepared > 0 && `, with ${formatCurrency(owedNow.prepared)} already in a payment`}</p>}
               </div>
               <Input
                 label="Payment date"
@@ -1544,8 +1544,10 @@ export function ChecksPayments() {
               {owedNow && !owedNow.linked && (
                 <div className="mt-4 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-6 text-primary-950">
                   {owedNow.paydays.length > 0
-                    ? <p>Payroll shows {formatCurrency(owedNow.owed)} owed to {owedNow.office} for {owedNow.paydays.length === 1 ? 'the payday ' : ''}{paydayList(owedNow.paydays)}.</p>
-                    : <p>Payroll shows nothing owed to {owedNow.office} right now.</p>}
+                    && <p>Payroll shows {formatCurrency(owedNow.owed)} {owedNow.prepared > 0 ? 'left to pay' : 'owed'} to {owedNow.office} for {owedNow.paydays.length === 1 ? 'the payday ' : ''}{paydayList(owedNow.paydays)}.</p>}
+                  {owedNow.prepared > 0
+                    && <p className={owedNow.paydays.length > 0 ? 'mt-1' : undefined}>{owedNow.paydays.length > 0 ? 'Another ' : ''}{formatCurrency(owedNow.prepared)} owed to {owedNow.paydays.length > 0 ? 'them' : owedNow.office} is already in a payment that isn’t marked paid. Mark it paid on Payments once the money has gone out.</p>}
+                  {owedNow.paydays.length === 0 && owedNow.prepared === 0 && <p>Payroll shows nothing owed to {owedNow.office} right now.</p>}
                   {owedNow.paydays.length > 0 && <>
                     <p className="mt-1">A payment typed here doesn’t mark those taxes paid. Start from Taxes owed so it does.</p>
                     <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => setTab('taxes-owed')}>Choose from taxes owed</Button>

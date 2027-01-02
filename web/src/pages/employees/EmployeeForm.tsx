@@ -392,7 +392,8 @@ export function EmployeeForm() {
   const location = useLocation();
   const openedDocumentsForRef = useRef<string | null>(null);
   // Closed for someone with no plan, until they open it or a box in it needs fixing.
-  const [retirementChoice, setRetirementChoice] = useState<boolean | null>(null);
+  const [retirementChoice, setRetirementChoice] = useState<{ person: string; open: boolean } | null>(null);
+  const retirementPerson = `${companyId}:${id ?? 'new'}`;
   const [classificationTransitionOpen, setClassificationTransitionOpen] = useState(false);
   const employeeRequestIdRef = useRef(0);
   const departmentsRequestIdRef = useRef(0);
@@ -981,7 +982,7 @@ export function EmployeeForm() {
     changedRates.unshift({ label: undefined, from: priorPayRate, to: formPayRate });
   }
   const retirementSet = Boolean(form.retirement_rate || form.roth_retirement_rate || form.employer_retirement_match_rate || form.employer_roth_match_rate);
-  const retirementOpen = Boolean(errors.retirement_rate || errors.employer_retirement_match_rate || errors.employer_roth_match_rate) || (retirementChoice ?? retirementSet);
+  const retirementOpen = Boolean(errors.retirement_rate || errors.roth_retirement_rate || errors.employer_retirement_match_rate || errors.employer_roth_match_rate) || (retirementChoice?.person === retirementPerson ? retirementChoice.open : retirementSet);
   const newRateIds = new Set(formWageRates.filter((rate) => {
     const prior = savedRates.find((saved) => saved.id === rate.id);
     return Number(rate.rate) !== (prior ? roundCurrencyValue(toNumberOrZero(prior.rate)) : scalarOnly ? savedPayRate : 0);
@@ -3085,10 +3086,10 @@ export function EmployeeForm() {
                     <p className="mt-1 text-xs leading-5 text-neutral-600">Use the employee Pay setup workspace to change contribution amounts, annual limits, eligible pay, or employer match. This keeps prior elections intact.</p>
                     <Link className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800" to={employeePath(companyId, Number(id), 'pay-setup', { returnTo })}>Open retirement setup</Link>
                   </div>
-                ) : <details className="group/retirement" open={retirementOpen} onToggle={(event) => setRetirementChoice(event.currentTarget.open)}>
+                ) : <details className="group/retirement" open={retirementOpen} onToggle={(event) => setRetirementChoice({ person: retirementPerson, open: event.currentTarget.open })}>
                 <summary className="flex min-h-11 cursor-pointer items-center text-sm text-neutral-700">{retirementSet
                   ? 'Percentages are set' : 'Nothing is taken for retirement'}<span className="ml-2 font-semibold text-primary-700 underline">{retirementOpen ? 'Close' : 'Show'}</span></summary>
-                <p className="mb-3 mt-1 text-xs leading-5 text-gray-500">Percentages only. For fixed amounts, yearly limits or an employer match formula, {isEditing ? 'use their Pay setup page' : 'save first, then use their Pay setup page'}.</p>
+                <p className="mb-3 mt-1 text-xs leading-5 text-gray-500">Percentages only. For fixed amounts, yearly limits or an employer match formula, {isClient ? 'ask your bookkeeper' : isEditing ? 'use their Pay setup page' : 'save first, then use their Pay setup page'}.</p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="employee-field-22">

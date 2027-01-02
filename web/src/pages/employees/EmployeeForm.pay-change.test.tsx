@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { Employee, EmployeeCompensationHistory } from '@/types';
@@ -183,6 +183,22 @@ describe('pay changes with an effective date', () => {
     cleanup();
     await loadEmployee(employee({ retirement_rate: 0.05 }));
     expect(screen.getByText('Percentages are set').closest('details')!.open).toBe(true);
+  });
+
+  it('opens retirement for the next person with a plan, whatever was closed on the last one', async () => {
+    mocks.get.mockImplementation((id: number) => Promise.resolve({ data: employee({ id, first_name: id === 8 ? 'Second' : 'Synthetic', retirement_rate: 0.05 }) }));
+    render(<MemoryRouter initialEntries={['/companies/1/employees/7/edit']}><Link to="/companies/1/employees/8/edit">Next person</Link><Routes>
+      <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
+    </Routes></MemoryRouter>);
+    const name = () => (screen.getByLabelText(/^First Name/) as HTMLInputElement).value;
+    const plan = () => screen.getByText('Percentages are set').closest('details')!;
+    await waitFor(() => expect(name()).toBe('Synthetic'));
+    plan().open = false;
+    fireEvent(plan(), new Event('toggle'));
+    expect(plan().open).toBe(false);
+    fireEvent.click(screen.getByRole('link', { name: 'Next person' }));
+    await waitFor(() => expect(name()).toBe('Second'));
+    expect(plan().open).toBe(true);
   });
 
   it('saves the new rate with the named payroll in one request', async () => {

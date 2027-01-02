@@ -138,6 +138,15 @@ describe('Lost check on the register', () => {
     expect(screen.getByTestId('where').textContent).toBe('/companies/7/pay-runs/8/checks?check=22');
   });
 
+  it('offers Lost check, and never says unprinted, when an out-of-date print file had the number', async () => {
+    renderRegister([{ ...unprinted, check_exposure_recorded: true }]);
+    expect(await screen.findByRole('button', { name: 'Lost check #8200 for Sample Worker' })).toBeTruthy();
+    const row = within(screen.getByTestId('register-row-payroll_item-22'));
+    expect(row.getByText('Not recorded as printed')).toBeTruthy();
+    expect(row.queryByText('Not printed yet')).toBeNull();
+    expect(screen.queryByText(/already paid\?/)).toBeNull();
+  });
+
   it('is not offered on voided checks, checks with no number, or to view-only people', async () => {
     renderRegister([{ ...paycheck, status: 'voided' }, { ...paycheck, source_id: 23, check_number: '', status: 'not_reconcilable' }]);
     await screen.findByTestId('register-row-payroll_item-22');

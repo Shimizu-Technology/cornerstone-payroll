@@ -433,6 +433,9 @@ describe('ChecksPanel pay stubs', () => {
     expect(screen.queryByRole('button', { name: /Record issued|Reissue|Void|Confirm bank payment|Change payment method/ })).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Check number for Avery Example' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Edit check number/ })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: /^More for check/ })[0]);
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Print stub']);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     fireEvent.click(screen.getAllByRole('button', { name: 'Preview' })[0]);
     expect(await screen.findByText('Shared PDF preview')).toBeTruthy();
     expect(apiMocks.checkPdf).toHaveBeenCalledWith(42, undefined);

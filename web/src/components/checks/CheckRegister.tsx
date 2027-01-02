@@ -91,9 +91,10 @@ function offersLostCheck(row: CheckRegisterRow): boolean {
     && !isUnprinted(row);
 }
 
-// A paycheck nobody has saved for printing, printed or handed out.
+// A paycheck nobody has saved for printing, printed or handed out. One whose
+// number was in a print file that is out of date may still have paper.
 function isUnprinted(row: CheckRegisterRow): boolean {
-  return row.source_type === 'payroll_item' && row.status === 'unprepared' && (row.issue_state ?? (row.issued_on ? 'issued' : 'planned')) === 'planned';
+  return row.source_type === 'payroll_item' && row.status === 'unprepared' && !row.check_exposure_recorded && (row.issue_state ?? (row.issued_on ? 'issued' : 'planned')) === 'planned';
 }
 
 interface PassedPayday { payPeriodId: number; payday: string; count: number }
@@ -360,7 +361,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                   <div className="flex flex-wrap items-center gap-2">
                     {row.number_release ? <ReleasedCheckNumber history={row.number_release} />
                       : <span className="font-mono text-sm font-semibold text-neutral-900">{row.check_number ? `#${row.check_number}` : 'No number'}</span>}
-                    <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{notPrinted ? 'Not printed yet' : PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
+                    <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{notPrinted ? 'Not printed yet' : row.status === 'unprepared' && row.check_exposure_recorded && row.issue_state === 'planned' ? 'Not recorded as printed' : PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
                     {row.status === 'not_reconcilable' && <Badge variant="outline" wrap>{NOT_RECONCILABLE}</Badge>}
                     {row.issued_outside_app && row.status !== 'not_reconcilable' && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}
                     <Badge variant="outline">{sourceLabel(row)}</Badge>

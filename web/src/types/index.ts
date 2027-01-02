@@ -3167,6 +3167,8 @@ export interface CheckRegisterRow {
   issuance_reference: string | null;
   /** Recorded as paid through Catch up past payments, never printed here. */
   issued_outside_app?: boolean;
+  /** An unprepared paycheck whose number was printed or saved for printing before, so paper may exist. */
+  check_exposure_recorded?: boolean;
   latest_reconciliation_event: CheckReconciliationEvent | null;
 }
 
