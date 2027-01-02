@@ -180,6 +180,25 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
       expect(step(owing).fetch("detail")).to end_with("Mina still owes $1,000.")
     end
 
+    it "asks staff to close a return that was finished in the old app but moved here in an open stage" do
+      # Only the import can keep a finished date in an open stage.
+      moved = TaxReturn.new(organization: organization, tax_client: mina, tax_year: 2019, stage: stages.fetch("documents_pending"),
+        received_at: Time.zone.local(2026, 1, 5), signature_status: "signed", signed_at: Time.zone.local(2026, 2, 1), filing_status: "filed_drt",
+        filed_at: Time.zone.local(2026, 2, 3), completed_at: Time.zone.local(2026, 2, 10), base_fee_cents: 15_000, amount_paid_cents: 5_000,
+        legacy_source_id: "702", review_rule_exempt: true)
+      TenantScope.as_tax_system(reason: "Import a historical Tax return in the spec", actor: "spec") do
+        TaxReturn.connection.execute("SET LOCAL app.tax_return_history_import = 'on'")
+        moved.save!(validate: false)
+        moved.update_columns(completed_at: Time.zone.local(2026, 2, 10)) # saving clears it outside a closing stage
+        TaxReturn.connection.execute("SET LOCAL app.tax_return_history_import = ''")
+      end
+      expect(words(moved)).to eq([ "close", "us", "Already finished. Close it" ])
+      expect(step(moved).fetch("detail")).to include("It was marked finished on Feb 10").and end_with("Mina still owes $100.")
+
+      change!(moved, stage: stages.fetch("complete"))
+      expect(words(moved)).to eq([ "finished", "done", "Finished" ])
+    end
+
     it "never says a return was filed when nothing says so, or that a rejected filing is done" do
       pickup = change!(approved!(signature_status: "signed"), stage: stages.fetch("ready_for_pickup"))
       expect(words(pickup)).to eq([ "record_filing", "us", "Ready for pickup, but no filing is recorded" ])

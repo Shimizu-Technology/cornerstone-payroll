@@ -67,8 +67,9 @@ Check each gate before its dependent step and again before 11A.
   without overrides, and `RlsContextGuard.enabled?` is true.
 - [ ] The **Tax-specific portal email hold** (`TaxPortal::EmailHold`, #1313) is
   deployed before Step 5 records clearance, and therefore before live Step 10
-  (`org.tax_practice.client_portal` activation). It holds Tax client-portal
-  invitation email independently of the deployment-wide
+  (`org.tax_practice.client_portal` activation). It holds **every Tax email
+  to a client** (portal invitations, stage notices, requests for papers and
+  bills) independently of the deployment-wide
   `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` flag. That flag gates live Payroll,
   Employee, W-9 and Website notifications for every firm sharing the
   deployment, so it cannot serve as the Tax hold. The hold fails closed: an
@@ -97,10 +98,12 @@ TaxPortal::EmailHold.status_for(organization)
 Stop if `reason` is `"invalid_configuration"`: the list is malformed and every
 firm's Tax email is held until it is fixed. While held,
 `TaxPortal::InviteEmail.deliver` returns `:held` without sending, the
-onboarding campaign's send refuses before converting any link, and each is
-recorded in `tax_audit_logs` as a denied `security` entry
-(`tax_portal_email#held` or `tax_portal_onboarding_campaign#held`) with IDs
-and a reason code only. After the portal is on, the campaign's dry run
+onboarding campaign's send refuses before converting any link, and stage
+notices, requests for papers and bills are skipped with `email_on_hold`. Held
+invitations, campaign sends and notices are recorded in `tax_audit_logs` as
+denied `security` entries (`tax_portal_email#held`,
+`tax_portal_onboarding_campaign#held`, `tax_stage_notice#held`) with IDs and a
+reason code only. After the portal is on, the campaign's dry run
 reports `email_held: true` while the email hold is active.
 
 ## D-3 · dark staging, no downtime
@@ -205,8 +208,10 @@ is part of that tier. Preserve the payer, limits and existing add-ons.
 ### Step 4 · Check Tax settings and consent versions
 
 Review `TaxPracticeSetting` against the approved policy. Check
-`hosting_region_policy`, return, archive, consent and audit retention, intake
-expiry, backup retention and `default_consent_expiry_days`. For `us_only`,
+`hosting_region_policy`, `self_approval_policy` (`nobody`,
+`admins_with_reason`, the default, or `anyone_with_reason`), return, archive,
+consent and audit retention, intake expiry, backup retention and
+`default_consent_expiry_days`. For `us_only`,
 match the four expected regions to `TAX_STORAGE_REGION`, `TAX_BACKUP_S3_REGION`,
 `UPLOAD_SCAN_REGION` and `TAX_DATABASE_REGION`. Each must be configured and
 US-based, as must `RENDER_REGION` if present. Do not relax policy to get a pass.
@@ -225,8 +230,9 @@ The lookup returns defaults if there is no row. Check the retention settings and
 each approved §7216 text version in the firm's audited Tax scope. Versions
 belong to `TaxComplianceTemplate`, separate from the settings row. Bind
 `approved_versions` to the approved map of consent keys to template version
-strings and `approved_retention` to the approved map of retention field names
-to counts. Use string keys for both.
+strings, `approved_retention` to the approved map of retention field names
+to counts (string keys for both), and `approved_self_approval_policy` to the
+firm's choice of who may approve their own returns.
 
 ```ruby
 TenantScope.as_tax_system(reason: "Review cutover policy", actor: actor, organization_id: organization.id) do
@@ -238,6 +244,7 @@ TenantScope.as_tax_system(reason: "Review cutover policy", actor: actor, organiz
   fields = TaxPracticeSetting::EDITABLE.map(&:to_s).grep(/retention|expiry|abandon|lock_days/)
   raise "Check consent versions" unless versions == approved_versions
   raise "Check retention" unless settings.attributes.slice(*fields) == approved_retention
+  raise "Check self-approval" unless settings.self_approval_policy == approved_self_approval_policy
 end
 ```
 
@@ -546,6 +553,18 @@ against the source and confirm Payroll encryption is active for routing and
 account fields. Never display bank values. Stop on unexplained differences.
 Compare `parity.users` with the approved staff bindings and client exclusions.
 
+**Review rules on moved returns.** The stages from Ready to Sign on ask for an
+approved review before a return can enter them. A moved return that is already
+in one of those stages, or already filed, arrives marked as from before the
+rule (`review_rule_exempt`), so nobody is blocked from finishing it. People who
+were assigned to it in the old app count as its preparers for the self-approval
+check. If a return was already approved or sent back in Payroll before a rerun,
+the migrator keeps Payroll's version and counts it as
+`tax_return_reviewed_in_payroll`; on a clean move that count must be zero.
+
+Moved documents start as `pending` in quarantine and open only after
+`ScanTaxReturnDocumentJob` marks them `clean`.
+
 Only after reviewer confirmation run the backfill separately.
 
 ```ruby
@@ -578,13 +597,29 @@ a missing entry, a conflict or an unexplained staff difference.
 **Run both checks read-only before publication.** Use the direct Payroll
 and branded portal hosts. Keep the Tax email hold on and public traffic held.
 
-- **J2 staff smoke.** Sign in as approved firm staff. Open the migrated client,
-  return, workflow and document list. Check the assignment, amounts and
-  history privately. Verify native clock choices without starting a shift.
+First confirm the moved documents have finished scanning: no document of this
+firm is still `pending`, and any `infected` or `error` count is explained.
+
+- **J2 staff smoke.** Sign in as approved firm staff: a Tax admin, and a
+  preparer who only has Tax access.
+  - **Home:** search by name, by phone number and by letter number, then open a
+    client. "Your next one" and today's tasks load.
+  - **Returns:** List loads with every stage, the firm's own included, and
+    Board with every stage that isn't a finished one. Returns in review follow the firm's self-approval choice, and
+    returns moved in at Ready to Sign or later don't ask for a review.
+  - **One moved client and return:** check the assignment, amounts and history
+    privately, and open a clean document.
+  - **Letters:** moved notices are there ("Letter to read" when no subject was
+    recorded) and don't ask for a review or signature.
+  - **Already finished returns:** any return whose next step says "Already
+    finished. Close it" was marked finished in the old app while in an open
+    stage. Write them down and close them after Step 12.
+  - Verify native clock choices without starting a shift.
 - **J3 portal smoke.** Use the pre-authorized test profile to check branded
-  sign-in, its own return and clean document access. Confirm no unrelated
-  profile is visible. A staged link cannot sign in. Do not send an invitation
-  or submit a change to complete this check.
+  sign-in, its own return, letter and clean document access. Staff-only drafts
+  must not show, and no staff note or reviewer name may appear. Confirm no
+  unrelated profile is visible. A staged link cannot sign in. Do not send an
+  invitation or submit a change to complete this check.
 
 Record both results. If either fails or cannot run, stop before publishing
 and follow the [rollback decision](#rollback-decision). The pre-write
@@ -715,7 +750,9 @@ deployment: stop and get separate approval first. Recheck the active Tax
 admin grant, portal switch, host, isolated runtime and counsel clearance.
 
 **Release the Tax email hold for this firm only.** This is a deliberate,
-recorded step; nothing else releases it.
+recorded step; nothing else releases it. It turns on **all** of this firm's
+Tax emails to clients (invitations, stage notices, requests for papers and
+bills), so finish both smoke checks first.
 
 1. Read the current list (on the Payroll service's environment settings, not
    in chat) and confirm the firm is still held:
