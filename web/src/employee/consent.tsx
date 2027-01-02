@@ -97,6 +97,27 @@ function WithdrawalConfirmationNote({ confirmation }: { confirmation: Withdrawal
   );
 }
 
+const HOLD_MS = 3_000;
+const TAKES_OVER = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const;
+
+/**
+ * The cards above may still be loading when a link lands here, and change height once they have.
+ * Keeps the card where the link put it until the person does something, or a few seconds pass.
+ */
+function holdInView(card: HTMLElement): (() => void) | undefined {
+  if (typeof ResizeObserver === 'undefined' || !card.parentElement) return undefined;
+  const observer = new ResizeObserver(() => card.scrollIntoView?.({ block: 'start' }));
+  const stop = (): void => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    TAKES_OVER.forEach(type => window.removeEventListener(type, stop, true));
+  };
+  const timer = window.setTimeout(stop, HOLD_MS);
+  TAKES_OVER.forEach(type => window.addEventListener(type, stop, { capture: true, passive: true }));
+  observer.observe(card.parentElement);
+  return stop;
+}
+
 function ConsentCard({
   item,
   canConsent,
@@ -289,9 +310,11 @@ function ConsentCard({
   }, [showSaved, saved]);
 
   useEffect(() => {
-    if (!linkedHere) return;
-    cardRef.current?.scrollIntoView?.({ block: 'start' });
-    cardRef.current?.focus({ preventScroll: true });
+    const card = cardRef.current;
+    if (!linkedHere || !card) return;
+    card.scrollIntoView?.({ block: 'start' });
+    card.focus({ preventScroll: true });
+    return holdInView(card);
   }, [linkedHere, visit]);
 
   return (
