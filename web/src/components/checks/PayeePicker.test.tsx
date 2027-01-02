@@ -375,7 +375,7 @@ describe('PayeePicker', () => {
       nextChecked = [payee(2, 'Island Power (old account)'), payee(6, 'Island Power Co')];
       fireEvent.click(screen.getByRole('button', { name: 'Refresh form' }));
       expect(await screen.findByText('“Island Power Co” was renamed to “Island Power (old account)” since you chose it. Choose the payee again.')).toBeTruthy();
-      expect(onChange).toHaveBeenLastCalledWith(null);
+      await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(null));
       expect((field() as HTMLInputElement).value).toBe('');
       fireEvent.focus(field());
       fireEvent.change(field(), { target: { value: 'Island Power Co' } });

@@ -186,7 +186,7 @@ describe('ClientRaises', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Decline this raise' }));
     await waitFor(() => expect(item('Avery Sample').textContent).toContain('Approved, starting Nov 2, 2026 · Toni Staff'));
     expect(notify).toHaveBeenCalledWith({ tone: 'error', message: 'Toni Staff already approved this raise.' });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect(onUnsavedChange).toHaveBeenLastCalledWith(false));
 
     api.approveRaises.mockResolvedValue(list([approved, raise(2, 'Blake Sample', { state: 'declined', decided_by: 'Toni Staff', reason: 'Wrong amount' })],
       { results: [{ employee_id: 2, key: 'raise-2', ok: false, message: 'Toni Staff already declined this raise: Wrong amount' }] }));
