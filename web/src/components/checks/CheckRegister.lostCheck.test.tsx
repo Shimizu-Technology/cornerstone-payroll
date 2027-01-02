@@ -139,7 +139,7 @@ describe('Lost check on the register', () => {
   });
 
   it('offers Lost check, and never says unprinted, when an out-of-date print file had the number', async () => {
-    renderRegister([{ ...unprinted, check_exposure_recorded: true }]);
+    renderRegister([{ ...unprinted, register_date: '2026-01-15', check_exposure_recorded: true }]);
     expect(await screen.findByRole('button', { name: 'Lost check #8200 for Sample Worker' })).toBeTruthy();
     const row = within(screen.getByTestId('register-row-payroll_item-22'));
     expect(row.getByText('Not recorded as printed')).toBeTruthy();

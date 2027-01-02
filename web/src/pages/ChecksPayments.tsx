@@ -1544,7 +1544,7 @@ export function ChecksPayments() {
               {owedNow && !owedNow.linked && (
                 <div className="mt-4 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-6 text-primary-950">
                   {owedNow.paydays.length > 0
-                    && <p>Payroll shows {formatCurrency(owedNow.owed)} {owedNow.prepared > 0 ? 'left to pay' : 'owed'} to {owedNow.office} for {owedNow.paydays.length === 1 ? 'the payday ' : ''}{paydayList(owedNow.paydays)}.</p>}
+                    && <p>Payroll shows {formatCurrency(owedNow.owed)} owed to {owedNow.office}{owedNow.prepared > 0 && ' that isn’t in a payment yet,'} for {owedNow.paydays.length === 1 ? 'the payday ' : ''}{paydayList(owedNow.paydays)}.</p>}
                   {owedNow.prepared > 0
                     && <p className={owedNow.paydays.length > 0 ? 'mt-1' : undefined}>{owedNow.paydays.length > 0 ? 'Another ' : ''}{formatCurrency(owedNow.prepared)} owed to {owedNow.paydays.length > 0 ? 'them' : owedNow.office} is already in a payment that isn’t marked paid. Mark it paid on Payments once the money has gone out.</p>}
                   {owedNow.paydays.length === 0 && owedNow.prepared === 0 && <p>Payroll shows nothing owed to {owedNow.office} right now.</p>}

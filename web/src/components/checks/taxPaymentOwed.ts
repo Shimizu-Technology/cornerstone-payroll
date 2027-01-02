@@ -76,5 +76,5 @@ export function amountQuestion({ linked, paydays, owed, prepared }: TaxPaymentOw
   if (owed === 0) return 'Payroll shows nothing left to pay here. Check the amount before you save.';
   // Paying off one payday, a month or a quarter is ordinary, so it isn't questioned.
   if ([...paydays.map(owedOn), ...paydayChoices(paydays).map((choice) => choice.amount)].some((due) => cents(due) === cents(typed))) return null;
-  return `This is ${gap} ${difference < 0 ? 'less' : 'more'} than is ${prepared > 0 ? 'left to pay' : 'owed'}, and it doesn’t match a payday, month or quarter.`;
+  return `This is ${gap} ${difference < 0 ? 'less' : 'more'} than ${prepared > 0 ? `the ${money(owed)} that isn’t in a payment yet` : 'is owed'}, and it doesn’t match a payday, month or quarter.`;
 }

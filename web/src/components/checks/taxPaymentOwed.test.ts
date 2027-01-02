@@ -44,10 +44,10 @@ describe('taxes already in a payment that isn’t marked paid', () => {
     const owed = held([row('2026-12-17', 200, { status: 'partially_prepared', outstanding_amount: 500 })]);
     expect([owed.owed, owed.prepared]).toEqual([200, 300]);
     expect(amountQuestion(owed, '200')).toBeNull();
-    expect(amountQuestion(owed, '500')).toBe('This is $300.00 more than is left to pay, and it doesn’t match a payday, month or quarter.');
+    expect(amountQuestion(owed, '500')).toBe('This is $300.00 more than the $200.00 that isn’t in a payment yet, and it doesn’t match a payday, month or quarter.');
   });
 
-  it('are nothing once paid, or when more was prepared than is owed', () => {
+  it('stop at what is still owed, and are nothing once it is paid or overpaid', () => {
     expect(held([row('2026-12-17', 0, { status: 'paid' })]).prepared).toBe(0);
     expect(held([row('2026-12-17', -20, { status: 'prepared', outstanding_amount: 500 })]).prepared).toBe(500);
     expect(held([row('2026-12-17', -20, { outstanding_amount: -20 })]).prepared).toBe(0);

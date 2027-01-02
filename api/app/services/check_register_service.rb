@@ -86,7 +86,7 @@ class CheckRegisterService
       end
       row
     end
-    mark_recorded_exposure(rows, items)
+    status.nil? || status == "unprepared" ? mark_recorded_exposure(rows, items) : rows
   end
 
   # An unprepared paycheck whose number was printed or saved for printing

@@ -71,3 +71,21 @@ it('says taxes in an unpaid payment are still owed, never that nothing is', asyn
   fireEvent.change(screen.getByLabelText(/^Amount/), { target: { value: '100' } });
   expect(screen.getByText(/Check Payments before you save another\./)).toBeTruthy();
 });
+
+it('tells what is in an unpaid payment apart from what still needs one', async () => {
+  fetchMock.mockImplementation(async (url) => {
+    if (url.includes('/admin/non_employee_checks')) return json({ non_employee_checks: [] });
+    if (url.endsWith('/admin/payroll_liability_center')) return json({ payroll_liability_center: { ...center,
+      obligations: [{ ...payday(1, '2026-12-17', 200), status: 'partially_prepared', outstanding_amount: 500 }] } });
+    return new Response(null, { status: 404 });
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={['/checks-payments']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+  await user.click(await screen.findByRole('button', { name: /New payment/ }));
+  await user.selectOptions(screen.getByLabelText(/^What is this payment for/), 'tax_deposit');
+  fireEvent.change(screen.getByLabelText(/^Payable to/), { target: { value: 'Treasurer of Guam' } });
+  expect((await screen.findByText(/^Payroll shows/)).textContent)
+    .toBe('Payroll shows $200.00 owed to Guam Department of Revenue and Taxation that isn’t in a payment yet, for the payday Dec 17, 2026.');
+  expect(screen.getByText(/^Another \$300\.00 owed to them is already in a payment that isn’t marked paid\./)).toBeTruthy();
+  expect(document.getElementById('new-payment-owed')!.textContent).toBe('Owed: $500.00, with $300.00 already in a payment');
+});
