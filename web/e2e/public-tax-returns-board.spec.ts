@@ -432,9 +432,13 @@ for (const viewport of VIEWPORTS) {
       const state = await mockApi(page, { stages });
       await open(page, '&lane=3');
       stages[1].notify_client = true;
+      // The page reads the stages again once it learns this one emails now.
+      const stagesAgain = page.waitForResponse('**/tax_practice/workflow_stages');
       await status(page, 'Kai Lujan, 2026 1040').selectOption('2');
       await expect(page.getByText('Kai Lujan moved to Documents Pending. This stage emails clients now, and the client wasn’t emailed.')).toBeVisible();
       expect(state.moves).toEqual([{ tax_workflow_stage_id: 2, ...NO_EMAIL }]);
+      await (await stagesAgain).finished();
+      await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
       // The next one is asked about.
       await status(page, 'Nico Borja, 2026 1040').selectOption('2');
       await expect(page.getByRole('dialog', { name: 'Move to Documents Pending?' })).toBeVisible();

@@ -330,6 +330,11 @@ for (const viewport of VIEWPORTS) {
         await expect(rowFor(page, 'Bea Naputi')).toBeVisible();
         const fits = await list(page).locator('tbody tr').evaluateAll((rows) => rows.filter((element) => element.getBoundingClientRect().bottom <= window.innerHeight).length);
         expect(fits).toBeGreaterThanOrEqual(14);
+        // The page's font comes from the internet and the stand-in is wider, so
+        // what's cut off can only be checked once the real one is here.
+        const font = await page.waitForFunction(() => [...document.fonts].some((face) => /Source Sans 3/.test(face.family) && face.status === 'loaded'), undefined, { timeout: 5_000 })
+          .then(() => true, () => false);
+        test.skip(!font, 'The page font did not load, so text widths can’t be checked');
         // The next step is why people open this page: the design's own examples fit.
         const cut = await list(page).locator('tbody tr').evaluateAll((rows) => rows
           .flatMap((element) => [element.children[3], ...Array.from(element.querySelectorAll('select'))] as HTMLElement[])
