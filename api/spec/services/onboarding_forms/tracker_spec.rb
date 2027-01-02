@@ -461,7 +461,7 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
       end
     end
 
-    it "refuses Searched, not found where it wouldn't change the status" do
+    it "refuses "can’t find it" where it wouldn't change the status" do
       elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
       expect(row(employee).status).to eq("keyed_scan_missing")
       expect do
