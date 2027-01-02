@@ -27,6 +27,25 @@ export function entryName(entry: EntryIdentity & { person: string | null }) {
   }
 }
 
+export interface VoidNotice {
+  text: string;
+  button: string;
+  /** The first void it's about. */
+  entry: EntrySummary;
+}
+
+/** What's left to do about a payday's voids, by what is true of each one. */
+export function voidNotices(summaries: EntrySummary[]): VoidNotice[] {
+  const having = (...statuses: EntrySummary['status'][]) => summaries.filter((item) => item.kind !== 'payday' && statuses.includes(item.status));
+  const notice = (voids: EntrySummary[], one: string, several: string, button: string): VoidNotice[] => voids.length === 0 ? []
+    : [{ text: voids.length === 1 ? `${entryName(voids[0])}${one}` : `${voids.length} voids ${several}`, button, entry: voids[0] }];
+  return [
+    ...notice(having('ready', 'needs_accounts'), ': its entry is below and still needs to be signed.', 'are below and still need to be signed.', 'Go to the void'),
+    ...notice(having('payroll_changed'), ': payroll changed after it was signed.', 'were signed before payroll changed.', 'See what changed'),
+    ...notice(having('refused'), ' can’t be booked yet.', 'can’t be booked yet.', 'See why'),
+  ];
+}
+
 const runTypes = { correction: 'Correction', bonus: 'Bonus' };
 
 /** "Correction" or "Bonus" after the date, when the run says it's one. */

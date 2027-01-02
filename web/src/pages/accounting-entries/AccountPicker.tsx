@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { AccountType, SetupItem, Treatment } from '@/services/books';
 import {
-  accountNamed, addAndPick, answerFor, answerTreatment, blanksFor, editAdded, nameTaken, pickAccount, usesOf,
+  addAndPick, answerFor, answerTreatment, blanksFor, editAdded, newAccountName, pickAccount, suggestedAccount, usesOf,
   type AccountLists, type Answers, type Blank, type Question,
 } from './answers';
 import { accountName, field, money, treatmentLabels, typeLabel } from './review';
@@ -47,8 +47,8 @@ function AccountPicker({ question, questions, lists, answers, onChange, blank, l
   const saved = lists.accounts.filter((account) => account.active && blank.types.includes(account.account_type));
   const added = answers.added.filter((account) => account.id === picked
     || (account.name.trim() && blank.types.some((type) => type === account.account_type)));
-  const suggested = blank.suggestion ? accountNamed(blank.suggestion, blank.types, lists.accounts, answers.added) : null;
-  const newName = blank.suggestion && suggested === null && !nameTaken(blank.suggestion, lists.accounts) ? blank.suggestion : '';
+  const suggested = suggestedAccount(blank, lists, answers.added);
+  const newName = newAccountName(blank, lists, answers.added);
   const mark = (account: { id: number | string }) => account.id === suggested ? ' (suggested)' : '';
   return <div className="min-w-0 space-y-2">
     <label htmlFor={id} className="block break-words text-sm font-medium">{label}</label>

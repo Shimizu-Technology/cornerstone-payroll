@@ -6,7 +6,7 @@ import { ChoiceFields } from './AccountPicker';
 import { StarterList } from './StarterList';
 import {
   acceptStarter, answerFor, blanksFor, choiceInput, dropAnswer, noAnswers, starterRows, usesOf,
-  type AccountLists, type Answers, type StarterRow,
+  type AccountLists, type Answers, type StarterEdits, type StarterRow,
 } from './answers';
 import { errorMessage, isStaleBooksConflict, money, panel, target, useBooksLoad, useBooksSave } from './review';
 
@@ -55,6 +55,7 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
   const [answers, setAnswers] = useState<Answers>(noAnswers);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [starter, setStarter] = useState(false);
+  const [edits, setEdits] = useState<StarterEdits>({});
   const [notice, setNotice] = useState('');
   const rows = useRef(new Map<string, HTMLDivElement>());
   const { saving, run } = useBooksSave();
@@ -101,7 +102,8 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
   };
 
   if (!items.length) return null;
-  const suggested = lists ? starterRows(ordered, answers, lists) : [];
+  // Worked out again with every answer, so the list never holds a question someone just answered by hand.
+  const suggested = lists ? starterRows(ordered, answers, lists, edits) : [];
   const offered = suggested.flatMap((row) => row.blanks).length > 1;
   return <section className={panel}>
     <h3 ref={heading} tabIndex={-1} className="text-lg font-semibold">Accounts to choose</h3>
@@ -109,12 +111,16 @@ export function AccountSetup({ api, items, heading, onSaved, onReload }: {
     {accounts.error && <div className="mt-2 space-y-2"><p role="alert">{accounts.error}</p>
       <Button type="button" onClick={() => void accounts.reload()} className={target}>Try again</Button></div>}
     {lists && <>
-      {starter ? <StarterList rows={suggested} lists={lists} onUse={acceptList} onClose={() => {
+      {starter ? <StarterList rows={suggested} lists={lists} added={answers.added} onEdit={(row, edit) => setEdits({ ...edits, [row]: { ...edits[row], ...edit } })}
+        onUse={acceptList} onClose={() => {
         setStarter(false);
         heading.current?.focus();
       }} /> : offered && <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <p className="min-w-0 text-sm text-gray-700">Start with the accounts this payday needs, or choose each one below.</p>
-        <Button type="button" variant="secondary" className={target} disabled={saving} onClick={() => setStarter(true)}>Use a starter list</Button>
+        <Button type="button" variant="secondary" className={target} disabled={saving} onClick={() => {
+          setEdits({});
+          setStarter(true);
+        }}>Use a starter list</Button>
       </div>}
       {notice && <p role="status" className="mt-2 text-sm text-green-900">{notice}</p>}
       <form className="mt-3 space-y-5" onSubmit={submit}>

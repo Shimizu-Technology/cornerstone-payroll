@@ -4,6 +4,9 @@ module Books
   # Display data for the accounting entries page. The journal and sign-off
   # services still decide whether an entry can be booked.
   module EntryReview
+    # What Employee#display_name reads. Nothing else about a person is loaded.
+    NAME_COLUMNS = %i[first_name middle_name last_name business_name employment_type].freeze
+
     module_function
 
     def summary(entry, names)
@@ -23,7 +26,9 @@ module Books
     # the page is read and never saved: a signed copy holds only the ID.
     def names(company, line_sets)
       ids = line_sets.flat_map { |lines| employee_ids(lines) }.uniq
-      ids.empty? ? {} : Employee.where(company_id: company.id, id: ids).to_h { |employee| [ employee.id, employee.display_name ] }
+      return {} if ids.empty?
+
+      Employee.where(company_id: company.id, id: ids).select(:id, *NAME_COLUMNS).to_h { |employee| [ employee.id, employee.display_name ] }
     end
 
     def employee_ids(lines)

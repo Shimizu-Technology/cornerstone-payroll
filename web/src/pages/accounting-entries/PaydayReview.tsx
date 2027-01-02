@@ -8,7 +8,7 @@ import type { BooksApi, BooksEntry, EntrySummary, PaydayDetail, PaydayRun, Setup
 import { AccountSetup } from './AccountSetup';
 import { EntryChecks, EntryTable, SignedRecord } from './EntryRecord';
 import {
-  entryKey, entryName, errorMessage, field, findNextEntry, money, panel, signerDate, target, useBooksLoad, useBooksSave, withRunType,
+  entryKey, entryName, errorMessage, field, findNextEntry, money, panel, signerDate, target, useBooksLoad, useBooksSave, voidNotices, withRunType,
   type NextEntry,
 } from './review';
 
@@ -56,7 +56,6 @@ export function PaydayReview({ api, selection, signer, support, readOnly, open, 
     if (next.payday.id === id) document.getElementById(entryKey(next.entry))?.focus();
     else open(next.payday, entryKey(next.entry));
   });
-  const voids = data?.summaries.filter((item) => item.kind !== 'payday' && item.status !== 'signed') ?? [];
   return <div className="space-y-4">
     <Button variant="ghost" className={target} onClick={onBack}><ArrowLeft aria-hidden className="size-4" /> Back to paydays</Button>
     {loading && <p role="status" className="text-gray-600">{data ? 'Checking the latest entry…' : 'Loading the payday…'}</p>}
@@ -66,11 +65,7 @@ export function PaydayReview({ api, selection, signer, support, readOnly, open, 
       <h2 ref={paydayHeading} tabIndex={-1} className="text-xl font-semibold">
         {withRunType(`${formatDate(payday.pay_date)} payday`, payday)}
       </h2>
-      {voids.length > 0 && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-amber-50 p-3 text-sm text-amber-950">
-        <p className="min-w-0 break-words">{voids.length === 1 ? `${entryName(voids[0])}: its entry is below and still needs to be signed.`
-          : `${voids.length} voids are below and still need to be signed.`}</p>
-        <Button variant="secondary" className={target} onClick={() => document.getElementById(entryKey(voids[0]))?.focus()}>Go to the void</Button>
-      </div>}
+      <VoidNotices summaries={data.summaries} />
       {!support && !canSign && <p className="rounded-md bg-blue-50 p-3 text-sm text-blue-950">
         You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.
       </p>}
@@ -90,6 +85,18 @@ export function PaydayReview({ api, selection, signer, support, readOnly, open, 
       </section>}
     </>}
   </div>;
+}
+
+/** One line for each kind of void that isn't done. Its button goes to the first one. */
+function VoidNotices({ summaries }: { summaries: EntrySummary[] }) {
+  const notices = voidNotices(summaries);
+  if (!notices.length) return null;
+  return <ul aria-label="Voids to look at" className="space-y-3 rounded-md bg-amber-50 p-3 text-sm text-amber-950">
+    {notices.map(({ text, button, entry }) => <li key={button} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <p className="min-w-0 break-words">{text}</p>
+      <Button variant="secondary" className={target} onClick={() => document.getElementById(entryKey(entry))?.focus()}>{button}</Button>
+    </li>)}
+  </ul>;
 }
 
 function EntryReview({ entry, summary, items, data, api, signer, canSign, readOnly, payday,

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { BooksApi, EntryKind, EntrySummary, PaydayDetail, UnsignedEntry } from '@/services/books';
-import { entryName, errorMessage, findNextEntry, isStaleBooksConflict } from './review';
+import { entryName, errorMessage, findNextEntry, isStaleBooksConflict, voidNotices } from './review';
 
 describe('accounting entry conflicts', () => {
   it('recognizes only tagged stale conflicts', () => {
@@ -24,6 +24,28 @@ describe('entry names', () => {
     expect(entryName({ kind: 'paycheck_reversal', source_id: 1, person: 'Suri Example' })).toBe('Void of Suri Example’s paycheck');
     expect(entryName({ kind: 'paycheck_reversal', source_id: 1, person: null })).toBe('Void of one paycheck');
     expect(entryName({ kind: 'payroll_void', source_id: 1, person: null })).toBe('Void of the payday');
+  });
+});
+
+describe('what to say about voids', () => {
+  const entry = (source_id: number, status: EntrySummary['status'], person: string | null = null): EntrySummary => ({
+    kind: person ? 'paycheck_reversal' : 'payroll_void', source_id, status, person, date: '2026-12-18', reason: null, debit_cents: 1, signed_by: null, signed_at: null,
+  });
+  const said = (...entries: EntrySummary[]) => voidNotices(entries).map(({ text, button, entry: first }) => [text, button, first.source_id]);
+
+  it('says what is true of one void', () => {
+    expect(said(entry(1, 'signed'))).toEqual([]);
+    expect(said(entry(1, 'ready', 'Suri Example'))).toEqual([['Void of Suri Example’s paycheck: its entry is below and still needs to be signed.', 'Go to the void', 1]]);
+    expect(said(entry(1, 'payroll_changed'))).toEqual([['Void of the payday: payroll changed after it was signed.', 'See what changed', 1]]);
+    expect(said(entry(1, 'refused'))).toEqual([['Void of the payday can’t be booked yet.', 'See why', 1]]);
+  });
+
+  it('keeps several voids apart by what each one needs', () => {
+    expect(said(entry(1, 'refused'), entry(2, 'ready'), entry(3, 'signed'), entry(4, 'needs_accounts'), entry(5, 'payroll_changed'), entry(6, 'refused'))).toEqual([
+      ['2 voids are below and still need to be signed.', 'Go to the void', 2],
+      ['Void of the payday: payroll changed after it was signed.', 'See what changed', 5],
+      ['2 voids can’t be booked yet.', 'See why', 1],
+    ]);
   });
 });
 

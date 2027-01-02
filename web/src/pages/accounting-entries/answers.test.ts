@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountType, BooksAccount, SetupItem } from '@/services/books';
 import {
-  acceptStarter, addAndPick, answerFor, blanksFor, choiceInput, dropAnswer, editAdded, noAnswers, pickAccount,
-  starterProblems, starterRows, usesOf,
+  acceptStarter, addAndPick, answerFor, answerTreatment, blanksFor, choiceInput, dropAnswer, editAdded, noAnswers, pickAccount,
+  starterProblems, starterRows, suggestedAccount, usesOf,
 } from './answers';
 
 const types: AccountType[] = ['expense', 'liability', 'asset'];
@@ -51,19 +51,53 @@ describe('the starter list', () => {
     expect(next.rows.tax).toBeUndefined();
   });
 
+  it('gives a reimbursement claim the type it most likely is, so the row can be used as it stands', () => {
+    const phone = item('phone', { suggestion: 'Reimbursements', suggested_type: null,
+      treatments: { reimbursement_claim: ['liability', 'asset'], new_expense: ['expense'] } });
+    const rows = starterRows([phone], answerTreatment(noAnswers, 'phone', 'reimbursement_claim'), lists());
+    expect(rows.map((row) => [row.name, row.account_type, row.types])).toEqual([['Reimbursements payable', 'liability', ['liability', 'asset']]]);
+    expect(starterProblems(rows, [], [])).toEqual({});
+  });
+
+  it('never uses an account of another type, whether it’s suggested, renamed to or typed by hand', () => {
+    const expense = account(4, 'Payroll taxes payable', 'expense');
+    expect(starterRows([tax], noAnswers, lists(expense))).toEqual([]);
+    expect(suggestedAccount(firstBlank(tax), lists(expense), [])).toBeNull();
+
+    const renamed = starterRows([tax], noAnswers, lists(), { 'Payroll taxes payable:liability': { name: 'wages expense' } });
+    const id = renamed[0].id;
+    expect(starterProblems(renamed, [account(5, 'Wages expense', 'expense')], [])[id])
+      .toBe('“Wages expense” is already an expense account. Use another name, or choose that type.');
+    const typed = (account_type: AccountType | '') => [{ id: 'new-1', name: 'Wages expense', number: '', account_type }];
+    expect(starterProblems(renamed, [], typed('expense'))[id]).toBe('“Wages expense” is already an expense account. Use another name, or choose that type.');
+    expect(starterProblems(renamed, [], typed(''))[id])
+      .toBe('“Wages expense” is also typed below, without a type. Choose its type there, or use another name here.');
+    expect(starterProblems(renamed, [account(5, 'Wages expense', 'liability')], [])).toEqual({});
+    expect(acceptStarter(renamed, [tax], noAnswers, [account(5, 'Wages expense', 'liability')]).rows.tax.account).toBe(5);
+  });
+
+  it('keeps what was edited while questions are answered by hand, and drops a row nothing needs', () => {
+    const edits = { 'Wages expense:expense': { name: 'Shop wages' }, 'Payroll taxes payable:liability': { on: false } };
+    const names = (answers = noAnswers) => starterRows([regular, overtime, tax], answers, lists(), edits).map((row) => [row.name, row.on, row.blanks.length]);
+    expect(names()).toEqual([['Shop wages', true, 2], ['Payroll taxes payable', false, 1]]);
+    const one = pickAccount(noAnswers, regular, 'account', 9);
+    expect(names(one)).toEqual([['Shop wages', true, 1], ['Payroll taxes payable', false, 1]]);
+    expect(names(pickAccount(one, overtime, 'account', 9))).toEqual([['Payroll taxes payable', false, 1]]);
+  });
+
   it('makes one account when two rows are given the same name and type', () => {
     const benefits = item('benefits', { suggestion: 'Benefits payable', suggested_type: 'liability' });
     const rows = starterRows([tax, benefits], noAnswers, lists()).map((row) => ({ ...row, name: 'Payroll liabilities' }));
-    expect(starterProblems(rows, [])).toEqual({});
+    expect(starterProblems(rows, [], [])).toEqual({});
     expect(acceptStarter(rows, [tax, benefits], noAnswers, []).added).toHaveLength(1);
   });
 
   it('says what’s wrong before it fills anything', () => {
     const rows = starterRows([regular, tax], noAnswers, lists());
-    expect(Object.values(starterProblems(rows.map((row) => ({ ...row, name: ' ' })), []))).toEqual(Array(2).fill('Enter a name for this account.'));
-    expect(Object.values(starterProblems(rows.map((row) => ({ ...row, name: 'Payroll' })), [])))
+    expect(Object.values(starterProblems(rows.map((row) => ({ ...row, name: ' ' })), [], []))).toEqual(Array(2).fill('Enter a name for this account.'));
+    expect(Object.values(starterProblems(rows.map((row) => ({ ...row, name: 'Payroll' })), [], [])))
       .toEqual(Array(2).fill('Another account here has this name with a different type. Change one of them.'));
-    expect(starterProblems([{ ...rows[0], account_type: '' }], [])[rows[0].id]).toBe('Choose a type for this account.');
+    expect(starterProblems([{ ...rows[0], account_type: '' }], [], [])[rows[0].id]).toBe('Choose a type for this account.');
   });
 });
 

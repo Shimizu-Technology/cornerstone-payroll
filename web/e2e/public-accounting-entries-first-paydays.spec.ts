@@ -20,7 +20,7 @@ const json = (route: Route, body: unknown, status = 200) => route.fulfill({ stat
 const byKey = (rows: AccountChoiceInput[]) => [...rows].sort((a, b) => a.key.localeCompare(b.key))
   .map(({ expected_id, ...row }) => ({ ...row, expected_id: expected_id ?? null }));
 
-async function mockBooks(page: Page, start: Stage, options: { nameTaken?: boolean } = {}) {
+async function mockBooks(page: Page, start: Stage, options: { nameTaken?: boolean; reshape?: (detail: PaydayDetail) => PaydayDetail } = {}) {
   let stage = start;
   let { nameTaken } = options;
   const saved: AccountChoiceInput[][] = [];
@@ -71,7 +71,7 @@ async function mockBooks(page: Page, start: Stage, options: { nameTaken?: boolea
     }
     const id = /\/entries\/(\d+)$/.exec(path)![1];
     if (new URL(request.url()).searchParams.get('summary') === 'true') return json(route, now.statuses[id]);
-    return json(route, now.details[id]);
+    return json(route, options.reshape ? options.reshape(now.details[id]) : now.details[id]);
   });
   await page.goto('/accounting-entries');
   return { saved };
@@ -193,6 +193,55 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       await expect(overtime.locator('xpath=..').getByLabel('Account name')).toHaveValue('Shop wages');
     });
 
+    test('suggests a type for a reimbursement claim answered before the starter list opens', async ({ page }) => {
+      await mockBooks(page, 'start');
+      await open(page, /^Nov 19, 2026/);
+      await page.getByLabel('Does this pay an existing reimbursement claim, or is it a new expense?').selectOption('reimbursement_claim');
+      await page.getByRole('button', { name: 'Use a starter list' }).click();
+      await expect(page.getByLabel('Account type for Reimbursements payable')).toHaveValue('liability');
+      await page.getByRole('button', { name: 'Use these accounts' }).click();
+      await expect(page.getByRole('heading', { name: 'Starter list' })).toHaveCount(0);
+      await expect(page.getByLabel('Account for Phone allowance').locator('option:checked')).toHaveText('Reimbursements payable · New (suggested)');
+    });
+
+    test('won’t put a tax owed in an expense account that has the same name', async ({ page }) => {
+      await mockBooks(page, 'start');
+      await open(page, /^Nov 19, 2026/);
+      const overtime = page.getByLabel('Account for Overtime wages', { exact: true });
+      await overtime.selectOption('new');
+      await overtime.locator('xpath=..').getByLabel('Account name').fill('Kitchen wages');
+      await page.getByRole('button', { name: 'Use a starter list' }).click();
+      const taxes = page.getByLabel('Account name for Payroll taxes payable');
+      for (const name of ['Wages expense', 'kitchen wages']) {
+        await taxes.fill(name);
+        await page.getByRole('button', { name: 'Use these accounts' }).click();
+        await expect(page.getByRole('alert')).toHaveText(new RegExp(`“${name}” is already an expense account. Use another name, or choose that type.`, 'i'));
+        await expect(taxes).toBeFocused();
+        if (name === 'Wages expense') await capture(page, 'starter-name-taken');
+      }
+      await taxes.fill('Payroll liabilities');
+      await page.getByRole('button', { name: 'Use these accounts' }).click();
+      await expect(page.getByLabel('Account for Medicare withheld', { exact: true }).locator('option:checked')).toHaveText('Payroll liabilities · New');
+    });
+
+    test('keeps an answer chosen by hand while the starter list is open', async ({ page }) => {
+      await mockBooks(page, 'start');
+      await open(page, /^Nov 19, 2026/);
+      await useStarterList(page);
+      const contractor = page.getByLabel('Account for Contractor fees', { exact: true });
+      await contractor.selectOption({ label: '6000 · Wages expense' });
+      const takeHome = page.getByLabel('Account for Take-home pay', { exact: true });
+      await takeHome.selectOption('new');
+      await expect(takeHome.locator('xpath=..').getByLabel('Account name')).toHaveValue('Take-home pay payable');
+      await expect(page.getByText('You typed this one below. It will be added when you save. Contractor take-home pay')).toBeVisible();
+      await expect(page.getByRole('checkbox', { name: 'Use Contract labor' })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Use these accounts' }).click();
+      await expect(contractor.locator('option:checked')).toHaveText('6000 · Wages expense');
+      await expect(contractor.locator('option', { hasText: 'Contract labor' })).toHaveText(['Add a new account · Contract labor']);
+      await expect(page.getByLabel('Account for Contractor take-home pay', { exact: true }).locator('option:checked')).toHaveText('Take-home pay payable · New (suggested)');
+      await expect(page.getByLabel('Account for Medicare withheld', { exact: true }).locator('option:checked')).toHaveText('Payroll liabilities · New');
+    });
+
     test('asks who was overpaid and where pay to get back is tracked', async ({ page }) => {
       const { saved } = await mockBooks(page, 'first_signed');
       await open(page, /^Dec 10, 2026 · Correction/);
@@ -245,6 +294,34 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       await expect(page.getByText(/still needs to be signed/)).toHaveCount(0);
       await page.getByRole('button', { name: 'Next: Dec 31, 2026 payday' }).click();
       await expect(page.getByRole('heading', { name: 'Dec 31, 2026 payday', exact: true })).toBeVisible();
+    });
+
+    test('says what is true of each void, and each button goes to the right one', async ({ page }) => {
+      // The recorded void, copied once for each status.
+      const statuses = ['ready', 'payroll_changed', 'refused', 'refused'] as const;
+      await mockBooks(page, 'mid_signed', { reshape: (detail) => {
+        const copies = <T extends { source_id: number }>([payday, voided]: T[], change: (row: T, index: number) => T) =>
+          [payday, ...statuses.map((_, index) => change({ ...voided, source_id: voided.source_id + index }, index))];
+        const signed = detail.entries[0].signed;
+        return { ...detail,
+          entries: copies(detail.entries, (row, index) => (statuses[index] === 'payroll_changed' ? { ...row, signed } : row)),
+          summaries: copies(detail.summaries, (row, index) => ({ ...row, status: statuses[index],
+            reason: statuses[index] === 'refused' ? 'The original payroll liability posting is missing.' : null })),
+          account_setup: copies(detail.account_setup, (row) => row) };
+      } });
+      await open(page, /^Dec 17, 2026/);
+      const notices = page.getByRole('list', { name: 'Voids to look at' });
+      await expect(notices.getByRole('paragraph')).toHaveText([
+        'Void of Suri Example’s paycheck: its entry is below and still needs to be signed.',
+        'Void of Suri Example’s paycheck: payroll changed after it was signed.',
+        '2 voids can’t be booked yet.',
+      ]);
+      await capture(page, 'void-statuses');
+      const first = recorded.mid_signed.details[paydays.mid].entries[1].source_id;
+      for (const [button, index] of [['Go to the void', 0], ['See what changed', 1], ['See why', 2]] as const) {
+        await notices.getByRole('button', { name: button, exact: true }).click();
+        await expect(page.locator(`[id="paycheck_reversal-${first + index}"]`)).toBeFocused();
+      }
     });
 
     test('says when a void is dated in a different year from its payday', async ({ page }) => {

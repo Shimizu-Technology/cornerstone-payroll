@@ -44,6 +44,9 @@ export interface AccountLists {
 
 export const noAnswers: Answers = { rows: {}, added: [] };
 
+/** Where a choice most likely goes when it may use more than one type. */
+const likelyTypes: Partial<Record<Treatment, AccountType>> = { reimbursement_claim: 'liability' };
+
 const suggestedNames: Partial<Record<Treatment, string>> = {
   company_advance: 'Employee advances',
   owed_to_lender: 'Loan payments payable',
@@ -65,7 +68,7 @@ export function blanksFor(question: Question, treatment: Treatment | null, types
   const account: Blank = {
     key: question.key, part: 'account', label: both ? `Payable account for ${question.label}` : `Account for ${question.label}`,
     types: allowed, suggestion: suggestedNames[treatment] ?? question.suggestion ?? null,
-    decidedType: only ?? question.new_account_type ?? null, likelyType: only ?? question.suggested_type ?? null,
+    decidedType: only ?? question.new_account_type ?? null, likelyType: only ?? likelyTypes[treatment] ?? question.suggested_type ?? null,
   };
   return both ? [account, {
     key: question.key, part: 'expense', label: `Expense account for ${question.label}`, types: ['expense'],
@@ -81,8 +84,20 @@ export function accountNamed(name: string, types: AccountType[], accounts: Books
   return (accounts.find((account) => account.active && fits(account)) ?? added.find(fits))?.id ?? null;
 }
 
-export function nameTaken(name: string, accounts: BooksAccount[]) {
-  return accounts.some((account) => account.active && sameName(account.name, name));
+/** The account that already has this name, saved or typed on this page. Two accounts can't share one. */
+function holderOf(name: string, accounts: BooksAccount[], added: AddedAccount[]): BooksAccount | AddedAccount | undefined {
+  return accounts.find((account) => account.active && sameName(account.name, name)) ?? added.find((account) => sameName(account.name, name));
+}
+
+/** The account this blank suggests, if there is one of the type it needs. An account of another type with that name isn't it. */
+export function suggestedAccount(blank: Blank, { accounts }: AccountLists, added: AddedAccount[]): Picked {
+  if (!blank.suggestion) return null;
+  return accountNamed(blank.suggestion, blank.likelyType ? [blank.likelyType] : blank.types, accounts, added);
+}
+
+/** The suggested name for a new account, unless an account already has it. */
+export function newAccountName(blank: Blank, { accounts }: AccountLists, added: AddedAccount[]): string {
+  return blank.suggestion && !holderOf(blank.suggestion, accounts, added) ? blank.suggestion : '';
 }
 
 function withRows(answers: Answers, rows: Answers['rows']): Answers {
@@ -151,16 +166,19 @@ export interface StarterRow {
   blanks: Blank[];
   on: boolean;
 }
+/** What someone changed on the list, by row. */
+export type StarterEdits = Record<string, Partial<Pick<StarterRow, 'name' | 'account_type' | 'on'>>>;
 
 /** One row for each account the unanswered questions suggest. Questions that suggest the same account share it. */
-export function starterRows(items: SetupItem[], answers: Answers, { accounts, types }: AccountLists): StarterRow[] {
+export function starterRows(items: SetupItem[], answers: Answers, lists: AccountLists, edits: StarterEdits = {}): StarterRow[] {
+  const { accounts, types } = lists;
   const rows = new Map<string, StarterRow>();
   for (const item of items) {
     const answer = answerFor(item, answers);
     for (const blank of blanksFor(item, answer.treatment, types)) {
       if (!blank.suggestion || answer[blank.part] !== null) continue;
-      const existing = accountNamed(blank.suggestion, blank.types, accounts, answers.added);
-      if (existing === null && nameTaken(blank.suggestion, accounts)) continue;
+      const existing = suggestedAccount(blank, lists, answers.added);
+      if (existing === null && holderOf(blank.suggestion, accounts, [])) continue;
       const id = `${blank.suggestion}:${blank.likelyType}`;
       const row = rows.get(id);
       if (row) {
@@ -171,29 +189,37 @@ export function starterRows(items: SetupItem[], answers: Answers, { accounts, ty
       }
     }
   }
-  return [...rows.values()];
+  return [...rows.values()].map((row) => {
+    const edit = edits[row.id] ?? {};
+    const renamed = edit.name !== undefined || edit.account_type !== undefined;
+    return { ...row, ...edit, existing: renamed ? null : row.existing };
+  });
 }
 
 /** What's wrong with an edited starter list, by row. */
-export function starterProblems(rows: StarterRow[], accounts: BooksAccount[]): Record<string, string> {
+export function starterProblems(rows: StarterRow[], accounts: BooksAccount[], added: AddedAccount[]): Record<string, string> {
   const problems: Record<string, string> = {};
   const wanted = rows.filter((row) => row.on && row.existing === null);
   for (const row of wanted) {
+    const holder = holderOf(row.name, accounts, added);
     const twin = wanted.find((other) => other !== row && sameName(other.name, row.name) && other.account_type !== row.account_type);
     if (!row.name.trim()) problems[row.id] = 'Enter a name for this account.';
     else if (!row.account_type) problems[row.id] = 'Choose a type for this account.';
     else if (twin) problems[row.id] = 'Another account here has this name with a different type. Change one of them.';
-    else if (nameTaken(row.name, accounts) && accountNamed(row.name, row.types, accounts, []) === null) {
-      problems[row.id] = 'This client already has an account with this name and another type. Use a different name.';
-    }
+    else if (holder && holder.account_type !== row.account_type) problems[row.id] = otherType(holder);
   }
   return problems;
+}
+
+function otherType({ name, account_type }: BooksAccount | AddedAccount) {
+  if (!account_type) return `“${name.trim()}” is also typed below, without a type. Choose its type there, or use another name here.`;
+  return `“${name.trim()}” is already ${account_type === 'liability' ? 'a' : 'an'} ${account_type} account. Use another name, or choose that type.`;
 }
 
 export function acceptStarter(rows: StarterRow[], questions: Question[], answers: Answers, accounts: BooksAccount[]): Answers {
   let next = answers;
   for (const row of rows.filter((item) => item.on)) {
-    let picked = row.existing ?? accountNamed(row.name, row.types, accounts, next.added);
+    let picked = row.existing ?? (row.account_type ? accountNamed(row.name, [row.account_type], accounts, next.added) : null);
     if (picked === null) {
       const added = addAccount(next, { name: row.name.trim(), number: '', account_type: row.account_type });
       next = added.answers;

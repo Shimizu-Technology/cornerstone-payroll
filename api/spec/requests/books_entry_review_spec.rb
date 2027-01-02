@@ -157,6 +157,30 @@ RSpec.describe "Books entry review", type: :request do
     end
   end
 
+  it "gives a withdrawn copy its own totals by account and the person on its void" do
+    period = two_person_run
+    answer_everything!(period)
+    copies = [ sign_books_entry!(period) ]
+    void_paycheck!(paycheck_of(period, suri))
+    copies << sign_books_entry!(period, entry: books_entries(period).last)
+    copies.reverse_each { |copy| Books::SignOff.withdraw!(user: actor, company: company, id: copy.id, reason: "Practice") }
+
+    withdrawn = detail(period)["withdrawn"].index_by { |copy| copy["kind"] }
+    expect(withdrawn.transform_values { |copy| copy["person"] }).to eq("payday" => nil, "paycheck_reversal" => "Suri Example")
+    withdrawn.each_value { |copy| expect_totals_to_match(copy) }
+  end
+
+  it "loads only the parts of a person's record that make up the name" do
+    period = two_person_run
+    contractor = create(:employee, :contractor, company: company, first_name: "Ari", middle_name: nil, last_name: "Sample", business_name: "Sample Repairs")
+    lines = [ { "source_ids" => { "employee_id" => contractor.id } }, { "source_ids" => { "employee_id" => suri.id } } ]
+    expect(Books::EntryReview.names(company, [ lines ])).to eq(contractor.id => "Ari Sample (Sample Repairs)", suri.id => "Suri Example")
+
+    read = books_sql_during { detail(period) }.grep(/FROM "employees"/).sole
+    expect(read[/SELECT (.+) FROM "employees"/, 1].scan(/"employees"\."(\w+)"/).flatten)
+      .to match_array(%w[id first_name middle_name last_name business_name employment_type])
+  end
+
   describe "who and what an entry is" do
     it "names the person on a void of one paycheck, in the list's status and the entry" do
       period = two_person_run
@@ -365,6 +389,27 @@ RSpec.describe "Books entry review", type: :request do
       }.to_a.product(paths).each do |(who, user), path|
         fetch(path, user: user)
         expect(response.status).to eq(403), "#{who} got #{response.status} from #{path}"
+        expect(response.body).not_to match(/Suri|Milo|"payday"/)
+      end
+    end
+
+    it "is anyone in View as, and Sign in as reads what the client's staff read" do
+      answer_everything!(period)
+      entries = fetch("entries/unsigned")
+      expect(entries["entries"].pluck("kind")).to eq(%w[payday paycheck_reversal])
+      headers = { "X-Company-Id" => company.id.to_s }
+      get "/api/v1/admin/books/entries/unsigned", headers: bearer(actor.clerk_id, act: { "sub" => "user_books_support" }).merge(headers)
+      expect([ response.status, response.parsed_body ]).to eq([ 200, entries ])
+
+      reviewer = create(:user, company: company, role: "super_admin", clerk_id: "user_books_reviewer", view_as_allowed: true)
+      client = books_login("client", client_access_level: "manager", email: "client@books-demo.example", clerk_id: "user_books_client")
+      support = bearer(reviewer.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge(headers)
+      post "/api/v1/auth/view_as", headers: support, as: :json, params: { target_type: "client", target_id: client.id, reason: "Review the practice client." }
+      expect(response).to have_http_status(:created), response.body
+      support[ViewAsGrant::HEADER] = response.parsed_body.fetch("token")
+      paths.each do |path|
+        get "/api/v1/admin/books/#{path}", headers: support
+        expect([ response.status, response.parsed_body["code"] ]).to eq([ 404, "view_as_unavailable" ]), path
         expect(response.body).not_to match(/Suri|Milo|"payday"/)
       end
     end

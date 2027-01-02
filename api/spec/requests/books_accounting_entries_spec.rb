@@ -195,9 +195,11 @@ RSpec.describe "Books accounting entries", type: :request do
     expect(BooksSignedEntryEvent.count).to eq(0)
   end
 
-  it "requires a signed-in person for both new endpoints" do
-    get "#{base}/entries"
-    expect(response).to have_http_status(:unauthorized)
+  it "requires a signed-in person" do
+    %w[entries entries/unsigned].each do |path|
+      get "#{base}/#{path}"
+      expect(response).to have_http_status(:unauthorized)
+    end
     post "#{base}/choices/bulk", params: { choices: [] }, as: :json
     expect(response).to have_http_status(:unauthorized)
   end
