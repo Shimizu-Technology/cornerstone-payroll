@@ -16,7 +16,8 @@ namespace :qa_agents do
   end
 
   desc "One Clerk testing token for a test run as QA Agent or practice logins. Checks the logins first (qa_agents:verify) and " \
-       "refuses unless they pass. Only the token goes to stdout, so pipe it into a private file; the rest goes to stderr. " \
+       "refuses unless they pass. Prints TESTING_TOKEN=<token> on its own line, because starting Rails writes to stdout too: " \
+       "pipe only that line into a private file. " \
        "See docs/runbooks/QA_AGENT_ACCOUNTS.md."
   task :testing_token, [ :pattern ] => :environment do |_task, args|
     result = QaAgents::TestingToken.issue!(args[:pattern].presence || ENV["PATTERN"])
@@ -24,6 +25,6 @@ namespace :qa_agents do
     abort result.error if result.error
 
     warn "expires_at=#{result.expires_at.iso8601}"
-    $stdout.puts result.token
+    $stdout.puts "TESTING_TOKEN=#{result.token}"
   end
 end

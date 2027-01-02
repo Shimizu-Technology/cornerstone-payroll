@@ -61,6 +61,7 @@ RSpec.describe "Work done while practicing", :portal_notifications, type: :reque
     ceremony = create_approved_w9_ceremony!
     TenantScope.with_company(demo.id) { enable_w9_digital!(demo, root) }
     pass = practice_pass(employee)
+    first = session
     entries = synthetic_w9_entries("tin" => W9SpecHelpers::DEMO_SYNTHETIC_SSN, "line1_name" => "Tomas Example")
 
     post "/api/v1/employee/w9/preview", params: { w9: entries }, headers: as_worker(pass), as: :json
@@ -74,11 +75,8 @@ RSpec.describe "Work done while practicing", :portal_notifications, type: :reque
 
     post "/api/v1/employee/w9/sign", params: sign, headers: as_worker(pass), as: :json
     expect(response).to have_http_status(:created), response.body
-    expect(practice_or_earlier_logs.pluck(:real_user_id).uniq).to eq([ root.id ])
-  end
-
-  def practice_or_earlier_logs
-    AuditLog.where(practice_session_id: PracticeSession.where(staff_user: root).ids)
+    signed = AuditLog.where(action: "employee_w9#signed", company_id: demo.id).sole
+    expect(signed).to have_attributes(practice_session_id: first.id, real_user_id: root.id)
   end
 
   it "lets a worker change their time clock PIN" do

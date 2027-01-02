@@ -66,9 +66,10 @@ export async function subscribeToClientPortalThreads(companyId: number, callback
 
   const connect = async () => {
     if (stopped || connecting) return;
-    // A practice pass can't open live updates; the page still reads when it's opened.
+    // A practice pass can't open live updates. Only those are missing: the person
+    // still reads and sends messages, so this isn't "unavailable".
     if (practicePass) {
-      stopUnavailable(connectionGeneration);
+      callbacks.onError?.();
       return;
     }
     connecting = true;

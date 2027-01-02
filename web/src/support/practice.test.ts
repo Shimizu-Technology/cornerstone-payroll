@@ -35,6 +35,9 @@ describe('the practice pass in a tab', () => {
   it('never falls back to an ordinary sign-in when the handoff is malformed', async () => {
     window.history.replaceState(null, '', '/app#practice=nope');
     expect((await load()).practicePass).toBe('invalid');
+    // The address no longer says so, but a refresh still does.
+    expect(window.location.href).not.toContain('practice');
+    expect((await load()).practicePass).toBe('invalid');
   });
 
   it('is null in an ordinary tab, and a support view opened later takes over', async () => {

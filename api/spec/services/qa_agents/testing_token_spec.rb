@@ -74,10 +74,10 @@ RSpec.describe QaAgents::TestingToken, :rls do
       Rake::Task["qa_agents:testing_token"].reenable
     end
 
-    it "prints only the token on stdout" do
+    it "prints the token on a line of its own, which startup messages on stdout can't be taken for" do
       allow(described_class).to receive(:issue!).with(pattern)
         .and_return(described_class::Result.new(guard: nil, token: "testing-token-secret", expires_at: expires_at, error: nil))
-      expect { expect { Rake::Task["qa_agents:testing_token"].invoke(pattern) }.to output("testing-token-secret\n").to_stdout }
+      expect { expect { Rake::Task["qa_agents:testing_token"].invoke(pattern) }.to output("TESTING_TOKEN=testing-token-secret\n").to_stdout }
         .to output("expires_at=#{expires_at.iso8601}\n").to_stderr
     end
 

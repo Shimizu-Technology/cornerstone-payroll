@@ -25,10 +25,10 @@ function openPass(): string | null {
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
     // A new tab starts with a copy of the opener's tab storage. Nothing of theirs stays.
     clearTab();
-    // A bad handoff still can't open anything else: the server refuses it.
-    if (!PASS_PATTERN.test(handoff)) return 'invalid';
-    try { window.sessionStorage.setItem(PASS_KEY, handoff); } catch { /* This page can still use the pass. */ }
-    return handoff;
+    // A bad handoff still can't open anything else, here or after a reload: the server refuses it.
+    const pass = PASS_PATTERN.test(handoff) ? handoff : 'invalid';
+    try { window.sessionStorage.setItem(PASS_KEY, pass); } catch { /* This page can still use the pass. */ }
+    return pass;
   }
   try {
     if (hash.has('support-view')) {

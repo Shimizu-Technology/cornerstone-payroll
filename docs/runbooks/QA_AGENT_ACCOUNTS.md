@@ -50,10 +50,11 @@ Clerk sometimes shows a robot check on the sign-in page, which stops an automate
 
 ```bash
 umask 077
-bin/rails 'qa_agents:testing_token[<pattern>]' > "$HOME/.qa-testing-token"
+bin/rails 'qa_agents:testing_token[<pattern>]' | sed -n 's/^TESTING_TOKEN=//p' > "$HOME/.qa-testing-token"
+test -s "$HOME/.qa-testing-token" && echo saved
 ```
 
-The task runs the guard above first and stops if any login fails it. It prints when the token expires to the screen and only the token to the file. The activity log records that a token was made, when it expires and which login IDs were checked, never the token.
+The task runs the guard above first and stops if any login fails it. It prints when the token expires to the screen. Starting Rails also writes a few lines, so the `sed` keeps only the token for the file. No "saved" at the end means there is no token: read the error above it. The activity log records that a token was made, when it expires and which login IDs were checked, never the token.
 
 The token isn't tied to a person. Anyone holding it can skip the robot check on our sign-in page, so:
 
