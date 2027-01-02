@@ -38,7 +38,9 @@ class CheckPrintQueueService
         # Saving a number at or past this moves it forward, once confirmed.
         next_check_number: pay_period.company.next_check_number,
         slot_count: pay_period.company.first_hawaiian_4up_checks? ? FirstHawaiianFourUpCheckGenerator::SLOT_COUNT : 1,
-        printer_profile: selected_profile_payload
+        printer_profile: selected_profile_payload,
+        # Only with the payment hold rule on, like the paychecks list.
+        **(PayrollSourceFreshness.rule_on? ? { hold_rule: "on" } : {})
       }
     }
   end

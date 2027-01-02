@@ -441,7 +441,8 @@ Lock order is the one in the class header (29–38): Organization, Company, modu
 | Same key, same request | 200 with the recorded confirmation |
 | Same key, different request | 409 `idempotency_key_reused` |
 | Already confirmed, including by someone else at the same moment | 409 `payroll_time_already_confirmed`, from the unique index |
-| Time changed since the admin loaded the list | 409 `payroll_source_changed_again`, reload and review |
+| Time, a paycheck or the worker list changed since the admin loaded the list | 409 `payroll_source_changed_again`. Nothing is saved, and the window's one button loads the new hours |
+| The payroll was voided since the admin loaded the list | 409 `payroll_voided`, even when nobody listed was paid on it |
 | A listed worker has no decision, or an unknown worker is sent | 422 |
 | Commit seal exists, run not committed, or nothing to confirm | 422 |
 
@@ -488,9 +489,39 @@ Next step: the existing late-correction plan, with the existing role wording.
 > **Printing is paused for this payroll**
 > This payroll was paid from time clock hours, but its saved time record is missing. Contact support with this pay run's pay date. Admins can't clear this one.
 
+Button: **Open the pay run**.
+
+### Other screens, with the rule `on`
+
+Each one says what is on hold, why and the next step, and links to the pay run's time check (`/companies/:id/pay-runs/:id/work#payroll-source-freshness`).
+
+| Screen | What it shows |
+|---|---|
+| Replace check | Before anything is typed: "This payroll is on hold. You can fix the amount now. The new check can't be printed until the hold is cleared." Link: **Clear the hold**, or **See what has to be cleared** for someone who can't clear it. Replacing stays allowed. |
+| Lost check, Reissue | The hold's words above and the link. No new check can be made until the hold is cleared. |
+| Check register | On a check that hasn't been handed out: "On hold.", the reason and **Open the pay run**, in place of **Print check**. A passed payday reads "· on hold". |
+| Tax and other checks on a pay run, and Payments | A refused preview or print shows the hold's words and the link, and the list loads again. |
+| An open check preview | It closes when a print or download is refused, and the list loads again. |
+
+The server marks these only while the rule is `on`: `hold_rule` in the meta of the checks list and the print queue, `payment_hold_code` on a register row, and `code` with `pay_period_id` on a tax check's refusal. Time changed after commit holds payment with the rule `off` too, so a screen must not choose the new words from that code alone.
+
+### Confirm window refusals
+
+One sentence and one button. The page does the reloading, so no sentence asks for it.
+
+| Refusal | Sentence | Button |
+|---|---|---|
+| `payroll_source_changed_again`, `idempotency_key_reused` | "Time or a paycheck changed while you were reviewing, so nothing was saved." | **Show the new hours** |
+| `decisions_mismatch` | "The list of workers changed while you were reviewing, so nothing was saved." | **Show the new hours** |
+| `payroll_time_already_confirmed` | "Someone already confirmed the time for this payroll, so your answers weren't saved." | **Show this payroll** |
+| `payroll_voided` | "This payroll was voided, so there is no time to confirm. Nothing was saved." | **Show this payroll** |
+| `confirmation_not_allowed`, `nothing_to_confirm`, `payroll_source_missing_seal` | "This payroll's time can't be confirmed any more, so nothing was saved." | **Show this payroll** |
+
+**Show the new hours** clears the answers and keeps the reason.
+
 ### Other text
 
-- When non-employee checks are waiting too: "Other checks on this pay run wait as well, because a print package covers the whole pay run."
+- When non-employee checks are waiting too: "Other checks on this pay run wait as well, because the print file covers the whole pay run."
 - Disabled check row: "Waiting on this payroll's time review. See the note at the top."
 - Confirm dialog title: "Were these hours already paid?" Choices: "Already paid in this payroll" and "Still owed".
 - If any hours are owed: "Next, choose the payroll that will pay them. Printing starts again after that."

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
@@ -16,17 +16,33 @@ type Props = {
   freshness: PayrollSourceFreshness;
   onOpenChange: (open: boolean) => void;
   onConfirmed: (next: PayrollSourceFreshness, owed: boolean) => void;
-  // The time on the run changed or someone else confirmed first: reload it.
-  // Gets the server's code, so already-confirmed can close the dialog.
-  onConflict: (code: string) => void;
+  // Load this payroll's hours again, in place. Resolves false if they didn't load.
+  onReload: () => Promise<boolean>;
+  // There is nothing left to confirm here: close, and show the payroll as it is now.
+  onLeave: () => void;
 };
 
 const REASON_MIN = 10;
 const REASON_MAX = 1000;
-// Server answers that mean the list on screen is out of date.
-const RELOAD_CODES: ReadonlySet<string> = new Set(['payroll_source_changed_again', 'payroll_time_already_confirmed', 'idempotency_key_reused']);
-// Answers that mean the key can't be sent again.
-const NEW_KEY_CODES: ReadonlySet<string> = new Set(['idempotency_key_reused', 'invalid_idempotency_key']);
+// A refusal the person can't fix in this form: one sentence, and the one button
+// that does what comes next. "reload" shows the new hours here; "leave" closes
+// the window on a payroll with nothing left to confirm.
+type Refusal = { message: string; next: 'reload' | 'leave' };
+const CHANGED: Refusal = { message: 'Time or a paycheck changed while you were reviewing, so nothing was saved.', next: 'reload' };
+const NOT_CONFIRMABLE: Refusal = { message: "This payroll's time can't be confirmed any more, so nothing was saved.", next: 'leave' };
+const REFUSALS: Readonly<Record<string, Refusal>> = {
+  payroll_source_changed_again: CHANGED,
+  idempotency_key_reused: CHANGED,
+  decisions_mismatch: { message: 'The list of workers changed while you were reviewing, so nothing was saved.', next: 'reload' },
+  payroll_time_already_confirmed: { message: "Someone already confirmed the time for this payroll, so your answers weren't saved.", next: 'leave' },
+  payroll_voided: { message: 'This payroll was voided, so there is no time to confirm. Nothing was saved.', next: 'leave' },
+  confirmation_not_allowed: NOT_CONFIRMABLE,
+  nothing_to_confirm: NOT_CONFIRMABLE,
+  payroll_source_missing_seal: NOT_CONFIRMABLE,
+};
+const UNAVAILABLE: Refusal = { message: "Confirming time isn't available for this payroll right now. Nothing was saved.", next: 'leave' };
+const NEXT_LABEL = { reload: 'Show the new hours', leave: 'Show this payroll' } as const;
+const RELOAD_FAILED = "The new hours didn't load. Check your connection and try again.";
 export const TIME_CHANGED_NOTICE = 'Time changed. Review the updated hours and answer again.';
 
 function newKey(): string {
@@ -59,7 +75,7 @@ function datesWords(dates: string[]): string {
   return `${formatDate(dates[0])} to ${formatDate(dates[dates.length - 1])} (${dates.length} days)`;
 }
 
-export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenChange, onConfirmed, onConflict }: Props) {
+export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenChange, onConfirmed, onReload, onLeave }: Props) {
   const post = useStepUpPost();
   const reasonId = useId();
   const reasonErrorId = `${reasonId}-error`;
@@ -68,6 +84,11 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [notice, setNotice] = useState('');
+  const [reloading, setReloading] = useState(false);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
   const [fieldErrors, setFieldErrors] = useState<{ decisions?: string; reason?: string }>({});
   const submitting = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -82,30 +103,65 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
     setDecisions({});
     setReason('');
     setError('');
+    setRefusal(null);
+    setNotice('');
     setFieldErrors({});
     keyRef.current = null;
   }, [open]);
 
-  // The hours changed while the dialog is open (usually a reload after a
-  // 409): the answers were for the old hours, so ask again. The reason and
-  // the server's explanation stay.
+  // The answers were for the hours on screen before, so ask again. The reason stays.
+  const askAgain = useCallback(() => {
+    setDecisions({});
+    setFieldErrors({});
+    setError('');
+    setRefusal(null);
+    setNotice(TIME_CHANGED_NOTICE);
+    keyRef.current = null;
+  }, []);
+
+  // The hours changed while the dialog is open.
   const digest = freshness.expected_source_digest;
   useEffect(() => {
     const previous = digestRef.current;
     digestRef.current = digest;
     if (!open || previous === undefined || previous === digest) return;
-    setDecisions({});
-    setFieldErrors({});
-    keyRef.current = null;
-    setError((current) => current || TIME_CHANGED_NOTICE);
-  }, [open, digest]);
+    askAgain();
+  }, [open, digest, askAgain]);
+
+  // The one button replaces Confirm, so the keyboard lands on it; once the new
+  // hours are up, on the note above them.
+  useEffect(() => { if (refusal) nextRef.current?.focus(); }, [refusal]);
+  const focusNotice = useRef(false);
+  useEffect(() => {
+    if (!notice || !focusNotice.current) return;
+    focusNotice.current = false;
+    noticeRef.current?.focus();
+  }, [notice]);
+
+  async function doNext() {
+    if (!refusal || reloading) return;
+    if (refusal.next === 'leave') { onLeave(); return; }
+    setReloading(true);
+    focusNotice.current = true;
+    if (await onReload()) askAgain();
+    else {
+      focusNotice.current = false;
+      setRefusal({ message: RELOAD_FAILED, next: 'reload' });
+    }
+    setReloading(false);
+  }
 
   const owed = workers.some((worker) => decisions[worker.employee_id] === 'still_owed');
-  const close = (next: boolean) => { if (!saving) onOpenChange(next); };
+  const close = (next: boolean) => {
+    if (saving) return;
+    // Closing on a refusal with nothing left to confirm still shows what is true now.
+    if (!next && refusal?.next === 'leave') onLeave();
+    else onOpenChange(next);
+  };
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || !freshness.expected_source_digest) return;
+    if (submitting.current || refusal || !freshness.expected_source_digest) return;
     const errors: typeof fieldErrors = {};
     const undecided = workers.filter((worker) => !decisions[worker.employee_id]).length;
     if (undecided > 0) errors.decisions = undecided === 1 ? 'Choose an answer for 1 more worker.' : `Choose an answer for ${undecided} more workers.`;
@@ -133,18 +189,18 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
     submitting.current = true;
     setSaving(true);
     setError('');
+    setNotice('');
     try {
       const response = await payPeriodsApi.confirmPayrollTime(payPeriodId, { ...body, idempotency_key: keyRef.current.key }, post);
       onConfirmed(response.source_freshness, owed);
     } catch (err) {
       const code = apiErrorCode(err);
-      if ((err as { status?: unknown } | null)?.status === 404) {
-        setError("Confirming time isn't available for this payroll right now. Reload the page. Nothing was saved.");
-      } else {
-        setError(err instanceof Error && err.message ? err.message : 'Could not confirm the time. Your answers are still here. Try again.');
-      }
-      if (code && NEW_KEY_CODES.has(code)) keyRef.current = null;
-      if (code && RELOAD_CODES.has(code)) onConflict(code);
+      const refused = (err as { status?: unknown } | null)?.status === 404 ? UNAVAILABLE : code ? REFUSALS[code] : undefined;
+      if (refused) setRefusal(refused);
+      else if (code === 'invalid_idempotency_key') {
+        keyRef.current = null;
+        setError("Your answers couldn't be sent, so nothing was saved. Try again.");
+      } else setError(err instanceof Error && err.message ? err.message : 'Could not confirm the time. Your answers are still here. Try again.');
     } finally {
       submitting.current = false;
       setSaving(false);
@@ -163,7 +219,9 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
             </DialogDescription>
           </DialogHeader>
 
-          <fieldset disabled={saving} className="min-w-0 space-y-3" aria-describedby={fieldErrors.decisions ? `${reasonId}-decisions-error` : undefined}>
+          {notice && <p role="status" ref={noticeRef} tabIndex={-1} className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-900 outline-none focus-visible:ring-2 focus-visible:ring-primary-500">{notice}</p>}
+
+          <fieldset disabled={saving || refusal !== null} className="min-w-0 space-y-3" aria-describedby={fieldErrors.decisions ? `${reasonId}-decisions-error` : undefined}>
             <legend className="text-sm font-semibold text-neutral-950">Workers with time clock hours ({workers.length})</legend>
             <p className="text-sm text-neutral-700">
               Already paid means the hours were included when this payroll was entered, so nothing more is owed.
@@ -203,7 +261,7 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
 
           <div className="space-y-1.5">
             <Label htmlFor={reasonId}>Why you're sure</Label>
-            <Textarea id={reasonId} value={reason} onChange={(event) => { setReason(event.target.value); setFieldErrors((current) => ({ ...current, reason: undefined })); }} maxLength={REASON_MAX} rows={3} required disabled={saving}
+            <Textarea id={reasonId} value={reason} onChange={(event) => { setReason(event.target.value); setFieldErrors((current) => ({ ...current, reason: undefined })); }} maxLength={REASON_MAX} rows={3} required disabled={saving || refusal !== null}
               placeholder="For example: checked the paper timesheets entered for this payroll."
               aria-invalid={fieldErrors.reason ? 'true' : 'false'} aria-describedby={fieldErrors.reason ? reasonErrorId : `${reasonId}-hint`} />
             {fieldErrors.reason
@@ -211,12 +269,14 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
               : <p id={`${reasonId}-hint`} className="text-sm text-neutral-600">{REASON_MIN} to {REASON_MAX.toLocaleString('en-US')} characters. It's saved with your name.</p>}
           </div>
 
-          {owed && <p role="status" className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-900">{OWED_NEXT_STEP}</p>}
-          {error && <p role="alert" className="break-words rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">{error}</p>}
+          {owed && !refusal && <p role="status" className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-900">{OWED_NEXT_STEP}</p>}
+          {(refusal || error) && <p role="alert" className="break-words rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">{refusal?.message ?? error}</p>}
 
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => close(false)} disabled={saving}>Cancel</Button>
-            <Button type="submit" className="min-h-11" loading={saving} loadingLabel="Confirming time">Confirm time</Button>
+            {refusal?.next !== 'leave' && <Button type="button" variant="outline" className="min-h-11" onClick={() => close(false)} disabled={saving}>Cancel</Button>}
+            {refusal
+              ? <Button key="next" ref={nextRef} type="button" className="min-h-11" loading={reloading} loadingLabel="Loading the new hours" onClick={() => void doNext()}>{NEXT_LABEL[refusal.next]}</Button>
+              : <Button key="confirm" type="submit" className="min-h-11" loading={saving} loadingLabel="Confirming time">Confirm time</Button>}
           </DialogFooter>
         </form>
       </DialogContent>

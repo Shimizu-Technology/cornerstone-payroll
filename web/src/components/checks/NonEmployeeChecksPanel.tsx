@@ -1,3 +1,6 @@
+import { PaymentHoldNote } from '@/components/payroll/PaymentHoldNote';
+import { paymentHoldFromError } from '@/lib/payrollSourceHold';
+import { notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-event';
 import { PaymentReleaseReasonSelect } from './PaymentReleaseReasonSelect';
 import { forPurpose } from '@/lib/file-purpose';
 import { openPrintWindow } from '@/lib/print-window';
@@ -418,7 +421,18 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       notify({ tone: 'error', message: checkChangedMessage(changed, 'printed') });
       return;
     }
-    notify({ tone: 'error', message: err instanceof Error ? err.message : fallback });
+    const message = err instanceof Error ? err.message : fallback;
+    const hold = paymentHoldFromError(err);
+    if (!hold) {
+      notify({ tone: 'error', message });
+      return;
+    }
+    // This payroll went on hold (the server says so only with the hold rule
+    // on): no open copy stays, and the list and the time check load again.
+    handleClosePreview();
+    void loadChecks();
+    notifyPayrollSourceFreshness();
+    notify({ tone: 'error', message, children: <PaymentHoldNote code={hold.code} companyId={companyId} payPeriodId={hold.payPeriodId} /> });
   };
 
   const handlePreviewPdf = async (check: NonEmployeeCheck) => {

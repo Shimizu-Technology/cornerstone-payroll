@@ -178,7 +178,7 @@ for (const width of [390, 1280]) {
       await mount(page, 'print');
       const banner = page.getByRole('dialog', { name: 'Print checks' }).getByRole('alert', { name: 'Printing is paused for this payroll' });
       await expect(banner).toContainText("Contact support with this pay run's pay date. Admins can't clear this one.");
-      await expect(banner.getByRole('link')).toHaveCount(0);
+      await expect(banner.getByRole('link')).toHaveText('Open the pay run');
       await expectNoSidewaysScroll(page);
       await snap(page, 'print-dialog-missing-seal', width);
     });

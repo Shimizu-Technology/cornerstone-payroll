@@ -110,7 +110,10 @@ module Api
               printed: loaded_items.count { |i| i.check_status == "printed" },
               unprinted: loaded_items.count { |i| i.check_status == "unprinted" },
               voided: loaded_items.count(&:voided),
-              check_stock_type: @pay_period.company.check_stock_type
+              check_stock_type: @pay_period.company.check_stock_type,
+              # Only with the payment hold rule on: the page then uses its
+              # words and links for every hold, a time change included.
+              **(PayrollSourceFreshness.rule_on? ? { hold_rule: "on" } : {})
             }
           }
         end

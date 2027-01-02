@@ -1,3 +1,5 @@
+import { PaymentHoldNote } from '@/components/payroll/PaymentHoldNote';
+import { paymentHoldFromError } from '@/lib/payrollSourceHold';
 import { forPurpose } from '@/lib/file-purpose';
 import { companyModulesPath } from '@/lib/routes';
 import { useSupportSession } from '@/lib/support-session';
@@ -1067,7 +1069,15 @@ export function ChecksPayments() {
         await reloadAfterRefusal({ afterSave: true });
         if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(checkChangedMessage(changed, voucher ? 'shown' : 'printed'));
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to generate PDF');
+        const hold = paymentHoldFromError(err);
+        const message = err instanceof Error ? err.message : 'Failed to generate PDF';
+        // Its payroll is on hold: no open copy stays, and the refusal links to
+        // where the hold is cleared.
+        if (hold) {
+          setPreview(null);
+          notify({ tone: 'error', message, children: <PaymentHoldNote code={hold.code} companyId={check.company_id} payPeriodId={hold.payPeriodId} /> });
+          void reloadAfterRefusal();
+        } else setError(message);
       }
     } finally {
       if (request === previewRequest.current && scope === currentPreviewCompany.current) setPreviewBusyId(null);

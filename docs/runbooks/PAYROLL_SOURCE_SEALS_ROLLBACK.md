@@ -41,3 +41,23 @@ Run the same query for that company. If it has any seal older than version 4, st
 Both cases need version 3 or older seals, so a company that starts using the time clock after this release can't reach them.
 
 One rule holds for every version: **convert history before approving the company's first payroll paid from the clock.** That payroll counts converted shifts in its first workweek, because they decide overtime. Converted later, they show as time added after approval.
+
+## Turning the payment hold rule on, or back off
+
+`PAYROLL_SOURCE_HOLD_RULE` is a server setting for every company at once: `off` (the default), `shadow` (behaves like `off`) or `on`. Changing it needs no migration and doesn't touch seals.
+
+With it `on`, a committed payroll that is on hold:
+
+- can't print, download, reissue or hand out a check, and can't confirm a bank payment. Pay stubs still open, because they pay nobody.
+- can still have a check's amount fixed with **Replace check**. The new check waits for the same hold.
+- says so on the pay run, the print window, the paychecks list, the check register, Lost check, Reissue, Replace check, and tax and other payments, with a link to the pay run's time check, where it is cleared.
+
+Who clears it:
+
+| Hold | Who | How |
+|---|---|---|
+| `payroll_source_unconfirmed` | Organization Admin | **Review time for this payroll** |
+| `payroll_source_changed` | Someone who can approve late corrections | Approve the late-correction plan and link it to a later payroll |
+| `payroll_source_missing_seal` | Engineering | Find out why the seal is missing. Don't write one by hand. |
+
+Going back to `off` keeps every confirmation, and a confirmed payroll still prints. Payrolls committed without a seal that only the `on` rule let through are held again, and nobody can confirm time while it is `off`. Run the shadow report first to list them (`docs/design/TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21.md`, section 5.2).

@@ -1226,6 +1226,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       const message = err instanceof Error ? err.message : 'Could not download the saved checks.';
       // Another package may be open by the time this one answers.
       if (openRunIdRef.current !== run.id) {
+        // A payment hold covers that one too: with the hold rule on, the list
+        // reloads to say so.
+        if (wasRefused(err) && queue?.meta.hold_rule === 'on') void loadQueue({ preserveDrafts: true }).catch(() => undefined);
         setError(`Saved checks #${run.id} wasn't downloaded: ${message}`);
         return;
       }
@@ -1342,12 +1345,10 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             {releaseHoldWords && <p className="mt-2 text-sm leading-6">{releaseHoldWords}</p>}
                             {sourceHold === 'payroll_source_unconfirmed' && <p className="mt-2 text-sm leading-6">{canConfirmTime ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}</p>}
                             {releaseHolds.paychecks > 0 && releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{SOURCE_HOLD_OTHER_CHECKS}</p>}
-                            {sourceHold === 'payroll_source_unconfirmed' && (
-                              <ButtonLink to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="mt-3 min-h-11"
-                                variant={canConfirmTime ? 'primary' : 'outline'}>
-                                {canConfirmTime ? REVIEW_TIME_ACTION : OPEN_PAY_RUN_ACTION}
-                              </ButtonLink>
-                            )}
+                            <ButtonLink to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="mt-3 min-h-11"
+                              variant={sourceHold === 'payroll_source_unconfirmed' && canConfirmTime ? 'primary' : 'outline'}>
+                              {sourceHold === 'payroll_source_unconfirmed' && canConfirmTime ? REVIEW_TIME_ACTION : OPEN_PAY_RUN_ACTION}
+                            </ButtonLink>
                           </> : <>
                           <p id="check-print-hold-title" className="text-base font-semibold">{releaseHolds.paychecks === 0 ? SOURCE_HOLD_TITLE
                             : `Printing is paused: payment is on hold for ${releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}`}</p>

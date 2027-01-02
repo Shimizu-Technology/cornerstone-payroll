@@ -20,6 +20,7 @@ import { paymentTypeName } from './savedPayeeLabels';
 import { NOT_RECONCILABLE, OUTSIDE_APP, PAYMENT_STATUS, paymentLinkPath, registerStatusWord } from './paymentStatus';
 import { PaychecksPointer } from './PaychecksPointer';
 import { LOST_CHECK_LABEL, paycheckPath } from './lostCheck';
+import { OPEN_PAY_RUN_ACTION, paymentHoldCode, paymentHoldPath, REGISTER_HOLD_REASON } from '@/lib/payrollSourceHold';
 
 // The register's reconciliation filter, in the page's status words. The
 // server files a printed check that isn't issued yet under prepared
@@ -225,6 +226,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
   const rows = useMemo(() => register?.rows ?? [], [register]);
   const pagination = register?.pagination;
   const passed = useMemo(() => passedPaydays(rows, defaultTo), [rows, defaultTo]);
+  const heldPayPeriods = useMemo(() => new Set(rows.filter((row) => row.payment_hold_code).map((row) => row.pay_period_id)), [rows]);
   const passedCount = passed.reduce((sum, payday) => sum + payday.count, 0);
   // Every check handed out and not cleared, however old: the ones to chase.
   const showingOutstanding = status === 'issued' && !from && !to && !source && !search.trim();
@@ -331,7 +333,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
               <p>Were these people already paid? Open the payday to {readOnly ? 'see its checks' : 'record the checks as issued, or to print them'}.</p>
               <ul className="mt-1 flex flex-wrap gap-x-4">
                 {passed.map((payday) => <li key={payday.payPeriodId}>
-                  <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2" to={payRunPath(companyId, payday.payPeriodId, 'checks')}>{formatDate(payday.payday)} ({payday.count})</Link>
+                  <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2" to={payRunPath(companyId, payday.payPeriodId, 'checks')}>{formatDate(payday.payday)} ({payday.count}){heldPayPeriods.has(payday.payPeriodId) ? ' · on hold' : ''}</Link>
                 </li>)}
               </ul>
             </section>
@@ -339,14 +341,16 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
           <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
             {rows.map((row) => {
               const notPrinted = isUnprinted(row);
+              // Its payroll is on hold, so it can't print yet: say why instead of offering it.
+              const holdCode = paymentHoldCode(row.payment_hold_code);
               // Its tag already says it isn't printed, so the line beside it would only repeat that.
               const issue = notPrinted ? null : issueLine(row);
               // A voided check that never went out has nothing for the middle
               // column: on a phone, an empty cell would double the gap; on a
               // wide screen it keeps the columns lined up.
-              const hasDetails = Boolean(issue || row.issuance_reference || row.latest_reconciliation_event);
+              const hasDetails = Boolean(issue || holdCode || row.issuance_reference || row.latest_reconciliation_event);
               const openPath = rowPath(row, companyId);
-              const printPath = !readOnly && companyId && row.pay_period_id && row.committed_payroll &&
+              const printPath = !holdCode && !readOnly && companyId && row.pay_period_id && row.committed_payroll &&
                 row.source_type === 'payroll_item' && row.issue_state === 'planned' &&
                 (row.status === 'unprepared' || row.status === 'prepared')
                 ? rowPath(row, companyId) : null;
@@ -384,6 +388,14 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                       Last recorded: {row.latest_reconciliation_event.event_type.replaceAll('_', ' ')} on {formatDate(row.latest_reconciliation_event.effective_on)}
                       {row.latest_reconciliation_event.evidence_reference ? ` · ${row.latest_reconciliation_event.evidence_reference}` : ''}
                     </p>
+                  )}
+                  {holdCode && companyId && row.pay_period_id && (
+                    <div className="text-warning-900">
+                      <p><span className="font-semibold">On hold.</span> {REGISTER_HOLD_REASON[holdCode]}</p>
+                      <Link className="flex min-h-11 w-fit items-center font-semibold text-primary-800 underline underline-offset-2"
+                        aria-label={`${OPEN_PAY_RUN_ACTION} holding check #${row.check_number} for ${row.payee}`}
+                        to={paymentHoldPath(companyId, row.pay_period_id)}>{OPEN_PAY_RUN_ACTION}</Link>
+                    </div>
                   )}
                   {row.latest_reconciliation_event?.reason && <p className="text-danger-700">{row.latest_reconciliation_event.reason}</p>}
                 </div>

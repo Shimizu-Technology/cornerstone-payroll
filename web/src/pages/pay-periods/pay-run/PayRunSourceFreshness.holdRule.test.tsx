@@ -330,27 +330,44 @@ describe('Confirm time dialog', () => {
     expect(screen.getByText('Next, choose the payroll that will pay them. Printing starts again after that.')).toBeTruthy();
   });
 
-  it('keeps the reason and the explanation, and asks again, when time changed while reviewing', async () => {
-    const changed = { ...unconfirmed, expected_source_digest: 'd'.repeat(64) };
-    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed }).mockResolvedValue({ source_freshness: changed });
-    apiMocks.confirmPayrollTime
-      .mockRejectedValueOnce(apiError('Time changed while you were reviewing. Reload the hours and review them again.', 409, 'payroll_source_changed_again'))
-      .mockResolvedValueOnce({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
-    renderPanel({ canConfirmTime: true });
+  async function refusedWith(refusal: Error, ...later: PayrollSourceFreshness[]) {
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed });
+    later.forEach((next) => apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: next }));
+    apiMocks.confirmPayrollTime.mockRejectedValueOnce(refusal);
+    const onChanged = vi.fn();
+    renderPanel({ canConfirmTime: true, onChanged });
     const dialog = await openDialog();
-
     answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
     answer(dialog, 'Zephyr Ashgrove', 'Still owed');
-    const reason = within(dialog).getByLabelText("Why you're sure") as HTMLTextAreaElement;
-    fireEvent.change(reason, { target: { value: 'Zephyr was left off this payroll.' } });
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Zephyr was left off this payroll.' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    await within(dialog).findByRole('alert');
+    return { dialog, onChanged };
+  }
 
-    // The reload brings a new digest: the answers reset, the rest stays.
-    await waitFor(() => expect(apiMocks.sourceFreshness).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(within(dialog).getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(true));
-    expect(within(dialog).getByRole('alert').textContent).toBe('Time changed while you were reviewing. Reload the hours and review them again.');
-    expect(reason.value).toBe('Zephyr was left off this payroll.');
+  it('says once that time changed, and one button shows the new hours', async () => {
+    const changed = { ...unconfirmed, expected_source_digest: 'd'.repeat(64), confirmation_workers: [{ ...workers[0], clocked_hours: '9.0' }, workers[1]] };
+    // What the page gets from services/api: the server's words, with its own advice after them.
+    const { dialog } = await refusedWith(apiError('Time or a paycheck changed while you were reviewing, so nothing was saved. Reload the record and review the latest values before trying again.', 409, 'payroll_source_changed_again'), changed);
 
+    expect(within(dialog).getByRole('alert').textContent).toBe('Time or a paycheck changed while you were reviewing, so nothing was saved.');
+    expect(text(dialog)).not.toMatch(/reload|refresh/i);
+    expect(within(dialog).queryByRole('button', { name: 'Confirm time' })).toBeNull();
+    const next = within(dialog).getByRole('button', { name: 'Show the new hours' });
+    expect(document.activeElement).toBe(next);
+    // Nothing moves until the person asks for it.
+    expect(apiMocks.sourceFreshness).toHaveBeenCalledTimes(1);
+    expect(text(dialog)).toContain('Clocked: 15.5 hours');
+
+    fireEvent.click(next);
+    await waitFor(() => expect(text(dialog)).toContain('Clocked: 9 hours'));
+    const notice = within(dialog).getByText('Time changed. Review the updated hours and answer again.');
+    await waitFor(() => expect(document.activeElement).toBe(notice));
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    expect(within(dialog).getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
+    expect((within(dialog).getByLabelText("Why you're sure") as HTMLTextAreaElement).value).toBe('Zephyr was left off this payroll.');
+
+    apiMocks.confirmPayrollTime.mockResolvedValueOnce({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
     answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
     answer(dialog, 'Zephyr Ashgrove', 'Still owed');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
@@ -359,6 +376,80 @@ describe('Confirm time dialog', () => {
     expect(second.expected_source_digest).toBe('d'.repeat(64));
     expect(second.idempotency_key).not.toBe(first.idempotency_key);
   });
+
+  it('keeps the button when the new hours do not load', async () => {
+    const { dialog } = await refusedWith(apiError('Changed.', 409, 'payroll_source_changed_again'));
+    apiMocks.sourceFreshness.mockRejectedValueOnce(new Error('offline'));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show the new hours' }));
+    expect(await within(dialog).findByText("The new hours didn't load. Check your connection and try again.")).toBeTruthy();
+
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: { ...unconfirmed, expected_source_digest: 'f'.repeat(64) } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show the new hours' }));
+    expect(await within(dialog).findByText('Time changed. Review the updated hours and answer again.')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Confirm time' })).toBeTruthy();
+  });
+
+  it('closes and shows the payroll when the new hours need no confirmation, and does not open again by itself', async () => {
+    const { dialog } = await refusedWith(apiError('Changed.', 409, 'payroll_source_changed_again'),
+      { applies: false, state: 'not_applicable', hold_rule: 'on' } as PayrollSourceFreshness);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show the new hours' }));
+    expect(await screen.findByText("There is no time left to confirm. This payroll isn't on hold.")).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed });
+    fireEvent(window, new Event('payroll:source-freshness-changed'));
+    await screen.findByText('Printing is paused for this payroll');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    ['payroll_voided', 409, 'This payroll was voided, so there is no time to confirm. Nothing was saved.'],
+    ['payroll_time_already_confirmed', 409, "Someone already confirmed the time for this payroll, so your answers weren't saved."],
+    ['confirmation_not_allowed', 422, "This payroll's time can't be confirmed any more, so nothing was saved."],
+    ['nothing_to_confirm', 422, "This payroll's time can't be confirmed any more, so nothing was saved."],
+    ['payroll_source_missing_seal', 422, "This payroll's time can't be confirmed any more, so nothing was saved."],
+    [undefined, 404, "Confirming time isn't available for this payroll right now. Nothing was saved."],
+  ])('%s: one sentence and one button that shows the payroll', async (code, status, sentence) => {
+    const { dialog, onChanged } = await refusedWith(apiError('Server words. Reload the page and try again.', status, code), confirmed);
+
+    expect(within(dialog).getByRole('alert').textContent).toBe(sentence);
+    expect(within(dialog).queryByRole('button', { name: 'Cancel' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show this payroll' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/Time confirmed by Orla Admin on Nov 20, 2026/)).toBeTruthy();
+  });
+
+  it('tries again with a new key, with no reload, when the key itself was refused', async () => {
+    const { dialog } = await refusedWith(apiError('Server words.', 422, 'invalid_idempotency_key'));
+    expect(within(dialog).getByRole('alert').textContent).toBe("Your answers couldn't be sent, so nothing was saved. Try again.");
+    apiMocks.confirmPayrollTime.mockResolvedValueOnce({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(2));
+    const keys = apiMocks.confirmPayrollTime.mock.calls.map((call) => call[1].idempotency_key);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('says a voided payroll has nothing to confirm or print', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...unconfirmed, confirm_allowed: false } });
+    renderPanel({ canConfirmTime: true, payPeriod: { ...committed, correction_status: 'voided' } });
+    expect(await screen.findByText('This payroll was voided, so there is no time to confirm and nothing to print.')).toBeTruthy();
+    expect(screen.queryByText('Printing is paused for this payroll')).toBeNull();
+    expect(screen.queryByText(/Ask an Organization Admin/)).toBeNull();
+  });
+
+  it.each([['on', /^Time changed again while you were reviewing, so no plan was saved\. Look over the changes above/], ['off', /^Server words\. Reload/]] as const)(
+    'late-correction plan with the rule %s: says what happened', async (mode, words) => {
+      apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...owedAfterConfirm, stage: 'commit', hold_rule: mode } });
+      apiMocks.recordLateCorrection.mockRejectedValue(apiError('Server words. Reload the changes.', 409, 'payroll_source_changed_again'));
+      renderPanel({ canApprovePlan: true });
+      fireEvent.change(await screen.findByLabelText('Why this plan'), { target: { value: 'Pay it on the next payroll.' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Approve late-correction plan' }));
+      expect(await screen.findByText(words)).toBeTruthy();
+    });
 
   it('says time changed when the hours reload with no error showing', async () => {
     let resolveSecond!: (value: unknown) => void;
@@ -374,52 +465,6 @@ describe('Confirm time dialog', () => {
 
     expect(await within(dialog).findByText('Time changed. Review the updated hours and answer again.')).toBeTruthy();
     expect(within(dialog).getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
-  });
-
-  it('closes, tells the page, and shows the record when someone else confirmed first', async () => {
-    // The reload waits, so the dialog has to close on the answer itself, not
-    // because the confirmed payload no longer allows confirming.
-    let finishReload!: (value: unknown) => void;
-    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed })
-      .mockImplementationOnce(() => new Promise((resolve) => { finishReload = resolve; }));
-    apiMocks.confirmPayrollTime.mockRejectedValue(apiError('Time for this payroll was already confirmed. Reload to see the decision.', 409, 'payroll_time_already_confirmed'));
-    const onChanged = vi.fn();
-    renderPanel({ canConfirmTime: true, onChanged });
-    const dialog = await openDialog();
-
-    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
-    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
-    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
-
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Were these hours already paid?' })).toBeNull());
-    expect(apiMocks.sourceFreshness).toHaveBeenCalledTimes(2);
-    expect(finishReload).toBeTypeOf('function');
-    expect(onChanged).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/Time confirmed by Orla Admin/)).toBeNull();
-
-    finishReload({ source_freshness: confirmed });
-    expect(await screen.findByText(/Time confirmed by Orla Admin on Nov 20, 2026/)).toBeTruthy();
-  });
-
-  it('sends a new key after the server says the key was already used', async () => {
-    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
-    apiMocks.confirmPayrollTime
-      .mockRejectedValueOnce(apiError('This request was already used for a different confirmation. Reload and review the hours again.', 409, 'idempotency_key_reused'))
-      .mockResolvedValueOnce({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
-    renderPanel({ canConfirmTime: true });
-    const dialog = await openDialog();
-
-    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
-    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
-    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
-    await within(dialog).findByText(/already used for a different confirmation/);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
-
-    await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(2));
-    const keys = apiMocks.confirmPayrollTime.mock.calls.map((call) => call[1].idempotency_key);
-    expect(keys[0]).not.toBe(keys[1]);
   });
 
   it('sends once when Confirm is pressed twice while the request is in flight', async () => {
@@ -497,19 +542,5 @@ describe('Confirm time dialog', () => {
     await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(2));
     const keys = apiMocks.confirmPayrollTime.mock.calls.map((call) => call[1].idempotency_key);
     expect(keys[0]).toBe(keys[1]);
-  });
-
-  it('says the action is unavailable when the endpoint answers 404', async () => {
-    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
-    apiMocks.confirmPayrollTime.mockRejectedValue(apiError('Not Found', 404));
-    renderPanel({ canConfirmTime: true });
-    const dialog = await openDialog();
-
-    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
-    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
-    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
-
-    expect(await within(dialog).findByText(/Confirming time isn't available for this payroll right now/)).toBeTruthy();
   });
 });

@@ -31,6 +31,8 @@ import { PayRunDialogs } from './pay-periods/pay-run/PayRunDialogs';
 import { payRunErrorHasDetail } from './pay-periods/pay-run/payRunFeedbackDetail';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { PayRunWorkspaceTab } from '@/lib/routes';
+import { paymentHoldOn } from '@/lib/payrollSourceHold';
+import type { PayrollSourceFreshness } from '@/types';
 
 // Checks, Reports and Activity load their code and data the first time they are opened.
 const PayRunMetadata = lazy(() => import('./pay-periods/pay-run/PayRunMetadata').then((module) => ({ default: module.PayRunMetadata })));
@@ -58,6 +60,11 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   const [freshnessKey, setFreshnessKey] = useState(0);
   const [releaseRefreshKey, setReleaseRefreshKey] = useState(0);
   const refreshPaymentList = useCallback(() => setReleaseRefreshKey((key) => key + 1), []);
+  // The last time check of this committed payroll, so Replace check can say
+  // payment is on hold before anyone starts.
+  const [releaseCheck, setReleaseCheck] = useState<{ payRunId: number; freshness: PayrollSourceFreshness } | null>(null);
+  const shownPayRunId = useRef(0);
+  const keepReleaseCheck = useCallback((freshness: PayrollSourceFreshness) => setReleaseCheck({ payRunId: shownPayRunId.current, freshness }), []);
   const freshnessTab = useRef(activeTab);
   useEffect(() => {
     if (freshnessTab.current === activeTab) return;
@@ -66,6 +73,17 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   }, [activeTab]);
   const opened = (tab: PayRunWorkspaceTab) => openedTabs.has(tab);
   const state = usePayRunController({ ...props, loadsNonEmployeeChecks: !opened('checks') });
+  const shownPayPeriod = state.status === 'ready' ? state.sections.processing.payPeriod : null;
+  shownPayRunId.current = shownPayPeriod?.id ?? 0;
+  const releaseFreshness = shownPayPeriod?.status === 'committed' && releaseCheck?.payRunId === shownPayPeriod.id ? releaseCheck.freshness : null;
+  const paymentHold = shownPayPeriod?.correction_status !== 'voided' && paymentHoldOn(releaseFreshness);
+  // With the hold rule on, check again as Replace check opens: the hold can
+  // have started or cleared since this page loaded.
+  const replacingId = state.status === 'ready' ? state.sections.dialogs.replacingItem?.id : undefined;
+  const holdRuleOn = releaseFreshness?.hold_rule === 'on';
+  useEffect(() => {
+    if (replacingId && holdRuleOn) setFreshnessKey((key) => key + 1);
+  }, [replacingId, holdRuleOn]);
   const { activeCompany } = useCompany();
   const auth = useOptionalAuth();
   const location = useLocation();
@@ -213,7 +231,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
             ? (itemId) => { const item = sections.results.payrollItems.find((candidate) => candidate.id === itemId); if (item) sections.results.setEditingItem(item); }
             : undefined} />
         {payPeriod.status !== 'draft' && <PayRunSourceFreshness key={`${payPeriod.id}:${payPeriod.status}`} payPeriod={payPeriod} placement="work"
-          onFreshness={sections.processing.setSourceFreshness} canApprovePlan={canApproveLateCorrection} canConfirmTime={canConfirmTime}
+          onFreshness={payPeriod.status === 'committed' ? keepReleaseCheck : sections.processing.setSourceFreshness} canApprovePlan={canApproveLateCorrection} canConfirmTime={canConfirmTime}
           refreshKey={freshnessKey} onChanged={onFreshnessChanged} />}
         <PayRunSupplementalWithholding key={payPeriod.id}
           payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
@@ -268,7 +286,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
         <div id="payroll-corrections" tabIndex={-1} className="scroll-mt-4"><DeferredTab opened={opened('activity')} label="Loading corrections"><PayRunCorrections {...sections.corrections} /></DeferredTab></div>
       </section>
     </div>
-    <PayRunDialogs {...sections.dialogs} />
+    <PayRunDialogs {...sections.dialogs} paymentHold={paymentHold && payPeriod.company_id ? { companyId: payPeriod.company_id,
+      canClear: (paymentHold === 'payroll_source_unconfirmed' && canConfirmTime) || (paymentHold === 'payroll_source_changed' && canApproveLateCorrection) } : undefined} />
     {/* Rarely needed, so it waits at the end of the page. */}
     {activeTab === 'work' && companyId && <PayrollOverrideActions key={`again-${payPeriod.id}`} companyId={companyId} periodId={payPeriod.id}
       canRetry={payPeriod.can_retry_payroll_job} onReviewComplete={() => undefined} />}
