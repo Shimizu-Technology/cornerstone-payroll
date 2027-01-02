@@ -244,7 +244,8 @@ for (const width of [390, 1280]) {
       const writes = await mockStaff(page);
       await page.goto(`/companies/${companyId}/employees/new`);
       const rate = page.getByLabel('Hourly Rate', { exact: false }).first();
-      await rate.scrollIntoViewIfNeeded();
+      // The row is drawn again once the new person's defaults are in.
+      await expect(async () => { await rate.scrollIntoViewIfNeeded({ timeout: 1000 }); }).toPass();
       await shot(page, 'staff-new-rate');
       const w4 = page.getByText('W-4 Tax Withholding', { exact: true });
       await w4.evaluate((label) => label.scrollIntoView({ block: 'center' }));
