@@ -110,6 +110,18 @@ module ExternalWorkforceHistory
         @shared[:review_batch_items].fetch(review_batch_id.to_s, [])
       end
 
+      # Whether the snapshot schedules this AIRE worker on or after a date.
+      def scheduled_since?(source_user_id, date)
+        @shared[:last_scheduled_on] ||= ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id, company_id: company.id, record_type: "schedule")
+          .order(:id).each_with_object({}) do |schedule, last|
+            row = payload(schedule)
+            work_date = Parsing.date(row["work_date"])
+            last[row["user_id"].to_s] = [ last[row["user_id"].to_s], work_date ].compact.max if work_date
+          end
+        last = @shared[:last_scheduled_on][source_user_id.to_s]
+        last.present? && last >= date
+      end
+
       def location_settings
         @shared[:location_settings] ||= ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id, company_id: company.id, record_type: "setting")
           .order(:id).select { |record| payload(record)["key"].to_s.match?(LOCATION_SETTING_KEY) }

@@ -587,6 +587,25 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect(pdf.page_count).to eq(5)
         expect(pdf.pages.first.text).to include("***-**-1010")
         expect(pdf.pages.first.text).not_to include("900-43-1010")
+
+        # Another request closes something during the slow storage read, while
+        # this one's query cache still holds it open.
+        profiles = ClientOperatingProfile.where(company_id: company.id)
+        options = profiles.pick(:options)
+        [ -> { EmployeeAccountLink.where(id: link.id).update_all(status: "revoked") },
+          -> { profiles.update_all(employee_portal_enabled: false) },
+          -> { profiles.update_all(options: options.deep_merge("employee_portal" => { "features" => { "tax_forms" => false } })) } ].each_with_index do |change, index|
+          allow(storage).to receive(:download_with_limit) do |key, **|
+            ActiveRecord::Base.uncached(dirties: false, &change)
+            objects[key]
+          end
+          get "/api/v1/employee/w4/#{signature.id}/pdf", headers: headers
+          expect(response).to have_http_status(:not_found), "change #{index}: #{response.status}"
+          link.update_columns(status: "active")
+          profiles.update_all(employee_portal_enabled: true, options: options)
+        end
+        allow(storage).to receive(:download_with_limit) { |key, **| objects[key] }
+
         objects[signature.pdf_storage_key] = "tampered"
         get "/api/v1/employee/w4/#{signature.id}/pdf", headers: headers
         assert_error(:service_unavailable, "w4_copy_unavailable")

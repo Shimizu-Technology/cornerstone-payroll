@@ -1634,6 +1634,18 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['demo', 'allow list', 'approved emails', 'invites'],
   },
   {
+    id: 'practice-as',
+    label: 'Practice as someone',
+    description: 'Open a demo company as one of its people, without a sign-in code.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/settings/demo-access#practice-as',
+    visible: (ctx) => ctx.isSuperAdmin && ctx.supportSession !== true && ctx.companies.some((company) => company.demo),
+    icon: UserCheck,
+    keywords: ['practice', 'practice as', 'demo', 'act as', 'sign in as', 'no code', 'test login'],
+    searchOnly: true,
+  },
+  {
     id: 'release-notes-admin',
     label: 'Release notes',
     formerLabel: 'Release Notes',

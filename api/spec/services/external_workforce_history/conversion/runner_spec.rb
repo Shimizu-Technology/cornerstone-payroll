@@ -298,6 +298,43 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
     expect(child).to have_attributes(disposition: "unmatched", reason_code: "category_unmatched")
   end
 
+  # With no schedule to hold a worker to, every shift would wait for a manager.
+  describe "Flexible hours" do
+    # Ana and Ben both in an approval group, and nobody on AIRE's schedule.
+    def unscheduled_history
+      ben_row = rec.call("worker", worker_rows.last.fetch("payload").merge("approval_group" => "Front desk"))
+      base_history.reject { |row| row["record_type"] == "schedule" || row["source_id"] == "12" } + [ ben_row ]
+    end
+
+    def flexible(employee)
+      in_company.call { TimekeepingWorkerAssignment.active.find_by!(company_id: company.id, employee_id: employee.id).flexible_hours }
+    end
+
+    it "is given to converted workers when the company doesn't require schedules and they have none, and the report counts them" do
+      snapshot, = convert_ready!(unscheduled_history)
+
+      expect([ flexible(ana), flexible(ben) ]).to eq([ true, true ])
+      expect(reconcile(company, snapshot)[:flexible_hours]).to include(workers_set_up: 2, given_flexible_hours: 2,
+        note: a_string_starting_with("2 of 2 converted workers were given Flexible hours"))
+    end
+
+    it "isn't given to a worker AIRE has on the schedule lately or ahead" do
+      coming = (PayrollBusinessClock.today + 3).iso8601
+      snapshot, = convert_ready!(unscheduled_history + [ rec.call("schedule", aire_schedule(51, user_id: 11, work_date: coming)) ])
+
+      expect([ flexible(ana), flexible(ben) ]).to eq([ false, true ])
+      expect(reconcile(company, snapshot)[:flexible_hours]).to include(workers_set_up: 2, given_flexible_hours: 1)
+    end
+
+    it "isn't given at a company that requires a scheduled shift" do
+      in_company.call { TimekeepingClockRule.create!(company: company, schedule_required: true, updated_by_user: admin) }
+      snapshot, = convert_ready!(unscheduled_history)
+
+      expect([ flexible(ana), flexible(ben) ]).to eq([ false, false ])
+      expect(reconcile(company, snapshot)[:flexible_hours]).to include(workers_set_up: 2, given_flexible_hours: 0)
+    end
+  end
+
   it "does not overwrite a worker's existing native assignment" do
     in_company.call do
       subject = TimekeepingClockSubject.create!(company: company, subject_kind: "employee", employee: ana)

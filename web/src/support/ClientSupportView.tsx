@@ -1,7 +1,8 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { SignIn, useAuth } from '@clerk/react';
 import { Button } from '@/components/ui/button';
 import { getApiBaseUrl } from '@/services/api';
+import { useBarHeight } from './useBarHeight';
 import { useSupportView } from './useSupportView';
 
 export function ClientSupportView({ children }: { children: ReactNode }) {
@@ -21,19 +22,7 @@ export function ClientGrant({ getToken, children }: { getToken: () => Promise<st
   const bar = useRef<HTMLElement>(null);
 
   // On phones the document scrolls and this bar stays pinned above the app's top bar, which sits below it.
-  useEffect(() => {
-    const node = bar.current;
-    if (!node) return;
-    const root = document.documentElement;
-    const update = () => root.style.setProperty('--support-bar-height', `${node.offsetHeight}px`);
-    update();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    observer?.observe(node);
-    return () => {
-      observer?.disconnect();
-      root.style.removeProperty('--support-bar-height');
-    };
-  }, [grant]);
+  useBarHeight(bar, '--support-bar-height', Boolean(grant));
 
   if (!grant) return (
     <main className="mx-auto max-w-lg space-y-4 p-6">

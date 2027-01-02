@@ -283,6 +283,24 @@ describe('EmployeeTimeClockCard', () => {
       expect(await screen.findByText('Main, Annex (primary)')).toBeTruthy();
     });
 
+    it('starts a worker with no setup on the company’s Flexible hours default, and keeps a saved choice', async () => {
+      const flexible = async (saved: ReturnType<typeof assigned> | null, companyDefault: boolean) => {
+        pinOnlyWorkspace('active');
+        const base = catalogWorkspace(saved ?? assigned()) as unknown as Awaited<ReturnType<typeof timekeepingAssignmentsApi.getWorkspace>>;
+        vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue({
+          ...base, flexible_hours_default: companyDefault, workers: saved ? base.workers : base.workers.map((row) => ({ ...row, assignment: null })),
+        });
+        renderCard();
+        await userEvent.click(await screen.findByRole('button', { name: /sites and schedule/i }));
+        const checked = (screen.getByLabelText(/Flexible hours/) as HTMLInputElement).checked;
+        cleanup();
+        return checked;
+      };
+      expect(await flexible(null, true)).toBe(true);
+      expect(await flexible(null, false)).toBe(false);
+      expect(await flexible(assigned({ flexible_hours: false }), true)).toBe(false);
+    });
+
     it('does not save over a change someone else made while the form was open', async () => {
       hubWorkspace();
       renderCard();

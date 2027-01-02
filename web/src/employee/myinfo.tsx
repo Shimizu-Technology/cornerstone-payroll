@@ -53,6 +53,7 @@ function changeMessage(error: unknown, what: string): string {
   if (error instanceof StepUpCancelledError) return `Not saved. To save your ${what}, confirm it's you.`;
   if (error instanceof EmployeeApiError) {
     switch (error.kind) {
+      case 'practice_sign_in_change': return `Not saved. You're practicing, so this person's ${what} can't be changed here.`;
       case 'email_code_daily_limit': return 'Too many verification tries today. Try again tomorrow.';
       case 'emergency_contact_limit': return 'You can save up to five emergency contacts.';
       case 'personal_email_required': return 'Use a personal email address that only you can access.';

@@ -95,6 +95,8 @@ import { StartSupportView } from '@/support/StartSupportView';
 import { SupportAccessLogs } from '@/support/SupportAccessLogs';
 import { GiveCoworkerAccess } from '@/pages/client/GiveCoworkerAccess';
 import { supportToken } from '@/support/grant';
+import { practicePass } from '@/support/practice';
+import { PracticeStopped, StaffPractice } from '@/support/StaffPractice';
 import { duplicatePhoneClerkErrors, firstSignInCopy, reverificationCopy } from '@/lib/clerkReverificationCopy';
 
 const ClientDashboard = lazyPage(() => import('@/pages/client/ClientDashboard').then((module) => ({ default: module.ClientDashboard })));
@@ -658,8 +660,8 @@ const staffClerkLocalization = {
 const CLERK_APPEARANCE = { elements: { profileSection__phoneNumbers: { display: 'none' }, formFieldInput: { fontSize: 'max(16px, 1rem)' } } };
 
 function AppWithClerk({ children }: { children: React.ReactNode }) {
-  if (!clerkPubKey) {
-    // Dev mode — no Clerk, AuthProvider handles fallback
+  if (!clerkPubKey || practicePass) {
+    // Dev mode, or a practice tab — no Clerk, AuthProvider handles fallback
     return <>{children}</>;
   }
   return (
@@ -683,8 +685,11 @@ function AppFeedback({ children }: { children: ReactNode }) {
 const developmentToken = async () => null;
 
 function StaffWorkspace(): ReactElement {
-  const { user, isAuthenticated, signOutStatus } = useAuth();
+  const { user, isAuthenticated, isLoading, refreshUser, signOutStatus } = useAuth();
   const { pathname } = useLocation();
+  // Practicing has no sign-in page to go to: the session opens, or it says why not.
+  if (practicePass && !isLoading && !isAuthenticated) return <PracticeStopped problem="failed" onRetry={() => { refreshUser().catch(() => undefined); }} />;
+  if (practicePass && /^\/login(\/|$)/.test(pathname)) return <Navigate to="/app" replace />;
   // One "Signing out" screen for every staff surface, including the notices
   // and supervisor workspace that sit outside ProtectedRoute.
   if (signOutStatus && signOutStatus !== 'idle' && !isPublicPath(pathname)) {
@@ -802,7 +807,7 @@ function AppContents() {
     <>
       {!supportToken && <PostHogPageView surface="staff" />}
       <AppWithClerk>
-        {supportToken
+        {practicePass ? <StaffPractice>{workspace}</StaffPractice> : supportToken
           ? clerkPubKey
             ? <ClientSupportView>{workspace}</ClientSupportView>
             : import.meta.env.DEV ? <ClientGrant getToken={developmentToken}>{workspace}</ClientGrant> : <p>Staff sign-in is unavailable.</p>

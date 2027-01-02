@@ -52,6 +52,12 @@ module Api
           "Resolve employee links for verified Clerk user"
         end
 
+        # Finding links reads the subdomain registry, which a company scope
+        # can't. EmployeeLinks.openable? holds a practice pass to its own link.
+        def pinned_rls_company_id
+          nil
+        end
+
         def current_company_id
           nil
         end
@@ -63,7 +69,7 @@ module Api
         # This device's mark for its next phone sign-in. The session has passed
         # the text code by now (EmployeeLinks::PhoneSignInDevice).
         def phone_device_token
-          return if impersonated_session? || !@current_user.phone_sign_in?
+          return if impersonated_session? || Current.practice_session || !@current_user.phone_sign_in?
 
           EmployeeLinks::PhoneSignInDevice.issue(@current_user.sign_in_phone_e164)
         end

@@ -1803,15 +1803,8 @@ module Api
           company = pay_period.company
           return false unless company&.active? && company.operating? && !company.practice_copy?
           return false unless module_switch_on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
-          return false unless Timekeeping::ShiftReview.can_review_company?(
-            user: current_user,
-            company: company,
-            request_method: "GET",
-            action_name: "show",
-            controller_path: Timekeeping::NativeDayProjection::CONTROLLER_PATH
-          ) && StaffRolePolicy.allowed?(current_user, :payroll_operations)
 
-          Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
+          Timekeeping::NativeDayProjection.payroll_staff?(user: current_user, company: company, request_method: "GET", action_name: "show")
         end
 
         # Payroll time can pay this run only with dated pay authorization, at a company

@@ -603,22 +603,23 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(pay["estimated_gross_pay"]).to eq(120.0)
     end
 
-    it "still blocks the run for a worker in a review group the applier can't see, denied shifts or not" do
+    it "pays a worker in a review group the applier doesn't review, denied shifts left out" do
       ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana", pay_rate: 20,
         assigned_at: Time.find_zone!(guam).local(2026, 11, 1))
       reviewed_shifts!(ana, [ [ d("11-18"), nil, "4" ] ])
-      hidden_group = TenantScope.with_company(company.id) do
+      other_group = TenantScope.with_company(company.id) do
         TimekeepingReviewGroup.create!(company: company, name: "Ramp Crew", code: "RAMP", status: "active", created_by_user: admin)
       end
-      hidden = native_pay_employee!(company, admin, hidden_group, first_name: "Hoku", pay_rate: 20,
+      hidden = native_pay_employee!(company, admin, other_group, first_name: "Hoku", pay_rate: 20,
         assigned_at: Time.find_zone!(guam).local(2026, 11, 1))
-      reviewed_shifts!(hidden, [ [ d("11-17"), nil, "0.02", "denied" ], [ d("11-17"), nil, "3" ] ], group: hidden_group)
+      reviewed_shifts!(hidden, [ [ d("11-17"), nil, "0.02", "denied" ], [ d("11-17"), nil, "3" ] ], group: other_group)
       period = nov_period
 
-      expect(project_native_time!(company, admin, period).fetch("employees").map { |row| row["employee_id"] }).to eq([ ana.id ])
-      error = apply_error(period)
-      expect(error.code).to eq("outside_review_scope")
-      TenantScope.with_company(company.id) { expect(period.payroll_items.count).to eq(0) }
+      expect(project_native_time!(company, admin, period).fetch("employees").map { |row| row["employee_id"] }).to contain_exactly(ana.id, hidden.id)
+      apply_native_time!(period, admin)
+      TenantScope.with_company(company.id) do
+        expect(period.payroll_items.pluck(:employee_id, :hours_worked)).to contain_exactly([ ana.id, 4 ], [ hidden.id, 3 ])
+      end
     end
   end
 

@@ -13,10 +13,6 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
   let(:admin) do
     create(:user, role: :org_admin, organization: organization, company: company, name: "Rosa Admin", clerk_id: "user_p211_admin")
   end
-  let(:accountant) do
-    create(:user, role: :accountant, organization: organization, company: company, name: "Ash Accountant",
-      clerk_id: "user_p211_accountant")
-  end
   let(:setup) { native_pay_setup!(company, admin) }
   let(:employee) { native_pay_employee!(company, admin, setup[:group], first_name: "Ana") }
   let(:period) { native_pay_period!(company) }
@@ -153,7 +149,7 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
       "incoming_source" => "Payroll time", "can_replace" => true)
   end
 
-  it "refuses support sessions and roles without timekeeping review access" do
+  it "refuses support sessions" do
     authorize_native_pay!(company, admin)
     digest = reviewed_digest
 
@@ -165,9 +161,131 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
     allow_any_instance_of(Api::V1::Admin::NativeTimePayApplicationsController)
       .to receive(:impersonated_session?).and_call_original
 
-    apply!(digest, user: accountant)
-    expect(response).to have_http_status(:forbidden)
     expect(PayrollItem.unscoped.where(pay_period_id: period.id)).to be_empty
+  end
+
+  # Whoever may run this client's payroll applies its hours, every group's.
+  # Nobody else gets in, and no time is approved, denied or edited this way.
+  describe "who may check and apply hours" do
+    let(:home) { create(:company, organization: organization, name: "Other Client", payroll_environment: "live") }
+
+    def staff!(role, companies: [ company ], firm: organization, base: home, granted_by: admin, **attrs)
+      user = create(:user, role: role, organization: firm, company: base, explicit_company_assignments: true,
+        clerk_id: "user_p412_#{role}_#{SecureRandom.hex(4)}", **attrs)
+      companies.each { |target| CompanyAssignment.create!(user: user, company: target, granted_by: granted_by) }
+      user
+    end
+
+    def preview!(user)
+      post "/api/v1/admin/pay_periods/#{period.id}/native_hours_preview", headers: headers(user)
+    end
+
+    def expect_refused(user)
+      digest = reviewed_digest
+      preview!(user)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/admin/pay_periods/#{period.id}/native_hours_preview", headers: headers(user)
+      expect(response).to have_http_status(:forbidden)
+      get path, headers: headers(user)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).not_to have_key("native_time_pay")
+      apply!(digest, user: user)
+      expect(response).to have_http_status(:forbidden)
+      expect(PayrollItem.unscoped.where(pay_period_id: period.id)).to be_empty
+    end
+
+    before do
+      authorize_native_pay!(company, admin)
+      allow(DemoOutbound).to receive(:listed?).and_return(true)
+      allow(DemoOutbound).to receive(:allowed?).and_return(true)
+    end
+
+    %i[manager accountant].each do |role|
+      it "lets a firm #{role} assigned to the client apply every group's hours without reviewing any" do
+        other_group = TenantScope.with_company(company.id) do
+          TimekeepingReviewGroup.create!(company: company, name: "Ramp", code: "RAMP", status: "active", created_by_user: admin)
+        end
+        ben = native_pay_employee!(company, admin, other_group, first_name: "Ben")
+        approved_native_shifts!(company: company, employee: ben, admin: admin, setup: setup.merge(group: other_group),
+          dates: [ Date.new(2026, 12, 8) ])
+        user = staff!(role)
+
+        preview!(user)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["employees"].map { |row| row["employee_id"] }).to contain_exactly(employee.id, ben.id)
+        digest = response.parsed_body.dig("manifest", "manifest_digest")
+        get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(user)
+        expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(true)
+        get path, headers: headers(user)
+        expect(response.parsed_body.dig("native_time_pay", "enabled")).to be(true)
+        apply!(digest, user: user)
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body.dig("application", "lines").map { |line| line["employee_id"] }).to contain_exactly(employee.id, ben.id)
+      end
+
+      it "gives that #{role} no power over a shift" do
+        user = staff!(role)
+        shift = native_pay_shift!(company: company, employee: employee, activation: setup[:activation], work_date: Date.new(2026, 12, 15))
+        reviews = "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}"
+        token = { expected_correction_revision: 0, expected_decision_number: 0, expected_revision_token: "x" }
+
+        get reviews, headers: headers(user)
+        expect(response).to have_http_status(:forbidden)
+        %w[approved denied].each do |status|
+          post "#{reviews}/decisions", headers: headers(user),
+            params: token.merge(review_status: status, reason: "Not mine to decide", action_key: "p412-#{status}").to_json
+          expect(response).to have_http_status(:forbidden)
+        end
+        post "#{reviews}/corrections", headers: headers(user), params: token.merge(reason: "Not mine to edit", action_key: "p412-edit",
+          corrected_clocked_in_at: shift.clocked_in_at.iso8601(6), corrected_clocked_out_at: (shift.clocked_out_at - 1.hour).iso8601(6),
+          corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0).to_json
+        expect(response).to have_http_status(:forbidden)
+        TenantScope.with_company(company.id) do
+          expect(TimekeepingShiftReviewDecision.where(shift_id: shift.id)).to be_empty
+          expect(TimekeepingShiftCorrection.where(shift_id: shift.id)).to be_empty
+        end
+      end
+    end
+
+    it "refuses another firm's staff" do
+      firm = create(:organization)
+      client = create(:company, organization: firm, name: "Their Client", payroll_environment: "live")
+      theirs = staff!(:org_admin, firm: firm, base: client, companies: [])
+      [ theirs, *%i[manager accountant].map { |role| staff!(role, firm: firm, base: client, companies: [ client ], granted_by: theirs) } ]
+        .each { |user| expect_refused(user) }
+    end
+
+    it "refuses this firm's staff who aren't assigned to the client" do
+      [ :manager, :accountant ].each { |role| expect_refused(staff!(role, companies: [ home ])) }
+    end
+
+    it "never answers for another company's pay period" do
+      elsewhere = TenantScope.with_company(home.id) do
+        create(:pay_period, company: home, start_date: NativeTimePayFixture::PERIOD_START, end_date: NativeTimePayFixture::PERIOD_END,
+          pay_date: NativeTimePayFixture::PAY_DATE, status: "draft")
+      end
+      user = staff!(:manager)
+      get "/api/v1/admin/pay_periods/#{elsewhere.id}/native_hours_preview", headers: headers(user)
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/admin/pay_periods/#{elsewhere.id}/native_time_pay", headers: headers(user)
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "refuses a supervisor who reviews a group here" do
+      supervisor = create(:user, role: :time_supervisor, organization: organization, company: company, clerk_id: "user_p412_supervisor")
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: setup[:group], user: supervisor,
+          assigned_by_user: admin, assigned_at: Time.current, status: "active")
+      end
+      expect_refused(supervisor)
+    end
+
+    it "refuses the client's own manager and view-only logins, and an employee" do
+      manager = staff!(:client, base: company)
+      viewer = staff!(:client, base: company, client_access_level: "viewer")
+      worker = create(:user, role: :portal_employee, organization: organization, company: company, clerk_id: "user_p412_worker")
+      [ manager, viewer, worker ].each { |user| expect_refused(user) }
+    end
   end
 
   it "answers 404 when the phone clock is off or the company is not a demo company" do
@@ -199,19 +317,6 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
     authorize_native_pay!(company, admin)
     apply!(reviewed_digest)
     expect(response).to have_http_status(:created)
-
-    get path, headers: headers(accountant)
-    expect(response).to have_http_status(:forbidden)
-    expect(response.headers["Cache-Control"]).to include("no-store")
-
-    unassigned_manager = create(:user, role: :manager, organization: organization, company: company,
-      name: "Unassigned Manager", clerk_id: "user_p211_unassigned_manager", explicit_company_assignments: true)
-    CompanyAssignment.create!(user: unassigned_manager, company: company, granted_by: admin)
-    get path, headers: headers(unassigned_manager)
-    expect(response).to have_http_status(:forbidden)
-    expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
-    expect(response.parsed_body).not_to have_key("native_time_pay")
-    expect(response.headers["Cache-Control"]).to include("no-store")
 
     allow_any_instance_of(Api::V1::Admin::NativeTimePayApplicationsController)
       .to receive(:impersonated_session?).and_return(true)

@@ -154,6 +154,12 @@ class ClerkTokenVerifier
     !raw.nil? && !raw.empty?
   end
 
+  # Whether a session from this origin would be accepted, for a sign-in that
+  # isn't a Clerk token (PracticeSession).
+  def authorized_party?(origin)
+    valid_authorized_party?({ "azp" => origin })
+  end
+
   def clear_jwks_cache!(extra_issuers: [])
     issuers = ([ clerk_issuer ] + Array(extra_issuers)).filter_map { |value| self.class.normalize_origin(value) }.uniq
     keys = [ LEGACY_JWKS_CACHE_KEY ]

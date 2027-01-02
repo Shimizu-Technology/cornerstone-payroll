@@ -174,13 +174,13 @@ body {
 /* The banner, header, and status bars stay on screen while the page scrolls. */
 .emp-top {
   position: sticky;
-  top: 0;
+  top: var(--practice-bar-height, 0px);
   z-index: 20;
 }
 
 /* Anchor jumps and focused fields land below the sticky top (height set in Shell.tsx). */
 html:has(.emp-shell) {
-  scroll-padding-top: var(--emp-top-height, 0px);
+  scroll-padding-top: calc(var(--emp-top-height, 0px) + var(--practice-bar-height, 0px));
 }
 
 /* While a dialog is open, the page behind it holds still (not in print, which paginates). */
@@ -778,6 +778,29 @@ html:has(.emp-shell) {
   background: #fcd34d;
   color: #111827;
   font-size: 0.95rem;
+}
+
+/* "Practice as": above every screen, and the screens size themselves below it (PracticeAuth.tsx). */
+.emp-practice {
+  position: sticky;
+  top: 0;
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid #7dd3fc;
+  background: #f0f9ff;
+  color: #082f49;
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.emp-practice ~ .emp-shell,
+.emp-practice ~ .emp-auth,
+.emp-practice ~ .emp-boot {
+  min-height: calc(100vh - var(--practice-bar-height, 0px));
+  min-height: calc(100dvh - var(--practice-bar-height, 0px));
 }
 
 /* ---------- Buttons ----------
@@ -1922,7 +1945,8 @@ select.emp-input {
     box-shadow: none !important;
   }
 
-  .emp-top {
+  .emp-top,
+  .emp-practice {
     position: static !important;
   }
 

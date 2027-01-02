@@ -1,6 +1,7 @@
 require_relative "boot"
 require_relative "../lib/canonical_proxy_headers"
 require_relative "../lib/write_maintenance"
+require_relative "../lib/practice_pass_no_store"
 
 # Load environment variables from .env. A local production copy
 # (DEPLOYMENT_ENV=local, ops/local-prod) and the Tax migration rehearsal
@@ -86,6 +87,8 @@ module Api
 
     # Preserve CORS and the request ID. Gate before the logger can print signed paths.
     config.middleware.insert_after ActionDispatch::RequestId, WriteMaintenance
+    # Before WriteMaintenance, so its refusals are covered too.
+    config.middleware.insert_before WriteMaintenance, PracticePassNoStore
     # After CORS, so a refused body is still readable by the browser.
     # Anonymous public tax intake questionnaires are capped at 64 KB before
     # parsing, ahead of MultipartUploadBodyLimit's larger upload budgets (#987).

@@ -973,10 +973,11 @@ module Timekeeping
           )
         end
 
-        load_db_spanning_workweek_evidence(
-          spanning_ww_start: spanning_ww_start,
-          prior_week_end: prior_week_end
-        )
+        # The same reader the hours preview and apply price this week from.
+        SpanningWorkweekEvidence.new(
+          company_id: @company.id,
+          span: SpanningWorkweekEvidence.span_for(company_id: @company.id, native_effective_on: @native_effective_on)
+        ).call
       end
 
       # Strict affirmative authorization: requires a Hash with exact boolean
@@ -1151,62 +1152,6 @@ module Timekeeping
         nil
       end
 
-      # Authoritative DB discovery: requires a committed REGULAR non-supplemental
-      # finalized legacy batch covering spanning_ww_start..prior_week_end. Never
-      # silently assumes absent employees worked 0 hours.
-      def load_db_spanning_workweek_evidence(spanning_ww_start:, prior_week_end:)
-        finalized_imports = TimeTrackingImport.joins(:pay_period)
-          .where(company_id: @company.id, status: "applied")
-          .where.not(external_batch_id: nil)
-          .where.not(external_batch_checksum: nil)
-          .where.not(contract_version: nil)
-          .where.not(source_cutoff_at: nil)
-          .where("COALESCE(time_tracking_imports.raw_payload->>'purpose', '') <> 'supplemental'")
-          .where(pay_periods: { status: "committed", cycle: "regular", run_purpose: "regular", parallel_run: false })
-          .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
-          .where("time_tracking_imports.fetch_start_date <= ? AND time_tracking_imports.fetch_end_date >= ?",
-            spanning_ww_start, prior_week_end)
-          .order(:id).to_a
-
-        if finalized_imports.empty?
-          return {
-            source: "none",
-            authoritative: false,
-            reason: "no_finalized_regular_legacy_batch_covering_span",
-            employees: {},
-            batch_ids: []
-          }
-        end
-
-        allocations = TimeTrackingEntryAllocation.joins(:pay_period, :payroll_item)
-          .where(
-            company_id: @company.id,
-            time_tracking_import_id: finalized_imports.map(&:id),
-            original_work_date: spanning_ww_start..prior_week_end
-          )
-          .where(payroll_items: { payroll_reversed_at: nil })
-          .where(pay_periods: { status: "committed", cycle: "regular", run_purpose: "regular", parallel_run: false })
-          .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
-          .order(:employee_id, :original_work_date, :id)
-          .to_a
-
-        by_employee = Hash.new { |h, k| h[k] = Hash.new(ZERO) }
-        allocations.each do |alloc|
-          by_employee[alloc.employee_id][alloc.original_work_date] += alloc.total_hours.to_d
-        end
-
-        employees_map = by_employee.transform_values do |days_hash|
-          { mode: :days, days: days_hash, total_hours: days_hash.values.sum(ZERO).round(2) }
-        end
-
-        {
-          source: "db_finalized_legacy_batch",
-          authoritative: true,
-          employees: employees_map,
-          batch_ids: finalized_imports.map(&:id).sort
-        }
-      end
-
       def reconcile_hourly_item_hours(
         item:,
         starts_on_weekday:,
@@ -1269,8 +1214,12 @@ module Timekeeping
         employee_missing_span_evidence = false
 
         if spans_workweek && !exempt && prior_evidence[:authoritative]
-          if prior_evidence[:employees].key?(item.employee_id)
-            prior_entry = prior_evidence[:employees].fetch(item.employee_id)
+          # No hours in a final old batch is a real 0. Evidence given by hand
+          # must name every worker it covers.
+          known = prior_evidence[:employees][item.employee_id]
+          known ||= SpanningWorkweekEvidence::NO_HOURS if prior_evidence[:source] == SpanningWorkweekEvidence::SOURCE
+          if known && known[:problem].nil?
+            prior_entry = known
             prior_hours_total = prior_entry[:total_hours].to_d
           elsif has_native_days_in_span
             employee_missing_span_evidence = true
@@ -1282,7 +1231,7 @@ module Timekeeping
               details: {
                 "spanning_workweek_start" => spanning_ww_start.iso8601,
                 "spanning_workweek_end" => spanning_ww_end.iso8601,
-                "reason" => "employee_missing_from_spanning_workweek_evidence"
+                "reason" => known ? known[:problem] : "employee_missing_from_spanning_workweek_evidence"
               }
             )
           end
