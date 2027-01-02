@@ -3499,6 +3499,8 @@ export interface DashboardResponse {
       pay_date: string;
       employee_count: number;
       total_net: number;
+      /** The payday page's "Total payroll cost"; null when a saved line can't be read. */
+      total_payroll_cost?: string | null;
       source?: {
         system: string;
         label: string;

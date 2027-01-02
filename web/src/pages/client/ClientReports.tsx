@@ -520,7 +520,7 @@ export function ClientReports() {
             download={<ReportDownloadMenu formats={annualSummaryFormats} buttonLabel="Download yearly totals" disabled={!annualSummary || exporting !== null} ariaLabel="Download yearly payroll totals" />}
           />
           {annualTotalsCard}
-          <ClientStaffW2s />
+          <ClientStaffW2s settled={annualSummary !== null || annualFailed} />
         </ChoicePanel>
 
         <ChoicePanel id="payday" choice={choice}>

@@ -48,7 +48,7 @@ export function lockScheduleCopy(period: { lock_mode?: 'manual' | 'scheduled'; c
   const date = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true,
   }).format(new Date(period.cutoff_at)).replace(/\s*AM$/, ' a.m.').replace(/\s*PM$/, ' p.m.');
-  return `Locks automatically ${date} ChST`;
+  return `Locks automatically ${date} Guam time`;
 }
 
 // AIRE locks on Guam time, which has no daylight saving: UTC+10 all year.

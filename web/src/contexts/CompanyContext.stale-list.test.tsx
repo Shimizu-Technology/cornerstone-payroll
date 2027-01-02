@@ -178,3 +178,16 @@ it('drops the list read with the pre-verification token when /auth/me asks for t
   expect(listSpy).toHaveBeenCalledTimes(2);
   expect(listSpy).toHaveBeenLastCalledWith();
 });
+
+it('never asks for the client list again once the account turns out to be Tax-only', async () => {
+  const me = account(5, 'Tess');
+  vi.spyOn(authApi, 'me').mockResolvedValue({ user: { ...me.user, role: 'tax_only' } } as never);
+  // The read started beside /auth/me, before the role was known.
+  const listSpy = vi.spyOn(companiesApi, 'list').mockRejectedValue(new ApiError('Not allowed', 403));
+  await renderApp();
+  await waitFor(() => expect(text('account')).toBe('Tess'));
+  await settle(1700);
+
+  expect(text('clients')).toBe('none');
+  expect(listSpy).toHaveBeenCalledOnce();
+});

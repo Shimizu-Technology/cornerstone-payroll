@@ -152,7 +152,7 @@ for (const viewport of VIEWPORTS) {
 
       // F1, F2: did they get it? Only what the app knows.
       await send.click();
-      await expect(answer).toContainText('Sent Dec 28, 10:33 AM ChST.');
+      await expect(answer).toContainText('Sent Dec 28, 10:33 AM Guam time.');
       await expect(answer).not.toContainText(/opened|waiting for Cornerstone/);
       expect(state.responses).toHaveLength(1);
       await answer.scrollIntoViewIfNeeded();
@@ -160,11 +160,11 @@ for (const viewport of VIEWPORTS) {
 
       // F2: the wrong file. Send a different one; the older one is marked Replaced.
       await answer.getByRole('button', { name: 'Wrong file? Send a different one' }).click();
-      await expect(answer).toContainText('The file you send now replaces the one you sent Dec 28, 10:33 AM ChST.');
+      await expect(answer).toContainText('The file you send now replaces the one you sent Dec 28, 10:33 AM Guam time.');
       await answer.locator('input[type="file"]').setInputFiles(pdf('timesheet-dec-20.pdf'));
       await expect(answer.getByRole('button', { name: 'Send', exact: true })).toBeInViewport();
       await answer.getByRole('button', { name: 'Send', exact: true }).click();
-      await expect(answer).toContainText('Sent Dec 28, 10:41 AM ChST.');
+      await expect(answer).toContainText('Sent Dec 28, 10:41 AM Guam time.');
       const older = page.locator('[data-message-id="51"]');
       await expect(older).toContainText('Replaced');
       await expect(older).toContainText('timesheet-dec-13.pdf');

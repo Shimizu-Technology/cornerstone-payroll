@@ -71,7 +71,7 @@ it('names the sign-off editor, contains focus, and returns to its opener on clos
  const row=screen.getByText('Check Sign-Off Sheet',{exact:true}).parentElement!.parentElement!;
  const trigger=within(row).getByRole('button',{name:'View'});await user.click(trigger);
  const dialog=await screen.findByRole('dialog',{name:'Edit Check Sign-Off Sheet'});
- expect(await within(dialog).findByText('Last generated: Nov 21, 2026, 12:38 AM ChST')).toBeTruthy();
+ expect(await within(dialog).findByText('Last generated: Nov 21, 2026, 12:38 AM Guam time')).toBeTruthy();
  await within(dialog).findByDisplayValue('Example, Avery');await waitFor(()=>expect(dialog.contains(document.activeElement)).toBe(true));
  expect(trigger.closest('[inert]')).not.toBeNull();await user.tab({shift:true});expect(dialog.contains(document.activeElement)).toBe(true);
  await user.click(within(dialog).getByRole('button',{name:'Close check sign-off editor'}));

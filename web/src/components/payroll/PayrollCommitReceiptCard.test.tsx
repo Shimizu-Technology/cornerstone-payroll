@@ -41,7 +41,7 @@ function buildReceipt(overrides: Partial<PayrollRunReceipt> = {}): PayrollRunRec
     review_calculation_checksum: 'a'.repeat(64),
     review_checksum_short: 'aaaaaaaaaaaa',
     issued_at: '2026-08-19T02:00:00Z',
-    issued_at_chst: 'Aug 19, 2026 12:00 PM ChST',
+    issued_at_chst: 'Aug 19, 2026 12:00 PM Guam time',
     voided: false,
     voided_at: null,
     voided_at_chst: null,
@@ -82,27 +82,27 @@ function buildReceipt(overrides: Partial<PayrollRunReceipt> = {}): PayrollRunRec
       review_calculation_checksum: 'a'.repeat(64),
       generated_by_name: 'Review Preparer',
       generated_at: '2026-08-18T01:00:00Z',
-      generated_at_chst: 'Aug 18, 2026 11:00 AM ChST',
+      generated_at_chst: 'Aug 18, 2026 11:00 AM Guam time',
       approved_by_name: 'Client Approver',
       approval_recorded_by_name: 'Client Approver',
       override_reason: null,
       approval_notes: 'Confirmed ready to pay',
       approval_evidence_reference: null,
       approved_at: '2026-08-18T03:00:00Z',
-      approved_at_chst: 'Aug 18, 2026 1:00 PM ChST',
+      approved_at_chst: 'Aug 18, 2026 1:00 PM Guam time',
     },
     lifecycle: {
       calculated: {
         actor_id: 10,
         actor_name: 'Internal Calculator',
         at: '2026-08-18T00:30:00Z',
-        at_chst: 'Aug 18, 2026 10:30 AM ChST',
+        at_chst: 'Aug 18, 2026 10:30 AM Guam time',
       },
       staff_approved: {
         actor_id: 11,
         actor_name: 'Internal Approver',
         at: '2026-08-18T01:00:00Z',
-        at_chst: 'Aug 18, 2026 11:00 AM ChST',
+        at_chst: 'Aug 18, 2026 11:00 AM Guam time',
       },
       client_approved: {
         approval_method: 'client_portal',
@@ -113,13 +113,13 @@ function buildReceipt(overrides: Partial<PayrollRunReceipt> = {}): PayrollRunRec
         approval_notes: 'Confirmed ready to pay',
         approval_evidence_reference: null,
         at: '2026-08-18T03:00:00Z',
-        at_chst: 'Aug 18, 2026 1:00 PM ChST',
+        at_chst: 'Aug 18, 2026 1:00 PM Guam time',
       },
       committed: {
         actor_id: 12,
         actor_name: 'Internal Committer',
         at: '2026-08-19T02:00:00Z',
-        at_chst: 'Aug 19, 2026 12:00 PM ChST',
+        at_chst: 'Aug 19, 2026 12:00 PM Guam time',
       },
     },
     ...overrides,
@@ -146,8 +146,8 @@ describe('PayrollCommitReceiptCard', () => {
       receipt: buildReceipt({
         voided: true,
         voided_at: '2026-08-20T04:00:00Z',
-        voided_at_chst: 'Aug 20, 2026 2:00 PM ChST',
-        void_banner: 'VOIDED on Aug 20, 2026 2:00 PM ChST',
+        voided_at_chst: 'Aug 20, 2026 2:00 PM Guam time',
+        void_banner: 'VOIDED on Aug 20, 2026 2:00 PM Guam time',
       }),
     });
     apiMocks.staffReceiptPdf.mockResolvedValue({
@@ -159,7 +159,7 @@ describe('PayrollCommitReceiptCard', () => {
 
     expect(await screen.findByText('Commit & Approval Receipt')).toBeTruthy();
     expect(screen.getByText('RCP-2026-0001')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('VOIDED on Aug 20, 2026 2:00 PM ChST');
+    expect(screen.getByRole('alert').textContent).toContain('VOIDED on Aug 20, 2026 2:00 PM Guam time');
     expect(screen.getByText('Internal Calculator')).toBeTruthy();
     expect(screen.getByText('Internal Approver')).toBeTruthy();
     expect(screen.getByText('Internal Committer')).toBeTruthy();
@@ -221,12 +221,12 @@ describe('PayrollCommitReceiptCard', () => {
           approval_notes: 'Confirmed ready to pay',
           approval_evidence_reference: null,
           at: '2026-08-18T03:00:00Z',
-          at_chst: 'Aug 18, 2026 1:00 PM ChST',
+          at_chst: 'Aug 18, 2026 1:00 PM Guam time',
         },
         committed: {
           actor_name: 'Cornerstone Payroll',
           at: '2026-08-19T02:00:00Z',
-          at_chst: 'Aug 19, 2026 12:00 PM ChST',
+          at_chst: 'Aug 19, 2026 12:00 PM Guam time',
         },
       },
     });
@@ -274,8 +274,8 @@ describe('PayrollCommitReceiptCard', () => {
         receipt: buildReceipt({
           voided: true,
           voided_at: '2026-08-21T04:00:00Z',
-          voided_at_chst: 'Aug 21, 2026 2:00 PM ChST',
-          void_banner: 'VOIDED on Aug 21, 2026 2:00 PM ChST',
+          voided_at_chst: 'Aug 21, 2026 2:00 PM Guam time',
+          void_banner: 'VOIDED on Aug 21, 2026 2:00 PM Guam time',
         }),
       });
 
@@ -308,7 +308,7 @@ describe('PayrollCommitReceiptCard', () => {
     await waitFor(() => {
       expect(apiMocks.staffReceipt).toHaveBeenCalledTimes(2);
     });
-    expect((await screen.findByRole('alert')).textContent).toContain('VOIDED on Aug 21, 2026 2:00 PM ChST');
+    expect((await screen.findByRole('alert')).textContent).toContain('VOIDED on Aug 21, 2026 2:00 PM Guam time');
   });
 
   it('keeps #commit-receipt anchor mounted while loading and scrolls into view when hash matches', async () => {
@@ -362,8 +362,8 @@ describe('PayrollCommitReceiptCard', () => {
         receipt: buildReceipt({
           voided: true,
           voided_at: '2026-08-21T04:00:00Z',
-          voided_at_chst: 'Aug 21, 2026 2:00 PM ChST',
-          void_banner: 'VOIDED on Aug 21, 2026 2:00 PM ChST',
+          voided_at_chst: 'Aug 21, 2026 2:00 PM Guam time',
+          void_banner: 'VOIDED on Aug 21, 2026 2:00 PM Guam time',
         }),
       });
 
@@ -402,7 +402,7 @@ describe('PayrollCommitReceiptCard', () => {
     await waitFor(() => {
       expect(screen.queryByText('Could not refresh commit receipt')).toBeNull();
     });
-    expect(screen.getByText('VOIDED on Aug 21, 2026 2:00 PM ChST')).toBeTruthy();
+    expect(screen.getByText('VOIDED on Aug 21, 2026 2:00 PM Guam time')).toBeTruthy();
     expect(apiMocks.staffReceipt).toHaveBeenCalledTimes(3);
   });
 
@@ -444,19 +444,19 @@ describe('PayrollCommitReceiptCard', () => {
     // Refetch has NOT resolved yet, yet the VOIDED banner must appear immediately
     const pendingAlert = screen.getByRole('alert');
     expect(pendingAlert.textContent).toContain('VOIDED on Aug 21, 2026');
-    expect(pendingAlert.textContent).toContain('ChST');
+    expect(pendingAlert.textContent).toContain('Guam time');
 
     resolveRefetch({
       receipt: buildReceipt({
         voided: true,
         voided_at: '2026-08-21T04:00:00Z',
-        voided_at_chst: 'Aug 21, 2026 2:00 PM ChST',
-        void_banner: 'VOIDED on Aug 21, 2026 2:00 PM ChST',
+        voided_at_chst: 'Aug 21, 2026 2:00 PM Guam time',
+        void_banner: 'VOIDED on Aug 21, 2026 2:00 PM Guam time',
       }),
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain('VOIDED on Aug 21, 2026 2:00 PM ChST');
+      expect(screen.getByRole('alert').textContent).toContain('VOIDED on Aug 21, 2026 2:00 PM Guam time');
     });
   });
 });

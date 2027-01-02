@@ -76,6 +76,25 @@ describe('ClientEmployeeOverview', () => {
     return renderOverview();
   }
 
+  // Round 3 testers: an owner opened a worker's page, saw 0 files under Documents, and hunted through pay periods for the stubs.
+  it('has the worker’s pay stubs on their own tab, and points there from Overview and Documents', async () => {
+    apiMocks.get.mockResolvedValue({ data: dina });
+    apiMocks.listDocuments.mockResolvedValue({ data: [], meta: { total_count: 0 } });
+    apiMocks.listRequirements.mockResolvedValue({ readiness: { ready_for_payroll: true, required: 0 }, data: [] });
+    renderOverview();
+    expect((await screen.findByRole('link', { name: 'See pay stubs' })).getAttribute('href')).toContain('/companies/1/employees/2/pay-stubs');
+    expect(screen.getByRole('link', { name: 'Pay stubs' })).toBeTruthy();
+    cleanup();
+
+    renderOverview(2, '/documents');
+    expect((await screen.findByRole('link', { name: 'See Dina’s pay stubs' })).getAttribute('href')).toContain('/companies/1/employees/2/pay-stubs');
+    cleanup();
+
+    renderOverview(2, '/pay-stubs');
+    expect(await screen.findByRole('region', { name: 'Pay stubs' })).toBeTruthy();
+    expect(await screen.findByText(/No pay stubs yet/)).toBeTruthy();
+  });
+
   it('offers a call or email to report a last day in a practice copy', async () => {
     apiMocks.get.mockResolvedValue({ data: dina });
     renderOverview();

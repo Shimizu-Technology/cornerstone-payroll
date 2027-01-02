@@ -58,7 +58,7 @@ describe('NextPayPeriodReadiness', () => {
     expect(await screen.findByRole('heading', { name: 'Next pay period not ready' })).toBeTruthy();
     expect(mocks.readiness).toHaveBeenCalledWith({});
     expect(screen.getByText(/Coral Reef Cleaning · Nov 16/)).toBeTruthy();
-    expect(screen.getByText('No pay run yet. Create it and publish its cutoff to AIRE time tracking by Dec 7, 5:00 PM ChST.')).toBeTruthy();
+    expect(screen.getByText('No pay run yet. Create it and publish its cutoff to AIRE time tracking by Dec 7, 5:00 PM Guam time.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Create pay run' }));
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ company_id: 7 }), '/companies/7/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15');
@@ -76,7 +76,7 @@ describe('NextPayPeriodReadiness', () => {
     mocks.publish.mockResolvedValue({ created: true, aire_payroll_calendar: { publication } });
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
-    expect(await screen.findByText("The pay run exists, but its cutoff isn't published to AIRE time tracking yet. Publish it by Dec 7, 5:00 PM ChST.")).toBeTruthy();
+    expect(await screen.findByText("The pay run exists, but its cutoff isn't published to AIRE time tracking yet. Publish it by Dec 7, 5:00 PM Guam time.")).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Publish cutoff' }));
 
     await waitFor(() => expect(mocks.publish).toHaveBeenCalledWith(41, 7));
@@ -96,7 +96,7 @@ describe('NextPayPeriodReadiness', () => {
     });
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
-    expect(await screen.findByText("AIRE time tracking didn't accept the cutoff. AIRE time tracking said: The pay date does not match AIRE's payroll calendar Open the pay run, fix the problem and send it again by Dec 7, 5:00 PM ChST.")).toBeTruthy();
+    expect(await screen.findByText("AIRE time tracking didn't accept the cutoff. AIRE time tracking said: The pay date does not match AIRE's payroll calendar Open the pay run, fix the problem and send it again by Dec 7, 5:00 PM Guam time.")).toBeTruthy();
     expect(screen.getByText(/hasn't confirmed it yet\. Retry delivery from the pay run; if AIRE time tracking still doesn't confirm, contact Shimizu Technology before the cutoff/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Open pay run' })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Publish cutoff' })).toBeNull();
@@ -109,7 +109,7 @@ describe('NextPayPeriodReadiness', () => {
     });
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
-    expect(await screen.findByText('No pay run yet. Create it and publish its cutoff to AIRE time tracking by Dec 7, 5:00 PM ChST (estimated from the pay schedule).')).toBeTruthy();
+    expect(await screen.findByText('No pay run yet. Create it and publish its cutoff to AIRE time tracking by Dec 7, 5:00 PM Guam time (estimated from the pay schedule).')).toBeTruthy();
     expect(screen.getByText(/Pay date Dec 15, 2026 \(from the pay schedule\)/)).toBeTruthy();
     expect(screen.getByText('Check the pay schedule: The previous regular payday must use the fixed scheduled date.')).toBeTruthy();
   });
@@ -145,7 +145,7 @@ describe('NextPayPeriodReadiness', () => {
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
     expect(await screen.findByText('Cutoff missed')).toBeTruthy();
-    expect(screen.getByText("The cutoff passed on Dec 7, 5:00 PM ChST before AIRE time tracking had this period, so Payroll can't publish it now. AIRE time tracking said: The pay date does not match AIRE's payroll calendar In AIRE time tracking, use “Lock without a published period”. Then open the pay run and choose “Retrieve Finalized Batch”.")).toBeTruthy();
+    expect(screen.getByText("The cutoff passed on Dec 7, 5:00 PM Guam time before AIRE time tracking had this period, so Payroll can't publish it now. AIRE time tracking said: The pay date does not match AIRE's payroll calendar In AIRE time tracking, use “Lock without a published period”. Then open the pay run and choose “Retrieve Finalized Batch”.")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open pay run' })).toBeTruthy();
   });
 
@@ -168,7 +168,7 @@ describe('NextPayPeriodReadiness', () => {
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
     const detail = await screen.findByText(/Retry delivery from the pay run/);
-    expect(detail.textContent).toContain("if AIRE time tracking still doesn't confirm, contact Shimizu Technology before the cutoff (Dec 7, 5:00 PM ChST).");
+    expect(detail.textContent).toContain("if AIRE time tracking still doesn't confirm, contact Shimizu Technology before the cutoff (Dec 7, 5:00 PM Guam time).");
     expect(detail.textContent).not.toMatch(/Lock without a published period/);
   });
 
@@ -267,7 +267,7 @@ describe('NextPayPeriodReadiness', () => {
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
     expect(await screen.findByRole('heading', { name: '2 pay periods not ready' })).toBeTruthy();
-    expect(screen.getByText('No pay run yet. Create it by Dec 7, 5:00 PM ChST.')).toBeTruthy();
+    expect(screen.getByText('No pay run yet. Create it by Dec 7, 5:00 PM Guam time.')).toBeTruthy();
     expect(screen.queryByText(/remind workers|apply the cutoff/)).toBeNull();
     expect(screen.getByText(/with no pay run\. Create the pay run now and check that time for the period is reviewed/)).toBeTruthy();
   });

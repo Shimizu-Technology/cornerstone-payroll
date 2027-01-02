@@ -92,6 +92,7 @@ module TaxReturns
       return finished(tax_return, balance) if tax_return.stage&.is_terminal
       return rejected(tax_return) if tax_return.filing_status == "rejected"
       return letter(tax_return, kind, balance) if tax_return.notice?
+      return already_done(tax_return, balance) if tax_return.filed? && tax_return.completed_at
       return ready_for_pickup(tax_return, balance) if tax_return.filed?
 
       approved = tax_return.review_approval_event_id.present? || tax_return.review_rule_exempt
@@ -225,6 +226,15 @@ module TaxReturns
 
       step("pickup", "client", "Give #{client_name(tax_return)} the papers",
         [ filed_on(tax_return), paid(tax_return), "Close it when they’ve picked up." ])
+    end
+
+    # Our own returns carry a finished date only in a closing stage
+    # (TaxReturn#apply_stage_entry). One that was finished in the old Tax app
+    # can arrive in any stage: nobody is waiting to pick it up.
+    def already_done(tax_return, balance)
+      owes = "#{client_name(tax_return)} still owes #{money(balance)}." if balance.positive?
+      step("close", "us", "Already finished. Close it",
+        [ filed_on(tax_return), "It was marked finished on #{date(tax_return.completed_at)}.", owes ])
     end
 
     # The stage says pickup, but no filing was recorded, so don't say it was.

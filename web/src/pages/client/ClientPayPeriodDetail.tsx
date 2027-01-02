@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { MobileField } from '@/components/ui/mobile-record';
 import { clientPayrollSubmissionsApi } from '@/services/payrollSubmissions';
 import { clientPayPeriodsApi } from '@/services/api';
-import { formatCurrency } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { clientPayRunStatus } from '@/lib/clientPayrollStatus';
 import { ClientPayrollReview } from '@/components/client-portal/ClientPayrollReview';
@@ -19,6 +19,7 @@ import { ClientPayStubButton } from '@/components/client-portal/ClientPayStubBut
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import { ClientPayrollTotalsCard } from '@/components/client-portal/ClientPayrollTotals';
 import { MissingCheckPanel } from '@/components/client-portal/MissingCheckPanel';
+import { PaydayProblem } from '@/components/client-portal/PaydayProblem';
 import {
   getVisibleOptionalColumns,
   itemInsurance,
@@ -180,14 +181,21 @@ export function ClientPayPeriodDetail(): ReactElement {
           // While the firm must act before the client can approve, it isn't ready for their review.
           const status = clientPayRunStatus({ ...resolvedPayPeriod,
             client_review_status: resolvedPayPeriod.waiting_on_firm ? 'preparing' : resolvedPayPeriod.payroll_review?.status });
+          // A draft waiting for approval has its own Request changes button instead.
+          const finished = resolvedPayPeriod.can_download_payroll === true;
+          const problem = (person?: string) => <PaydayProblem payday={resolvedPayPeriod} person={person}
+            threadId={periodFiles?.threadId ?? null} conversationKnown={periodFiles !== undefined} className={person ? undefined : '-ml-3 self-start sm:-mr-3 sm:ml-0 sm:self-auto'} />;
           return (
           <>
             {resolvedPayPeriod.totals ? (
               <>
-                <p className="text-sm text-neutral-700">
-                  <span className="font-semibold text-neutral-950">{status}</span>
-                  {' · '}{resolvedPayPeriod.totals.paycheck_count} {resolvedPayPeriod.totals.paycheck_count === 1 ? 'person' : 'people'} in this payroll
-                </p>
+                <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-sm text-neutral-700">
+                    <span className="font-semibold text-neutral-950">{status}</span>
+                    {' · '}{resolvedPayPeriod.totals.paycheck_count} {resolvedPayPeriod.totals.paycheck_count === 1 ? 'person' : 'people'} in this payroll
+                  </p>
+                  {finished && problem()}
+                </div>
                 <ClientPayrollTotalsCard
                   totals={resolvedPayPeriod.totals}
                   items={resolvedPayPeriod.payroll_items || []}
@@ -204,6 +212,7 @@ export function ClientPayPeriodDetail(): ReactElement {
                 <SummaryCard label="Pay before taxes" value={formatCurrency(resolvedPayPeriod.total_gross ?? 0)} />
                 <SummaryCard label="Take-home pay" value={formatCurrency(resolvedPayPeriod.total_net ?? 0)} />
                 <SummaryCard label="Status" value={status} />
+                {finished && <div className="col-span-full">{problem()}</div>}
               </div>
             )}
 
@@ -224,10 +233,10 @@ export function ClientPayPeriodDetail(): ReactElement {
 
             <Card>
               <CardHeader>
-                <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+                <div className="flex flex-col gap-4 2xl:flex-row 2xl:items-center 2xl:justify-between">
                   <div>
                     <CardTitle>Employee payroll</CardTitle>
-                    <p className="mt-1 text-sm text-gray-500">Each person’s hours, pay, tips, taxes, deductions and take-home pay, and how they’re paid.</p>
+                    <p className="mt-1 text-sm text-gray-500">Each person’s hours, pay, taxes and how they’re paid. Take-home pay is what each person gets after taxes and deductions.</p>
                   </div>
                   <div className="flex flex-col gap-3 md:flex-row">
                     <Select aria-label="Sort people" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className="w-full md:w-56">
@@ -248,15 +257,18 @@ export function ClientPayPeriodDetail(): ReactElement {
               <CardContent className="p-0">
                 <div className="space-y-3 p-3 lg:hidden" aria-label="Employee payroll details">
                   {visibleItems.map((item) => (
-                    <PayrollItemMobileCard key={item.id} item={item} optionalColumns={optionalColumns} />
+                    <PayrollItemMobileCard key={item.id} item={item} optionalColumns={optionalColumns} problem={finished && item.employee_name ? problem(item.employee_name) : null} />
                   ))}
                   {visibleItems.length === 0 && <p className="py-8 text-center text-sm text-neutral-500">No employees match these filters.</p>}
                 </div>
                 <div className="hidden lg:block">
-                <Table stickyHeader containerClassName="max-h-[34rem]">
+                {/* Every person shows: the page scrolls, not the table. With many optional
+                    columns it may still scroll sideways under the name and take-home pay. */}
+                <Table className="[&_td]:px-3 [&_td]:py-3 [&_th]:px-3 [&_:is(td,th):first-child]:pl-6">
                   <TableHeader>
                     <TableRow>
-                      <TableHead stickyLeft>Employee</TableHead>
+                      <TableHead stickyLeft className={NAME_COLUMN}>Employee</TableHead>
+                      <TableHead stickyLeft className={TAKE_HOME_COLUMN}>Take-home pay</TableHead>
                       <TableHead>Hours</TableHead>
                       <TableHead>Rate</TableHead>
                       <TableHead>Pay before taxes</TableHead>
@@ -269,12 +281,11 @@ export function ClientPayPeriodDetail(): ReactElement {
                       {optionalColumns.tipsPaidInCash && <TableHead>Tips paid in cash</TableHead>}
                       {optionalColumns.otherDeductions && <TableHead>Other deductions</TableHead>}
                       <TableHead>Total deductions</TableHead>
-                      <TableHead>Take-home pay</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody striped>
                     {visibleItems.map((item) => (
-                      <PayrollItemRow key={item.id} item={item} optionalColumns={optionalColumns} />
+                      <PayrollItemRow key={item.id} item={item} optionalColumns={optionalColumns} problem={finished && item.employee_name ? problem(item.employee_name) : null} />
                     ))}
                   </TableBody>
                 </Table>
@@ -336,6 +347,8 @@ function SummaryCard({ label, value }: SummaryCardProps): ReactElement {
 interface PayrollItemRowProps {
   item: PayrollItem;
   optionalColumns: VisibleOptionalColumns;
+  /** "Something wrong?" on a finished payday, or null. */
+  problem: ReactElement | null;
 }
 
 function formatWholeOrCents(amount: number): string {
@@ -404,7 +417,7 @@ function sortItems(items: PayrollItem[], sort: SortKey): PayrollItem[] {
 }
 
 /** Phone: a short row (name, how they're paid, take-home pay) that opens on a tap. */
-function PayrollItemMobileCard({ item, optionalColumns }: PayrollItemRowProps): ReactElement {
+function PayrollItemMobileCard({ item, optionalColumns, problem }: PayrollItemRowProps): ReactElement {
   return (
     // A line whose details can't be shown starts open, so its message is never hidden.
     <details open={item.details_error ? true : undefined} className="group rounded-2xl border border-neutral-200/80 bg-white shadow-[0_14px_32px_-26px_rgba(15,23,42,0.55)] ring-1 ring-neutral-950/[0.03] open:border-primary-200">
@@ -439,26 +452,35 @@ function PayrollItemMobileCard({ item, optionalColumns }: PayrollItemRowProps): 
             <MobileField label="Total deductions" value={formatCurrency(numericAmount(item.total_deductions))} />
           </div>
         )}
+        {problem && <div className="-mx-3 mt-2">{problem}</div>}
       </div>
     </details>
   );
 }
 
-function PayrollItemRow({ item, optionalColumns }: PayrollItemRowProps): ReactElement {
+// The name and take-home pay stay put side by side, so the second starts where
+// the first one's fixed width (14rem) ends. "!" because TableCell sets its own.
+const NAME_COLUMN = 'w-56 min-w-56 max-w-56 border-r-0! shadow-none!';
+const TAKE_HOME_COLUMN = 'left-56!';
+
+/** Wide screens: take-home pay comes right after the name, so it's always in view. */
+function PayrollItemRow({ item, optionalColumns, problem }: PayrollItemRowProps): ReactElement {
   return (
     <TableRow>
-      <TableCell stickyLeft className="bg-inherit">
+      <TableCell stickyLeft className={cn(NAME_COLUMN, 'whitespace-normal!')}>
         <div>
-          <p className="font-medium text-gray-900">{item.employee_name}</p>
+          <p className="font-medium text-gray-900 [overflow-wrap:anywhere]">{item.employee_name}</p>
           {item.pay_stub_available && <ClientPayStubButton itemId={item.id} employeeName={item.employee_name} compact />}
           <p className="text-xs text-gray-600">{personLine(item)}</p>
+          {problem && <div className="-ml-3">{problem}</div>}
         </div>
       </TableCell>
+      <TableCell stickyLeft className={cn(TAKE_HOME_COLUMN, 'font-semibold tabular-nums')}>{formatCurrency(item.net_pay ?? 0)}</TableCell>
       <TableCell>{formatItemHours(item)}</TableCell>
       <TableCell>{formatItemRate(item)}</TableCell>
       <TableCell>{formatCurrency(item.gross_pay ?? 0)}</TableCell>
       {optionalColumns.tips && <TableCell>{formatCurrency(itemTips(item))}</TableCell>}
-      {item.details_error ? <TableCell colSpan={2 + optionalColumns.count}>{item.details_error}</TableCell> : <>
+      {item.details_error ? <TableCell colSpan={2 + optionalColumns.count} className="whitespace-normal!">{item.details_error}</TableCell> : <>
         {optionalColumns.nonTaxableAdditions && <TableCell>{formatCurrency(itemNonTaxableAdditions(item))}</TableCell>}
         <TableCell>{formatCurrency(itemTaxes(item))}</TableCell>
         {optionalColumns.retirement && <TableCell>{formatCurrency(itemRetirement(item))}</TableCell>}
@@ -468,7 +490,6 @@ function PayrollItemRow({ item, optionalColumns }: PayrollItemRowProps): ReactEl
         {optionalColumns.otherDeductions && <TableCell>{formatCurrency(itemOtherDeductions(item))}</TableCell>}
         <TableCell>{formatCurrency(item.total_deductions ?? 0)}</TableCell>
       </>}
-      <TableCell className="font-semibold tabular-nums">{formatCurrency(item.net_pay ?? 0)}</TableCell>
     </TableRow>
   );
 }

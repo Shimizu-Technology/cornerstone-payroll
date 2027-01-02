@@ -177,5 +177,5 @@ it('uses the Guam upload date in the mobile and desktop layouts', async () => {
 
   expect((await screen.findByText('Nov 18, 2026')).closest('table')).toBeNull();
   const row = screen.getByRole('row', { name: /Onboarding 3/ });
-  expect(within(row).getByRole('cell', { name: 'Nov 18, 2026, 4:30:00 AM ChST' })).toBeTruthy();
+  expect(within(row).getByRole('cell', { name: 'Nov 18, 2026, 4:30:00 AM Guam time' })).toBeTruthy();
 });

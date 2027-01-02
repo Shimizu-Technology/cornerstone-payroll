@@ -1,4 +1,4 @@
-export type EmployeeWorkspaceTab = 'overview' | 'pay-setup' | 'documents' | 'pay-history' | 'hours-payroll' | 'activity';
+export type EmployeeWorkspaceTab = 'overview' | 'pay-setup' | 'documents' | 'pay-history' | 'pay-stubs' | 'hours-payroll' | 'activity';
 export type PayRunWorkspaceTab = 'overview' | 'work' | 'checks' | 'reports' | 'activity';
 
 interface ReturnContext {

@@ -2,6 +2,7 @@ import { useState, type ReactElement } from 'react';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { PeriodLocksPanel } from '@/components/timekeeping/ShiftReviewExtras';
 import { TimekeepingCutoffPanel } from '@/components/timekeeping/TimekeepingCutoffPanel';
+import { TIME_LOCK_ANCHOR } from '@/lib/time-lock';
 import type { TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
 
 interface TimeLockPanelProps {
@@ -16,6 +17,8 @@ interface TimeLockPanelProps {
   onDialogOpenChange?: (open: boolean) => void;
   /** Called when this person may not see locked dates, or time tracking is off. Pass a stable function. */
   onLocksUnavailable?: () => void;
+  /** False for someone who can lock this company's time but can't open its shifts. */
+  canFixShifts?: boolean;
 }
 
 /**
@@ -23,11 +26,11 @@ interface TimeLockPanelProps {
  * Each part hides itself when it doesn't apply, and the card shows only while a part does.
  */
 export function TimeLockPanel({
-  audience, cutoffApi, cutoffEnabled, showLocks, refreshToken, onLocksChanged, onDialogOpenChange, onLocksUnavailable,
+  audience, cutoffApi, cutoffEnabled, showLocks, refreshToken, onLocksChanged, onDialogOpenChange, onLocksUnavailable, canFixShifts,
 }: TimeLockPanelProps): ReactElement {
   const [period, setPeriod] = useState<{ start_date: string; end_date: string } | null>(null);
   return (
-    <Card role="region" aria-labelledby="time-lock-heading" className="hidden min-w-0 has-[[data-time-lock-part]]:block" data-testid="time-lock-panel">
+    <Card role="region" id={TIME_LOCK_ANCHOR} aria-labelledby="time-lock-heading" className="hidden min-w-0 scroll-mt-24 lg:scroll-mt-44 has-[[data-time-lock-part]]:block" data-testid="time-lock-panel">
       <CardHeader>
         <h2 id="time-lock-heading" className="font-display text-lg font-bold tracking-tight text-neutral-950">Time lock</h2>
         {showLocks && (
@@ -41,7 +44,7 @@ export function TimeLockPanel({
           <TimekeepingCutoffPanel cutoffApi={cutoffApi} enabled={cutoffEnabled} refreshToken={refreshToken} onPeriodChange={setPeriod} />
         )}
         {showLocks && audience !== 'supervisor' && (
-          <PeriodLocksPanel audience={audience} suggestedPeriod={period} onChanged={onLocksChanged} onDialogOpenChange={onDialogOpenChange} onUnavailable={onLocksUnavailable} />
+          <PeriodLocksPanel audience={audience} suggestedPeriod={period} onChanged={onLocksChanged} onDialogOpenChange={onDialogOpenChange} onUnavailable={onLocksUnavailable} canFixShifts={canFixShifts} />
         )}
       </CardContent>
     </Card>

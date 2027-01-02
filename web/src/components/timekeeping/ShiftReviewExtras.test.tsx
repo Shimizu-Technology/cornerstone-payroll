@@ -50,6 +50,19 @@ describe('BulkReviewDialog', () => {
     expect(await screen.findByText('1 approved.')).toBeTruthy();
   });
 
+  it('approves without asking for a typed reason, and still asks for one to send a shift back', async () => {
+    const bulkDecide = vi.fn<BulkDecide>().mockResolvedValue(saved);
+    const { rerender } = render(<BulkReviewDialog open status="approved" items={items} bulkDecide={bulkDecide} onClose={vi.fn()} />);
+    expect(screen.getByText('Note (optional)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Approve/ }));
+    await waitFor(() => expect(bulkDecide).toHaveBeenCalledTimes(1));
+    expect(bulkDecide.mock.calls[0][0]).toMatchObject({ review_status: 'approved', reason: 'Approved in review.' });
+
+    rerender(<BulkReviewDialog key="back" open status="needs_correction" items={items} bulkDecide={bulkDecide} onClose={vi.fn()} />);
+    expect(screen.getByText('Reason (required)')).toBeTruthy();
+    expect((screen.getByRole('button', { name: /^Send back/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('names what changed on a refused shift and offers Refresh list inside the dialog (row 13)', async () => {
     const message = 'This shift changed after you opened it: Demo Reviewer edited its times at 2:41 PM. Refresh the list to see the latest before saving.';
     const bulkDecide = vi.fn<BulkDecide>().mockRejectedValueOnce(new ApiError('Nothing was saved.', 409, undefined, {

@@ -517,7 +517,7 @@ export function formatGuamTime(iso: string): string {
   });
 }
 
-/** Full Guam date and time for admin reading, e.g. "Dec 8, 2026, 6:50:57 PM ChST" (raw ISO stays in dateTime/title). */
+/** Full Guam date and time for admin reading, e.g. "Dec 8, 2026, 6:50:57 PM Guam time" (raw ISO stays in dateTime/title). */
 export function formatGuamDateTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -529,7 +529,7 @@ export function formatGuamDateTime(iso: string): string {
     hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
-  })} ChST`;
+  })} Guam time`;
 }
 
 export interface WorkerEnteredStop {

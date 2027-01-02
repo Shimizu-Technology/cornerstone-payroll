@@ -83,7 +83,7 @@ RSpec.describe "Api::V1::Client::PayrollRunReceipts", type: :request do
         expect(body.dig("approval", "approval_method")).to eq("client_portal")
         expect(body.dig("approval", "approval_notes")).to eq("Approved for payment")
         expect(body.dig("lifecycle", "committed", "actor_name")).to eq("Cornerstone Payroll")
-        expect(body.dig("lifecycle", "committed", "at_chst")).to include("ChST")
+        expect(body.dig("lifecycle", "committed", "at_chst")).to end_with(" Guam time")
         expect(body.fetch("lifecycle")).not_to have_key("calculated")
         expect(body.fetch("lifecycle")).not_to have_key("staff_approved")
         expect(response.body).not_to include("Secret Calc Staff", "Secret Approve Staff", "Secret Commit Staff")

@@ -97,12 +97,12 @@ export function formatCutoffTime(iso: string, timeZone: string): string {
 }
 
 const NAMED_ZONES: Record<string, string> = {
-  'Pacific/Guam': 'Guam time (ChST)',
-  'Pacific/Saipan': 'Saipan time (ChST)',
+  'Pacific/Guam': 'Guam time',
+  'Pacific/Saipan': 'Saipan time',
 };
 
 /**
- * A time zone people can read: "Guam time (ChST)", never the raw "Pacific/Guam" code. Given the
+ * A time zone people can read: "Guam time", never the raw "Pacific/Guam" code. Given the
  * time being shown, it names the zone as it is at that moment ("Eastern Daylight Time" on March 15,
  * even if read in winter); with no time, it uses the zone's generic name ("Eastern Time").
  */

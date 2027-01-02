@@ -197,8 +197,8 @@ describe('§7216 consent manager', () => {
     const which = within(dialog).getByLabelText('Which form did they sign?') as HTMLSelectElement;
     expect(which.value).toBe('');
     expect(within(which).getAllByRole('option').map((option) => option.textContent)).toEqual([
-      'Choose the form they signed', 'Consent for bookkeeping (version 2026.1), used from Jun 1, 2026, 11:00 AM ChST',
-      'Consent for bookkeeping (built-in, version 2026.1), used until Jun 1, 2026, 11:00 AM ChST', 'A different form',
+      'Choose the form they signed', 'Consent for bookkeeping (version 2026.1), used from Jun 1, 2026, 11:00 AM Guam time',
+      'Consent for bookkeeping (built-in, version 2026.1), used until Jun 1, 2026, 11:00 AM Guam time', 'A different form',
     ]);
     expect(within(dialog).getByText('Old sample wording for [firm name].')).toBeTruthy();
     expect(within(dialog).getByText('New sample wording for [firm name].')).toBeTruthy();

@@ -134,7 +134,7 @@ export function WebsiteReleases({ scope, readOnly, hasUnsavedDraft, contentHref,
             <h3 id={`${ids}-now`} className="text-base font-bold text-neutral-950">What visitors see</h3>
             <p className="mt-1 text-sm text-neutral-700" data-testid="website-live-summary">
               {live
-                ? `Release ${live.version_number}, published ${formatGuamDateTime(live.published_at, { second: undefined })} (Guam time).`
+                ? `Release ${live.version_number}, published ${formatGuamDateTime(live.published_at, { second: undefined })}.`
                 : status.site_status === 'unpublished' ? 'The site is offline.' : 'Nothing is published yet.'}
             </p>
             {liveUrl && (

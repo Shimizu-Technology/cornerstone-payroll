@@ -153,8 +153,8 @@ test.describe('AIRE record timestamps', () => {
     });
     const dialog = page.getByRole('dialog', { name: 'Linked time tracking records' });
     const value = (label: string) => dialog.getByText(label, { exact: true }).locator('..').locator('dd');
-    await expect(value('Source cutoff')).toHaveText(/May 1, 2026, 6:00:00 AM (GMT\+10|ChST)/);
-    await expect(value('Imported')).toHaveText(/May 1, 2026, 6:30:00 AM (GMT\+10|ChST)/);
+    await expect(value('Source cutoff')).toHaveText(/May 1, 2026, 6:00:00 AM Guam time/);
+    await expect(value('Imported')).toHaveText(/May 1, 2026, 6:30:00 AM Guam time/);
     await expect(value('Reconciled')).toHaveText('Not recorded');
     await expect(value('Status confirmed at')).toHaveText('Not recorded');
   });

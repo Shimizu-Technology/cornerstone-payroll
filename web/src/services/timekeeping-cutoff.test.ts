@@ -14,8 +14,8 @@ describe('timeZoneLabel', () => {
   });
 
   it('keeps the plain Guam and Saipan names and reads unknown zones from their code', () => {
-    expect(timeZoneLabel('Pacific/Guam', '2027-03-15T09:00:00+10:00')).toBe('Guam time (ChST)');
-    expect(timeZoneLabel('Pacific/Saipan')).toBe('Saipan time (ChST)');
+    expect(timeZoneLabel('Pacific/Guam', '2027-03-15T09:00:00+10:00')).toBe('Guam time');
+    expect(timeZoneLabel('Pacific/Saipan')).toBe('Saipan time');
     expect(timeZoneLabel('Nowhere/Made_Up_City')).toBe('Made Up City time');
   });
 });

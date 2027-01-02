@@ -66,6 +66,26 @@ export function w9IsBusiness(classification: W9Answers['line3a_tax_classificatio
   return classification !== '' && classification !== 'individual_sole_proprietor';
 }
 
+/** Refusals of a Social Security number that is really an ITIN (W9TinCheck): one tap changes its kind. */
+export const W9_LOOKS_LIKE_ITIN: readonly string[] = ['w9_ssn_area_nine', 'w9_ssn_looks_like_itin'];
+
+function nameWords(name: string): string[] {
+  return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length > 1 && word !== 'jr' && word !== 'sr');
+}
+
+/**
+ * Whether a typed name is far enough from the one on their record to ask about.
+ * Two names in common is the same person, whatever the order, accents, initials or suffix:
+ * "Mia Sample" and "Sample, Mia R." match; "Mia" alone, or a business name, doesn't.
+ */
+export function w9NameDiffers(typed: string, onRecord: string | null): boolean {
+  const record = new Set(nameWords(onRecord ?? ''));
+  if (!record.size || !typed.trim()) return false;
+  const shared = new Set(nameWords(typed).filter((word) => record.has(word)));
+  return shared.size < Math.min(2, record.size);
+}
+
 /** The body the server reads (W9Controller#w9_entry_params), with the number added only when sending. */
 export function w9Entries(answers: W9Answers, tin: string): Record<string, unknown> {
   return {
@@ -98,6 +118,8 @@ export interface W9Ceremony {
 // GET /employee/w9
 export interface W9FormInfo {
   companyName: string;
+  /** The full name on this contractor's record. */
+  nameOnRecord: string | null;
   canSign: boolean;
   formLabel: string;
   officialFormUrl: string;
@@ -152,6 +174,7 @@ export function parseW9Form(data: unknown): W9FormInfo | null {
   const url = text(body.official_form_url);
   return {
     companyName: text(body.company_name) ?? '',
+    nameOnRecord: text(body.name_on_record),
     canSign: body.can_sign === true,
     formLabel: text(body.form_label) ?? 'Form W-9',
     officialFormUrl: url && IRS_PDF.test(url) ? url : BLANK_W9_URL,

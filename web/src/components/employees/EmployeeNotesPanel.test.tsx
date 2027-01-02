@@ -69,7 +69,7 @@ describe('EmployeeNotesPanel', () => {
 
     expect(await screen.findByText(visibleNote.body!)).toBeTruthy();
     expect(screen.getByText('Roke Staff')).toBeTruthy();
-    expect(screen.getByText(/Nov 22, 2026.*ChST/)).toBeTruthy();
+    expect(screen.getByText(/Nov 22, 2026.*Guam time/)).toBeTruthy();
     expect(screen.getByText("Don't enter SSNs, bank or card numbers.")).toBeTruthy();
 
     expect(screen.getByText(/Hidden by Dafne Admin: Wrong employee record/)).toBeTruthy();

@@ -244,3 +244,21 @@ it("shows this year's payroll cost, not net pay, and links to what's in it", asy
   expect(screen.queryByText('$1,090.00')).toBeNull();
   expect(screen.getByRole('link', { name: "What's in it" })).toHaveProperty('hash', '#this-years-payroll-cost');
 });
+
+// Round 3 testers: an owner read the only amount, take-home pay, as what the payday cost.
+it('labels take-home pay and shows the payday’s total cost beside it, only where the server sends it', async () => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValueOnce(emptyPayroll);
+  const row = { start_date: '2026-10-26', end_date: '2026-11-08', pay_date: '2026-11-11', period_description: '', employee_count: 3, total_net: 1200 };
+  vi.mocked(clientReportsApi.dashboard).mockResolvedValueOnce({
+    stats: { recent_payrolls: [{ ...row, id: 19, total_payroll_cost: '1750.00' }, { ...row, id: 18, pay_date: '2026-10-28', total_payroll_cost: null }] },
+  } as Awaited<ReturnType<typeof clientReportsApi.dashboard>>);
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+
+  const withCost = await screen.findByRole('button', { name: /Nov 11, 2026/ });
+  expect(withCost.textContent).toMatch(/Total cost\$1,750\.00/);
+  expect(withCost.textContent).toMatch(/Take-home pay\$1,200\.00/);
+  const without = screen.getByRole('button', { name: /Oct 28, 2026/ });
+  expect(without.textContent).toContain('Take-home pay');
+  expect(without.textContent).not.toContain('Total cost');
+  expect(screen.getByText(/Total cost is pay before taxes plus the taxes and benefits your business pays\./)).toBeTruthy();
+});

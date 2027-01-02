@@ -113,6 +113,12 @@ module Api
         end
         private
 
+        # Whether the person looking is emailed before files are due, and how
+        # many days before. Only their own answer: not who else is on the list.
+        def period_list_meta
+          { files_due_email: PayrollReminderService.files_due_email_for(payroll_catalog_company, current_user) }
+        end
+
         def require_payroll_files
           unless payroll_catalog_company.portal_payroll_files_enabled?
             render json: { error: "Payroll files are not enabled for this client" }, status: :forbidden

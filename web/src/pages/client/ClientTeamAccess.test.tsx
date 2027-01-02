@@ -151,7 +151,7 @@ describe('ClientTeamAccess', () => {
     expect(roles).not.toContain('ask for employee changes');
   });
 
-  it('renders desktop table and mobile cards with plain-English roles, statuses, and ChST last sign-in for a manager', async () => {
+  it('renders desktop table and mobile cards with plain-English roles, statuses, and Guam time last sign-in for a manager', async () => {
     renderPage();
 
     await waitFor(() => expect(apiMocks.get).toHaveBeenCalledTimes(1));
@@ -167,7 +167,7 @@ describe('ClientTeamAccess', () => {
     expect(within(table).getAllByText('View-only').length).toBe(2);
     expect(within(table).getByText('Invited')).toBeTruthy();
     expect(within(table).getByText('Never signed in')).toBeTruthy();
-    expect(within(table).getByText(/Dec 7, 2026.*ChST/)).toBeTruthy();
+    expect(within(table).getByText(/Dec 7, 2026.*Guam time/)).toBeTruthy();
 
     // Mobile 390px cards
     const mobileCards = screen.getByTestId('team-access-mobile-cards');

@@ -73,7 +73,7 @@ export function formatGuamDateTime(dateString?: string | null, options?: Intl.Da
     ...options,
     timeZone: 'Pacific/Guam',
     timeZoneName: undefined,
-  }).format(date) + ' ChST';
+  }).format(date) + ' Guam time';
 }
 
 export function formatGuamDateTimeShort(dateString?: string | null): string {
@@ -85,7 +85,7 @@ export function formatGuamDateTimeShort(dateString?: string | null): string {
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
-  }).format(new Date(dateString)) + ' ChST';
+  }).format(new Date(dateString)) + ' Guam time';
 }
 
 /**

@@ -25,6 +25,14 @@ class PayrollRunTotals
     new(pay_period).call
   end
 
+  # nil when a pay line's saved history can't be read, so a page leaves the
+  # totals out instead of showing a wrong one.
+  def self.readable(pay_period)
+    call(pay_period)
+  rescue PayrollComponentMirrors::AmbiguousHistoryError, PayrollInsuranceComponents::AmbiguousHistoryError
+    nil
+  end
+
   # How one person is paid on this run, by the receipt's rule: only net pay
   # over $0 becomes a paper check or a bank deposit. Net pay under $0 is a
   # correction that takes back an overpayment; nothing is paid out for it.

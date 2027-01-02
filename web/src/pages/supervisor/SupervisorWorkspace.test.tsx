@@ -110,8 +110,19 @@ describe('SupervisorWorkspace', () => {
     expect(nav.contains(screen.getByRole('link', { name: 'Location rules' }))).toBe(true);
     expect(nav.contains(screen.getByLabelText('Company'))).toBe(false);
 
+    // On a phone the less-used pages wait behind one button.
+    expect(screen.getByRole('link', { name: 'Location rules' }).className).toContain('max-sm:hidden');
+    expect(screen.getByRole('link', { name: 'Team hours' }).className).not.toContain('max-sm:hidden');
+    const more = screen.getByRole('button', { name: 'More pages' });
+    // What it opens comes after it, so Tab and a swipe go on to those pages.
+    expect(more.compareDocumentPosition(screen.getByRole('link', { name: 'Activity' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.getElementById(more.getAttribute('aria-controls') ?? '')?.contains(screen.getByRole('link', { name: 'Activity' }))).toBe(true);
+    fireEvent.click(more);
+    expect(screen.getByRole('link', { name: 'Location rules' }).className).not.toContain('max-sm:hidden');
+
     fireEvent.click(screen.getByRole('link', { name: 'Leave requests' }));
     expect(await screen.findByText('Leave page for supervisor with its own API')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'More pages' }).getAttribute('aria-expanded')).toBe('false');
 
     cleanup();
     expect(api.getActiveCompanyId()).toBeNull();

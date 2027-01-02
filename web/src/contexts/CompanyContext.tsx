@@ -84,6 +84,8 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
   const [scopeChangeLocationKey, setScopeChangeLocationKey] = useState<string | null>(null);
   const { isAuthenticated, isLoading: authLoading, user, entitlements, entitlementsCompanyId, refreshEntitlements } = useAuth();
   const userId = user?.id ?? null;
+  // Tax-only staff have no payroll clients: the server refuses them the list, so don't ask for it.
+  const taxOnly = user?.role === 'tax_only';
   const [companies, setCompanies] = useState<CompanyListItem[]>([]);
   const [billingCompanyIds, setBillingCompanyIds] = useState<number[] | null>(null);
   const [activeCompanyId, setActiveCompanyId] = useState<number | null>(
@@ -187,11 +189,15 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     if (authLoading || !isAuthenticated || userId === null || fetched) return;
 
     const fetchTimer = window.setTimeout(() => {
+      if (taxOnly) {
+        setLoading(false);
+        return;
+      }
       void loadCompanies(takeEarlyCompanyList(userId));
     }, 0);
 
     return () => window.clearTimeout(fetchTimer);
-  }, [authLoading, isAuthenticated, userId, fetched, loadCompanies]);
+  }, [authLoading, isAuthenticated, userId, fetched, loadCompanies, taxOnly]);
 
   const switchCompany = useCallback((companyId: number) => {
     const company = companies.find((candidate) => candidate.id === companyId);
