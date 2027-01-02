@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -127,7 +127,8 @@ export function TaxReturnFormDialog({ open, taxReturn, focusDueDate = false, peo
 
   // The return whose details fill the form, so fresher data for the same return never wipes what's being typed.
   const filledFrom = useRef<number | null>(null);
-  useEffect(() => {
+  // Before the form is shown, so nothing typed the moment it appears is overwritten.
+  useLayoutEffect(() => {
     if (!open) {
       filledFrom.current = null;
       return;
