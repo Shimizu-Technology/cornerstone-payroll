@@ -192,3 +192,4 @@ volumes:
 
 networks:
   app:
+    internal: false
