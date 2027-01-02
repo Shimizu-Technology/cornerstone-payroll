@@ -116,10 +116,10 @@ if [[ "$SKIP_STORAGE" != true ]]; then
 
   log "decrypting and restoring stored files into volume $target_vol"
   if ! openssl cms -decrypt -binary -inform DER -in "$files_cms" -inkey "$KEY_PATH" \
-      | "$ENGINE" run --rm -i --network none --user "1000:1000" \
+      | "$ENGINE" run --rm -i --network none \
         -v "${target_vol}:/target" \
         "$POSTGRES_IMAGE" \
-        sh -eu -c 'mkdir -p /target/files && tar -C /target/files -xzf -'; then
+        sh -eu -c 'mkdir -p /target/files && tar -C /target/files -xzf - && chown -R 1000:1000 /target/files'; then
     die "CMS decryption or storage extraction failed"
   fi
 
