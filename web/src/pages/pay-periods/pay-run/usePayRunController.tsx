@@ -35,6 +35,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
 import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
+import { useClientApprovalWatch } from './useClientApprovalWatch';
 import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
@@ -148,6 +149,7 @@ export function usePayRunController({
   activePageScopeRef.current = { companyId, payRunId };
   const { activeCompany } = useCompany();
   const [paymentMethodItem, setPaymentMethodItem] = useState<PayrollItem | null>(null);
+  const [unapproveAction, setUnapproveAction] = useState<ActionReason | null>(null);
   const [clientApprovalOpen, setClientApprovalOpen] = useState(false);
   const [clientApprovalLoading, setClientApprovalLoading] = useState(false);
   const [clientApprovers, setClientApprovers] = useState<Array<{ id: number; name: string; email: string }>>([]);
@@ -1227,6 +1229,16 @@ export function usePayRunController({
     }
   };
 
+  useClientApprovalWatch({
+    payPeriod, companyId, enabled: active && payPeriod?.id === payRunId,
+    paused: loading || processing || clientApprovalOpen || clientApprovalLoading || unapproveAction !== null || savedImportReloadRequired,
+    reload: async () => await loadPayPeriod(payRunId, true, true) === 'loaded',
+    onAnswer: review => {
+      if (hasOpenChangeRequest(review)) notify({ tone: 'info', message: 'The client asked for changes.' });
+      else if (review.status === 'approved') notify({ tone: 'success', message: 'Client approved.' });
+    },
+  });
+
   const sendClientApproval = useOptionalStepUpRequest((token: string, periodId: number, data: object) =>
     sendPayrollApprovalRequest(token, companyId, `/admin/pay_periods/${periodId}/record_client_approval`, 'POST', data));
 
@@ -1256,8 +1268,6 @@ export function usePayRunController({
       setClientApprovalLoading(false);
     }
   };
-
-  const [unapproveAction, setUnapproveAction] = useState<ActionReason | null>(null);
 
   // "Unapprove to make changes" passes the revision it acts on.
   const handleUnapprove = (changeRequestRevisionId?: number): void => {
