@@ -88,9 +88,10 @@ RSpec.describe "Books accounts and choices" do
 
     it "keeps a person and a typed label out of the activity log" do
       save("custom_deductions:987654:Court order", liability)
-      log = AuditLog.where(action: "books_account_choice#create").sole
-      expect(log.metadata).to include("choice" => "custom_deductions")
-      expect(log.to_json).not_to match(/Court order|987654/)
+      save("untaxed_earning:payroll_field:987654:phone:Sample Person phone", liability, treatment: "reimbursement_claim")
+      logs = AuditLog.where(action: "books_account_choice#create").order(:id)
+      expect(logs.map { |log| log.metadata["choice"] }).to eq(%w[custom_deductions untaxed_earning])
+      expect(logs.to_json).not_to match(/Court order|987654|Sample Person/)
     end
 
     it "checks the key, the treatment, the account's type and its owner" do
@@ -128,6 +129,7 @@ RSpec.describe "Books accounts and choices" do
       long = "\u8077" * 400
       {
         "earning:custom_earnings:1:%s" => "earning:", "custom_deductions:1:%s" => "custom_deductions:1:",
+        "untaxed_earning:payroll_field:1:phone:%s" => "untaxed_earning:payroll_field:1:phone:",
         "contractor:payroll_adjustments:1:pre_tax_deduction:%s" => "contractor:payroll_adjustments:1:pre_tax_deduction:",
         "payroll_field:snapshot:1:post_tax_deduction:loan:%s" => "payroll_field:snapshot:1:post_tax_deduction:loan:",
         "payroll_field:snapshot:1:post_tax_deduction:benefit:plan:%s" => "payroll_field:snapshot:1:post_tax_deduction:benefit:",
@@ -144,6 +146,18 @@ RSpec.describe "Books accounts and choices" do
         expect(described_class.bounded_key(keys.first)).not_to eq(keys.first)
       end
       expect("custom_deductions:1:#{"a" * 980}".then { |key| described_class.bounded_key(key) == key }).to be(true)
+    end
+
+    it "shows an untaxed field's label as typed" do
+      start = "untaxed_earning:payroll_field:1:phone:"
+      [ "Phone allowance", "Allowance: Phone", "mileage", "401" ].each do |label|
+        expect(described_class.treatments_for(start + label)).to eq(%w[reimbursement_claim new_expense])
+        expect(Books::EntryReview.choice_label(start + label)).to eq(label)
+        expect(Books::EntryReview.choice_label("contractor:#{start}#{label}")).to eq(label)
+      end
+      [ "untaxed_earning:12", described_class.bounded_key("#{start}#{"a" * 1000}") ].each do |key|
+        expect(Books::EntryReview.choice_label(key)).to eq("Reimbursement or untaxed pay")
+      end
     end
 
     # Every line Part A can make either has a category to match or a question

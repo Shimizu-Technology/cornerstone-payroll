@@ -127,13 +127,19 @@ module Books
       case key
       when "negative_net_pay" then "Take-home pay to recover"
       when "tips_in_paycheck" then "Tips paid in paychecks"
-      when /\Auntaxed_earning:/ then "Reimbursement or untaxed pay"
+      when /\Auntaxed_earning:/ then untaxed_label(key)
       when /\Aloan:/ then "Loan repayment"
       when /\Ainsurance:/ then "Insurance withheld"
       when /\Aearning:/ then typed_label(key, "Other wages")
       when /\Aemployer_contribution:/ then typed_label(key, "Employer contribution")
       else typed_label(key, "Other deduction")
       end
+    end
+
+    # Everything after the field's fixed parts is its label, colons and all.
+    def untaxed_label(key)
+      label = key[/\Auntaxed_earning:payroll_field:\d+:[a-z_]+:(.+)\z/m, 1]
+      label.nil? || key.match?(/:#{ChoiceRules::DIGEST}\z/) ? "Reimbursement or untaxed pay" : label
     end
 
     def typed_label(key, fallback)

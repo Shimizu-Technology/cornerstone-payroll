@@ -91,7 +91,7 @@ module Books
           add(category, :debit, row.amount, label: row.label, choice: decision, source_ids: { earning_id: row.id })
         end
         untaxed.each do |row|
-          decision = choice("untaxed_earning:#{row.id}", "Is this an existing reimbursement claim or a new expense?")
+          decision = choice(untaxed_earning_key(row), "Is this an existing reimbursement claim or a new expense?")
           add("untaxed_pay", :debit, row.amount, label: row.label, choice: decision, source_ids: { earning_id: row.id })
         end
         add("tips_in_paycheck", :debit, sum_rows(tips) - paid_tips,
@@ -128,6 +128,18 @@ module Books
           end
           typed + adjusted + fields
         end
+      end
+
+      # A payroll field the office set up, such as a phone allowance, keeps one
+      # answer from payday to payday. Anything typed for one paycheck asks each
+      # time: the last mileage payback may have settled a claim already in the
+      # books while this one is a new expense.
+      def untaxed_earning_key(row)
+        fields = @fields.select { |field| field.non_taxable_addition? && field.amount.nonzero? && field.label == row.label }
+        field = fields.first if row.category == "non_taxable" && fields.one? && fields.first.amount == row.amount
+        return "untaxed_earning:#{row.id}" unless field&.payroll_field_definition_id
+
+        "untaxed_earning:payroll_field:#{field.payroll_field_definition_id}:#{field.category}:#{row.label}"
       end
 
       def earning_question(sources)
