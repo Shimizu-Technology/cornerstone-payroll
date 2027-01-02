@@ -44,7 +44,8 @@ module Api
             entry = ::Books::SignOff.sign!(user: current_user, company: current_company, pay_period_id: params[:id],
               kind: params[:kind], source_id: params[:source_id], fingerprint: params[:fingerprint])
             result = ::Books::PaydayEntries.entry_json(entry)
-            signed = result[:signed].merge(lines: review.display_lines(result[:signed][:lines]))
+            export_summary = ::Books::Exports.summary_for(current_company, [ entry.signed.id ]).fetch(entry.signed.id)
+            signed = result[:signed].merge(export_summary).merge(lines: review.display_lines(result[:signed][:lines]))
             render json: result.slice(:status, :message, :missing).merge(signed: signed), status: :created
           end
 

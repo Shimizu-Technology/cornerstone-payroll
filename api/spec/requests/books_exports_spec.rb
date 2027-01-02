@@ -34,6 +34,12 @@ RSpec.describe "Books QuickBooks exports", type: :request do
     end
   end
 
+  def fetched_entry(entry_id)
+    api_call(:get, "exports")
+    expect(response).to have_http_status(:ok)
+    response.parsed_body["signed_entries"].find { |item| item["id"] == entry_id }
+  end
+
   def export_entries_param(*copies, confirmed: false, tokens: {})
     list = copies.flatten
     live = Books::Exports.summary_for(company, list.map(&:id))
@@ -124,12 +130,13 @@ RSpec.describe "Books QuickBooks exports", type: :request do
     expect(response.parsed_body["summaries"].sole).to include("journal_number" => "PR-0001", "export_status" => "imported")
 
     # Withdrawing an already-imported entry warns and requires acknowledge_imported: true.
-    api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Correcting account")
+    copy1_token = response.parsed_body["entries"].sole.dig("signed", "seen_token")
+    api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Correcting account", seen_token: copy1_token)
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body).to include("code" => "imported_in_quickbooks", "journal_number" => "PR-0001")
     expect(response.parsed_body["error"]).to include("QuickBooks still has journal PR-0001")
 
-    api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Correcting account", acknowledge_imported: true)
+    api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Correcting account", seen_token: copy1_token, acknowledge_imported: true)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("signed", "event", "type")).to eq("withdrawn")
 
@@ -263,12 +270,13 @@ RSpec.describe "Books QuickBooks exports", type: :request do
       expect(response).to have_http_status(:ok)
 
       # Withdrawing warns with unmarked-download wording (distinct from marked-imported).
-      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Revising account")
+      tok1 = fetched_entry(copy1.id).fetch("seen_token")
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Revising account", seen_token: tok1)
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "exported_in_quickbooks", "journal_number" => "PR-0001")
       expect(response.parsed_body["error"]).to match(/downloaded.*nobody|whether it was imported/i)
 
-      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Revising account", acknowledge_exported: true)
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Revising account", seen_token: tok1, acknowledge_exported: true)
       expect(response).to have_http_status(:ok)
 
       # Sign the same payday again -> revision 2.
@@ -309,12 +317,13 @@ RSpec.describe "Books QuickBooks exports", type: :request do
       expect(response).to have_http_status(:ok)
 
       # Withdraw warns with imported wording (distinct from unmarked).
-      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Fixing entry")
+      tok1 = fetched_entry(copy1.id).fetch("seen_token")
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Fixing entry", seen_token: tok1)
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "imported_in_quickbooks", "journal_number" => "PR-0001")
       expect(response.parsed_body["error"]).to include("QuickBooks still has journal PR-0001")
 
-      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Fixing entry", acknowledge_imported: true)
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Fixing entry", seen_token: tok1, acknowledge_imported: true)
       expect(response).to have_http_status(:ok)
 
       copy2 = sign_books_entry!(period)
@@ -497,7 +506,7 @@ RSpec.describe "Books QuickBooks exports", type: :request do
       api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy1))
       expect(response).to have_http_status(:ok)
 
-      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Updating account", acknowledge_exported: true)
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Updating account", seen_token: fetched_entry(copy1.id).fetch("seen_token"), acknowledge_exported: true)
       expect(response).to have_http_status(:ok)
       copy2 = sign_books_entry!(period)
 
@@ -663,12 +672,6 @@ RSpec.describe "Books QuickBooks exports", type: :request do
       match_simple_accounts!
     end
 
-    def fetched_entry(entry_id)
-      api_call(:get, "exports")
-      expect(response).to have_http_status(:ok)
-      response.parsed_body["signed_entries"].find { |item| item["id"] == entry_id }
-    end
-
     it "refuses downloading a re-signed entry with an old seen_token after an earlier version is marked imported (from not marked and from refused)" do
       period = simple_books_run(0)
       copy1 = sign_books_entry!(period)
@@ -799,31 +802,127 @@ RSpec.describe "Books QuickBooks exports", type: :request do
       expect(response.parsed_body["error"]).not_to match(/shouldn't be in QuickBooks/i)
     end
 
-    it "marks a stuck waiting batch as not_sent (audited, permission-checked) and allows a fresh download as new afterward" do
+    it "keeps a person's 'I never got this file' as an earlier download, enforces repeat tick and token, allows correction to imported or refused, and blocks download after correction to imported" do
       period = simple_books_run(0)
       copy = sign_books_entry!(period)
-      api_call(:post, "exports", edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: fetched_entry(copy.id).fetch("seen_token") } ])
+      pre_download_token = fetched_entry(copy.id).fetch("seen_token")
+
+      api_call(:post, "exports", edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: pre_download_token } ])
       expect(response).to have_http_status(:ok)
       batch1_id = response.headers["X-Books-Export-Batch-Id"].to_i
 
-      # Support Sign in as cannot mark a batch not_sent.
-      api_call(:post, "exports/#{batch1_id}/import_status", auth: { act: { "sub" => "user_books_support" } }, mark_not_sent: true)
+      # Support Sign in as cannot mark a batch never_arrived.
+      api_call(:post, "exports/#{batch1_id}/import_status", auth: { act: { "sub" => "user_books_support" } }, mark_never_arrived: true)
       expect(response).to have_http_status(:forbidden)
 
-      # Staff marks the stuck waiting batch not_sent.
-      api_call(:post, "exports/#{batch1_id}/import_status", mark_not_sent: true)
+      # Second staff marks the waiting batch never_arrived (audited with who & when).
+      api_call(:post, "exports/#{batch1_id}/import_status", user: second_staff, mark_never_arrived: true)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.dig("batch", "entries").sole["import_status"]).to eq("not_sent")
-      expect(AuditLog.where(company: company, action: "books_export_batch#mark_not_sent").count).to eq(1)
+      batch_row = response.parsed_body.dig("batch", "entries").sole
+      expect(batch_row).to include("import_status" => "never_arrived", "import_status_updated_by" => "Second Signer")
+      expect(batch_row["import_status_updated_at"]).to be_present
+      expect(AuditLog.where(company: company, action: "books_export_batch#mark_never_arrived").count).to eq(1)
 
-      # Fresh download succeeds in one click WITHOUT repeat confirmation and keeps PR-0001 with re_export = false.
-      fresh = fetched_entry(copy.id)
-      expect(fresh).to include("export_status" => "not_exported", "export_count" => 0)
-      api_call(:post, "exports", edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: fresh.fetch("seen_token") } ])
+      # Token saved BEFORE the first download is refused as stale.
+      api_call(:post, "exports", edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: pre_download_token } ])
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("stale_confirmation")
+
+      # Downloading without the repeat tick is refused, naming who started it and who said it never arrived.
+      entry_after = fetched_entry(copy.id)
+      expect(entry_after).to include("export_status" => "never_arrived", "export_count" => 1)
+      api_call(:post, "exports", edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: entry_after.fetch("seen_token") } ])
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("already_exported")
+      expect(response.parsed_body["error"]).to include("A file was started by Sample Signer on", "Second Signer said it never arrived", "Check QuickBooks before you download again")
+
+      # Cannot flip never_arrived back to downloaded (waiting) — only imported or refused.
+      api_call(:post, "exports/#{batch1_id}/import_status", change_refused: true, entries: [ { signed_entry_id: copy.id, status: "downloaded" } ])
+      expect(response).to have_http_status(:unprocessable_content)
+
+      # Correcting never_arrived to imported works (audited), and then refuses the next download as an imported payday.
+      api_call(:post, "exports/#{batch1_id}/import_status", user: second_staff, change_refused: true, entries: [ { signed_entry_id: copy.id, status: "imported" } ])
       expect(response).to have_http_status(:ok)
-      expect(QuickbooksFileParsers.parse_qbo_csv(response.body).sole.journal_number).to eq("PR-0001")
-      new_batch_id = response.headers["X-Books-Export-Batch-Id"].to_i
-      expect(BooksExportBatchEntry.find_by!(export_batch_id: new_batch_id, signed_entry_id: copy.id)).to have_attributes(re_export: false)
+      expect(response.parsed_body.dig("batch", "entries").sole).to include("import_status" => "imported", "import_status_updated_by" => "Second Signer")
+
+      imported_entry = fetched_entry(copy.id)
+      expect(imported_entry["export_status"]).to eq("imported")
+      api_call(:post, "exports", edition: "quickbooks_online", entries: [ { signed_entry_id: copy.id, seen_token: imported_entry.fetch("seen_token") } ])
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("already_exported")
+      expect(response.parsed_body["error"]).to include("PR-0001")
+    end
+
+    it "still warns on withdraw and on a re-signed revision after a download was marked never_arrived" do
+      period = simple_books_run(0)
+      copy1 = sign_books_entry!(period)
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy1))
+      batch1_id = response.headers["X-Books-Export-Batch-Id"].to_i
+      api_call(:post, "exports/#{batch1_id}/import_status", user: second_staff, mark_never_arrived: true)
+      expect(response).to have_http_status(:ok)
+
+      tok1 = fetched_entry(copy1.id).fetch("seen_token")
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Changed payroll", seen_token: tok1)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("A file was started by Sample Signer on", "Second Signer said it never arrived")
+
+      api_call(:post, "signed_entries/#{copy1.id}/withdraw", reason: "Changed payroll", seen_token: tok1, acknowledge_exported: true)
+      expect(response).to have_http_status(:ok)
+      copy2 = sign_books_entry!(period)
+
+      entry2 = fetched_entry(copy2.id)
+      expect(entry2["prior_revision_exports"].sole).to include("journal_number" => "PR-0001", "import_status" => "never_arrived")
+      api_call(:post, "exports", edition: "quickbooks_online", entries: [ { signed_entry_id: copy2.id, seen_token: entry2.fetch("seen_token") } ])
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("PR-0001", "A file was started by Sample Signer on", "Second Signer said it never arrived")
+    end
+
+    it "refuses withdraw with no token, refuses Retry when an earlier download was never marked, refuses export if batch status changes during second payroll check, and rejects legacy signed_entry_ids" do
+      period = simple_books_run(0)
+      copy = sign_books_entry!(period)
+
+      # Small #6: signed_entry_ids without entries is rejected.
+      api_call(:post, "exports", edition: "quickbooks_online", signed_entry_ids: [ copy.id ])
+      expect(response).to have_http_status(:unprocessable_content)
+
+      # Small #1: withdraw with no seen_token is refused.
+      api_call(:post, "signed_entries/#{copy.id}/withdraw", reason: "No token")
+      expect(response).to have_http_status(:conflict)
+
+      # Small #2: Retry after refusal when an earlier download was never marked names it and refuses one-click retry.
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy))
+      expect(response).to have_http_status(:ok)
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy, confirmed: true))
+      expect(response).to have_http_status(:ok)
+      batch2_id = response.headers["X-Books-Export-Batch-Id"].to_i
+      api_call(:post, "exports/#{batch2_id}/import_status", entries: [ { signed_entry_id: copy.id, status: "refused", note: "Typo" } ])
+
+      api_call(:get, "exports")
+      b2_row = response.parsed_body["batches"].find { |b| b["id"] == batch2_id }["entries"].sole
+      expect(b2_row["can_retry"]).to be(false)
+
+      api_call(:post, "exports", edition: "quickbooks_online", retry_batch_id: batch2_id,
+        entries: [ { signed_entry_id: copy.id, seen_token: b2_row.fetch("seen_token") } ])
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("PR-0001", "Jan 8, 2026 payday")
+      expect(response.parsed_body["error"]).to match(/never marked/i)
+
+      # Small #3: If another user marks the batch never_arrived while the server runs its second payroll check, return 409 and no file.
+      period2 = simple_books_run(7)
+      copy_race = sign_books_entry!(period2)
+      calls = 0
+      allow(Books::Exports).to receive(:verify_live_payroll!).and_wrap_original do |orig, **kwargs|
+        calls += 1
+        result = orig.call(**kwargs)
+        if calls == 2
+          latest_batch = BooksExportBatch.where(company: company).order(:id).last
+          Books::Exports.mark_batch_never_arrived!(user: second_staff, company: company, batch_id: latest_batch.id)
+        end
+        result
+      end
+      api_call(:post, "exports", edition: "quickbooks_online", entries: export_entries_param(copy_race))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("Jan 15, 2026 payday")
     end
   end
 end

@@ -518,7 +518,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_03_090000) do
     t.check_constraint "(import_status::text = 'downloaded'::text) = (import_status_updated_at IS NULL)", name: "books_export_batch_entries_status_time_check"
     t.check_constraint "(import_status_updated_at IS NULL) = (import_status_updated_by_user_id IS NULL)", name: "books_export_batch_entries_status_actor_check"
     t.check_constraint "debit_cents = credit_cents AND debit_cents > 0", name: "books_export_batch_entries_balance_check"
-    t.check_constraint "import_status::text = ANY (ARRAY['downloaded'::character varying, 'imported'::character varying, 'refused'::character varying, 'not_sent'::character varying]::text[])", name: "books_export_batch_entries_status_check"
+    t.check_constraint "import_status::text = ANY (ARRAY['downloaded'::character varying, 'imported'::character varying, 'refused'::character varying, 'never_arrived'::character varying, 'not_sent'::character varying]::text[])", name: "books_export_batch_entries_status_check"
     t.check_constraint "journal_number::text ~ '^[A-Z]{2,3}-[0-9]{4,7}$'::text", name: "books_export_batch_entries_journal_check"
     t.check_constraint "part_index >= 1 AND row_count >= 2", name: "books_export_batch_entries_counts_check"
   end

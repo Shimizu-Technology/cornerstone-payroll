@@ -96,7 +96,7 @@ RSpec.describe "Books accounting entries", type: :request do
 
     call(:post, "signed_entries/#{signed["id"]}/withdraw", reason: "")
     expect([ response.status, response.parsed_body["error"] ]).to eq([ 422, "Enter a reason of up to 500 characters." ])
-    call(:post, "signed_entries/#{signed["id"]}/withdraw", reason: "Wrong account")
+    call(:post, "signed_entries/#{signed["id"]}/withdraw", reason: "Wrong account", seen_token: signed["seen_token"])
     expect(response.parsed_body.dig("signed", "event")).to include("type" => "withdrawn", "reason" => "Wrong account", "by" => "Sample Signer")
     body = call(:get, "entries/#{period.id}")
     expect([ body["entries"].sole["status"], body["withdrawn"].sole["id"] ]).to eq([ "ready", signed["id"] ])

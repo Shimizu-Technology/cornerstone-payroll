@@ -80,7 +80,8 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     expect(results.grep(Books::Write::Conflict).sole.message).to eq("#{copy.signed_by_name} already signed this entry.")
     expect(BooksSignedEntry.where(company: @company).count).to eq(1)
 
-    results = together(*[ @actor, @second ].map { |user| -> { Books::SignOff.withdraw!(user: user, company: @company, id: copy.id, reason: "Practice") } })
+    token = Books::Exports.summary_for(@company, [ copy.id ]).fetch(copy.id).fetch(:seen_token)
+    results = together(*[ @actor, @second ].map { |user| -> { Books::SignOff.withdraw!(user: user, company: @company, id: copy.id, reason: "Practice", seen_token: token) } })
     expect(results.grep(BooksSignedEntry).size).to eq(1)
     expect(results.grep(Books::Write::Conflict).sole.message).to include("already withdrawn")
   end

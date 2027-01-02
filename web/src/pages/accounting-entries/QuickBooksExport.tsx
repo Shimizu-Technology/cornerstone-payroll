@@ -69,14 +69,17 @@ export function QuickBooksExport({ api, support, readOnly }: {
       const savedToken = savedTokensRef.current[id];
       const confirmedToken = confirmedTokensRef.current[id];
       const freshToken = fresh?.seen_token ?? '';
-      const tokenChanged = !fresh
-        || (savedToken !== undefined && freshToken !== savedToken)
-        || (confirmedToken !== undefined && freshToken !== confirmedToken);
-
-      if (tokenChanged) {
+      if (!fresh) {
         dropped.add(id);
-        const refEntry = fresh ?? knownEntriesRef.current.get(id);
+        const refEntry = knownEntriesRef.current.get(id);
         const title = refEntry ? exportEntryTitle(refEntry) : `Entry #${id}`;
+        nextNotes[id] = `Tick it again: this page was refreshed (${title}).`;
+      } else if (
+        (savedToken !== undefined && freshToken !== savedToken)
+        || (confirmedToken !== undefined && freshToken !== confirmedToken)
+      ) {
+        dropped.add(id);
+        const title = exportEntryTitle(fresh);
         nextNotes[id] = `This changed since you ticked it: ${title} (${describeChangedEntry(fresh)}).`;
       }
     }
@@ -121,6 +124,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
   const [selectionLimitNote, setSelectionLimitNote] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [refusalBatch, setRefusalBatch] = useState<ExportBatch | null>(null);
+  const [neverArrivedBatch, setNeverArrivedBatch] = useState<ExportBatch | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [olderEntries, setOlderEntries] = useState<ExportableEntry[]>([]);
   const [hasMoreOlderEntries, setHasMoreOlderEntries] = useState<boolean | null>(null);
@@ -349,6 +353,9 @@ export function QuickBooksExport({ api, support, readOnly }: {
     const controller = new AbortController();
     void api.exports(controller.signal, { beforeEntryId: oldest.id }).then(
       (page) => {
+        for (const entry of page.signed_entries) {
+          knownEntriesRef.current.set(entry.id, entry);
+        }
         setOlderEntries((old) => [...old, ...page.signed_entries]);
         setHasMoreOlderEntries(Boolean(page.has_more_entries));
       },
@@ -444,19 +451,20 @@ export function QuickBooksExport({ api, support, readOnly }: {
     });
   };
 
-  const markBatchNotSent = (batch: ExportBatch) => {
+  const markBatchNeverArrived = (batch: ExportBatch) => {
     void run(async () => {
       setNotice(null);
       try {
-        const updated = await api.updateImportStatus(batch.id, [], { markNotSent: true });
+        const updated = await api.updateImportStatus(batch.id, [], { markNeverArrived: true });
         setOlderBatches((old) => old.map((item) => (item.id === batch.id ? updated.batch : item)));
+        setNeverArrivedBatch(null);
         await reload();
         setNotice({
-          text: `Marked ${batch.filename} as not sent. Those entries can be downloaded fresh above.`,
+          text: `Marked ${batch.filename} as never arrived. It still counts as an earlier download — check QuickBooks before downloading again.`,
         });
         statusRef.current?.focus();
       } catch (problem) {
-        setNotice({ text: errorMessage(problem, 'Could not mark this file as not sent. Try again.'), error: true });
+        setNotice({ text: errorMessage(problem, 'Could not mark this file as never arrived. Try again.'), error: true });
       }
     });
   };
@@ -530,7 +538,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
         </div>
 
         <p className="mt-2 text-sm text-gray-600">
-          Cornerstone fills the Name column only on Accounts Receivable and Accounts Payable accounts (named Accounts Receivable, Accounts Payable, A/R, or A/P). Renaming a person or business changes the name in later files.
+          Cornerstone fills the Name column only on Accounts Receivable and Accounts Payable accounts (named Accounts Receivable, Accounts Payable, A/R, or A/P). Renaming a person or business changes the name in later files; because past exported names aren’t saved separately, another person with that shortened name can inherit the plain name in later files.
         </p>
 
         <div role="group" aria-label="Filter signed entries"
@@ -780,10 +788,12 @@ export function QuickBooksExport({ api, support, readOnly }: {
                 {allBatches.map((batch) => {
                   const sentEntries = batch.entries.filter((entry) => entry.import_status !== 'not_sent');
                   const allNotSent = batch.entries.length > 0 && sentEntries.length === 0;
+                  const allNeverArrived = sentEntries.length > 0 && sentEntries.every((entry) => entry.import_status === 'never_arrived');
                   const waitingEntries = sentEntries.filter((entry) => entry.import_status === 'downloaded');
                   const allWaiting = batch.entries.length > 0 && waitingEntries.length === batch.entries.length;
                   const refusedEntries = sentEntries.filter((entry) => entry.import_status === 'refused');
                   const retryable = sentEntries.filter((entry) => entry.can_retry);
+                  const blockedRetries = refusedEntries.filter((entry) => !entry.can_retry && !entry.withdrawn);
                   return (
                     <li key={batch.id} className="space-y-3 py-4 first:pt-1">
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -814,11 +824,11 @@ export function QuickBooksExport({ api, support, readOnly }: {
                                 setRefusalBatch(batch);
                               }}
                             >
-                              QuickBooks refused some
+                              {allNeverArrived ? 'Correct result' : 'QuickBooks refused some'}
                             </Button>
                             {allWaiting && (
-                              <Button variant="ghost" className={target} disabled={saving} onClick={() => markBatchNotSent(batch)}>
-                                Not sent
+                              <Button variant="ghost" className={target} disabled={saving} onClick={() => setNeverArrivedBatch(batch)}>
+                                I never got this file
                               </Button>
                             )}
                             {retryable.length > 0 && (
@@ -842,13 +852,14 @@ export function QuickBooksExport({ api, support, readOnly }: {
 
                       {canDownload && allWaiting && (
                         <p className="text-xs text-gray-600">
-                          If you didn’t get this file, choose Not sent.
+                          If the file never reached you, choose I never got this file.
                         </p>
                       )}
 
                       {refusedEntries.length > 0 && (
                         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
                           If QuickBooks refused an account name: fix the name in QuickBooks and retry this file, or fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign the entry again.
+                          {blockedRetries.length > 0 && ' If an earlier download was never marked, pick and confirm the entry in the list above after checking QuickBooks.'}
                         </p>
                       )}
 
@@ -863,7 +874,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
                               {entry.re_export && <span className="text-gray-600"> · Repeat download</span>}
                             </span>
                             <span className="shrink-0 tabular-nums text-gray-700">
-                              {money(entry.debit_cents)} · {batchEntryStatus(entry)}
+                              {money(entry.debit_cents)} · {batchEntryStatus(entry, batch)}
                             </span>
                             {entry.import_note && (
                               <span className="w-full break-words text-xs text-amber-900">Note: {entry.import_note}</span>
@@ -890,6 +901,30 @@ export function QuickBooksExport({ api, support, readOnly }: {
             </>
           )}
         </section>
+      )}
+
+      {neverArrivedBatch && (
+        <Dialog open onOpenChange={(open) => { if (!open && !saving) setNeverArrivedBatch(null); }} dismissOnEscape={!saving}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>I never got this file</DialogTitle>
+              <DialogDescription>
+                Only choose this if the file never reached you. If it is in your Downloads folder, or someone brought it into QuickBooks, don’t choose this.
+              </DialogDescription>
+            </DialogHeader>
+            <p className="mt-2 text-sm text-gray-700">
+              {neverArrivedBatch.filename} will stay recorded as an earlier download and require a repeat confirmation before downloading again.
+            </p>
+            <DialogFooter className="mt-4 gap-2">
+              <Button type="button" variant="secondary" className={target} disabled={saving} onClick={() => setNeverArrivedBatch(null)}>
+                Cancel
+              </Button>
+              <Button type="button" className={target} loading={saving} onClick={() => markBatchNeverArrived(neverArrivedBatch)}>
+                I never got this file
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
 
       {refusalBatch && (
@@ -982,13 +1017,19 @@ function ImportOutcomeDialog({ batch, saving, errorText, onClose, onSave }: {
                     <span className="font-mono">{entry.journal_number}</span> · {batchEntryTitle(entry)} ({money(entry.debit_cents)})
                     {entry.withdrawn && <span className="text-amber-900"> · Withdrawn</span>}
                   </p>
-                  <p className="text-xs text-gray-600">Current status: {batchEntryStatus(entry)}</p>
+                  <p className="text-xs text-gray-600">Current status: {batchEntryStatus(entry, batch)}</p>
                   <div className="flex flex-wrap gap-3">
-                    {([
-                      ['imported', 'Imported'],
-                      ['refused', 'QuickBooks refused'],
-                      ['downloaded', 'Not imported yet'],
-                    ] as const).map(([option, label]) => (
+                    {(entry.import_status === 'never_arrived'
+                      ? ([
+                          ['imported', 'Imported'],
+                          ['refused', 'QuickBooks refused'],
+                        ] as const)
+                      : ([
+                          ['imported', 'Imported'],
+                          ['refused', 'QuickBooks refused'],
+                          ['downloaded', 'Not imported yet'],
+                        ] as const)
+                    ).map(([option, label]) => (
                       <label key={option} className="flex min-h-11 cursor-pointer items-center gap-2">
                         <input
                           type="radio"
@@ -1038,13 +1079,16 @@ function ImportOutcomeDialog({ batch, saving, errorText, onClose, onSave }: {
 }
 
 function describeChangedEntry(entry: ExportableEntry | undefined) {
-  if (!entry) return 'it is no longer available';
+  if (!entry) return 'this page was refreshed';
   const priorImported = (entry.prior_revision_exports ?? []).find((item) => item.import_status === 'imported');
   if (entry.export_status === 'imported') {
     return `now marked imported (${entry.journal_number ?? 'in QuickBooks'})`;
   }
   if (priorImported) {
     return `earlier version ${priorImported.journal_number} is now marked imported`;
+  }
+  if (entry.export_status === 'never_arrived') {
+    return `marked never arrived (${entry.journal_number ?? 'in a file'})${entry.latest_export?.import_status_updated_by ? ` by ${entry.latest_export.import_status_updated_by}` : ''}`;
   }
   if (entry.export_status === 'downloaded') {
     return `now downloaded (${entry.journal_number ?? 'in a file'})${entry.latest_export?.by ? ` by ${entry.latest_export.by}` : ''}`;
@@ -1071,7 +1115,14 @@ function priorRevisionSummary(priorRevs: NonNullable<ExportableEntry['prior_revi
   if (priorRevs.some((item) => item.import_status === 'imported')) {
     return `Earlier signed version (${nums}, marked imported) was in a QuickBooks file. Delete or reverse ${nums} in QuickBooks first.`;
   }
-  return `Earlier signed version (${nums}) had at least one download that was never marked. Check QuickBooks and delete or reverse ${nums} if it was imported.`;
+  if (priorRevs.some((item) => item.import_status === 'downloaded')) {
+    return `Earlier signed version (${nums}) had at least one download that was never marked. Check QuickBooks and delete or reverse ${nums} if it was imported.`;
+  }
+  const na = priorRevs.find((item) => item.import_status === 'never_arrived');
+  if (na) {
+    return `Earlier signed version (${nums}): A file was started by ${na.by} on ${signerDate(na.at)}. ${na.marked_by ?? 'Someone'} said it never arrived. Check QuickBooks before you download again.`;
+  }
+  return `Earlier signed version (${nums}) was in a QuickBooks file. Check QuickBooks before you download again.`;
 }
 
 function repeatConfirmationText(
@@ -1080,6 +1131,10 @@ function repeatConfirmationText(
   edition: QuickBooksEdition,
 ) {
   const title = exportEntryTitle(entry);
+  if (entry.export_status === 'never_arrived') {
+    const num = entry.journal_number ?? 'earlier download';
+    return `Yes, include ${title} (${num}) again — a file was started earlier and marked never arrived, and I checked QuickBooks first.`;
+  }
   if (entry.export_status !== 'not_exported') {
     const num = entry.journal_number ?? 'earlier download';
     if (edition === 'quickbooks_online') {
@@ -1096,8 +1151,8 @@ function repeatConfirmationText(
 
 function filterEntries(entries: ExportableEntry[], filter: FilterChip): ExportableEntry[] {
   switch (filter) {
-    case 'ready': return entries.filter((entry) => entry.export_status === 'not_exported' || entry.export_status === 'refused');
-    case 'in_file': return entries.filter((entry) => entry.export_status === 'downloaded');
+    case 'ready': return entries.filter((entry) => entry.export_status === 'not_exported' || entry.export_status === 'refused' || entry.export_status === 'never_arrived');
+    case 'in_file': return entries.filter((entry) => entry.export_status === 'downloaded' || entry.export_status === 'never_arrived');
     case 'imported': return entries.filter((entry) => entry.export_status === 'imported');
     case 'refused': return entries.filter((entry) => entry.export_status === 'refused');
     case 'all': return entries;
@@ -1130,6 +1185,10 @@ function exportStatusLine(entry: ExportableEntry) {
       return `Imported into QuickBooks (${entry.journal_number})`;
     case 'refused':
       return `QuickBooks refused (${entry.journal_number}) — ready to retry${entry.latest_export?.import_note ? ` · ${entry.latest_export.import_note}` : ''}`;
+    case 'never_arrived':
+      return entry.latest_export
+        ? `A file was started by ${entry.latest_export.by} on ${signerDate(entry.latest_export.at)}. ${entry.latest_export.import_status_updated_by ?? 'Someone'} said it never arrived. Check QuickBooks before you download again.`
+        : `Marked never arrived (${entry.journal_number}). Check QuickBooks before you download again.`;
   }
 }
 
@@ -1142,10 +1201,14 @@ function batchEntryTitle(entry: ExportBatchEntry) {
   return `${entryName({ kind: entry.kind, source_id: entry.source_id ?? 0, person: entry.person })} · ${formatDate(entry.date)}`;
 }
 
-function batchEntryStatus(entry: ExportBatchEntry) {
+function batchEntryStatus(entry: ExportBatchEntry, batch?: ExportBatch) {
   switch (entry.import_status) {
     case 'imported': return 'Imported';
     case 'refused': return 'Refused by QuickBooks';
+    case 'never_arrived':
+      return batch
+        ? `A file was started by ${batch.downloaded_by} on ${signerDate(batch.downloaded_at)}. ${entry.import_status_updated_by ?? 'Someone'} said it never arrived.`
+        : 'Marked never arrived';
     case 'not_sent': return 'No file was sent';
     case 'downloaded': return 'Waiting to import';
   }

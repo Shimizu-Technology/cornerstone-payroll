@@ -31,7 +31,6 @@ module Api
               company: current_company,
               edition: params[:edition],
               entries: permitted_entries.presence,
-              signed_entry_ids: params[:signed_entry_ids],
               retry_batch_id: params[:retry_batch_id]
             )
             response.set_header("X-Books-Export-Batch-Id", download.batch.id.to_s)
@@ -50,7 +49,7 @@ module Api
               batch_id: params[:id],
               entries: permitted,
               mark_waiting_imported: ActiveModel::Type::Boolean.new.cast(params[:mark_waiting_imported]) == true,
-              mark_not_sent: ActiveModel::Type::Boolean.new.cast(params[:mark_not_sent]) == true,
+              mark_never_arrived: ActiveModel::Type::Boolean.new.cast(params[:mark_never_arrived]) == true,
               change_refused: ActiveModel::Type::Boolean.new.cast(params[:change_refused]) == true
             )
           end

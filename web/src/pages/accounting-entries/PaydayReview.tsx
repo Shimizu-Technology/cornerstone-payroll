@@ -210,7 +210,9 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
               ? `QuickBooks still has journal ${journalLabel}. Withdrawing or replacing it here does not change QuickBooks.`
               : signed?.export_status === 'refused'
                 ? `Journal ${journalLabel} was downloaded in a QuickBooks file (marked refused). Check QuickBooks before withdrawing or replacing it here.`
-                : `Journal ${journalLabel} was downloaded in a QuickBooks file and nobody has said whether it was imported. Check QuickBooks before withdrawing or replacing it here.`}
+                : signed?.export_status === 'never_arrived'
+                  ? `A file was started by ${signed.latest_export?.by ?? 'someone'} on ${signed.latest_export ? signerDate(signed.latest_export.at) : 'an earlier date'}. ${signed.latest_export?.import_status_updated_by ?? 'Someone'} said it never arrived. Check QuickBooks before withdrawing or replacing it here.`
+                  : `Journal ${journalLabel} was downloaded in a QuickBooks file and nobody has said whether it was imported. Check QuickBooks before withdrawing or replacing it here.`}
           </p>
           {reversingEntry && (
             <Button variant="secondary" className={target} onClick={() => document.getElementById(entryKey(reversingEntry))?.focus()}>
@@ -262,6 +264,10 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
               ) : signed?.export_status === 'refused' ? (
                 <p>
                   Journal {journalLabel} was downloaded in a QuickBooks file (marked refused). Check QuickBooks before withdrawing this signature here.
+                </p>
+              ) : signed?.export_status === 'never_arrived' ? (
+                <p>
+                  A file was started by {signed.latest_export?.by ?? 'someone'} on {signed.latest_export ? signerDate(signed.latest_export.at) : 'an earlier date'}. {signed.latest_export?.import_status_updated_by ?? 'Someone'} said it never arrived. Check QuickBooks before withdrawing this signature here.
                 </p>
               ) : (
                 <p>
@@ -321,6 +327,7 @@ function signedExportText(signed: BooksEntry['signed']) {
   switch (signed.export_status) {
     case 'imported': return `Imported into QuickBooks${num}`;
     case 'refused': return `QuickBooks refused${num} — retry in QuickBooks file`;
+    case 'never_arrived': return `Marked never arrived${num}`;
     case 'downloaded': return `In a QuickBooks file${num}`;
   }
 }

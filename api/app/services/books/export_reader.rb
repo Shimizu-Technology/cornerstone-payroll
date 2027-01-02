@@ -229,9 +229,10 @@ module Books
 
     # Loads deterministic, plain-ASCII (<= 41 char) export names for all people
     # and payees in the client ONLY when at least one line uses an A/R or A/P
-    # account. Rows are ordered by record ID; the lowest record ID in any
-    # case-insensitive collision keeps the plain name, and only later IDs get
-    # a fixed record-ID ending so existing QuickBooks names stay put.
+    # account. Within any case-insensitive collision group, the earliest record
+    # created (across both people and payees, with record ID tiebreaker) keeps
+    # the plain name, and only later records get a fixed record-ID ending so a
+    # newer employee never takes a plain name an existing payee already has.
     def export_names_for(line_sets)
       empty = { employees: {}, authorities: {}, unwritable_employees: Set.new, unwritable_liabilities: Set.new }
       has_ar_ap = line_sets.any? do |lines|
@@ -242,9 +243,9 @@ module Books
       candidates = []
       unwritable_employees = Set.new
       Employee.where(company_id: @company.id)
-        .order(:id)
-        .pluck(:id, :first_name, :middle_name, :last_name, :business_name, :employment_type)
-        .each do |id, first_name, middle_name, last_name, business_name, employment_type|
+        .order(:created_at, :id)
+        .pluck(:id, :created_at, :first_name, :middle_name, :last_name, :business_name, :employment_type)
+        .each do |id, created_at, first_name, middle_name, last_name, business_name, employment_type|
           full_name = [ first_name, middle_name, last_name ].map { |part| part.to_s.strip }.reject(&:empty?).join(" ")
           biz_name = business_name.to_s.strip
           base = if employment_type == "contractor"
@@ -258,34 +259,34 @@ module Books
             next
           end
 
-          candidates << { kind: :employee, id: id, key: id, base: base, suffix: " ##{id}" }
+          candidates << { kind: :employee, id: id, created_at: created_at, key: id, base: base, suffix: " ##{id}" }
         end
 
-      # Collapse case and outer-space differences on authority names, keeping the lowest record ID.
+      # Collapse case and outer-space differences on authority names, keeping the earliest created_at (and lowest ID).
       authority_by_norm = {}
       PayrollLiabilityEntry.where(company_id: @company.id)
         .where.not(authority: [ nil, "", *ChoiceLabels::NO_PAYEE ])
-        .order(:id)
-        .pluck(:id, :authority)
-        .each do |id, authority|
+        .order(:created_at, :id)
+        .pluck(:id, :created_at, :authority)
+        .each do |id, created_at, authority|
           stripped = authority.to_s.strip
           next if stripped.empty?
 
           norm = stripped.downcase
-          authority_by_norm[norm] ||= { id: id, raw: stripped }
+          authority_by_norm[norm] ||= { id: id, created_at: created_at, raw: stripped }
         end
 
       authority_by_norm.each do |norm, info|
         base = self.class.plain_name(info[:raw])
         next if base.blank?
 
-        candidates << { kind: :authority, id: info[:id], key: norm, base: base, suffix: " #P#{info[:id]}" }
+        candidates << { kind: :authority, id: info[:id], created_at: info[:created_at], key: norm, base: base, suffix: " #P#{info[:id]}" }
       end
 
       employee_names = {}
       authority_names = {}
       candidates.group_by { |item| item[:base].downcase }.each_value do |group|
-        ordered_group = group.sort_by { |item| [ item[:kind] == :employee ? 0 : 1, item[:id] ] }
+        ordered_group = group.sort_by { |item| [ item[:created_at], item[:kind] == :employee ? 0 : 1, item[:id] ] }
         ordered_group.each_with_index do |item, index|
           resolved = index.zero? ? item[:base] : self.class.suffixed_name(item[:base], item[:suffix])
           assign_export_name(item, resolved, employee_names, authority_names)

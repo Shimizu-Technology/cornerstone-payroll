@@ -84,6 +84,7 @@ export function statusText(entry: EntrySummary) {
       const num = entry.journal_number ? ` (${entry.journal_number})` : '';
       if (entry.export_status === 'imported') return `${base} · Imported${num}`;
       if (entry.export_status === 'refused') return `${base} · Refused by QuickBooks${num}`;
+      if (entry.export_status === 'never_arrived') return `${base} · Marked never arrived${num}`;
       if (entry.export_status === 'downloaded') return `${base} · In QuickBooks file${num}`;
       return base;
     }

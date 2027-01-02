@@ -69,8 +69,8 @@ module Books
         exported_row = imported_row || batch_rows.last
         live_status = state[:export_status]
 
-        if seen_token.present? && seen_token.to_s != state[:seen_token]
-          raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:, state:)
+        if seen_token.blank? || seen_token.to_s != state[:seen_token]
+          raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:, state:, missing_token: seen_token.blank?)
         end
 
         if imported_row && !acknowledge_imported
@@ -87,6 +87,19 @@ module Books
               journal_number: exported_row.journal_number,
               code: "exported_in_quickbooks",
               export_status: "refused"
+            )
+          elsif exported_row.import_status == "never_arrived"
+            warning = Exports.never_arrived_warning(
+              started_by: exported_row.export_batch.downloaded_by_name,
+              started_at: exported_row.export_batch.created_at,
+              marked_by: exported_row.import_status_updated_by_name,
+              context: :withdraw
+            )
+            raise ImportedWarning.new(
+              "Journal #{exported_row.journal_number}: #{warning}",
+              journal_number: exported_row.journal_number,
+              code: "exported_in_quickbooks",
+              export_status: "never_arrived"
             )
           else
             raise ImportedWarning.new(
@@ -106,14 +119,34 @@ module Books
       end
     end
 
-    def raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:, state:)
-      if live_status == "imported" && imported_row
+    def raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:, state:, missing_token: false)
+      if missing_token
+        raise ImportedWarning.new(
+          "Reload this page before withdrawing so Cornerstone can confirm its QuickBooks export status.",
+          journal_number: exported_row&.journal_number,
+          code: "stale_confirmation",
+          export_status: live_status
+        )
+      elsif live_status == "imported" && imported_row
         who = imported_row.import_status_updated_by_name
         raise ImportedWarning.new(
           "Journal #{imported_row.journal_number} was marked imported#{who ? " by #{who}" : ''} since you opened this page. Reload and confirm that you want to withdraw it here.",
           journal_number: imported_row.journal_number,
           code: "imported_in_quickbooks",
           export_status: "imported"
+        )
+      elsif live_status == "never_arrived" && exported_row
+        warning = Exports.never_arrived_warning(
+          started_by: exported_row.export_batch.downloaded_by_name,
+          started_at: exported_row.export_batch.created_at,
+          marked_by: exported_row.import_status_updated_by_name,
+          context: :withdraw
+        )
+        raise ImportedWarning.new(
+          "Journal #{exported_row.journal_number}: #{warning} Reload and confirm before withdrawing it here.",
+          journal_number: exported_row.journal_number,
+          code: "exported_in_quickbooks",
+          export_status: "never_arrived"
         )
       elsif live_status == "downloaded" && exported_row
         who = exported_row.export_batch.downloaded_by_name

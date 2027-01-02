@@ -459,5 +459,41 @@ RSpec.describe "Books QuickBooks file writers" do
       # When both business name and person name have no Latin letters, warning explains it can't be written in plain letters.
       expect(preflight[:missing_name_warnings]).to include(a_string_matching(/can't be written in plain letters/i))
     end
+
+    it "does not let a newer employee take the plain name an existing payee already has" do
+      older_period = books_run(0)
+      suri_item = books_paycheck(older_period, employee: suri, withholding_tax: 20, total_deductions: 50, net_pay: 50)
+      ded1 = books_deduction(suri_item, "garnishment", 30, label: "Support")
+      post_books_run!(older_period)
+      PayrollLiabilityEntry.where(company: company, category: "garnishment")
+        .update_all(authority: "Pacific Benefits Authority", created_at: 2.days.ago)
+
+      newer_contractor = create(:employee, company: company, employment_type: "contractor", first_name: "New", middle_name: nil,
+        last_name: "Vendor", business_name: "Pacific Benefits Authority")
+      period = books_run(7)
+      item2 = books_paycheck(period, employee: suri, withholding_tax: 20, total_deductions: 50, net_pay: 50)
+      item2.payroll_item_deductions.create!(deduction_type: ded1.deduction_type, category: "post_tax", amount: 30, label: "Support")
+      books_paycheck(period, employee: newer_contractor, earnings: { "contract_fee" => 100 }, gross_pay: 100, net_pay: 100)
+      post_books_run!(period)
+      PayrollLiabilityEntry.where(company: company, payroll_item_id: item2.id, category: "garnishment").update_all(authority: "Pacific Benefits Authority")
+
+      choose_books_account("category:wages_regular", books_account("Payroll:Wages", "expense"))
+      choose_books_account("category:contractor_contract_fee", books_account("Payroll:Contract Labor", "expense"))
+      choose_books_account("category:guam_income_tax_withheld", books_account("Payroll taxes payable", "liability"))
+      choose_books_account("category:net_pay", books_account("Payroll Checking", "asset"))
+      ap = books_account("Accounts Payable", "liability")
+      choose_books_account("category:contractor_net_pay", ap)
+      garnishment_key = books_entries(period).sole.missing.sole[:key]
+      choose_books_account(garnishment_key, ap)
+
+      copy = sign_books_entry!(period)
+      entry = Books::ExportReader.new(company: company).read([ copy ]).sole
+      ap_lines = entry.lines.select { |line| line.account_name == "Accounts Payable" }
+      payee_line = ap_lines.find { |line| line.amount_cents == 3_000 }
+      contractor_line = ap_lines.find { |line| line.amount_cents == 10_000 }
+
+      expect(payee_line.name).to eq("Pacific Benefits Authority")
+      expect(contractor_line.name).to eq("Pacific Benefits Authority ##{newer_contractor.id}")
+    end
   end
 end

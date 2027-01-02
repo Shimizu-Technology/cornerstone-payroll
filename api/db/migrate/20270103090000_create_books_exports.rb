@@ -16,7 +16,8 @@ require_relative "support/books_export_guards"
 # - books_export_batch_entries: records which signed entries went into each
 #   download, enforces at most one initial (re_export = false) sent download per
 #   signed entry, and tracks per-entry outcomes (downloaded, imported, refused,
-#   not_sent) so partial failures can be retried with only the missing entries.
+#   never_arrived, or not_sent when the server aborted before sending any file)
+#   so partial failures can be retried with only the missing entries.
 class CreateBooksExports < ActiveRecord::Migration[8.1]
   TABLES = %i[
     books_export_settings
@@ -25,7 +26,7 @@ class CreateBooksExports < ActiveRecord::Migration[8.1]
     books_export_batch_entries
   ].freeze
   EDITIONS = %w[quickbooks_online quickbooks_desktop].freeze
-  IMPORT_STATUSES = %w[downloaded imported refused not_sent].freeze
+  IMPORT_STATUSES = %w[downloaded imported refused never_arrived not_sent].freeze
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"

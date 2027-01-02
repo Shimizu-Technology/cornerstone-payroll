@@ -560,9 +560,8 @@ describe('QuickBooksExport', () => {
       // Mentions renaming a person once on the page.
       expect(screen.getAllByText(/renaming a person.*changes the name in later files/i)).toHaveLength(1);
 
-      // Not-sent batch uses "Started" (not "Downloaded"); waiting batch offers "Not sent".
+      // Not-sent batch uses "Started" (not "Downloaded"); waiting batch offers "I never got this file" with confirmation dialog.
       expect(screen.getByText(/Started .* by Sample Signer/)).toBeTruthy();
-      expect(screen.getByText(/If you didn[’']t get this file, choose Not sent/)).toBeTruthy();
 
       // Tick entry 10, then click "I imported this" on waitingBatch -> reload updates entry 10's token -> entry 10 is unticked and explained.
       const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
@@ -580,9 +579,82 @@ describe('QuickBooksExport', () => {
       fireEvent.click(screen.getByRole('button', { name: /Download QuickBooks Online file/ }));
       await waitFor(() => expect(screen.getByText(/This changed since you ticked it:.*Jan 15, 2026 payday/i)).toBeTruthy());
 
-      // Clicking "Not sent" on waitingBatch sends markNotSent: true.
-      fireEvent.click(screen.getByRole('button', { name: 'Not sent' }));
-      await waitFor(() => expect(updateImportStatus).toHaveBeenCalledWith(61, [], { markNotSent: true }));
+      // Clicking "I never got this file" opens a confirm dialog with the required warning text before calling the API.
+      fireEvent.click(screen.getByRole('button', { name: 'I never got this file' }));
+      const confirmDialog = screen.getByRole('dialog', { name: /I never got this file/i });
+      expect(within(confirmDialog).getByText(/Only choose this if the file never reached you\. If it is in your Downloads folder, or someone brought it into QuickBooks, don[’']t choose this\./)).toBeTruthy();
+      expect(updateImportStatus).not.toHaveBeenCalledWith(61, [], { markNeverArrived: true });
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: 'I never got this file' }));
+      await waitFor(() => expect(updateImportStatus).toHaveBeenCalledWith(61, [], { markNeverArrived: true }));
+    });
+
+    it('treats never_arrived as an earlier download with repeat tick, allows correcting it only to imported or refused, and says Tick it again when an older-page tick is dropped on reload', async () => {
+      const neverArrivedEntry = makeEntry({
+        id: 20,
+        journal_number: 'PR-0001',
+        export_status: 'never_arrived' as unknown as ExportableEntry['export_status'],
+        export_count: 1,
+        seen_token: 'tok-20',
+        latest_export: {
+          batch_id: 70, edition: 'quickbooks_online', by: 'Sample Signer', at: '2026-01-09T03:00:00Z',
+          import_status: 'never_arrived' as unknown as 'downloaded', import_note: null,
+          import_status_updated_by: 'Second Signer', import_status_updated_at: '2026-01-09T04:00:00Z', re_export: false,
+        },
+      });
+      const olderEntry = makeEntry({ id: 21, pay_period_id: 121, pay_date: '2026-01-01', date: '2026-01-01', seen_token: 'tok-21' });
+      const neverArrivedBatch = makeBatch({
+        id: 70,
+        filename: 'missing-file.csv',
+        entries: [{
+          ...makeBatch().entries[0],
+          signed_entry_id: 20,
+          import_status: 'never_arrived' as unknown as 'downloaded',
+          import_status_updated_by: 'Second Signer',
+          import_status_updated_at: '2026-01-09T04:00:00Z',
+          can_retry: false,
+        }],
+      });
+
+      const exportsFn = vi.fn(async (_signal: AbortSignal, cursor?: { beforeBatchId?: number; beforeEntryId?: number }) => (
+        cursor?.beforeEntryId
+          ? { edition: 'quickbooks_online' as const, can_export: true, signed_entries: [olderEntry], has_more_entries: false, batches: [] }
+          : {
+              edition: 'quickbooks_online' as const, can_export: true,
+              signed_entries: [neverArrivedEntry], has_more_entries: true, batches: [neverArrivedBatch],
+            }
+      ));
+      const updateImportStatus = vi.fn(async () => ({ batch: neverArrivedBatch }));
+      const api = { exports: exportsFn, updateImportStatus, downloadExport: vi.fn(), saveEdition: vi.fn() } as unknown as BooksApi;
+
+      render(<QuickBooksExport api={api} support={false} readOnly={false} />);
+      await screen.findByText('missing-file.csv');
+
+      // never_arrived entry shows the exact warning and requires repeat confirmation when ticked.
+      expect(screen.getAllByText(/A file was started by Sample Signer on .*Second Signer said it never arrived/i).length).toBeGreaterThan(0);
+      fireEvent.click(screen.getAllByRole('checkbox')[0]);
+      const downloadBtn = screen.getByRole('button', { name: /Download QuickBooks Online file/ }) as HTMLButtonElement;
+      expect(downloadBtn.disabled).toBe(true);
+
+      // Correcting a never_arrived batch from Recent downloads offers ONLY Imported and QuickBooks refused (not Not imported yet).
+      fireEvent.click(screen.getByRole('button', { name: /Correct result|QuickBooks refused some/i }));
+      const dialog = screen.getByRole('dialog', { name: 'QuickBooks import results' });
+      expect(within(dialog).getByLabelText('Imported')).toBeTruthy();
+      expect(within(dialog).getByLabelText('QuickBooks refused')).toBeTruthy();
+      expect(within(dialog).queryByLabelText('Not imported yet')).toBeNull();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+      // Load older entry, tick it, then reload via saving a status -> dropped older-page tick says "Tick it again: this page was refreshed".
+      fireEvent.click(screen.getByRole('button', { name: 'Show older entries' }));
+      await screen.findByText(/Jan 1, 2026 payday/);
+      const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+      fireEvent.click(boxes[1]);
+      fireEvent.click(screen.getByRole('button', { name: /Correct result|QuickBooks refused some/i }));
+      const dialog2 = screen.getByRole('dialog', { name: 'QuickBooks import results' });
+      fireEvent.click(within(dialog2).getByLabelText('Imported'));
+      fireEvent.click(within(dialog2).getByRole('button', { name: 'Save results' }));
+
+      await waitFor(() => expect(screen.getByText(/Tick it again: this page was refreshed/i)).toBeTruthy());
+      expect(screen.queryByText(/no longer available/i)).toBeNull();
     });
   });
 });

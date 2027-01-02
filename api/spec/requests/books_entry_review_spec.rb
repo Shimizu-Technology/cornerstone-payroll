@@ -163,7 +163,10 @@ RSpec.describe "Books entry review", type: :request do
     copies = [ sign_books_entry!(period) ]
     void_paycheck!(paycheck_of(period, suri))
     copies << sign_books_entry!(period, entry: books_entries(period).last)
-    copies.reverse_each { |copy| Books::SignOff.withdraw!(user: actor, company: company, id: copy.id, reason: "Practice") }
+    copies.reverse_each do |copy|
+      token = Books::Exports.summary_for(company, [ copy.id ]).fetch(copy.id).fetch(:seen_token)
+      Books::SignOff.withdraw!(user: actor, company: company, id: copy.id, reason: "Practice", seen_token: token)
+    end
 
     withdrawn = detail(period)["withdrawn"].index_by { |copy| copy["kind"] }
     expect(withdrawn.transform_values { |copy| copy["person"] }).to eq("payday" => nil, "paycheck_reversal" => "Suri Example")
@@ -337,7 +340,8 @@ RSpec.describe "Books entry review", type: :request do
       expect(listed).to eq([ void.source_id, void.date ])
       copy = sign_books_entry!(older, entry: void)
       expect(waiting).to eq([ [ newer.id, "payday" ] ])
-      Books::SignOff.withdraw!(user: actor, company: company, id: copy.id, reason: "Practice")
+      token = Books::Exports.summary_for(company, [ copy.id ]).fetch(copy.id).fetch(:seen_token)
+      Books::SignOff.withdraw!(user: actor, company: company, id: copy.id, reason: "Practice", seen_token: token)
       expect(waiting).to eq([ [ newer.id, "payday" ], [ older.id, "payroll_void" ] ])
     end
 

@@ -9,8 +9,8 @@ export type Treatment = 'use_account' | 'company_advance' | 'owed_to_lender' | '
 export type Treatments = Partial<Record<Treatment, AccountType[] | null>>;
 export type EntryKind = 'payday' | 'payroll_void' | 'paycheck_reversal';
 export type QuickBooksEdition = 'quickbooks_online' | 'quickbooks_desktop';
-export type ExportStatus = 'not_exported' | 'downloaded' | 'imported' | 'refused';
-export type ImportOutcome = 'downloaded' | 'imported' | 'refused' | 'not_sent';
+export type ExportStatus = 'not_exported' | 'downloaded' | 'imported' | 'refused' | 'never_arrived';
+export type ImportOutcome = 'downloaded' | 'imported' | 'refused' | 'never_arrived' | 'not_sent';
 export type StaffImportOutcome = 'downloaded' | 'imported' | 'refused';
 
 export interface LatestExport {
@@ -31,6 +31,8 @@ export interface PriorRevisionExport {
   import_status: ImportOutcome;
   all_refused?: boolean;
   by: string;
+  marked_by?: string | null;
+  marked_at?: string | null;
   at: string;
 }
 
@@ -256,7 +258,7 @@ export interface ImportStatusUpdateItem {
 }
 export interface ImportStatusUpdateOptions {
   markWaitingImported?: boolean;
-  markNotSent?: boolean;
+  markNeverArrived?: boolean;
   changeRefused?: boolean;
 }
 
@@ -309,8 +311,8 @@ export function booksApi(companyId: number) {
       api.post<{ batch: ExportBatch }>(
         `${base}/exports/${batchId}/import_status`,
         {
-          ...(options.markNotSent
-            ? { mark_not_sent: true }
+          ...(options.markNeverArrived
+            ? { mark_never_arrived: true }
             : options.markWaitingImported
               ? { mark_waiting_imported: true }
               : { entries }),
