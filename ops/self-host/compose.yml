@@ -1,0 +1,191 @@
+version: "3.8"
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-api-common: &api-common
+  image: ${SELF_HOST_API_IMAGE:-practice-install-api:current}
+  network_mode: "service:nginx"
+  user: "1000:1000"
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp:rw,mode=1777
+    - /rails/tmp:rw,mode=1777
+    - /rails/log:rw,mode=1777
+  volumes:
+    - storage_data:/rails/storage
+    - ${SELF_HOST_STATE_DIR}/certs/ca-bundle.pem:/etc/cornerstone/ca-bundle.pem:ro
+  logging: *default-logging
+
+services:
+  nginx:
+    image: docker.io/nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
+    user: "101:101"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,mode=1777
+      - /var/cache/nginx:rw,mode=1777
+      - /var/run:rw,mode=1777
+    ports:
+      - "127.0.0.1:${SELF_HOST_HTTPS_PORT:-58400}:${SELF_HOST_HTTPS_PORT:-58400}"
+    extra_hosts:
+      - "payroll.${SELF_HOST_ROOT_DOMAIN:-cornerstone.localhost}:127.0.0.1"
+      - "api.${SELF_HOST_ROOT_DOMAIN:-cornerstone.localhost}:127.0.0.1"
+      - "employee-api.${SELF_HOST_ROOT_DOMAIN:-cornerstone.localhost}:127.0.0.1"
+      - "clerk-stub.${SELF_HOST_ROOT_DOMAIN:-cornerstone.localhost}:127.0.0.1"
+      - "harborfinch.${SELF_HOST_ROOT_DOMAIN:-cornerstone.localhost}:127.0.0.1"
+      - "harborfinch-catering.${SELF_HOST_ROOT_DOMAIN:-cornerstone.localhost}:127.0.0.1"
+    volumes:
+      - ${SELF_HOST_STATE_DIR}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${SELF_HOST_STATE_DIR}/certs:/etc/nginx/certs:ro
+      - ${SELF_HOST_STATE_DIR}/web/staff:/srv/staff:ro
+      - ${SELF_HOST_STATE_DIR}/web/employee:/srv/employee:ro
+      - ${SELF_HOST_STATE_DIR}/clerk-stub/public:/srv/clerk-stub:ro
+    networks:
+      - app
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:58401/nginx-health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 128m
+    pids_limit: 100
+    logging: *default-logging
+
+  postgres:
+    image: docker.io/library/postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    network_mode: "service:nginx"
+    depends_on:
+      - nginx
+    user: "70:70"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,mode=1777
+      - /var/run/postgresql:rw,mode=1777
+    env_file:
+      - ${SELF_HOST_STATE_DIR}/env/postgres.env
+    command:
+      - postgres
+      - -c
+      - listen_addresses=127.0.0.1
+      - -c
+      - port=5432
+      - -c
+      - max_connections=100
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 768m
+    pids_limit: 150
+    logging: *default-logging
+
+  redis:
+    image: docker.io/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    network_mode: "service:nginx"
+    depends_on:
+      - nginx
+    user: "999:999"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,mode=1777
+      - /data:rw,mode=1777
+    command:
+      - redis-server
+      - --bind
+      - 127.0.0.1
+      - --port
+      - "6379"
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "-p", "6379", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 128m
+    pids_limit: 64
+    logging: *default-logging
+
+  staff-api:
+    <<: *api-common
+    depends_on:
+      - nginx
+      - postgres
+      - redis
+    env_file:
+      - ${SELF_HOST_STATE_DIR}/env/staff.env
+    command: ["bundle", "exec", "puma", "-C", "config/puma.rb", "-b", "tcp://127.0.0.1:3110"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:3110/up"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 25s
+    mem_limit: 896m
+    pids_limit: 220
+
+  employee-api:
+    <<: *api-common
+    depends_on:
+      - nginx
+      - postgres
+      - redis
+    env_file:
+      - ${SELF_HOST_STATE_DIR}/env/employee.env
+    command: ["bundle", "exec", "puma", "-C", "config/puma.rb", "-b", "tcp://127.0.0.1:3111"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:3111/up"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 25s
+    mem_limit: 512m
+    pids_limit: 160
+
+  worker:
+    <<: *api-common
+    depends_on:
+      - nginx
+      - postgres
+      - redis
+      - staff-api
+      - employee-api
+    env_file:
+      - ${SELF_HOST_STATE_DIR}/env/worker.env
+    command: ["bundle", "exec", "bin/jobs"]
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa jobs /proc/1/cmdline"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+    mem_limit: 768m
+    pids_limit: 200
+
+volumes:
+  postgres_data:
+  storage_data:
+
+networks:
+  app:
