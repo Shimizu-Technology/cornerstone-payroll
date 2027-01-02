@@ -22,7 +22,6 @@ interface ReprintCheckModalProps {
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   onComplete: () => Promise<void>;
-  onPrintChecks?: () => void;
 }
 
 const reasonExamples = [
@@ -31,7 +30,7 @@ const reasonExamples = [
   'Original check never received',
 ];
 
-export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue', onClose, onComplete, onPrintChecks, returnFocusRef }: ReprintCheckModalProps) {
+export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue', onClose, onComplete, returnFocusRef }: ReprintCheckModalProps) {
   const lost = purpose === 'lost';
   const lostState = lostCheckState(item);
   const [reason, setReason] = useState('');
@@ -101,12 +100,6 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
             <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
               <p className="font-semibold">If check #{item.check_number} was lost or stolen, ask the bank to stop payment on it.</p>
               <p className="mt-1">Payroll can only update its own records. Ask the bank to confirm the status of the check.</p>
-              {lostState.kind === 'no_print_record' && (
-                <div className="mt-2">
-                  <p>Payroll has no record of this check being printed or issued. Was it printed outside Payroll? If it was never printed, use Print checks for the same number.</p>
-                  {onPrintChecks && !readOnly && <Button variant="outline" className="mt-2" disabled={loading} onClick={() => { onClose(); onPrintChecks(); }}>Print checks</Button>}
-                </div>
-              )}
               {lostState.kind === 'replace' && !lostState.handedOver && <p className="mt-2">Payroll has a record of this check being saved for printing or printed. It may already be on paper.</p>}
             </div>
           )}

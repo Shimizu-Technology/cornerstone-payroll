@@ -343,7 +343,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(page.getByRole('button', { name: 'New payment' })).toHaveCount(0);
       await page.goto('/checks-payments?tab=register');
       await expect(page.getByText('Island Freight Demo')).toBeVisible();
-      await expect(page.getByRole('button', { name: /Mark Cleared|Needs Replacement|Lost check/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /Mark cleared|Needs replacement|Lost check/ })).toHaveCount(0);
       await page.goto('/checks-payments?tab=taxes-owed');
       await expect(page.getByText('Payday Dec 31, 2026').first()).toBeVisible();
       await expect(page.getByRole('button', { name: /Prepare|Already paid|Save/ })).toHaveCount(0);

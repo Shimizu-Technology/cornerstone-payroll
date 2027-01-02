@@ -44,6 +44,7 @@ import {
   type PayRunWorkspaceTab,
 } from '@/lib/routes';
 import { hoursSourceLabel } from '@/lib/importSources';
+import { paidInRun } from '@/lib/pay-run-people';
 import { countActivePayrollChecks, parsePayRunId } from '@/lib/pay-run-filters';
 import { inCheckOrderUntilNumbered, payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { parsePositiveRouteId } from '@/lib/route-params';
@@ -232,7 +233,7 @@ export function PayRunWorkspace(): ReactElement {
   const items = [...(payRun.payroll_items || [])].sort((a, b) => (a.employee_name || '').localeCompare(b.employee_name || '') || a.id - b.id);
   const reportableItems = items.filter((item) => item.payroll_included !== false);
   const paycheckItems = inCheckOrderUntilNumbered(items);
-  const navigation = <WorkspaceTabs label="Pay-run workspace sections" tabs={tabs.filter(tab => !(readOnlyMode && readOnlyMode !== 'workspace_access' && tab.id === 'checks')).map(tab => ({ ...tab, href: payRunPath(companyId, payRunId, tab.id, { returnTo }), count: tab.id === 'checks' ? items.filter(item => item.payroll_included !== false && (item.earnings_statement_eligible ?? (Number(item.gross_pay || 0) !== 0 || Number(item.net_pay || 0) !== 0 || Boolean(item.check_number)))).length : undefined }))} />;
+  const navigation = <WorkspaceTabs label="Pay-run workspace sections" tabs={tabs.filter(tab => !(readOnlyMode && readOnlyMode !== 'workspace_access' && tab.id === 'checks')).map(tab => ({ ...tab, href: payRunPath(companyId, payRunId, tab.id, { returnTo }), count: tab.id === 'checks' ? items.filter(paidInRun).length : undefined }))} />;
   const activity = <PayRunActivity companyId={companyId} payRun={payRun} workspaceReturnTo={returnTo} />;
   const isPracticeRehearsal = activeCompany?.id === companyId && !activeCompany.demo && (activeCompany.test_workspace ?? activeCompany.payroll_environment === 'migration_rehearsal');
   const checks = <PayRunChecks readOnly={readOnlyMode === 'workspace_access'} companyId={companyId} payRun={payRun} items={paycheckItems} returnTo={currentPath} workspaceReturnTo={returnTo} onChanged={handleChecksChange} isRehearsal={isPracticeRehearsal} />;
@@ -297,13 +298,13 @@ function PayRunOverview({ companyId, payRun, items, returnTo, workspaceReturnTo,
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.7fr)]">
         <Card>
-          <CardHeader className="flex-row items-center justify-between gap-4"><div><CardTitle>{recordsTitle}</CardTitle><p className="mt-2 text-sm text-neutral-500">{recordsDescription}</p></div>{!readOnly && <Link className="text-sm font-bold text-primary-700 hover:text-primary-900" to={payRunPath(companyId, payRun.id, 'work', { returnTo })}>Process payroll</Link>}</CardHeader>
+          <CardHeader className="flex flex-row items-center justify-between gap-4"><div><CardTitle>{recordsTitle}</CardTitle><p className="mt-2 text-sm text-neutral-500">{recordsDescription}</p></div>{!readOnly && <Link className="text-sm font-bold text-primary-700 hover:text-primary-900" to={payRunPath(companyId, payRun.id, 'work', { returnTo })}>Process payroll</Link>}</CardHeader>
           <CardContent className="p-0">
             {items.length ? <div className="divide-y divide-neutral-100">{items.slice(0, 10).map((item) => <div key={item.id} className="grid gap-4 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:px-6"><div><Link className="font-semibold text-neutral-950 hover:text-primary-800" to={employeePath(companyId, item.employee_id, 'overview', { returnTo })}>{item.employee_name}</Link><p className="mt-2 text-xs text-neutral-600"><span className="capitalize">{item.employment_type}</span> · {hoursSourceLabel(item.import_source || item.timekeeping_source)}</p></div><div className="flex items-center gap-4"><div className="text-right"><p className="font-semibold text-neutral-950">{formatCurrency(Number(item.net_pay || 0))}</p><p className="text-xs text-neutral-600">{formatCurrency(Number(item.gross_pay || 0))} gross</p></div>{(!readOnly || readOnlyMode === 'workspace_access') && <button type="button" aria-label={`Open payroll item for ${item.employee_name}`} className="inline-flex min-h-11 items-center gap-1 rounded-full border border-neutral-300 px-4 text-sm font-bold text-primary-700 hover:border-primary-300 hover:bg-primary-50" onClick={() => setReviewingItem(item)}>Open <ArrowRight className="h-4 w-4" /></button>}</div></div>)}</div> : readOnly ? <div className="px-6 py-10 text-center text-sm text-neutral-500">No payroll records were preserved for this period.</div> : <WorkspaceEmptyState icon={UsersRound} message="No payroll records have been added to this run yet." actionLabel="Process payroll" actionHref={payRunPath(companyId, payRun.id, 'work', { returnTo: workspaceReturnTo })} />}
           </CardContent>
         </Card>
         <div className="space-y-6">
-          <Card><CardHeader><CardTitle>Run context</CardTitle></CardHeader><CardContent className="space-y-4"><ContextRow label="Pay date" value={formatDate(payRun.pay_date)} /><ContextRow label="Run purpose" value={runPurposeLabels[payRun.run_purpose] || payRun.run_purpose} /><ContextRow label="Base salary" value={payRun.includes_base_salary ? 'Included' : 'Excluded'} /><ContextRow label="Recurring employee setup" value={payRun.includes_recurring_items ? 'Included' : 'Excluded'} /><ContextRow label="Cycle" value={payRun.cycle || 'regular'} /></CardContent></Card>
+          <Card><CardHeader><CardTitle>Run context</CardTitle></CardHeader><CardContent className="space-y-4"><ContextRow label="Pay date" value={formatDate(payRun.pay_date)} /><ContextRow label="Run purpose" value={runPurposeLabels[payRun.run_purpose] || payRun.run_purpose} /><ContextRow label="Regular salaries" value={payRun.includes_base_salary ? 'Included' : 'Left out'} /><ContextRow label="Usual deductions and extras" value={payRun.includes_recurring_items ? 'Included' : 'Left out'} /><ContextRow label="Cycle" value={payRun.cycle || 'regular'} /></CardContent></Card>
           {payRun.notes && <Card className="border-blue-100 bg-blue-50/60"><CardContent className="p-4"><p className="text-xs font-bold text-blue-700">Pay-run notes</p><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-blue-950">{payRun.notes}</p></CardContent></Card>}
         </div>
       </div>
@@ -592,10 +593,10 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
         </Card>
       )}
       <Card>
-        <CardHeader className="flex-row items-start justify-between gap-4">
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 sm:flex-nowrap sm:gap-4">
           <div>
             <CardTitle>Checks and direct deposit</CardTitle>
-            <p className="mt-2 text-sm text-neutral-500">{isRehearsal ? 'Preview VOID-marked rehearsal checks, then print on plain paper or download the PDF. These documents are not payments.' : 'Paper checks and direct-deposit stubs are separate. Printing a stub does not initiate a bank transfer.'}</p>
+            <p className="mt-2 text-sm text-neutral-500">{isRehearsal ? 'Preview VOID-marked rehearsal checks, then print on plain paper or download the PDF. These documents are not payments.' : 'Print paper checks here. Direct deposits are sent from the bank, so printing a stub doesn’t pay anyone.'}</p>
             {printRefreshError && <ActionFeedback retryKey={printRefreshErrorFeedbackAttempt} tone="error" message={printRefreshError} />}
             {mockPreviewError && <ActionFeedback retryKey={mockPreviewErrorFeedbackAttempt} tone="error" message={mockPreviewError} />}
           </div>
@@ -677,7 +678,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
               onChange={(event) => setPaymentCheckDate(event.target.value)}
             />
           </div>
-          <p className="text-sm leading-6 text-neutral-600">Use the actual date Cornerstone will issue these checks. Do not assume or backdate it to the original pay date.</p>
+          <p className="text-sm leading-6 text-neutral-600">Use the day these checks will really be handed out. Do not assume or backdate it to the original pay date.</p>
           <label className="flex items-start gap-2 rounded-xl border border-neutral-200 p-4 text-xs text-neutral-600">
             <input type="checkbox" className="mt-1" checked={paymentConfirmed} onChange={(event) => setPaymentConfirmed(event.target.checked)} />
             I confirm this payroll has not been paid by paper check or bank transfer, and these are the original employee payments—not replacements.

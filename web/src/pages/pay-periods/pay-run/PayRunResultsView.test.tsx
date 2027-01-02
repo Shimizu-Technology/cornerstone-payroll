@@ -53,7 +53,7 @@ it.each([
   const phoneHours = within(phone).getByText('Hours').nextElementSibling!;
   expect(desktopHours.textContent).toBe(expected);
   expect(phoneHours.textContent).toBe(expected);
-  expect(screen.getByRole('row', { name: /Totals \(1\)/ }).textContent).toContain('42.00');
+  expect(screen.getByRole('row', { name: /Totals/ }).textContent).toContain('42.00');
   if (expected === 'Salary') for (const cell of [desktopHours, phoneHours]) {
     const label = within(cell as HTMLElement).getByText('Salary');
     expect(label.className).toContain('text-neutral-600');
@@ -102,7 +102,7 @@ it.each([
     expect(within(hours as HTMLElement).queryByText(expectedSplit) !== null).toBe(split);
   }
   // Display rules must not change the saved register totals.
-  expect(screen.getByRole('row', { name: /Totals \(1\)/ }).textContent).toContain('42.00');
+  expect(screen.getByRole('row', { name: /Totals/ }).textContent).toContain('42.00');
 });
 
 it('flags a new hire whose documents still block approval', (): void => {

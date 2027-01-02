@@ -5,7 +5,7 @@ import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { NonEmployeeChecksPanel } from '@/components/checks/NonEmployeeChecksPanel';
 
 // The pay run's Non-Employee Checks panel against made-up records: a vendor
-// check and, once "Generate FIT Check" is pressed, a FIT deposit draft with
+// check and, once "Make income tax check" is pressed, a FIT deposit draft with
 // no number. Saving its number first asks before the next check number moves.
 // With manualDeposit, a hand-entered Treasurer of Guam deposit draft (no FIT
 // marker) is already listed; with conflictOnSave, saving names the check that

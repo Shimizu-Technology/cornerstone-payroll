@@ -26,7 +26,7 @@ describe('Payroll commit confirmation', () => {
     const confirm = screen.getByRole('button', { name: 'Confirm commit' });
     fireEvent.click(confirm);
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toMatch(/More payroll actions → Roll Back Approval.*Apply Payroll time.*recalculate/i);
+    expect(alert.textContent).toMatch(/More payroll actions → Roll back approval.*Apply Payroll time.*recalculate/i);
     if (code === 'payroll_time_not_authorized') expect(alert.textContent).toMatch(/restore the authorization first/i);
     expect(screen.getByRole('dialog').textContent).not.toMatch(/late-correction plan/i);
     expect(confirm).toHaveProperty('disabled', true);
@@ -41,7 +41,7 @@ describe('Payroll commit confirmation', () => {
     view.rerender(<PayrollCommitDialog {...state} sourceFreshness={{
       applies: true, state: 'stale', code: 'payroll_time_stale', commit_allowed: false, disposition_allowed: false,
     }} />);
-    expect(screen.getByRole('alert').textContent).toContain('More payroll actions → Roll Back Approval');
+    expect(screen.getByRole('alert').textContent).toContain('More payroll actions → Roll back approval');
   });
   describe('time recorded after approval (W-F)', () => {
     const AFTER_APPROVAL = 'Time was recorded for this payroll after it was approved. Unapprove it, recalculate, and approve it again.';

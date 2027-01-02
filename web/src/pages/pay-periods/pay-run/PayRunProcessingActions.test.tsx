@@ -126,21 +126,20 @@ it.each([
   const props = { step, companyId: 1, payPeriod: { id: 2, status, run_purpose: 'regular' }, isDraft: status === 'draft', isCalculated: status === 'calculated', isApproved: status === 'approved', isCommitted: status === 'committed', hasManualHours: true, calculationFailures: [], payrollItems: [{ id: 1 }], standaloneLoanConflicts: [], handleRunPayroll: run, handleApprove: approve, setCommitPeriodId: commit } as unknown as ComponentProps<typeof PayRunStepAction>;
   render(<MemoryRouter><PayRunStepAction {...props} header /><PayRunStepAction {...props} /></MemoryRouter>);
   const actions = screen.getAllByRole(status === 'committed' ? 'link' : 'button', { name: label });
-  expect(actions).toHaveLength(2);
+  // Paychecks is a tab and the header's button already, so the finished step doesn't repeat it.
+  expect(actions).toHaveLength(status === 'committed' ? 1 : 2);
   expect(actions.filter(action => action.classList.contains('bg-primary-700'))).toHaveLength(1);
+  if (status === 'committed') { expect(actions[0].getAttribute('href')).toContain('/checks'); return; }
   const secondary = actions.find(action => !action.classList.contains('bg-primary-700'))!;
-  if (status === 'committed') expect(secondary.getAttribute('href')).toContain('/checks');
-  else {
-    await userEvent.click(secondary);
-    if (status === 'draft') expect(run).toHaveBeenCalledOnce();
-    if (status === 'calculated') expect(approve).toHaveBeenCalledOnce();
-    if (status === 'approved') expect(commit).toHaveBeenCalledWith(2);
-  }
+  await userEvent.click(secondary);
+  if (status === 'draft') expect(run).toHaveBeenCalledOnce();
+  if (status === 'calculated') expect(approve).toHaveBeenCalledOnce();
+  if (status === 'approved') expect(commit).toHaveBeenCalledWith(2);
 });
 
 it('explains a loan conflict beside disabled approval and links to its inputs', () => {
   const props = { step: 'results', companyId: 1, payPeriod: { id: 2, status: 'calculated', run_purpose: 'regular' }, isCalculated: true, calculationFailures: [], payrollItems: [{ id: 1 }], standaloneLoanConflicts: [{ employee_id: 1 }] } as unknown as ComponentProps<typeof PayRunStepAction>;
-  render(<MemoryRouter><PayRunStepAction {...props} /></MemoryRouter>);
+  render(<MemoryRouter><PayRunStepAction {...props} header /><PayRunStepAction {...props} /></MemoryRouter>);
   const approve = screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   expect(screen.getByText(/Clear the standalone one-time deduction/)).toBeTruthy();
@@ -181,8 +180,8 @@ it.each(['approved', 'calculated'] as const)('shows the %s header blocker with a
   const props = { companyId: 1, payRunId: 2, payPeriod: { id: 2, status, run_purpose: 'regular', expected_entries: { outstanding: ['Regular Worker'] } }, isApproved: status === 'approved', isCalculated: status === 'calculated',
     calculationFailures: [], payrollItems: [{ id: 1 }], standaloneLoanConflicts: [] } as unknown as ComponentProps<typeof PayRunProcessingActions>;
   render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
-  expect(screen.getByText('Resolve expected entries: Regular Worker', { exact: false })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Resolve expected entries' }).getAttribute('href')).toContain('#expected-payroll-entries');
+  expect(screen.getByText('1 entry is still to settle: Regular Worker', { exact: false })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Settle what’s missing' }).getAttribute('href')).toContain('#expected-payroll-entries');
   expect(screen.getByRole('button', { name: status === 'approved' ? 'Commit' : 'Approve' })).toHaveProperty('disabled', true);
 });
 
@@ -255,7 +254,7 @@ it('closes the menu and focuses its summary before opening the approval dialog',
   render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
   const summary = screen.getByLabelText('More payroll actions');
   await userEvent.click(summary);
-  await userEvent.click(screen.getByRole('button', { name: 'Roll Back Approval' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Roll back approval' }));
   expect(summary.closest('details')).toHaveProperty('open', false);
   expect(unapprove).toHaveBeenCalledOnce();
 });

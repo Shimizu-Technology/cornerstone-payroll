@@ -4,10 +4,13 @@ import { payRunPath } from '@/lib/routes';
 /** One name for the action everywhere a check is shown. */
 export const LOST_CHECK_LABEL = 'Lost check';
 
-/** What Payroll recorded about this check. Paper can exist outside those records. */
+/**
+ * What Payroll recorded about this check. One with no record of printing is
+ * printed from Print checks; one printed outside Payroll is voided, then reissued.
+ */
 export type LostCheckState =
   | { kind: 'replace'; handedOver: boolean }
-  | { kind: 'no_print_record' }
+  | { kind: 'not_printed' }
   | { kind: 'cleared' }
   | { kind: 'voided' }
   | { kind: 'none' };
@@ -20,13 +23,13 @@ export function lostCheckState(item: LostCheckFields): LostCheckState {
   if (item.reconciliation_status === 'cleared') return { kind: 'cleared' };
   if (item.check_status === 'delivered' || item.reconciliation_status === 'replacement_required') return { kind: 'replace', handedOver: true };
   if (item.check_exposure_recorded || item.check_status === 'printed' || item.check_status === 'prepared') return { kind: 'replace', handedOver: false };
-  return { kind: 'no_print_record' };
+  return { kind: 'not_printed' };
 }
 
-/** A Lost check button shows for every paycheck that has a check to talk about. */
+/** Lost check is offered once there can be paper to lose: saved for printing, printed or handed out. */
 export function offersLostCheck(item: LostCheckFields): boolean {
   const { kind } = lostCheckState(item);
-  return kind === 'replace' || kind === 'no_print_record' || kind === 'cleared';
+  return kind === 'replace' || kind === 'cleared';
 }
 
 /**
@@ -62,5 +65,5 @@ export function payHistoryOffersLostCheck(record: PayHistoryCheck): boolean {
   return record.record_type === 'native'
     && Boolean(record.pay_period_id && record.payroll_item_id && record.check_number)
     && record.payment_delivery_method !== 'direct_deposit'
-    && record.payment_evidence?.status !== 'voided';
+    && (!record.payment_evidence || ['issued', 'printed', 'prepared'].includes(record.payment_evidence.status));
 }

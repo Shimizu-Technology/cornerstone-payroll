@@ -421,7 +421,7 @@ it.each(['commit', 'rollback'] as const)('reports a new %s error from Reports wh
       await user.click(await screen.findByRole('button', { name: 'Confirm commit' }));
     } else {
       await user.click(within(processing).getByLabelText('More payroll actions'));
-      await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+      await user.click(within(processing).getByRole('button', { name: 'Roll back approval' }));
       const dialog = await screen.findByRole('dialog', { name: 'Take back approval?' });
       await user.type(within(dialog).getByRole('textbox'), reason);
       await user.click(within(dialog).getByRole('button', { name: 'Take back approval' }));
@@ -529,7 +529,7 @@ it('does not take back approval when the client review changed behind the window
   const { rerender } = render(view(0));
   const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
   await user.click(within(processing).getByLabelText('More payroll actions'));
-  await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+  await user.click(within(processing).getByRole('button', { name: 'Roll back approval' }));
   const dialog = await screen.findByRole('dialog', { name: 'Take back approval?' });
   // This isn't the answer to the client's request, so their note isn't the reason.
   const reasonField = within(dialog).getByRole('textbox') as HTMLTextAreaElement;
@@ -566,7 +566,7 @@ it('takes back approval when a refresh only spells out what an older answer left
   const { rerender } = render(view(0));
   const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
   await user.click(within(processing).getByLabelText('More payroll actions'));
-  await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+  await user.click(within(processing).getByRole('button', { name: 'Roll back approval' }));
   const dialog = await screen.findByRole('dialog', { name: 'Take back approval?' });
   await user.type(within(dialog).getByRole('textbox'), 'Correct the hours');
   const loads = apiMocks.get.mock.calls.length;
@@ -597,7 +597,7 @@ it.each(['saved', 'refused'] as const)('ignores a late %s answer to taking back 
   const openDialog = async (): Promise<HTMLElement> => {
     const processing = await screen.findByRole('region', { name: 'Payroll processing actions' });
     await user.click(within(processing).getByLabelText('More payroll actions'));
-    await user.click(within(processing).getByRole('button', { name: 'Roll Back Approval' }));
+    await user.click(within(processing).getByRole('button', { name: 'Roll back approval' }));
     return screen.findByRole('dialog', { name: 'Take back approval?' });
   };
   const first = await openDialog();
@@ -1106,7 +1106,7 @@ it.each(['payroll_time_stale', 'payroll_time_not_authorized', 'payroll_source_ch
   expect(screen.queryByText(/Ready to commit the approved payroll/)).toBeNull();
   const link = screen.getByRole('link', { name: /Commit is on hold/i });
   expect(link.getAttribute('href')).toContain('#payroll-source-freshness');
-  expect(document.getElementById('payroll-source-freshness')?.textContent).toContain('More payroll actions → Roll Back Approval');
+  expect(document.getElementById('payroll-source-freshness')?.textContent).toContain('More payroll actions → Roll back approval');
   expect(document.body.textContent).not.toMatch(/late-correction plan/i);
   if (code === 'payroll_time_not_authorized') expect(document.body.textContent).toMatch(/restore the authorization first/i);
   const buttons = screen.getAllByRole('button', { name: 'Commit' });
@@ -1117,7 +1117,7 @@ it.each(['payroll_time_stale', 'payroll_time_not_authorized', 'payroll_source_ch
     fireEvent.click(button);
   }
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Roll Back Approval', hidden: true })).toHaveProperty('disabled', false);
+  expect(screen.getByRole('button', { name: 'Roll back approval', hidden: true })).toHaveProperty('disabled', false);
 });
 
 it('keeps both Commit actions ready after a clean time check and blocks an open confirmation when time changes', async () => {
@@ -1140,7 +1140,7 @@ it('keeps both Commit actions ready after a clean time check and blocks an open 
   } });
   act(() => { window.dispatchEvent(new CustomEvent('payroll:source-freshness-changed')); });
   await waitFor(() => expect(confirm).toHaveProperty('disabled', true));
-  expect(screen.getByRole('dialog').textContent).toContain('More payroll actions → Roll Back Approval');
+  expect(screen.getByRole('dialog').textContent).toContain('More payroll actions → Roll back approval');
 });
 
 it('leads the approved header with the commit step even when time tracking hours were never added', async () => {
@@ -1510,7 +1510,7 @@ it('withdraws approval and refreshes saved setup without asking the user to recr
   fireEvent.click(payRunButton('Refresh current setup'));
   const dialog = screen.getByRole('dialog');
   expect(within(dialog).getByText(/Existing approval and client review will be withdrawn/)).toBeTruthy();
-  fireEvent.click(within(dialog).getByLabelText('Include recurring employee setup'));
+  fireEvent.click(within(dialog).getByLabelText('Include everyone’s usual deductions and extras'));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh and recalculate' }));
   await waitFor(() => expect(apiMocks.refreshSetup).toHaveBeenCalledWith(12, { includes_recurring_items: true, includes_base_salary: false }));
   expect(await findPayRunButton('Recalculate')).toBeTruthy();
@@ -1643,7 +1643,7 @@ it('clears a previous refresh success while a new request is pending and keeps a
   apiMocks.refreshSetup.mockImplementationOnce(() => new Promise((_resolve, failure) => { reject = failure; }));
   fireEvent.click(payRunButton('Refresh current setup'));
   const dialog = screen.getByRole('dialog');
-  fireEvent.click(within(dialog).getByLabelText('Include recurring employee setup'));
+  fireEvent.click(within(dialog).getByLabelText('Include everyone’s usual deductions and extras'));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh and recalculate' }));
   expect(screen.queryByText(/Current setup applied to the saved employees and inputs/)).toBeNull();
   expect((within(dialog).getByRole('button', { name: 'Refreshing…' }) as HTMLButtonElement).disabled).toBe(true);
@@ -2400,7 +2400,7 @@ it.each(['draft', 'calculated', 'approved'] as const)('requires fresh coverage a
   apiMocks.refreshSetup.mockResolvedValue({ pay_period: { ...period, status: 'calculated' }, results: { success: [{ employee_id: 30 }], skipped: [], errors: [] } });
   render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={period} />} /></Routes></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: 'Refresh current setup' }));
-  fireEvent.click(screen.getByLabelText('Include recurring employee setup'));
+  fireEvent.click(screen.getByLabelText('Include everyone’s usual deductions and extras'));
   fireEvent.click(payRunButton('Refresh and recalculate'));
   let dialog = screen.getByRole('dialog', { name: 'Calculate without time tracking hours?' });
   let confirm = within(dialog).getByRole('button', { name: 'Calculate without imported hours' }) as HTMLButtonElement;
@@ -2525,16 +2525,16 @@ it('reveals actual withholding and FICA fields in phone tax detail', async () =>
 
 it('uses the singular saved employee record count', async () => {
   await renderLoanWorksheet('calculated');
-  expect(screen.getByText('1 employee record · Review saved pay')).toBeTruthy();
+  expect(screen.getByText('1 person paid · Review saved pay')).toBeTruthy();
 });
 
 it('opens the completed Hours step from a blocking loan approval reason', async () => {
   await renderLoanWorksheet('calculated', undefined, 0, undefined, 300, 0);
   const hours = document.getElementById('payroll-hours') as HTMLDetailsElement;
   hours.open = false;
-  const results = document.getElementById('payroll-results')!;
-  expect((within(results).getByRole('button', { name: 'Approve', hidden: true }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(within(results).getByRole('link', { name: 'Review loan inputs', hidden: true }));
+  // Said once, beside the one Approve button.
+  expect((screen.getByRole('button', { name: 'Approve', hidden: true }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getAllByRole('link', { name: 'Review loan inputs', hidden: true })[0]);
   expect(hours.open).toBe(true);
   expect(document.activeElement?.id).toBe('payroll-loan-inputs');
 });

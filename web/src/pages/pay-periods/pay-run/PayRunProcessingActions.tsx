@@ -142,7 +142,7 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
         {hasLinkedAireRecord && <Button variant="outline" onClick={() => setAireRecordsOpen(true)}>View linked time record</Button>}
         {showMenuPayDate && <>
           {canLinkAireRecord && !hasLinkedAireRecord && <Button variant="outline" onClick={openHours}>Link time tracking record</Button>}
-          <Button variant="outline" onClick={openPayDateCorrection}>Correct Pay Date</Button>
+          <Button variant="outline" onClick={openPayDateCorrection}>Correct pay date</Button>
         </>}
           {showMenuRecalculate && <PayrollCalculateAction props={props} compact describedBy="payroll-menu-recalculate-reason" />}
           {menuIntakeAdapters.map((adapter) => (
@@ -163,7 +163,7 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
           <Button className="w-full" variant="outline" disabled={processing || savedImportReloadRequired || hasStagedWorksheetChanges} title={hasStagedWorksheetChanges ? 'Calculate your worksheet edits first so they are saved.' : undefined} onClick={() => { setRefreshRecurring(payPeriod.includes_recurring_items); setRefreshBaseSalary(payPeriod.includes_base_salary); setRefreshSetupOpen(true); }}>Refresh current setup</Button>
           {hasStagedWorksheetChanges && <p className="mt-1 text-xs text-neutral-600">Calculate your worksheet edits first, then refresh current setup.</p>}
         </div>}
-        {isApproved && <Button data-payroll-unapprove variant="outline" loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={() => void unapprove()} disabled={processing || savedImportReloadRequired}>Roll Back Approval</Button>}
+        {isApproved && <Button data-payroll-unapprove variant="outline" loading={processing && processingAction === 'unapprove'} loadingLabel="Unapproving…" onClick={() => void unapprove()} disabled={processing || savedImportReloadRequired}>Roll back approval</Button>}
         {showMenuCorrections && <Link className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 px-4 text-sm font-semibold text-neutral-700" to={route('activity', '#payroll-corrections')}>Payroll corrections</Link>}
       </div>
     </details>}
@@ -186,7 +186,7 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
   const reason = financialReason || staleReason || (calculationFailures.length ? 'Resolve the employee calculation errors and calculate again before approval' : !payrollItems.length ? 'Enter pay for at least one employee before approval'
     : standaloneLoanConflicts.length ? 'Clear the standalone one-time deduction and use the linked loan repayment, then recalculate'
     : hasPendingCalculationChanges ? 'Recalculate the staged payroll changes before approval' : undefined);
-  const expectedReason = payPeriod.ineligible_workers?.length ? 'Resolve ineligible workers: ' + payPeriod.ineligible_workers.map(worker => worker.reason).join('; ') : payPeriod.expected_entries?.outstanding.length ? 'Resolve expected entries: ' + payPeriod.expected_entries.outstanding.join('; ') : undefined;
+  const expectedReason = payPeriod.ineligible_workers?.length ? 'Resolve ineligible workers: ' + payPeriod.ineligible_workers.map(worker => worker.reason).join('; ') : payPeriod.expected_entries?.outstanding.length ? `${payPeriod.expected_entries.outstanding.length === 1 ? '1 entry is' : `${payPeriod.expected_entries.outstanding.length} entries are`} still to settle: ` + payPeriod.expected_entries.outstanding.join('; ') : undefined;
   const approvalReason = expectedReason || reason;
   const clientCommitReason = payrollClientCommitReason(payPeriod);
   // Approving also sends the preview when the client must approve it.
@@ -195,7 +195,7 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
   const commitReason = props.sourceHold || expectedReason || financialReason || clientCommitReason || staleReason || (payPeriod.parallel_run ? 'Parallel comparison · cannot commit.' : !isApproved ? 'Approve the reviewed payroll before commitment.' : undefined);
   const fixTarget = props.sourceHold && step === 'commit' ? ['payroll-source-freshness', 'Review time check']
     : expectedReason
-    ? payPeriod.ineligible_workers?.length ? ['payroll-ineligible-workers', 'Review ineligible workers'] : ['expected-payroll-entries', 'Resolve expected entries']
+    ? payPeriod.ineligible_workers?.length ? ['payroll-ineligible-workers', 'Review ineligible workers'] : ['expected-payroll-entries', 'Settle what’s missing']
     : financialReason ? savedImportReloadRequired ? ['payroll-feedback', 'Review saved payroll'] : ['payroll-blockers', 'Review payroll requirements']
     : clientCommitReason && step === 'commit' ? ['payroll-client-review', 'See the client approval status']
     : calculationFailures.length ? ['payroll-feedback', 'Review payroll errors']
@@ -226,6 +226,8 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
     {payPeriod.time_tracking?.connected_payroll?.enabled === false && <p role="status" className="text-sm">Connected payroll is paused. You can enter manual hours and calculate payroll.</p>}
     {(!header || !reviewConnection || (primarySource && primarySource !== 'connected_app')) && (isDraft || isCalculated) && <PayrollCalculateAction props={props} primary={header && !primaryFile && !reviewPrimaryConnection && (!needsHours || Boolean(primarySource && primarySource !== 'connected_app'))} describedBy={header ? undefined : 'hours-required-reason'} />}
   </div>;
+  // The header already has Paychecks, and says why Approve has to wait.
+  if (step === 'results' && !header && (isCommitted || (isCalculated && approvalReason))) return null;
   if (step === 'results') return isCalculated ? <div className={header ? 'contents' : undefined}><Button variant={variant} loading={approving} loadingLabel={sendsToClient ? 'Approving and sending…' : 'Approving…'} onClick={handleApprove} disabled={processing || financialActionsHeld || !!standaloneLoanConflicts.length || !!approvalReason} title={approvalReason} aria-describedby={approvalReason ? `${header ? 'header-' : ''}approval-required-reason` : undefined}>{sendsToClient ? 'Approve and send to client' : 'Approve'}</Button><BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={approving}>{sendsToClient ? 'Approving payroll and sending it to the client…' : 'Approving payroll…'}</BusyStatus>{approvalReason && visibleReason(approvalReason, 'approval')}</div> : isCommitted ? header && onChecksTab ? null : <Link className={`inline-flex min-h-11 items-center justify-center rounded-full px-4 text-sm font-semibold ${header ? 'bg-primary-700 text-white' : 'border border-neutral-300 text-neutral-700 hover:bg-neutral-50'}`} to={payRunPath(props.companyId, payPeriod.id, 'checks', { returnTo: props.returnTo })}>Paychecks</Link> : isDraft ? <Button disabled variant="outline" title="Calculate payroll before reviewing employee results">Review results</Button> : null;
   const commitUnavailable = !!props.sourceHold || !!clientCommitReason || !!expectedReason || !isApproved
     || financialActionsHeld || payPeriod.parallel_run || props.isVoided || staleCalculation;

@@ -25,7 +25,7 @@ import { LOST_CHECK_LABEL, paycheckPath } from './lostCheck';
 // server files a printed check that isn't issued yet under prepared
 // (CheckReconciliationStatus), so the labels say so.
 const STATUS_FILTERS: Array<{ value: CheckPaymentStatus; label: string }> = [
-  { value: 'unprepared', label: 'Draft, not saved for printing' },
+  { value: 'unprepared', label: 'Not printed yet' },
   { value: 'prepared', label: 'Saved or printed, not issued' },
   { value: 'issued', label: 'Paid or issued, not cleared' },
   { value: 'cleared', label: 'Cleared' },
@@ -84,10 +84,31 @@ function rowPath(row: CheckRegisterRow, companyId: number | null, lost = false):
   return paycheckPath(companyId, row.pay_period_id, row.source_id, { lost });
 }
 
-// Lost check goes with every paycheck that has a number and isn't voided. The
-// Paychecks tab then says what can be done: reissue, or why not yet.
+// Lost check goes with a paycheck once there can be paper to lose: saved for
+// printing, printed or handed out. Before that its next step is to print it.
 function offersLostCheck(row: CheckRegisterRow): boolean {
-  return row.source_type === 'payroll_item' && Boolean(row.check_number) && row.status !== 'voided' && row.status !== 'not_reconcilable';
+  return row.source_type === 'payroll_item' && Boolean(row.check_number) && row.status !== 'voided' && row.status !== 'not_reconcilable'
+    && !isUnprinted(row);
+}
+
+// A paycheck nobody has saved for printing, printed or handed out. One whose
+// number was in a print file that is out of date may still have paper.
+function isUnprinted(row: CheckRegisterRow): boolean {
+  return row.source_type === 'payroll_item' && row.status === 'unprepared' && !row.check_exposure_recorded && (row.issue_state ?? (row.issued_on ? 'issued' : 'planned')) === 'planned';
+}
+
+interface PassedPayday { payPeriodId: number; payday: string; count: number }
+
+// Paydays that have gone by with paychecks nobody printed, oldest first.
+function passedPaydays(rows: CheckRegisterRow[], today: string): PassedPayday[] {
+  const found = new Map<number, PassedPayday>();
+  for (const row of rows) {
+    if (!isUnprinted(row) || !row.committed_payroll || !row.pay_period_id || row.register_date >= today) continue;
+    const payday = found.get(row.pay_period_id);
+    if (payday) payday.count += 1;
+    else found.set(row.pay_period_id, { payPeriodId: row.pay_period_id, payday: row.register_date, count: 1 });
+  }
+  return [...found.values()].sort((a, b) => a.payday.localeCompare(b.payday));
 }
 
 export function CheckRegister({ companyId, readOnly = false, refreshVersion }: CheckRegisterProps) {
@@ -203,6 +224,8 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
 
   const rows = useMemo(() => register?.rows ?? [], [register]);
   const pagination = register?.pagination;
+  const passed = useMemo(() => passedPaydays(rows, defaultTo), [rows, defaultTo]);
+  const passedCount = passed.reduce((sum, payday) => sum + payday.count, 0);
   // Every check handed out and not cleared, however old: the ones to chase.
   const showingOutstanding = status === 'issued' && !from && !to && !source && !search.trim();
   const showOutstanding = (on: boolean) => {
@@ -220,8 +243,9 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
     <Card className="overflow-hidden">
       <section aria-label="Check totals" className="border-b border-neutral-200 p-4 text-sm sm:p-6">
         <p className="mb-2 text-neutral-700">{register ? `Checks dated ${datesCovered(register)}`.replace('dated on any', 'on any') : 'Loading the totals…'}</p>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {/* The checks "Outstanding checks, any date" lists. The server's own outstanding count also has the ones not handed out yet. */}
+          <Summary label="Not printed yet" value={register ? register.summary.by_status.unprepared?.count ?? 0 : undefined} />
           <Summary label="Outstanding" value={register ? register.summary.by_status.issued?.count ?? 0 : undefined} />
           <Summary label="Cleared" value={register?.summary.reconciled_count} />
           <Summary label="Needs action" value={register?.summary.action_required_count} tone="danger" />
@@ -274,7 +298,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
         {register && (
           <p className="text-sm text-neutral-700" aria-live="polite">
             {register.summary.count} check{register.summary.count === 1 ? '' : 's'} {datesCovered(register)} · <span className="font-semibold text-neutral-900">{formatCurrency(register.summary.active_amount ?? register.summary.amount)}</span> total
-            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}.{status ? '' : ' Includes checks not issued yet and checks needing replacement.'}
+            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}.{status ? '' : ' This counts every check in the list, printed or not.'}
           </p>
         )}
 
@@ -300,10 +324,23 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
           <div className="space-y-2 rounded-xl border border-dashed border-neutral-300 px-4 py-8 text-center text-sm text-neutral-500"><p>{query || status || source ? 'No checks match these filters' : 'No paper checks'}{register ? ` ${datesCovered(register)}` : ''}.</p>
             {!allDates && <Button size="sm" variant="outline" onClick={() => { setFrom(''); setTo(''); setPage(1); }}>Search all dates</Button>}
             <PaychecksPointer companyId={companyId} /></div>
-        ) : (
+        ) : (<>
+          {companyId && passedCount > 0 && (
+            <section aria-label="Paydays that have passed" className="rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm leading-6 text-warning-900">
+              <p className="font-semibold">{passedCount === 1 ? '1 paycheck' : `${passedCount} paychecks`}{pagination && pagination.total_pages > 1 ? ' on this page' : ''} {passedCount === 1 ? 'isn’t' : 'aren’t'} printed yet, and payday has passed.</p>
+              <p>Were these people already paid? Open the payday to {readOnly ? 'see its checks' : 'record the checks as issued, or to print them'}.</p>
+              <ul className="mt-1 flex flex-wrap gap-x-4">
+                {passed.map((payday) => <li key={payday.payPeriodId}>
+                  <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2" to={payRunPath(companyId, payday.payPeriodId, 'checks')}>{formatDate(payday.payday)} ({payday.count})</Link>
+                </li>)}
+              </ul>
+            </section>
+          )}
           <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
             {rows.map((row) => {
-              const issue = issueLine(row);
+              const notPrinted = isUnprinted(row);
+              // Its tag already says it isn't printed, so the line beside it would only repeat that.
+              const issue = notPrinted ? null : issueLine(row);
               // A voided check that never went out has nothing for the middle
               // column: on a phone, an empty cell would double the gap; on a
               // wide screen it keeps the columns lined up.
@@ -312,7 +349,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
               const printPath = !readOnly && companyId && row.pay_period_id && row.committed_payroll &&
                 row.source_type === 'payroll_item' && row.issue_state === 'planned' &&
                 (row.status === 'unprepared' || row.status === 'prepared')
-                ? payRunPath(companyId, row.pay_period_id, 'checks') : null;
+                ? rowPath(row, companyId) : null;
               const lostPath = !readOnly && offersLostCheck(row) ? rowPath(row, companyId, true) : null;
               return (
               <div key={`${row.source_type}-${row.source_id}`}
@@ -324,7 +361,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                   <div className="flex flex-wrap items-center gap-2">
                     {row.number_release ? <ReleasedCheckNumber history={row.number_release} />
                       : <span className="font-mono text-sm font-semibold text-neutral-900">{row.check_number ? `#${row.check_number}` : 'No number'}</span>}
-                    <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
+                    <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{notPrinted ? 'Not printed yet' : row.status === 'unprepared' && row.check_exposure_recorded && row.issue_state === 'planned' ? 'Not recorded as printed' : PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
                     {row.status === 'not_reconcilable' && <Badge variant="outline" wrap>{NOT_RECONCILABLE}</Badge>}
                     {row.issued_outside_app && row.status !== 'not_reconcilable' && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}
                     <Badge variant="outline">{sourceLabel(row)}</Badge>
@@ -335,32 +372,30 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                       : row.payee}
                   </p>
                   <p className="mt-2 text-sm text-neutral-500">
-                    {formatCurrency(row.amount)} · Register date {formatDate(row.register_date) || '—'}
+                    {formatCurrency(row.amount)} · Dated {formatDate(row.register_date) || '—'}
                     {row.previous_check_numbers.length > 0 ? ` · Replaces ${row.previous_check_numbers.map((number) => `#${number}`).join(', ')}` : ''}
                   </p>
-                  {printPath && <p className="mt-1 text-sm text-neutral-700">
-                    This check hasn’t printed yet. <Link className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline" to={printPath}>Print from this payday’s Paychecks</Link>.
-                  </p>}
                 </div>
                 <div className={`text-sm leading-6 text-neutral-600${hasDetails ? '' : ' hidden lg:block'}`} data-testid={hasDetails ? undefined : 'register-row-no-details'}>
                   {issue && <p>{issue}</p>}
                   {row.issuance_reference && <p>Issue reference: {row.issuance_reference}</p>}
                   {row.latest_reconciliation_event && (
                     <p>
-                      Latest evidence: {row.latest_reconciliation_event.event_type.replaceAll('_', ' ')} on {formatDate(row.latest_reconciliation_event.effective_on)}
+                      Last recorded: {row.latest_reconciliation_event.event_type.replaceAll('_', ' ')} on {formatDate(row.latest_reconciliation_event.effective_on)}
                       {row.latest_reconciliation_event.evidence_reference ? ` · ${row.latest_reconciliation_event.evidence_reference}` : ''}
                     </p>
                   )}
                   {row.latest_reconciliation_event?.reason && <p className="text-danger-700">{row.latest_reconciliation_event.reason}</p>}
                 </div>
                 <div className="grid grid-cols-2 gap-2 lg:flex lg:justify-end">
+                  {printPath && <Button size="sm" variant="outline" aria-label={`Print check #${row.check_number} for ${row.payee} from its payday`} onClick={() => navigate(printPath)}>Print</Button>}
                   {!readOnly && row.status === 'issued' && (
                     <>
-                      <Button size="sm" onClick={() => openAction(row, 'cleared')}>Mark Cleared</Button>
-                      <Button size="sm" variant="outline" onClick={() => openAction(row, 'replacement_required')}>Needs Replacement</Button>
+                      <Button size="sm" onClick={() => openAction(row, 'cleared')}>Mark cleared</Button>
+                      <Button size="sm" variant="outline" onClick={() => openAction(row, 'replacement_required')}>Needs replacement</Button>
                     </>
                   )}
-                  {!readOnly && row.status === 'cleared' && <Button size="sm" variant="outline" onClick={() => openAction(row, 'clearing_reversed')}>Correct Clearing</Button>}
+                  {!readOnly && row.status === 'cleared' && <Button size="sm" variant="outline" onClick={() => openAction(row, 'clearing_reversed')}>Correct clearing</Button>}
                   {lostPath && (
                     <Button size="sm" variant={row.status === 'replacement_required' ? 'primary' : 'outline'} aria-label={`${LOST_CHECK_LABEL} #${row.check_number} for ${row.payee}`} onClick={() => navigate(lostPath)}>{LOST_CHECK_LABEL}</Button>
                   )}
@@ -375,7 +410,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
               );
             })}
           </div>
-        )}
+        </>)}
         {pagination && pagination.total_pages > 1 && (
           <nav aria-label="Check register pages" className="flex items-center justify-between gap-2 text-sm text-neutral-700">
             <Button size="sm" variant="outline" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={loading || pagination.page <= 1}>
@@ -482,7 +517,7 @@ function ReconciliationDialog({ row, action, onClose, onSaved }: { row: CheckReg
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={() => void submit()} disabled={saving || !valid}>{saving ? 'Saving…' : 'Save Evidence'}</Button>
+          <Button onClick={() => void submit()} disabled={saving || !valid}>{saving ? 'Saving…' : 'Save'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

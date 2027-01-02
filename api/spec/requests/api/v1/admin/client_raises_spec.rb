@@ -99,6 +99,71 @@ RSpec.describe "Raises the client asked for", type: :request do
     expect(PortalNotificationEvent.where(event_type: "employee_change_submitted")).to be_empty
   end
 
+  it "counts the raises still to decide in the staff list of pay periods, and only there" do
+    counts = lambda do
+      get "/api/v1/admin/payroll_submission_periods"
+      expect(response).to have_http_status(:ok), response.body
+      data.filter_map { |entry| entry["raises_waiting"] }
+    end
+    expect(counts.call).to eq([])
+    send_files(raise_row(avery, "18.00"), raise_row(blake, "19.00"))
+    expect(counts.call).to eq([ 2 ])
+    approve(choice(row(avery)))
+    expect(counts.call).to eq([ 1 ])
+
+    get "/api/v1/client/payroll_submission_periods"
+    expect(response).to have_http_status(:ok)
+    expect(response.body).not_to include("raises_waiting")
+
+    other = create(:company, organization: org, payroll_intake_source_types: [ "mosa_revel" ])
+    create(:company_assignment, user: staff, company: other)
+    as_staff(staff, other)
+    expect(counts.call).to eq([])
+
+    viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer")
+    worker = create(:user, company: company, organization: org, role: "employee")
+    create(:company_assignment, user: viewer, company: company)
+    [ viewer, worker ].each do |user|
+      as_staff(user)
+      get "/api/v1/admin/payroll_submission_periods"
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    as_staff
+    decline(row(blake), "Not now")
+    expect(counts.call).to eq([])
+  end
+
+  it "names each person whose raise isn't applied on the payroll itself, until staff decide it" do
+    waiting = lambda do |user = staff, target = company|
+      stub_portal_user(Api::V1::Admin::PayPeriodsController, user, target)
+      get "/api/v1/admin/pay_periods/#{run.id}"
+      response.parsed_body.dig("pay_period", "client_raises_waiting")
+    end
+    expect(waiting.call).to eq([])
+    send_files(raise_row(avery, "18.00"), raise_row(blake, "19.00"))
+    period_id = PayrollSubmissionPeriod.sole.id
+    expect(waiting.call).to contain_exactly({ "employee_id" => avery.id, "period_id" => period_id }, { "employee_id" => blake.id, "period_id" => period_id })
+    approve(choice(row(avery)))
+    decline(row(blake), "Not now")
+    expect(waiting.call).to eq([])
+  end
+
+  it "keeps a payroll's waiting raises from clients, employees and other companies" do
+    send_files(raise_row(avery, "18.00"))
+    viewer = create(:user, company: company, organization: org, role: "client", client_access_level: "viewer")
+    worker = create(:user, company: company, organization: org, role: "employee")
+    other = create(:company, organization: org)
+    create(:company_assignment, user: viewer, company: company)
+    create(:company_assignment, user: staff, company: other)
+    [ [ viewer, company ], [ worker, company ], [ staff, other ] ].each do |user, target|
+      stub_portal_user(Api::V1::Admin::PayPeriodsController, user, target)
+      get "/api/v1/admin/pay_periods/#{run.id}"
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(response.body).not_to include("client_raises_waiting")
+    end
+  end
+
   it "approves eleven raises in one press, and pressing again raises nobody twice" do
     people = Array.new(11) { |index| hourly("Worker#{index}", 15) }
     send_files(*people.map { |person| raise_row(person, "17.50") })

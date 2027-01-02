@@ -77,9 +77,10 @@ export function FileRow({ label, document, fallbackName, api, audience, onReplac
 // replacedAt: when the client's next update replaced this one.
 // onReplace: on the files in use, for a client who can send.
 // onEdit: on each change the client can still change; canEdit leaves out one the form no longer has.
+// raisesBelow: the page lists each raise further down, so this only counts them.
 // blankSheets: the blank copies this client can download, under the files.
 // Waiting for the firm to confirm is said once, in the page's Status box.
-export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace, replaceDisabled, onEdit, canEdit, blankSheets }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void; replaceDisabled?: boolean; onEdit?: (index: number) => void; canEdit?: (row: ChangeRow) => boolean; blankSheets?: ReactNode }): ReactElement {
+export function RevisionCard({ revision, api, companyId, audience, descriptor, replacedAt, onReplace, replaceDisabled, onEdit, canEdit, blankSheets, raisesBelow = false }: { revision: SubmissionRevision; api: PayrollSubmissionsApi; companyId?: number | null; audience?: Audience; descriptor?: PayrollIntakeDescriptor | null; replacedAt?: string | null; onReplace?: (role: string, documentId?: number) => void; replaceDisabled?: boolean; onEdit?: (index: number) => void; canEdit?: (row: ChangeRow) => boolean; blankSheets?: ReactNode; raisesBelow?: boolean }): ReactElement {
   const firm = useFirmName();
   const client = audience === 'client';
   const hasLinkableSlot = !descriptor || descriptor.files.some(slot => slot.supports_link);
@@ -97,13 +98,15 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
         : hasLinkableSlot
           ? `${sheet}: not sent.`
           : null;
+  const raises = revision.changes.filter(row => row.kind === 'wage_change');
+  const listed = revision.changes.map((row, index) => ({ row, index })).filter(({ row }) => !raisesBelow || row.kind !== 'wage_change');
   const body = (
     <div className="space-y-3">
       <p className="text-sm text-neutral-700">
         Sent by {revision.submitted_by_name || 'Former portal user'} · {formatGuam(revision.submitted_at)}
         {revision.acknowledged_at
           ? client ? <> · Received by {firm} · {formatGuam(revision.acknowledged_at)}</> : <> · Received by {revision.acknowledged_by_name} · {formatGuam(revision.acknowledged_at)}</>
-          : revision.current && !client ? <> · Not yet confirmed by Cornerstone</> : null}
+          : revision.current && !client ? <> · The client hasn’t been told you have these</> : null}
       </p>
       {workbookSummary && <p className="text-sm text-neutral-700">{workbookSummary}</p>}
       {revision.imported_at && <p className="text-sm font-semibold text-success-800">Imported · {formatGuam(revision.imported_at)}</p>}
@@ -120,7 +123,8 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
       <div>
         <h4 className="text-sm font-semibold text-neutral-900">Changes this period</h4>
         {revision.no_changes && <p className="text-sm text-neutral-700">{client ? 'Nothing else changed.' : 'No changes this period.'}</p>}
-        {revision.changes.length ? <ul className={onEdit ? 'mt-1 divide-y divide-neutral-100 text-sm text-neutral-800' : 'mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-800'}>{revision.changes.map((row, index) => {
+        {raisesBelow && raises.length > 0 && <p className="mt-1 text-sm text-neutral-800"><span className="font-medium">{raises.length === 1 ? '1 raise:' : `${raises.length} raises:`}</span> listed under <a className="font-medium text-primary-800 underline" href="#next-step">Next step</a>.</p>}
+        {listed.length ? <ul className={onEdit ? 'mt-1 divide-y divide-neutral-100 text-sm text-neutral-800' : 'mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-800'}>{listed.map(({ row, index }) => {
           const said = <><span className="font-medium">{row.label}:</span> {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}{row.answer && <RaiseAnswer answer={row.answer} />}</>;
           if (!onEdit) return <li key={index} className="break-words">{said}</li>;
           const who = row.employee_name || row.name;
@@ -130,7 +134,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
               className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-end font-semibold text-primary-800 underline disabled:opacity-50">Edit</button>}
           </li>;
         })}</ul>
-          : !revision.no_changes && <p className="text-sm text-neutral-600">No changes listed{hasAttachedWorkbook || revision.changes_link_url ? '; see the Excel file or link.' : '.'}</p>}
+          : !revision.no_changes && !revision.changes.length && <p className="text-sm text-neutral-600">No changes listed{hasAttachedWorkbook || revision.changes_link_url ? '; see the Excel file or link.' : '.'}</p>}
         {revision.changes_link_url && <p className="mt-1 break-words text-sm"><a className="font-medium text-primary-800 underline" href={revision.changes_link_url} target="_blank" rel="noreferrer noopener">Payroll template link</a></p>}
       </div>
       {revision.notes && <div><h4 className="text-sm font-semibold text-neutral-900">Notes</h4><p className="whitespace-pre-wrap break-words text-sm text-neutral-800">{revision.notes}</p></div>}
@@ -138,7 +142,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
   );
   if (revision.current) {
     return <section aria-labelledby={`revision-${revision.id}`} className="space-y-3">
-      <div className="mb-2 flex flex-wrap items-center gap-2"><h3 id={`revision-${revision.id}`} className="scroll-mt-52 font-semibold text-neutral-950">{client ? `What you sent on ${formatGuam(revision.submitted_at)}` : `What the client sent on ${formatGuam(revision.submitted_at)}`}</h3><Badge variant="info">In use</Badge></div>
+      <div className="mb-2 flex flex-wrap items-center gap-2"><h3 id={`revision-${revision.id}`} className="scroll-mt-52 font-semibold text-neutral-950">{client ? `What you sent on ${formatGuam(revision.submitted_at)}` : `What the client sent on ${formatGuam(revision.submitted_at)}`}</h3><Badge variant="info">{client ? 'In use' : revision.imported_at ? 'Used in payroll' : 'Latest'}</Badge></div>
       {body}
     </section>;
   }

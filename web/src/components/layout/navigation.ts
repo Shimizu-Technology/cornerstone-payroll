@@ -119,6 +119,7 @@ import {
 } from '@/lib/tax-practice';
 import { TAX_INTAKE_PATH } from '@/components/tax/intake/intakeCopy';
 import type { CompanyListItem } from '@/services/api';
+import type { ClientCapability } from '@/hooks/useSelectedCompanyCapability';
 import { coworkerAccessBlock } from '@/lib/coworker-access';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
@@ -289,6 +290,8 @@ export interface NavigationEntry {
   matchesSearch?: (params: URLSearchParams) => boolean;
   /** The phone header's line above the page name, when the scope's own words ("Just you") would be unclear. */
   phoneScopeLabel?: string;
+  /** The page also changes this client's records for people with this grant, so their phone header names the client. */
+  phoneClientCapability?: ClientCapability;
   /** Whether child paths under this entry's path inherit its scope in the phone header. */
   matchPrefix?: boolean;
   /** Found in ⌘K only; the sidebar reaches it through another entry's page. */
@@ -587,6 +590,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'personal',
     // The printer choice is personal; the page also shows the client's check controls.
     phoneScopeLabel: 'Your printer',
+    phoneClientCapability: 'manage_client_check_settings',
     href: () => '/check-settings',
     visible: (ctx) => ctx.hasCapability('use_printer_profiles'),
     icon: Printer,

@@ -6103,6 +6103,8 @@ export type BoundedListParams = { page?: number; per_page?: number };
 
 export interface ClientDocument {
   submission_groups?: { id: number; label: string; submitted_at?: string | null }[];
+  /** Staff lists only: a payroll was built from this file, so it can't be deleted. */
+  used_in_payroll?: boolean;
   reviewed_at?: string | null;
   reviewed_by_id?: number | null;
   id: number;

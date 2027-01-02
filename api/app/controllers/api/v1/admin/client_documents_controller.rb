@@ -7,7 +7,7 @@ module Api
         include PortalDocumentTracking
         include SheetPreviewResponse
         include ClientDocumentUploadRateLimit
-        rescue_from ClientDocument::SharedForReview, ClientDocument::RetainedEvidenceError do |error|
+        rescue_from ClientDocument::SharedForReview, ClientDocument::RetainedEvidenceError, ClientDocument::UsedInPayroll do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         rescue_from ClientDocumentScanner::Blocked do |error|
@@ -19,7 +19,7 @@ module Api
 
         def index
           documents = ClientDocument.where(company_id: current_company_id)
-                                    .includes(:employee, :uploaded_by, payroll_submission_documents: { submission: :period })
+                                    .includes(:employee, :uploaded_by, payroll_submission_documents: { submission: [ :period, { submission_imports: :payroll_import } ] })
                                     .recent_first
 
           if params[:search].present?
@@ -196,6 +196,7 @@ module Api
         def serialize_document(document)
           {
             submission_groups: document.submission_groups,
+            used_in_payroll: document.used_in_payroll?,
             id: document.id,
             title: document.title,
             category: document.category,

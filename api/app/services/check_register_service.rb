@@ -75,7 +75,7 @@ class CheckRegisterService
       .includes(:employee, :pay_period, { check_events: :user }, { check_reconciliation_events: :recorded_by })
       .to_a
     histories = CheckNumberReleaseHistory.for_items(items, company_id: company.id)
-    items.filter_map do |item|
+    rows = items.filter_map do |item|
       history = histories[item.id]
       next if item.check_number.in?([ nil, "" ]) && !history
 
@@ -86,6 +86,21 @@ class CheckRegisterService
       end
       row
     end
+    status.nil? || status == "unprepared" ? mark_recorded_exposure(rows, items) : rows
+  end
+
+  # An unprepared paycheck whose number was printed or saved for printing
+  # before may have paper somewhere, so the page never calls it unprinted.
+  def mark_recorded_exposure(rows, items)
+    unprepared = rows.select { |row| row[:status] == "unprepared" }
+    return rows if unprepared.empty?
+
+    checks = items.index_by(&:id).slice(*unprepared.pluck(:source_id))
+    packaged_numbers = CheckExposureHistory.packaged_numbers(company_id: company.id, checks: checks.values)
+    unprepared.each do |row|
+      row[:check_exposure_recorded] = CheckExposureHistory.paycheck_recorded?(checks.fetch(row[:source_id]), packaged_numbers:)
+    end
+    rows
   end
 
   def non_employee_rows
