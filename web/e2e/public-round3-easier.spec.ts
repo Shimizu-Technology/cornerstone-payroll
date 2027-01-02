@@ -66,7 +66,8 @@ const openPeriod = {
   label: '', accepts_files: true, status_changed_at: null, schedule_note: '', thread_id: null, allowed_actions: ['submit', 'message'], drafts: [], history: [],
   pay_date_expected: false, client_payroll_status: 'preparing', ref: '10', id: 10, start_date: '2026-12-14', end_date: '2026-12-27', pay_date: '2027-01-02',
   opens_on: '2026-12-27', status: 'waiting_for_files', status_label: 'Waiting for files', client_state: 'waiting_for_files', open_for_files: true,
-  current_revision: null, last_submitted_at: null, submissions: [],
+  current_revision: null, last_submitted_at: null, submissions: [], firm_schedule: {
+    files_due_on: '2026-12-28', approval_due_on: '2026-12-30', pay_date: '2027-01-02', files_due_overridden: false, approval_due_overridden: false, warnings: [] },
   standing_changes: [{ kind: 'owner_pay', standing_change_id: 1, employee_id: 3, employee_name: 'Olive Owner' }],
 };
 
@@ -208,6 +209,15 @@ for (const viewport of VIEWPORTS) {
       await shot(page, 'search-same-every-payday');
       await page.keyboard.press('Enter');
       await expect(page).toHaveURL(/\/messages/);
+      await expect(page.getByText('Please set this up so it repeats every payday.')).toBeVisible();
+      // From Messages itself, with the last message thrown away.
+      await page.goto('/app');
+      await page.evaluate(() => sessionStorage.clear());
+      await page.goto('/messages');
+      await expect(page.getByRole('heading', { name: 'Portal Messages' })).toBeVisible();
+      await expect(page.getByText('Please set this up so it repeats every payday.')).toHaveCount(0);
+      await find(page, 'same every payday');
+      await page.keyboard.press('Enter');
       await expect(page.getByText('Please set this up so it repeats every payday.')).toBeVisible();
     });
 

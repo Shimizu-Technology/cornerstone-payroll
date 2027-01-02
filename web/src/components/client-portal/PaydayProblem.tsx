@@ -23,11 +23,12 @@ export function PaydayProblem({ payday, person, threadId = null, conversationKno
   threadId?: number | null;
   /** False while the payday's conversation is still being looked up, so the message lands in it. */
   conversationKnown?: boolean;
+  /** For the button only, which lines its text up with the page. */
   className?: string;
 }): ReactElement | null {
   const blocked = useMessageFirmBlock();
   const write = useMessageAboutPayday(threadId);
-  if (blocked) return person ? null : <WhoToCall question="Something wrong with this payday?" className={className} />;
+  if (blocked) return person ? null : <WhoToCall question="Something wrong with this payday?" />;
   return (
     <Button type="button" variant="ghost" size="sm" disabled={!conversationKnown}
       className={cn('h-auto min-h-11 whitespace-normal px-3 text-left text-primary-800 underline underline-offset-4', className)}

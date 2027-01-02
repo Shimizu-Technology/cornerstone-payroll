@@ -469,7 +469,7 @@ function PayrollItemRow({ item, optionalColumns, problem }: PayrollItemRowProps)
     <TableRow>
       <TableCell stickyLeft className={cn(NAME_COLUMN, 'whitespace-normal!')}>
         <div>
-          <p className="font-medium text-gray-900">{item.employee_name}</p>
+          <p className="font-medium text-gray-900 [overflow-wrap:anywhere]">{item.employee_name}</p>
           {item.pay_stub_available && <ClientPayStubButton itemId={item.id} employeeName={item.employee_name} compact />}
           <p className="text-xs text-gray-600">{personLine(item)}</p>
           {problem && <div className="-ml-3">{problem}</div>}

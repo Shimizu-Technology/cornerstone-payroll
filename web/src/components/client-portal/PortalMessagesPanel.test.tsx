@@ -90,6 +90,19 @@ it('opens a new message with the question another page sent here, once', async (
   expect(screen.queryByDisplayValue('Which day should we send our payroll files?')).toBeNull();
 });
 
+it('opens a new message picked in Find while Messages is already open, and keeps it as the address changes', async () => {
+  api.list.mockResolvedValue({ data: [thread(2, 'Payroll question')] });
+  api.get.mockResolvedValue({ data: thread(2, 'Payroll question') });
+  let go: ReturnType<typeof useNavigate> = () => {};
+  const Go = (): null => { go = useNavigate(); return null; };
+  render(<MemoryRouter initialEntries={['/messages']}><Go /><PortalMessagesPanel api={api} documents={[]} audienceLabel="client" description="Client messages" /></MemoryRouter>);
+  await screen.findAllByText('Payroll question');
+  act(() => { go('/messages?compose=1', { state: offerDraft('5:2:new', { subject: 'Same every payday', body: 'Please set this up so it repeats every payday.' }) }); });
+  const message = await screen.findByDisplayValue('Please set this up so it repeats every payday.');
+  act(() => { go('/messages?compose=1&conversations=open', { replace: true }); });
+  expect(screen.getByDisplayValue('Please set this up so it repeats every payday.')).toBe(message);
+});
+
 it('clears revoked conversations, blocks sending, and lets the operator refresh access', async () => {
   api.list.mockResolvedValue({ data: [thread(2, 'Former client conversation')] });
   api.get.mockResolvedValue({ data: thread(2, 'Former client conversation') });

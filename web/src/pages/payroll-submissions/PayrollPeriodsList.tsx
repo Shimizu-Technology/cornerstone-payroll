@@ -58,7 +58,7 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
         <p className="text-sm text-neutral-600">{derived ? 'Periods follow the pay schedule.' : `Periods are the pay periods ${firm} has set up.`} {audience === 'client' ? (canSend ? 'A period opens for files on its last day.' : 'Open a period to review its files or jump to its conversation in Messages.') : 'Change the schedule in Pay Schedule settings.'}</p>
         {/* Firm tools off: the firm's send-by and approve-by days aren't in the app. Say so, and how to ask. */}
         {audience === 'client' && rows && rows.length > 0 && !rows.some(row => row.firm_schedule) && <NoSendByDaysNote />}
-        {audience === 'client' && rows && rows.length > 0 && <FilesReminderNote email={filesDueEmail} />}
+        {audience === 'client' && rows && rows.length > 0 && <FilesReminderNote email={filesDueEmail} hasDueDate={rows.some(row => Boolean(row.firm_schedule?.files_due_on))} />}
         {audience === 'staff' && company && !files.on && <div role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm text-warning-950">
           <p className="font-semibold">This client can’t send payroll files here yet</p>
           <ul className="mt-1 list-disc space-y-1 pl-5">{files.missing.map(step => <li key={step}>{step}</li>)}</ul>

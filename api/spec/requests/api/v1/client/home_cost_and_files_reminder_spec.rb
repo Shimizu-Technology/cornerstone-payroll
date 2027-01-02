@@ -15,9 +15,9 @@ RSpec.describe "Client home cost and files reminder", type: :request do
   let!(:manager) { client_login("user_cost_manager") }
   let!(:viewer) { client_login("user_cost_viewer", access_level: "viewer") }
 
-  def client_login(clerk_id, access_level: "manager", at: company)
+  def client_login(clerk_id, access_level: "manager", at: company, email: "#{clerk_id}@example.test")
     create(:user, company: at, organization: at.organization, role: :client, clerk_id: clerk_id, client_access_level: access_level,
-      email: "#{clerk_id}@example.test").tap { |user| CompanyAssignment.create!(user: user, company: at) }
+      email: email).tap { |user| CompanyAssignment.create!(user: user, company: at) }
   end
 
   def read(path, user, at: company)
@@ -121,6 +121,24 @@ RSpec.describe "Client home cost and files reminder", type: :request do
       mailed = sent.flat_map { |payload| Array(payload[:to]) }
       expect(mailed).to include(manager.email)
       expect(mailed).not_to include(viewer.email)
+    end
+
+    it "says off to a view-only login that shares a mailbox with a manager" do
+      manager.update!(email: "kai.owner@gmail.com")
+      viewer.update!(email: "kai.owner+view@gmail.com")
+      config.update!(recipients: [ manager.email ])
+      expect(answer(manager)).to include("on" => true)
+      expect(answer(viewer)).to eq("on" => false, "days_before_due" => nil)
+    end
+
+    it "on a demo, answers from the addresses it may email, as the daily job does, and records no refusal" do
+      demo = create(:company, name: "Harbor Finch Demo", demo: true)
+      DemoEmailApproval.create!(company: demo, email: "kai.owner+ok@gmail.com", source: "admin_added")
+      guest = client_login("user_demo_manager", at: demo, email: "kai.owner+ok@gmail.com")
+      list = create(:payroll_reminder_config, company: demo, enabled: true, days_before_due: 1, recipients: [ "kai.owner@gmail.com", guest.email ])
+      CompanyModuleSwitch.create!(company: demo, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: firm_admin)
+      expect { expect(PayrollReminderService.files_due_email_for(demo, guest)).to eq(on: true, days_before_due: 1) }.not_to change(AuditLog, :count)
+      expect(PayrollReminderService.send(:sendable_recipients, list).map(&:email)).to eq([ guest.email ])
     end
 
     it "never answers for a company this person isn't in" do

@@ -79,18 +79,23 @@ class PayrollReminderService
 
     private
 
-    # Read without DemoOutbound.filter, which writes down every address it
-    # refuses: looking at a page isn't a refused email.
+    # Drops refused addresses before picking one per mailbox, as the job does,
+    # but without DemoOutbound.filter, which writes down every address it
+    # refuses: looking at a page isn't a refused email. A view-only login can
+    # share a mailbox with a manager's; the answer is still no for it.
     def files_due_recipient?(config, user)
+      return false if user.client_viewer?
+
       company = config.company
       mailbox = PortalNotificationRecipient.canonical_email(user.email)
-      recipient = PayrollReminderRecipients.for(company, config.recipients, one_per_mailbox: true).find do |entry|
+      allowed = config.recipients.select do |email|
+        next DemoOutbound.listed?(company, email) if company.demo?
+
+        !DemoOutbound.organization_refuses?(organization: company.organization, email: email)
+      end
+      PayrollReminderRecipients.for(company, allowed, one_per_mailbox: true).any? do |entry|
         entry.sendable? && entry.kind == "manager" && PortalNotificationRecipient.canonical_email(entry.email) == mailbox
       end
-      return false unless recipient
-      return DemoOutbound.listed?(company, recipient.email) if company.demo?
-
-      !DemoOutbound.organization_refuses?(organization: company.organization, email: recipient.email)
     end
 
     # -----------------------------------------------------------------------

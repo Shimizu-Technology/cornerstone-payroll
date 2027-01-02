@@ -17,8 +17,8 @@ function Messages() {
   claimOfferedDraft(useLocation().state);
   return <p>{readDraft('6:2:new').body}</p>;
 }
-function show(email: Parameters<typeof FilesReminderNote>[0]['email']): HTMLElement | null {
-  render(<MemoryRouter><Routes><Route path="/" element={<FilesReminderNote email={email} />} /><Route path="/messages" element={<Messages />} /></Routes></MemoryRouter>);
+function show(email: Parameters<typeof FilesReminderNote>[0]['email'], hasDueDate = true): HTMLElement | null {
+  render(<MemoryRouter><Routes><Route path="/" element={<FilesReminderNote email={email} hasDueDate={hasDueDate} />} /><Route path="/messages" element={<Messages />} /></Routes></MemoryRouter>);
   return screen.queryByTestId('files-reminder');
 }
 
@@ -26,6 +26,10 @@ it.each([[1, 'the day'], [3, '3 days']])('says when they’re emailed (%s before
   expect(show({ on: true, days_before_due: days })?.textContent).toContain(`Tasa Bookkeeping emails you ${words} before files are due, if they aren’t in yet.`);
   fireEvent.click(screen.getByRole('button', { name: 'Ask to change this' }));
   expect(screen.getByText(new RegExp(`You email me ${words} before our payroll files are due. Please change that to:`))).toBeTruthy();
+});
+
+it('promises no email yet while no pay period has a due date', () => {
+  expect(show({ on: true, days_before_due: 1 }, false)?.textContent).toContain('Tasa Bookkeeping emails you the day before files are due, once the pay date is set.');
 });
 
 it('says they’re off, with a ready request to turn them on', () => {
