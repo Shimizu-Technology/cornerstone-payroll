@@ -82,6 +82,31 @@ RSpec.describe Books::PaydayEntries do
     expect(line(entry, "benefit_employer")["account"]["name"]).to eq("Benefits owed")
   end
 
+  it "uses one answer about a phone allowance for the next payday too" do
+    field = PayrollFieldDefinition.create!(company: company, name: "Phone allowance", kind: "addition", category: "phone",
+      tax_treatment: "non_taxable_addition")
+    match_simple_accounts!
+    first, second = [ 0, 7 ].map do |date|
+      books_run(date).tap do |period|
+        item = books_paycheck(period, net_pay: 140, earnings: { "regular" => 100 })
+        item.payroll_item_field_entries.create!(payroll_field_definition: field, label: field.name, kind: "addition", category: "phone",
+          tax_treatment: "non_taxable_addition", amount: 40)
+        item.payroll_item_earnings.create!(category: "non_taxable", label: field.name, amount: 40)
+        post_books_run!(period)
+      end
+    end
+    question = books_entries(first).sole.missing.sole
+    expect(question).to include(treatments: %w[reimbursement_claim new_expense], message: /\APhone allowance: Is this an existing/)
+    expect(Books::EntryReview.choice_label(question[:key])).to eq("Phone allowance")
+    choose_books_account(question[:key], books_account("Phone expense"), treatment: "new_expense")
+
+    [ first, second ].each do |period|
+      entry = books_entries(period).sole
+      expect(entry.status).to eq("ready")
+      expect(line(entry, "untaxed_pay")).to include("amount_cents" => 4_000, "account" => include("name" => "Phone expense"))
+    end
+  end
+
   it "can answer a question about a very long typed label" do
     period = books_run
     labels = %w[a b].map { |last| "#{"Dues " * 200}#{last}" }

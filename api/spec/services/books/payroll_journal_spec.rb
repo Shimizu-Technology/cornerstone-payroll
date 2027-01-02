@@ -369,6 +369,81 @@ RSpec.describe Books::PayrollJournal, type: :request do
     expect(keys).to eq([ [ typed, field ], [ typed ], [ field ] ])
   end
 
+  describe "untaxed pay" do
+    let(:phone) { untaxed_field("Phone allowance", "phone") }
+
+    def untaxed_field(name, category)
+      PayrollFieldDefinition.create!(company: company, name: name, kind: "addition", category: category, tax_treatment: "non_taxable_addition")
+    end
+
+    def add_field(item, definition, amount, label: definition.name, category: definition.category)
+      item.payroll_item_field_entries.create!(payroll_field_definition: definition, label: label, kind: "addition", category: category,
+        tax_treatment: "non_taxable_addition", amount: amount)
+      item.payroll_item_earnings.create!(category: "non_taxable", label: label, amount: amount)
+    end
+
+    def questions(period)
+      post(period)
+      entry = result(period)
+      expect(entry.reason).to be_nil
+      entry.choices.map(&:key)
+    end
+
+    it "asks about a set-up field once, whoever it pays and however much" do
+      keys = [ 40, 55 ].each_with_index.map do |amount, index|
+        period = run_for(index * 7)
+        2.times { add_field(paycheck(period, net_pay: 100 + amount), phone, amount) }
+        questions(period)
+      end
+
+      expect(keys.flatten.uniq).to eq([ "untaxed_earning:payroll_field:#{phone.id}:phone:Phone allowance" ])
+      expect(Books::ChoiceRules.treatments_for(keys.flatten.first)).to eq(%w[reimbursement_claim new_expense])
+    end
+
+    it "asks again when the field is renamed, recategorized or a different one, or when it pays a contractor" do
+      period = run_for
+      contractor = create(:employee, :contractor, company: company)
+      add_field(paycheck(period, net_pay: 110), phone, 10)
+      add_field(paycheck(period, net_pay: 110), phone, 10, label: "Travel")
+      add_field(paycheck(period, net_pay: 110), phone, 10, category: "reimbursement")
+      add_field(paycheck(period, net_pay: 110), untaxed_field("Uniform allowance", "other"), 10)
+      add_field(paycheck(period, net_pay: 110, employee: contractor, earnings: { "contract_fee" => 100 }), phone, 10)
+
+      keys = questions(period)
+      expect(keys.uniq.size).to eq(5)
+      expect(keys).to include("contractor:untaxed_earning:payroll_field:#{phone.id}:phone:Phone allowance")
+      expect(keys.map { |key| Books::ChoiceRules.treatments_for(key) }).to all(eq(%w[reimbursement_claim new_expense]))
+    end
+
+    it "asks each time about an amount typed on one paycheck or a field that is gone" do
+      employee = create(:employee, company: company)
+      rows = []
+      keys = Array.new(2) do |index|
+        period = run_for(index * 7)
+        item = paycheck(period, employee: employee, net_pay: 160, non_taxable_pay: 10,
+          payroll_adjustments: [ { label: "Mileage", treatment: "non_taxable_addition", amount: 20 } ])
+        rows << item.payroll_item_earnings.create!(category: "non_taxable", label: "Non-Taxable Pay", amount: 10)
+        rows << item.payroll_item_earnings.create!(category: "non_taxable", label: "Mileage", amount: 20)
+        add_field(item, phone, 30)
+        item.payroll_item_field_entries.sole.update_columns(payroll_field_definition_id: nil)
+        rows << item.payroll_item_earnings.find_by!(label: "Phone allowance")
+        questions(period)
+      end
+
+      expect(keys.flatten).to match_array(rows.map { |row| "untaxed_earning:#{row.id}" })
+    end
+
+    # Built by hand: payroll saves one row per label and never mixes sources.
+    it "asks each time when one amount covers a field and something typed" do
+      period = run_for
+      item = paycheck(period, net_pay: 130, payroll_adjustments: [ { label: "Phone allowance", treatment: "non_taxable_addition", amount: 10 } ])
+      add_field(item, phone, 20)
+      row = item.payroll_item_earnings.find_by!(category: "non_taxable").tap { |earning| earning.update!(amount: 30) }
+
+      expect(questions(period)).to eq([ "untaxed_earning:#{row.id}" ])
+    end
+  end
+
   # Built by hand: payroll refused the corrections that would save one row for both.
   it "says so when one amount covers two sources with one label" do
     period = run_for

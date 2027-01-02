@@ -88,9 +88,10 @@ RSpec.describe "Books accounts and choices" do
 
     it "keeps a person and a typed label out of the activity log" do
       save("custom_deductions:987654:Court order", liability)
-      log = AuditLog.where(action: "books_account_choice#create").sole
-      expect(log.metadata).to include("choice" => "custom_deductions")
-      expect(log.to_json).not_to match(/Court order|987654/)
+      save("untaxed_earning:payroll_field:987654:phone:Sample Person phone", liability, treatment: "reimbursement_claim")
+      logs = AuditLog.where(action: "books_account_choice#create").order(:id)
+      expect(logs.map { |log| log.metadata["choice"] }).to eq(%w[custom_deductions untaxed_earning])
+      expect(logs.to_json).not_to match(/Court order|987654|Sample Person/)
     end
 
     it "checks the key, the treatment, the account's type and its owner" do
@@ -128,6 +129,7 @@ RSpec.describe "Books accounts and choices" do
       long = "\u8077" * 400
       {
         "earning:custom_earnings:1:%s" => "earning:", "custom_deductions:1:%s" => "custom_deductions:1:",
+        "untaxed_earning:payroll_field:1:phone:%s" => "untaxed_earning:payroll_field:1:phone:",
         "contractor:payroll_adjustments:1:pre_tax_deduction:%s" => "contractor:payroll_adjustments:1:pre_tax_deduction:",
         "payroll_field:snapshot:1:post_tax_deduction:loan:%s" => "payroll_field:snapshot:1:post_tax_deduction:loan:",
         "payroll_field:snapshot:1:post_tax_deduction:benefit:plan:%s" => "payroll_field:snapshot:1:post_tax_deduction:benefit:",

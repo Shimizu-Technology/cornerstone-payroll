@@ -127,7 +127,7 @@ module Books
       case key
       when "negative_net_pay" then "Take-home pay to recover"
       when "tips_in_paycheck" then "Tips paid in paychecks"
-      when /\Auntaxed_earning:/ then "Reimbursement or untaxed pay"
+      when /\Auntaxed_earning:/ then typed_label(key, "Reimbursement or untaxed pay")
       when /\Aloan:/ then "Loan repayment"
       when /\Ainsurance:/ then "Insurance withheld"
       when /\Aearning:/ then typed_label(key, "Other wages")

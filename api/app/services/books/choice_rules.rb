@@ -32,7 +32,7 @@ module Books
     DIGEST = /sha256:[0-9a-f]{64}/
     # The parts before any payee or label, for every key that can have one.
     FIXED_PARTS = /\A(?:contractor:)?(?:
-      earning|custom_deductions:\d+|payroll_adjustments:\d+:[a-z_]+|
+      earning|untaxed_earning:payroll_field:\d+:[a-z_]+|custom_deductions:\d+|payroll_adjustments:\d+:[a-z_]+|
       employer_contribution:payroll_field:snapshot:\d+:[a-z_]+|employer_contribution:(?:payroll_field|deduction_type):\d+:[a-z_]+|
       payroll_field:snapshot:\d+:[a-z_]+:[a-z_]+|(?:payroll_field|deduction_type):\d+:[a-z_]+:[a-z_]+
     ):/x
@@ -92,7 +92,7 @@ module Books
       when "negative_net_pay", "tips_in_paycheck", /\Ainsurance:\d+\z/, /\Aearning:.+:.+\z/m, /\Acustom_deductions:\d+:.+\z/m,
           /\Apayroll_adjustments:\d+:(?:pre_tax_deduction|post_tax_deduction):.+\z/m
         ACCOUNT
-      when /\Auntaxed_earning:\d+\z/ then %w[reimbursement_claim new_expense]
+      when /\Auntaxed_earning:(?:\d+|payroll_field:\d+:[a-z_]+:.+)\z/m then %w[reimbursement_claim new_expense]
       when /\Aloan:(?:loan_deduction:|loan_payment:)?\d+\z/ then LOAN
       when /\A(?:payroll_field|deduction_type):\d+:[a-z_]+:([a-z_]+)(?::(?:[[:alnum:] ]+|#{DIGEST}))?\z/, /\Apayroll_field:snapshot:\d+:[a-z_]+:([a-z_]+):.+\z/m
         $1 == "loan" ? LOAN : ACCOUNT
