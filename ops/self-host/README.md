@@ -33,14 +33,20 @@ This folder runs the full Cornerstone Payroll stack in containers on a single Li
    Store `backup-private-key.pem` offline (password manager / encrypted USB). Copy **only** `backup-recipient.pem` to the server (for example `~/.local/share/cornerstone-self-host/certs/backup-recipient.pem`).
 
 2. **Sign-in configuration:**
-   - **Real Clerk mode (default):** enter a Clerk development instance's `CLERK_SECRET_KEY` (`sk_test_...`), `CLERK_PUBLISHABLE_KEY` (`pk_test_...`), and `CLERK_ISSUER` (`https://<instance>.clerk.accounts.dev`), then run:
+   - **Real Clerk mode (default):** supply a Clerk development instance's keys **and** the first admin's identity (`SH_ADMIN_EMAIL` + `SH_ADMIN_CLERK_ID`, matching `user_...`) so `bootstrap.rb` binds the first `super_admin` login directly:
 
      ```bash
-     CLERK_SECRET_KEY=... CLERK_PUBLISHABLE_KEY=... CLERK_ISSUER=... \
+     CLERK_SECRET_KEY=sk_test_... \
+     CLERK_PUBLISHABLE_KEY=pk_test_... \
+     CLERK_ISSUER=https://<instance>.clerk.accounts.dev \
+     SH_ADMIN_EMAIL=admin@example.com \
+     SH_ADMIN_CLERK_ID=user_... \
        ops/self-host/install.sh
      ```
 
-   - **Test stub mode (local proof only, no internet sign-in):** reuses `ops/local-prod`'s test stub issuer, which the API refuses outside `DEPLOYMENT_ENV=local` with `LOCAL_CLERK_MODE=stub`:
+     To rebind the first admin on an existing install, re-run with `--skip-build --rebind-admin`. Note: under `DEPLOYMENT_ENV=local`, the first bound admin can sign in once MFA is enrolled, but sending new Clerk invitations from inside the containerized API is still blocked by `LocalDeployment::ClerkTarget` (which requires `ops/local-prod/clerk-instance.pin` outside `api/Dockerfile`).
+
+   - **Test stub mode (local proof only, no internet sign-in):** reuses `ops/local-prod`'s test stub issuer (requires `SELF_HOST_ROOT_DOMAIN=cornerstone.localhost` or a subdomain of it, and is refused by the API outside `DEPLOYMENT_ENV=local` + `LOCAL_CLERK_MODE=stub`):
 
      ```bash
      SELF_HOST_CLERK_MODE=stub ops/self-host/install.sh
@@ -56,7 +62,7 @@ This folder runs the full Cornerstone Payroll stack in containers on a single Li
 
 ## TLS certificates
 
-By default, `install.sh` creates a local CA (`certs/local-ca.pem`) and a wildcard certificate (`certs/site.pem`, `certs/site-key.pem`) covering `*.cornerstone.localhost`. To use your own certificates, pass `TLS_CERT_FILE`, `TLS_KEY_FILE`, and optionally `TLS_CA_FILE` to `install.sh`.
+By default, `install.sh` creates a local CA (`certs/local-ca.pem`) and a wildcard certificate (`certs/site.pem`, `certs/site-key.pem`) covering `*.cornerstone.localhost`. On reruns, `install.sh` checks SAN hostname coverage, matching key, and remaining validity (>=24h), renews expired or wrong-domain self-generated leaf certs using the existing local CA, and reloads Nginx in place without recreating it. To use your own certificates, pass `TLS_CERT_FILE`, `TLS_KEY_FILE`, and optionally `TLS_CA_FILE` to `install.sh` (invalid, expired, mismatched, or wrong-domain certs are refused).
 
 For browser access from another workstation, install your CA certificate on client machines (or use a real internal domain with ACME once self-hosted production mode exists).
 
@@ -66,14 +72,15 @@ For browser access from another workstation, install your CA certificate on clie
 ops/self-host/backup.sh --cert /path/to/backup-recipient.pem
 ```
 
-- `backup.sh` streams `pg_dump` (read-only transaction) and a `tar.gz` archive of stored files directly into `openssl cms -encrypt -aes-256-gcm` (DER). No readable copy touches disk.
+- **Point-in-time consistency:** `backup.sh` briefly pauses running app containers (`worker`, `employee-api`, `staff-api`) for a few seconds while capturing manifest row counts (in a single `REPEATABLE READ READ ONLY` transaction), `pg_dump`, and stored files so all three match the same state. `nginx`, `postgres`, and `redis` stay up, and an `EXIT` trap restarts **only** the app services that were running even if backup fails partway.
+- `backup.sh` streams `pg_dump` (read-only transaction) and a `tar.gz` archive of stored files directly into `openssl cms -encrypt -aes-256-gcm` (DER). No readable copy touches disk, and database passwords are never passed in process arguments.
 - `manifest.json` records SHA-256 checksums, schema migration version, and table row counts.
 - **Who holds the keys:** the server holds **only** the public certificate (`backup-recipient.pem`). It cannot decrypt its own backups. The business owner / administrator holds `backup-private-key.pem` offline (plus a second offline copy of `$SELF_HOST_STATE_DIR/secrets.env` for Active Record encryption keys and `SECRET_KEY_BASE`).
 - **What losing the keys means:** losing `backup-private-key.pem` makes every encrypted backup permanently unreadable. Losing `ACTIVE_RECORD_ENCRYPTION_*` keys makes encrypted database columns (SSNs, EINs, bank account numbers) unreadable even after restoring the database.
 
 ## Restore
 
-`restore.sh` restores **only** into a completely empty database and refuses anything else. It verifies SHA-256 checksums first, decrypts directly into `pg_restore`, restores stored files into an empty volume, and fails if any table row count differs from `manifest.json`.
+`restore.sh` verifies SHA-256 checksums and checks that **both** the target database and target storage volume are empty before modifying either one. It ensures the `payroll_app` role exists before `pg_restore`, decrypts directly into `pg_restore`, restores stored files into the empty volume, and fails if any table row count differs from `manifest.json`. If a restore fails partway, it prints the exact cleanup commands to drop the partial database and recreate the empty storage volume before retrying.
 
 ```bash
 ops/self-host/restore.sh \
@@ -90,14 +97,14 @@ ops/self-host/restore.sh \
 ops/self-host/update.sh --cert /path/to/backup-recipient.pem
 ```
 
-`update.sh`:
+`update.sh` automatically reuses the installed domain, port, Clerk mode, and offline setting saved in `install.env` (refusing conflicting overrides) and refuses to run over an unfinished `update-in-progress` marker:
 
-1. Takes a fresh encrypted backup first (`backup.sh`).
+1. Takes a fresh point-in-time encrypted backup first (`backup.sh`).
 2. Builds the new API image and web bundles without touching live containers.
 3. Restores a temporary copy of the database, runs `db:safe_prepare`, `rls:install`, `rls:enforce`, `rls:status`, and `EncryptedDataReadiness.verify!` on the rehearsal copy, and drops the rehearsal database. If rehearsal fails, live containers are untouched.
-4. Tags the old API image as `:previous`, migrates the live database, swaps web assets, reloads Nginx, and restarts the app containers.
+4. Snapshots the known-good image as `:previous` and web bundles as `*.prev`, runs live migrations with the candidate image before retagging `:current`, swaps web assets, reloads Nginx, and restarts the app containers. If a failure happens before live migrations, original services restart automatically; if it happens during or after live migrations, `:previous`, `*.prev`, and `update-in-progress` are preserved and executable rollback commands are printed immediately.
 
-At the end of the run, `update.sh` prints the exact rollback commands (re-tagging `:previous`, restoring prior web bundles, and restoring the pre-update backup if migrations were irreversible).
+On completion or live-phase failure, `update.sh` prints executable rollback commands (stopping only the 3 app containers while leaving Postgres/Redis/Nginx running, checking out the previous commit, resetting empty DB and storage targets, restoring the backup, and restarting with the original install settings).
 
 ## Outside services and offline behavior
 

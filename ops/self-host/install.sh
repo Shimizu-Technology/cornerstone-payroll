@@ -2,8 +2,9 @@
 # Install (or safely re-run) the containerized Cornerstone Payroll practice stack.
 #
 # Usage:
-#   ops/self-host/install.sh                     # real Clerk mode (requires CLERK_* env vars)
-#   SELF_HOST_CLERK_MODE=stub ops/self-host/install.sh   # test-only stub issuer (ops/local-prod)
+#   CLERK_SECRET_KEY=... CLERK_PUBLISHABLE_KEY=... CLERK_ISSUER=... \
+#     SH_ADMIN_EMAIL=... SH_ADMIN_CLERK_ID=... ops/self-host/install.sh
+#   SELF_HOST_CLERK_MODE=stub ops/self-host/install.sh   # test-only stub issuer
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,18 +13,25 @@ source "$SCRIPT_DIR/common.sh"
 
 usage() {
   cat <<'EOF'
-Usage: ops/self-host/install.sh [--skip-build]
+Usage: ops/self-host/install.sh [--skip-build] [--rebind-admin]
+
+Options:
+  --skip-build     Reuse existing built API image and web bundles
+  --rebind-admin   Rebind the existing practice super_admin user to SH_ADMIN_EMAIL
+                   and SH_ADMIN_CLERK_ID (real Clerk mode)
 
 Environment variables:
   SELF_HOST_STATE_DIR     State directory (default: ~/.local/share/cornerstone-self-host)
   COMPOSE_PROJECT_NAME    Compose project prefix (default: practice-install)
   SELF_HOST_ROOT_DOMAIN   Root domain under .localhost (default: cornerstone.localhost)
-  SELF_HOST_HTTPS_PORT    Loopback HTTPS port (default: 58400)
+  SELF_HOST_HTTPS_PORT    Loopback HTTPS port (default: 58400; excludes 3110,3111,5432,6379,58401)
   SELF_HOST_CLERK_MODE    real (default) or stub (test-only local issuer)
   SELF_HOST_OFFLINE       true to attach containers to an internal-only network (default: false)
   CLERK_SECRET_KEY        Required when SELF_HOST_CLERK_MODE=real (sk_test_...)
   CLERK_PUBLISHABLE_KEY   Required when SELF_HOST_CLERK_MODE=real (pk_test_...)
   CLERK_ISSUER            Required when SELF_HOST_CLERK_MODE=real (https://...clerk.accounts.dev)
+  SH_ADMIN_EMAIL          Required when SELF_HOST_CLERK_MODE=real (first super_admin email)
+  SH_ADMIN_CLERK_ID       Required when SELF_HOST_CLERK_MODE=real (user_... Clerk subject)
   TLS_CERT_FILE           Optional PEM certificate for *.<root domain>
   TLS_KEY_FILE            Optional PEM private key matching TLS_CERT_FILE
   TLS_CA_FILE             Optional extra CA PEM appended to the container trust bundle
@@ -31,32 +39,48 @@ EOF
 }
 
 SKIP_BUILD=false
+REBIND_ADMIN=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=true; shift ;;
+    --rebind-admin) REBIND_ADMIN=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 
 validate_common_settings
-require_cmd openssl curl awk grep sed tr head wc
+require_cmd openssl curl awk grep sed tr head wc python3
 detect_engine
 
-if [[ "$SELF_HOST_CLERK_MODE" == "stub" ]]; then
-  require_cmd python3
-else
+if [[ -f "$SELF_HOST_STATE_DIR/update-in-progress" ]]; then
+  die "an interrupted update is recorded in $SELF_HOST_STATE_DIR/update-in-progress; follow its recovery instructions and remove that marker before running install.sh"
+fi
+
+if [[ "$SELF_HOST_CLERK_MODE" != "stub" ]]; then
   [[ -n "${CLERK_SECRET_KEY:-}" && "${CLERK_SECRET_KEY}" == sk_test_* ]] ||
     die "real Clerk mode requires CLERK_SECRET_KEY (sk_test_...); or set SELF_HOST_CLERK_MODE=stub for local tests"
   [[ -n "${CLERK_PUBLISHABLE_KEY:-}" && "${CLERK_PUBLISHABLE_KEY}" == pk_test_* ]] ||
     die "real Clerk mode requires CLERK_PUBLISHABLE_KEY (pk_test_...)"
   [[ -n "${CLERK_ISSUER:-}" && "${CLERK_ISSUER}" =~ ^https://[a-z0-9-]+\.clerk\.accounts\.dev/?$ ]] ||
     die "real Clerk mode requires CLERK_ISSUER (https://<instance>.clerk.accounts.dev)"
+  decoded_host="$(decode_clerk_publishable_host "$CLERK_PUBLISHABLE_KEY" || true)"
+  [[ -n "$decoded_host" ]] ||
+    die "CLERK_PUBLISHABLE_KEY does not decode to a valid *.clerk.accounts.dev host"
+  expected_issuer="https://${decoded_host}"
+  [[ "${CLERK_ISSUER%/}" == "$expected_issuer" ]] ||
+    die "CLERK_ISSUER (${CLERK_ISSUER%/}) does not match CLERK_PUBLISHABLE_KEY host (${expected_issuer})"
+  [[ -n "${SH_ADMIN_EMAIL:-}" && "${SH_ADMIN_EMAIL}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] ||
+    die "real Clerk mode requires SH_ADMIN_EMAIL (the first super_admin email address)"
+  [[ -n "${SH_ADMIN_CLERK_ID:-}" && "${SH_ADMIN_CLERK_ID}" =~ ^user_[A-Za-z0-9]+$ ]] ||
+    die "real Clerk mode requires SH_ADMIN_CLERK_ID (Clerk user id matching ^user_[A-Za-z0-9]+$)"
 fi
 
 if [[ -n "${TLS_CERT_FILE:-}" || -n "${TLS_KEY_FILE:-}" ]]; then
   [[ -f "${TLS_CERT_FILE:-}" && -f "${TLS_KEY_FILE:-}" ]] ||
     die "both TLS_CERT_FILE and TLS_KEY_FILE must point to readable files"
+  validate_tls_cert "$TLS_CERT_FILE" "$SELF_HOST_ROOT_DOMAIN" "$TLS_KEY_FILE" ||
+    die "operator-supplied TLS certificate/key is invalid, mismatched, expired (<24h remaining), or does not cover ${SELF_HOST_ROOT_DOMAIN} and *.${SELF_HOST_ROOT_DOMAIN}"
 fi
 
 STARTED="$SECONDS"
@@ -131,8 +155,15 @@ ensure_tls_certs() {
     if [[ -n "${TLS_CA_FILE:-}" ]]; then
       cp "$TLS_CA_FILE" "$certs/local-ca.pem"
     fi
-  elif [[ ! -f "$certs/site.pem" || ! -f "$certs/site-key.pem" ]]; then
-    log "generating self-signed local CA and wildcard TLS certificate for *.${SELF_HOST_ROOT_DOMAIN}"
+  elif ! validate_tls_cert "$certs/site.pem" "$SELF_HOST_ROOT_DOMAIN" "$certs/site-key.pem"; then
+    if [[ ! -f "$certs/local-ca.pem" || ! -f "$certs/ca-key.pem" ]] || ! openssl x509 -in "$certs/local-ca.pem" -noout -checkend 86400 >/dev/null 2>&1; then
+      log "generating self-signed local CA"
+      openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 825 \
+        -subj "/CN=Cornerstone Practice Local CA" \
+        -keyout "$certs/ca-key.pem" -out "$certs/local-ca.pem" >/dev/null 2>&1
+      chmod 600 "$certs/ca-key.pem"
+    fi
+    log "issuing wildcard TLS certificate for *.${SELF_HOST_ROOT_DOMAIN} using local CA"
     local tmp_ext
     tmp_ext="$(mktemp "$certs/san.XXXXXX")"
     trap 'rm -f "${tmp_ext:-}"' RETURN
@@ -142,11 +173,6 @@ keyUsage=digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
 subjectAltName=DNS:${SELF_HOST_ROOT_DOMAIN},DNS:*.${SELF_HOST_ROOT_DOMAIN}
 EOF
-    openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 825 \
-      -subj "/CN=Cornerstone Practice Local CA" \
-      -keyout "$certs/ca-key.pem" -out "$certs/local-ca.pem" >/dev/null 2>&1
-    chmod 600 "$certs/ca-key.pem"
-
     openssl req -newkey rsa:2048 -nodes \
       -subj "/CN=*.${SELF_HOST_ROOT_DOMAIN}" \
       -keyout "$certs/site-key.pem" -out "$certs/site.csr" >/dev/null 2>&1
@@ -154,10 +180,13 @@ EOF
       -CA "$certs/local-ca.pem" -CAkey "$certs/ca-key.pem" -CAcreateserial \
       -out "$certs/site.pem" -days 365 -sha256 -extfile "$tmp_ext" >/dev/null 2>&1
     rm -f "$certs/site.csr" "$certs/local-ca.srl" "$tmp_ext"
+    validate_tls_cert "$certs/site.pem" "$SELF_HOST_ROOT_DOMAIN" "$certs/site-key.pem" ||
+      die "generated TLS certificate failed self-validation"
   fi
 
   # Container nginx runs as UID 101 inside rootless user namespaces while
   # SELF_HOST_STATE_DIR stays mode 0700 on the host.
+  chmod 755 "$certs"
   chmod 644 "$certs/site.pem" "$certs/site-key.pem"
   [[ ! -f "$certs/local-ca.pem" ]] || chmod 644 "$certs/local-ca.pem"
 
@@ -280,6 +309,16 @@ write_env_files() {
   } >"$envs/worker.env"
 
   chmod 600 "$envs"/*.env
+
+  # Persist non-secret install settings so update.sh reuses the exact domain,
+  # port, Clerk mode, and offline setting across shells.
+  {
+    printf "INSTALLED_ROOT_DOMAIN=%s\n" "$SELF_HOST_ROOT_DOMAIN"
+    printf "INSTALLED_HTTPS_PORT=%s\n" "$SELF_HOST_HTTPS_PORT"
+    printf "INSTALLED_CLERK_MODE=%s\n" "$SELF_HOST_CLERK_MODE"
+    printf "INSTALLED_OFFLINE=%s\n" "$SELF_HOST_OFFLINE"
+  } >"$SELF_HOST_STATE_DIR/install.env"
+  chmod 600 "$SELF_HOST_STATE_DIR/install.env"
 }
 
 configure_stub_issuer() {
@@ -292,7 +331,6 @@ configure_stub_issuer() {
     "https://harborfinch.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}" \
     "https://harborfinch-catering.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
   python3 -I "$REPO_ROOT/ops/local-prod/stub_session.py" keys "$SELF_HOST_STATE_DIR"
-  # clerk.json holds non-secret fictional user_stub* ids; make readable to UID 1000 inside container.
   chmod 644 "$SELF_HOST_STATE_DIR/clerk.json"
 }
 
@@ -402,10 +440,32 @@ prepare_database() {
     local clerk_arg=()
     if [[ "$SELF_HOST_CLERK_MODE" == "stub" ]]; then
       clerk_arg=(env "SH_CLERK_IDS_JSON=$(cat "$SELF_HOST_STATE_DIR/clerk.json")")
+    else
+      clerk_arg=(env "SH_ADMIN_EMAIL=${SH_ADMIN_EMAIL}" "SH_ADMIN_CLERK_ID=${SH_ADMIN_CLERK_ID}")
     fi
     run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" "${clerk_arg[@]}" bundle exec rails runner - <"$SELF_HOST_DIR/bootstrap.rb"
     date -u +%Y-%m-%dT%H:%M:%SZ >"$SELF_HOST_STATE_DIR/bootstrapped"
     chmod 600 "$SELF_HOST_STATE_DIR/bootstrapped"
+  elif [[ "$REBIND_ADMIN" == true ]]; then
+    [[ -n "${SH_ADMIN_EMAIL:-}" && -n "${SH_ADMIN_CLERK_ID:-}" ]] ||
+      die "--rebind-admin requires SH_ADMIN_EMAIL and SH_ADMIN_CLERK_ID"
+    [[ "${SH_ADMIN_CLERK_ID}" =~ ^user_[A-Za-z0-9]+$ ]] ||
+      die "--rebind-admin requires SH_ADMIN_CLERK_ID matching ^user_[A-Za-z0-9]+$"
+    log "rebinding practice super_admin login to ${SH_ADMIN_EMAIL} (${SH_ADMIN_CLERK_ID})"
+    run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" \
+      env "SH_ADMIN_EMAIL=${SH_ADMIN_EMAIL}" "SH_ADMIN_CLERK_ID=${SH_ADMIN_CLERK_ID}" \
+      bundle exec rails runner '
+        TenantScope.as_system(reason: "Rebind self-host practice admin identity") do
+          org = Organization.find_by!(slug: "cornerstone-practice")
+          admin = org.users.where(role: "super_admin").order(:id).first!
+          admin.update!(email: ENV.fetch("SH_ADMIN_EMAIL"), clerk_id: ENV.fetch("SH_ADMIN_CLERK_ID"), active: true)
+          DemoOrganizationEmailApproval.find_or_create_by!(organization: org, email: admin.email) do |a|
+            a.source = "admin_added"
+            a.created_by = admin
+          end
+          puts "[self-host:rebind] user_id=#{admin.id} email=#{admin.email} clerk_id=#{admin.clerk_id}"
+        end
+      '
   fi
 
   log "enforcing RLS on all protected tables (rls:enforce)"
@@ -414,6 +474,16 @@ prepare_database() {
   local rls_out
   rls_out="$(run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" bundle exec rails rls:status)"
   grep -q '"phase": "enforced"' <<<"$rls_out" || die "RLS status did not report enforced after rls:enforce"
+}
+
+activation_passed() {
+  local path="$1"
+  [[ -f "$path" ]] || return 1
+  python3 -I -c 'import json, sys
+try:
+    sys.exit(0 if json.load(open(sys.argv[1])).get("passed") is True else 1)
+except Exception:
+    sys.exit(1)' "$path"
 }
 
 main() {
@@ -440,11 +510,18 @@ main() {
   log "starting nginx, postgres, and redis"
   compose up -d nginx postgres redis
 
-  local pg_c redis_c
+  local nginx_c pg_c redis_c
+  nginx_c="$(service_container nginx)"
   pg_c="$(service_container postgres)"
   redis_c="$(service_container redis)"
+  wait_until "nginx" 30 "$ENGINE" exec "$nginx_c" wget --quiet --tries=1 --spider http://127.0.0.1:58401/nginx-health
   wait_until "postgres" 60 "$ENGINE" exec "$pg_c" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres
   wait_until "redis" 30 "$ENGINE" exec "$redis_c" redis-cli -h 127.0.0.1 -p 6379 ping
+
+  # Reload Nginx in place so reruns pick up changed certs or nginx.conf without
+  # recreating Nginx (whose network namespace the other services share).
+  "$ENGINE" exec "$nginx_c" nginx -t >/dev/null
+  "$ENGINE" exec "$nginx_c" nginx -s reload
 
   bootstrap_postgres_roles_and_db
   prepare_database
@@ -455,14 +532,14 @@ main() {
   wait_until "staff-api /up" 120 curl_https "api.${SELF_HOST_ROOT_DOMAIN}" "/up"
   wait_until "employee-api /up" 120 curl_https "employee-api.${SELF_HOST_ROOT_DOMAIN}" "/up"
   wait_until "worker heartbeat (/health/dependencies)" 180 bash -c "
-    curl --silent --show-error --fail \
+    curl --silent --show-error --fail --connect-timeout 5 --max-time 10 \
       --cacert '$SELF_HOST_STATE_DIR/certs/ca-bundle.pem' \
       --resolve 'employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}:127.0.0.1' \
       'https://employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}/health/dependencies' \
       | grep -q '\"status\":\"ok\"'
   "
 
-  if [[ "$SELF_HOST_CLERK_MODE" == "stub" && ! -f "$SELF_HOST_STATE_DIR/activation.json" ]]; then
+  if [[ "$SELF_HOST_CLERK_MODE" == "stub" ]] && ! activation_passed "$SELF_HOST_STATE_DIR/activation.json"; then
     log "activating Harbor Finch Kitchen employee app via stub issuer"
     python3 -I "$REPO_ROOT/ops/local-prod/stub_session.py" activate \
       "$SELF_HOST_STATE_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" "$SELF_HOST_STATE_DIR/activation.json"

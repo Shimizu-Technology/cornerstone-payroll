@@ -33,20 +33,23 @@ POSTGRES_IMAGE="docker.io/library/postgres:17-alpine@sha256:84962f84a57fd2e6333d
 NODE_BUILD_IMAGE="docker.io/library/node:22.22-alpine@sha256:e58326d0d441090181ac150dc2078d3e2cf6a0d42e809aebba3ef5880935ffdd"
 
 # shellcheck disable=SC2034
-STAFF_ORIGIN="https://payroll.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
-# shellcheck disable=SC2034
-API_ORIGIN="https://api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
-# shellcheck disable=SC2034
-EMPLOYEE_API_ORIGIN="https://employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
-# shellcheck disable=SC2034
-STUB_CLERK_API_BASE="https://clerk-stub.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
-
-# shellcheck disable=SC2034
 STUB_CLERK_ISSUER="https://local-prod-stub.clerk.accounts.dev"
 # shellcheck disable=SC2034
 STUB_CLERK_PUBLISHABLE_KEY="pk_test_Y2xlcmstc3R1Yi5jb3JuZXJzdG9uZS5sb2NhbGhvc3Qk"
 # shellcheck disable=SC2034
 STUB_CLERK_SECRET_KEY="sk_test_localprodstubnotakey"
+
+refresh_origins() {
+  # shellcheck disable=SC2034
+  STAFF_ORIGIN="https://payroll.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
+  # shellcheck disable=SC2034
+  API_ORIGIN="https://api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
+  # shellcheck disable=SC2034
+  EMPLOYEE_API_ORIGIN="https://employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
+  # shellcheck disable=SC2034
+  STUB_CLERK_API_BASE="https://clerk-stub.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
+}
+refresh_origins
 
 log() {
   printf '[self-host] %s\n' "$*" >&2
@@ -72,8 +75,18 @@ validate_common_settings() {
   if ! [[ "$SELF_HOST_HTTPS_PORT" =~ ^[0-9]+$ ]] || ((SELF_HOST_HTTPS_PORT < 1024 || SELF_HOST_HTTPS_PORT > 65535)); then
     die "SELF_HOST_HTTPS_PORT must be an unprivileged port between 1024 and 65535 (got: $SELF_HOST_HTTPS_PORT)"
   fi
+  case "$SELF_HOST_HTTPS_PORT" in
+    3110|3111|5432|6379|58401)
+      die "SELF_HOST_HTTPS_PORT=$SELF_HOST_HTTPS_PORT conflicts with a reserved internal port (3110, 3111, 5432, 6379, 58401)"
+      ;;
+  esac
   [[ "$SELF_HOST_CLERK_MODE" == "real" || "$SELF_HOST_CLERK_MODE" == "stub" ]] ||
     die "SELF_HOST_CLERK_MODE must be real or stub (got: $SELF_HOST_CLERK_MODE)"
+  if [[ "$SELF_HOST_CLERK_MODE" == "stub" ]]; then
+    if [[ "$SELF_HOST_ROOT_DOMAIN" != "cornerstone.localhost" && "$SELF_HOST_ROOT_DOMAIN" != *.cornerstone.localhost ]]; then
+      die "SELF_HOST_CLERK_MODE=stub requires SELF_HOST_ROOT_DOMAIN=cornerstone.localhost (or *.cornerstone.localhost) to match ops/local-prod/stub_session.py (got: $SELF_HOST_ROOT_DOMAIN)"
+    fi
+  fi
   [[ "$SELF_HOST_OFFLINE" == "true" || "$SELF_HOST_OFFLINE" == "false" ]] ||
     die "SELF_HOST_OFFLINE must be true or false (got: $SELF_HOST_OFFLINE)"
   case "$SELF_HOST_STATE_DIR" in
@@ -81,6 +94,52 @@ validate_common_settings() {
       die "refusing unsafe SELF_HOST_STATE_DIR: $SELF_HOST_STATE_DIR"
       ;;
   esac
+  refresh_origins
+}
+
+# Validate a PEM X.509 certificate for remaining validity (>=24h), SAN coverage
+# of the staff, root, and tenant hosts, and optional matching private key.
+validate_tls_cert() {
+  local cert_file="$1" root_domain="$2" key_file="${3:-}"
+  [[ -f "$cert_file" ]] || return 1
+  openssl x509 -in "$cert_file" -noout -checkend 86400 >/dev/null 2>&1 || return 1
+  local host out
+  for host in "$root_domain" "payroll.${root_domain}" "harborfinch.${root_domain}"; do
+    out="$(openssl x509 -in "$cert_file" -noout -checkhost "$host" 2>/dev/null)" || return 1
+    grep -Fq "Hostname ${host} does match certificate" <<<"$out" || return 1
+  done
+  if [[ -n "$key_file" ]]; then
+    [[ -f "$key_file" ]] || return 1
+    local cert_pub key_pub
+    cert_pub="$(openssl x509 -in "$cert_file" -pubkey -noout 2>/dev/null)" || return 1
+    key_pub="$(openssl pkey -in "$key_file" -pubout 2>/dev/null)" || return 1
+    [[ "$cert_pub" == "$key_pub" ]] || return 1
+  fi
+  return 0
+}
+
+# Decode a Clerk publishable key (pk_test_<base64 of "<host>$">) to its host.
+decode_clerk_publishable_host() {
+  local key="$1"
+  python3 -I - "$key" <<'PY'
+import base64, re, sys
+key = sys.argv[1]
+m = re.fullmatch(r"pk_test_([A-Za-z0-9+/_=-]+)", key)
+if not m:
+    sys.exit(1)
+b64 = m.group(1).replace("-", "+").replace("_", "/")
+b64 += "=" * (-len(b64) % 4)
+try:
+    decoded = base64.b64decode(b64).decode("ascii")
+except Exception:
+    sys.exit(1)
+if not decoded.endswith("$"):
+    sys.exit(1)
+host = decoded[:-1].lower()
+if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.clerk\.accounts\.dev", host):
+    sys.exit(1)
+print(host)
+PY
 }
 
 detect_engine() {
@@ -123,14 +182,23 @@ compose() {
     "${COMPOSE_CMD[@]}" -p "$COMPOSE_PROJECT_NAME" "${files[@]}" "$@"
 }
 
-# Find the live container id or name for a compose service. Works with both
+# Find the live container name for a compose service. Works with both
 # podman-compose (project_service_1) and docker compose (project-service-1).
 service_container() {
   local service="$1" cid
   cid="$("$ENGINE" ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=${service}" --format '{{.Names}}' | head -n 1)"
-  [[ -n "$cid" ]] || die "container for service '$service' not found in project '$COMPOSE_PROJECT_NAME'"
+  if [[ -z "$cid" ]]; then
+    printf '[self-host] ERROR: container for service '\''%s'\'' not found in project '\''%s'\''\n' "$service" "$COMPOSE_PROJECT_NAME" >&2
+    return 1
+  fi
   printf '%s\n' "$cid"
+}
+
+container_running() {
+  local cid="$1" running
+  running="$("$ENGINE" inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)"
+  [[ "$running" == "true" ]]
 }
 
 volume_name() {
@@ -145,12 +213,13 @@ load_secrets() {
   source "$secrets_file"
 }
 
-# Run psql inside the postgres container as the superuser or DB owner without
-# placing any password on a command line.
+# Run psql inside the postgres container as superuser, owner, or runtime role.
+# PGPASSWORD is inherited via the container engine's environment (`-e PGPASSWORD`),
+# never placed in process arguments.
 pg_exec_super() {
   local pg_c
   pg_c="$(service_container postgres)"
-  "$ENGINE" exec -i -e "PGPASSWORD=$SH_PG_SUPER_PASSWORD" "$pg_c" \
+  PGPASSWORD="$SH_PG_SUPER_PASSWORD" "$ENGINE" exec -i -e PGPASSWORD "$pg_c" \
     psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres "$@"
 }
 
@@ -159,7 +228,7 @@ pg_exec_owner() {
   shift || true
   local pg_c
   pg_c="$(service_container postgres)"
-  "$ENGINE" exec -i -e "PGPASSWORD=$SH_OWNER_PASSWORD" "$pg_c" \
+  PGPASSWORD="$SH_OWNER_PASSWORD" "$ENGINE" exec -i -e PGPASSWORD "$pg_c" \
     psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$db" "$@"
 }
 
@@ -168,7 +237,7 @@ pg_exec_runtime() {
   shift || true
   local pg_c
   pg_c="$(service_container postgres)"
-  "$ENGINE" exec -i -e "PGPASSWORD=$SH_APP_PASSWORD" "$pg_c" \
+  PGPASSWORD="$SH_APP_PASSWORD" "$ENGINE" exec -i -e PGPASSWORD "$pg_c" \
     psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$DB_RUNTIME" -d "$db" "$@"
 }
 
@@ -194,25 +263,38 @@ run_rails_maint() {
     "$image" "$@"
 }
 
-# Wait until a command succeeds, up to timeout seconds.
+# Wait until a command succeeds within a wall-clock timeout (seconds).
+# Each probe is bounded by the remaining time when `timeout` is available.
 wait_until() {
-  local label="$1" timeout="$2"
+  local label="$1" limit="$2"
   shift 2
-  local elapsed=0
-  while ((elapsed < timeout)); do
-    if "$@" >/dev/null 2>&1; then
-      return 0
+  local deadline=$((SECONDS + limit)) remaining
+  local has_timeout=false
+  command -v timeout >/dev/null 2>&1 && has_timeout=true
+
+  while ((SECONDS < deadline)); do
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || break
+    if [[ "$has_timeout" == true && "$(type -t "$1" 2>/dev/null || true)" == "file" ]]; then
+      if timeout "$remaining" "$@" >/dev/null 2>&1; then
+        return 0
+      fi
+    else
+      if "$@" >/dev/null 2>&1; then
+        return 0
+      fi
     fi
+    ((SECONDS < deadline)) || break
     sleep 1
-    elapsed=$((elapsed + 1))
   done
-  die "timed out after ${timeout}s waiting for ${label}"
+  die "timed out after ${limit}s waiting for ${label}"
 }
 
 curl_https() {
   local host="$1" path="$2"
   shift 2 || true
   curl --silent --show-error --fail \
+    --connect-timeout 5 --max-time 10 \
     --cacert "$SELF_HOST_STATE_DIR/certs/ca-bundle.pem" \
     --resolve "${host}:${SELF_HOST_HTTPS_PORT}:127.0.0.1" \
     "$@" \
@@ -253,13 +335,23 @@ check_empty_database() {
 }
 
 # Build SQL for creating or refreshing payroll_app privileges from api/db/rls_runtime_role.sql.
-# mode=create: creates the role and sets its password on stdin (never argv).
-# mode=grants: skips CREATE ROLE and \password, applying idempotent GRANT/REVOKE/ALTER lines.
+# mode=role_only: creates ONLY the role + password (before pg_restore into a fresh cluster).
+# mode=create:    creates the role + password + all table/function grants/revokes.
+# mode=grants:    skips CREATE ROLE and \password, applying idempotent GRANT/REVOKE/ALTER lines.
 emit_runtime_role_sql() {
   local mode="$1" role_sql_file="$2" app_password="${3:-}"
   [[ -f "$role_sql_file" ]] || die "missing role SQL file: $role_sql_file"
   grep -qxF '\password payroll_app' "$role_sql_file" ||
     die "$role_sql_file does not contain expected \\password payroll_app line"
+
+  if [[ "$mode" == "role_only" ]]; then
+    local create_line
+    create_line="$(grep -m1 '^CREATE ROLE payroll_app' "$role_sql_file")" ||
+      die "$role_sql_file does not contain expected CREATE ROLE payroll_app line"
+    printf '%s\n' "$create_line"
+    printf "ALTER ROLE payroll_app PASSWORD '%s';\n" "$app_password"
+    return 0
+  fi
 
   local line
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -293,36 +385,47 @@ ensure_auxiliary_schemas() {
   '
 }
 
-# Collect deterministic schema & business-table row counts as JSON from a DB.
+# Collect deterministic schema & business-table row counts as JSON from a DB
+# inside a single READ ONLY REPEATABLE READ transaction (piped over stdin so
+# psql emits the SELECT result rather than discarding earlier -c results).
 collect_db_counts_json() {
   local db="$1"
-  local tables=(
-    schema_migrations
-    organizations
-    companies
-    users
-    employees
-    pay_periods
-    payroll_items
-    check_print_runs
-    client_documents
-    employee_documents
-    audit_logs
-  )
-  local max_version
-  max_version="$(pg_exec_owner "$db" -tAc "SELECT COALESCE(MAX(version), '') FROM schema_migrations;" | tr -d '[:space:]')"
-  printf '{"schema_max_version":"%s","tables":{' "$max_version"
-  local first=true t count
-  for t in "${tables[@]}"; do
-    count="$(pg_exec_owner "$db" -tAc "SELECT CASE WHEN to_regclass('public.${t}') IS NULL THEN -1 ELSE (SELECT count(*) FROM public.${t}) END;" | tr -d '[:space:]')"
-    if [[ "$first" == true ]]; then
-      first=false
-    else
-      printf ','
-    fi
-    printf '"%s":%s' "$t" "$count"
-  done
-  printf '}}\n'
+  pg_exec_owner "$db" -q -tA <<'SQL' | awk '/^\{/{if (!seen) {print; seen=1}}'
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+WITH wanted(tbl) AS (
+  VALUES
+    ('schema_migrations'),
+    ('organizations'),
+    ('companies'),
+    ('users'),
+    ('employees'),
+    ('pay_periods'),
+    ('payroll_items'),
+    ('check_print_runs'),
+    ('client_documents'),
+    ('employee_documents'),
+    ('audit_logs')
+),
+counted AS (
+  SELECT
+    tbl,
+    CASE
+      WHEN to_regclass(format('public.%I', tbl)) IS NULL THEN -1::bigint
+      ELSE (xpath('/row/cnt/text()', query_to_xml(format('SELECT count(*) AS cnt FROM public.%I', tbl), false, true, '')))[1]::text::bigint
+    END AS cnt
+  FROM wanted
+)
+SELECT json_build_object(
+  'schema_max_version',
+  CASE
+    WHEN to_regclass('public.schema_migrations') IS NULL THEN ''
+    ELSE COALESCE((xpath('/row/v/text()', query_to_xml('SELECT MAX(version) AS v FROM public.schema_migrations', false, true, '')))[1]::text, '')
+  END,
+  'tables',
+  (SELECT json_object_agg(tbl, cnt ORDER BY tbl) FROM counted)
+)::text;
+COMMIT;
+SQL
 }
 
 # Extract nginx `add_header` directives from the `/*` block of a Netlify _headers file.

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Encrypted backup of the PostgreSQL database and stored files.
+# Briefly pauses running app services (worker, employee-api, staff-api) so
+# manifest row counts, pg_dump, and stored files reflect one consistent point
+# in time, and restarts only the services that were running even on failure.
 # Streams pg_dump and tar directly into OpenSSL CMS (AES-256-GCM, DER) using
 # a public X.509 recipient certificate so no plaintext backup touches disk and
 # the server cannot read its own backups.
@@ -15,6 +18,8 @@ Usage: ops/self-host/backup.sh [--cert PATH] [--output-dir DIR]
 
 Encrypts the database dump and stored-files archive to a public X.509
 certificate (CMS AES-256-GCM). Keep the matching private key off the server.
+Pauses running app containers (worker, employee-api, staff-api) for a few
+seconds during capture so counts, DB dump, and files match one point in time.
 EOF
 }
 
@@ -40,7 +45,6 @@ load_secrets
 openssl x509 -in "$CERT_PATH" -noout -checkend 0 >/dev/null 2>&1 ||
   die "backup recipient certificate is invalid or expired: $CERT_PATH"
 
-# Refuse if a matching private key sits alongside the certificate in state.
 cert_dir="$(dirname "$CERT_PATH")"
 if [[ -f "$cert_dir/backup-recipient.key" || -f "$cert_dir/backup-private-key.pem" ]]; then
   die "refusing to run while a backup private key file exists in $cert_dir: move the private key off this server"
@@ -55,6 +59,17 @@ work_dir="$(mktemp -d "${OUTPUT_BASE}/.backup-${stamp}.XXXXXX")"
 chmod 700 "$work_dir"
 
 counter_pid="" lister_pid=""
+paused_containers=()
+
+restart_paused_services() {
+  local idx
+  for ((idx = ${#paused_containers[@]} - 1; idx >= 0; idx--)); do
+    "$ENGINE" start "${paused_containers[$idx]}" >/dev/null 2>&1 ||
+      log "WARNING: failed to restart paused container ${paused_containers[$idx]}"
+  done
+  paused_containers=()
+}
+
 cleanup() {
   if [[ -n "$counter_pid" ]]; then
     kill "$counter_pid" 2>/dev/null || true
@@ -64,6 +79,7 @@ cleanup() {
     kill "$lister_pid" 2>/dev/null || true
     wait "$lister_pid" 2>/dev/null || true
   fi
+  restart_paused_services
   rm -rf "$work_dir"
 }
 trap cleanup EXIT
@@ -72,7 +88,18 @@ started="$SECONDS"
 pg_c="$(service_container postgres)"
 storage_vol="$(volume_name storage_data)"
 
-# 1. Capture deterministic row counts and schema version before streaming dump.
+# Pause running app containers in reverse dependency order so counts, dump, and
+# stored files come from one consistent state (nginx/postgres/redis stay up).
+for svc in worker employee-api staff-api; do
+  cid="$(service_container "$svc" 2>/dev/null || true)"
+  if [[ -n "$cid" ]] && container_running "$cid"; then
+    log "pausing $svc ($cid) for point-in-time consistent backup"
+    "$ENGINE" stop -t 15 "$cid" >/dev/null
+    paused_containers+=("$cid")
+  fi
+done
+
+# 1. Capture deterministic row counts and schema version from quiescent DB.
 counts_json="$(collect_db_counts_json "$DB_NAME")"
 
 # 2. Stream pg_dump (read-only) -> CMS encrypt directly, counting bytes and tables.
@@ -83,8 +110,8 @@ counter_pid=$!
 lister_pid=$!
 
 db_cms="$work_dir/database.dump.cms"
-if ! "$ENGINE" exec -i \
-    -e "PGPASSWORD=$SH_OWNER_PASSWORD" \
+if ! PGPASSWORD="$SH_OWNER_PASSWORD" "$ENGINE" exec -i \
+    -e PGPASSWORD \
     -e "PGOPTIONS=-c default_transaction_read_only=on" \
     "$pg_c" \
     pg_dump --format=custom --no-password -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$DB_NAME" \
@@ -97,7 +124,7 @@ wait "$lister_pid" || die "database dump table lister failed"
 counter_pid="" lister_pid=""
 
 openssl cms -cmsout -noout -inform DER -in "$db_cms" >/dev/null 2>&1 ||
-  die "encrypted database backup failed CMS structure verification (requires OpenSSL 3)"
+  die "encrypted database backup failed CMS structure verification (requires OpenSSL 3+)"
 
 dump_bytes="$(tr -dc '0-9' <"$work_dir/dump_bytes")"
 dump_tables="$(grep -c ' TABLE DATA ' "$work_dir/dump_list" || true)"
@@ -123,6 +150,9 @@ fi
 
 openssl cms -cmsout -noout -inform DER -in "$files_cms" >/dev/null 2>&1 ||
   die "encrypted storage backup failed CMS structure verification"
+
+# Restart paused app services right away once DB + storage capture completes.
+restart_paused_services
 
 db_sha256="$(openssl dgst -sha256 -r "$db_cms" | awk '{print $1}')"
 files_sha256="$(openssl dgst -sha256 -r "$files_cms" | awk '{print $1}')"

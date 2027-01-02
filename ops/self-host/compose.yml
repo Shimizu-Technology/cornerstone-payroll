@@ -178,7 +178,7 @@ services:
       - ${SELF_HOST_STATE_DIR}/env/worker.env
     command: ["bundle", "exec", "bin/jobs"]
     healthcheck:
-      test: ["CMD-SHELL", "grep -qa jobs /proc/1/cmdline"]
+      test: ["CMD-SHELL", "grep -qaE 'solid-queue-|bin/jobs' /proc/1/cmdline"]
       interval: 15s
       timeout: 5s
       retries: 12
