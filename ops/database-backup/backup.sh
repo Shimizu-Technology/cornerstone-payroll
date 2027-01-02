@@ -22,14 +22,21 @@ done
 # A pooled address can't hold the single snapshot pg_dump needs.
 [[ "${MIGRATION_DATABASE_URL}" != *-pooler.* ]] || fail "pooled_database_address"
 # The password goes to pg_dump in the environment, not on its command line.
-[[ "${MIGRATION_DATABASE_URL}" =~ ^(postgres(ql)?://[^:/@]+):([^:/@]+)@(.+)$ ]] || fail "database_address_unexpected"
+[[ "${MIGRATION_DATABASE_URL}" =~ ^(postgres(ql)?://[^:/@]+):([^/@]+)@(.+)$ ]] || fail "database_address_unexpected"
 address="${BASH_REMATCH[1]}@${BASH_REMATCH[4]}"
-PGPASSWORD="$(printf '%b' "${BASH_REMATCH[3]//%/\\x}")"
+password="${BASH_REMATCH[3]//\\/\\\\}"
+PGPASSWORD="$(printf '%b' "${password//%/\\x}")"
 export PGPASSWORD
 openssl x509 -in "${cert}" -noout -checkend 0 >/dev/null 2>&1 || fail "certificate_unusable"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/database-backup.XXXXXX")"
-trap 'rm -rf "${work}"' EXIT
+counter="" lister=""
+# Stop the two readers below before taking their folder away.
+cleanup() {
+  [[ -z "${counter}${lister}" ]] || { kill ${counter} ${lister} 2>/dev/null; wait ${counter} ${lister} 2>/dev/null; } || true
+  rm -rf "${work}"
+}
+trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -52,7 +59,9 @@ if ! dump | tee "${work}/count.pipe" "${work}/list.pipe" |
   openssl cms -encrypt -binary -stream -aes-256-gcm -outform DER -out "${encrypted}" "${cert}" 2>"${work}/encrypt.err"; then
   fail "dump_or_encrypt_failed"
 fi
-wait "${counter}" "${lister}" || fail "dump_or_encrypt_failed"
+wait "${counter}" || fail "dump_or_encrypt_failed"
+wait "${lister}" || fail "dump_or_encrypt_failed"
+counter="" lister=""
 
 # An openssl that can't write this format still exits 0 and leaves a file
 # nobody can open (macOS's own does), so read its structure back.

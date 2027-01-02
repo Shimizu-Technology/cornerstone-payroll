@@ -77,6 +77,25 @@ RSpec.describe "ops/database-backup/backup.sh" do
     expect(File.read("#{dir}/curl-config")).to include("key-id:key-secret")
   end
 
+  it "says only why when the database can't be reached" do
+    tool("pg_dump", "echo 'connection refused' >&2; exit 1")
+
+    5.times do
+      report, ok, printed = run
+      expect(ok).to be(false)
+      expect(report).to include("reason" => "dump_or_encrypt_failed")
+      expect(printed.lines.size).to eq(1), printed
+      expect(Dir.children("#{dir}/tmp")).to be_empty
+    end
+  end
+
+  it "passes on a password exactly as it is, whatever is in it" do
+    run("MIGRATION_DATABASE_URL" => 'postgresql://owner:a\\nb:c+%25%5Cd@direct.example/db')
+
+    expect(File.read("#{dir}/pg-password").chomp).to eq('a\\nb:c+%\\d')
+    expect(File.read("#{dir}/pg-args")).to include("--dbname=postgresql://owner@direct.example/db")
+  end
+
   {
     "the dump stops partway" => [ { "FAKE_DUMP_EXIT" => "1" }, "dump_or_encrypt_failed" ],
     "the dump is too small" => [ { "DATABASE_BACKUP_MIN_BYTES" => "99999999" }, "too_small" ],
