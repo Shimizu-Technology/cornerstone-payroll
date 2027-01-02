@@ -101,7 +101,15 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
   const canFileSome = agencyFiles.ready.length > 0;
   // The first step sits open right below, so a button to it would go nowhere.
   const nextIsInView = !ready && next === checklist.steps[0];
-  const showPrintLink = ready && checklist.steps.some(finalDocumentsReady);
+  const addDetailsLink = needsFirmDetails && (
+    <ButtonLink to={`${yearEndPath(checklist.tax_year)}&efile_details=1#filing-submitter`} variant={canFileSome ? 'outline' : 'primary'}>Add e-file details</ButtonLink>
+  );
+  const canJump = ready ? checklist.steps.some(finalDocumentsReady) : next && !nextIsInView;
+  const jumpLink = canJump && (
+    <a href={ready ? '#step-print_and_file' : `#step-${next?.key}`} className={buttonClassName({ variant: needsFirmDetails && !canFileSome ? 'outline' : 'primary', size: 'md' })}>
+      {ready ? 'Print and file' : `Go to step ${next?.number}`}
+    </a>
+  );
   return (
     <Card className={needsFirmDetails ? 'border-warning-200 bg-warning-50/40' : ready ? 'border-success-200 bg-success-50/50' : notFiling ? 'bg-neutral-50' : 'border-warning-200 bg-warning-50/40'}>
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
@@ -121,16 +129,10 @@ function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
             </p>
           </div>
         </div>
-        {(showPrintLink || needsFirmDetails || (next && !ready && !nextIsInView)) && (
-          <div className="flex flex-col gap-2 sm:flex-row">
-            {needsFirmDetails && (
-              <ButtonLink to={`${yearEndPath(checklist.tax_year)}&efile_details=1#filing-submitter`} variant={canFileSome ? 'outline' : 'primary'}>Add e-file details</ButtonLink>
-            )}
-            {(showPrintLink || !needsFirmDetails) && (
-              <a href={ready ? '#step-print_and_file' : `#step-${next?.key}`} className={buttonClassName({ variant: needsFirmDetails && !canFileSome ? 'outline' : 'primary', size: 'md' })}>
-                {ready ? 'Print and file' : `Go to step ${next?.number}`}
-              </a>
-            )}
+        {(jumpLink || addDetailsLink) && (
+          // The blue one is last beside each other, and first when they stack on a phone.
+          <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            {canFileSome ? <>{addDetailsLink}{jumpLink}</> : <>{jumpLink}{addDetailsLink}</>}
           </div>
         )}
       </div>
