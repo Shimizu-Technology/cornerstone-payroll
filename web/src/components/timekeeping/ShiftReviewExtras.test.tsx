@@ -56,7 +56,7 @@ describe('BulkReviewDialog', () => {
     expect(screen.getByText('Note (optional)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /^Approve/ }));
     await waitFor(() => expect(bulkDecide).toHaveBeenCalledTimes(1));
-    expect(bulkDecide.mock.calls[0][0]).toMatchObject({ review_status: 'approved', reason: 'Approved together in review.' });
+    expect(bulkDecide.mock.calls[0][0]).toMatchObject({ review_status: 'approved', reason: 'Approved in review.' });
 
     rerender(<BulkReviewDialog key="back" open status="needs_correction" items={items} bulkDecide={bulkDecide} onClose={vi.fn()} />);
     expect(screen.getByText('Reason (required)')).toBeTruthy();

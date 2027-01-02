@@ -113,7 +113,11 @@ describe('SupervisorWorkspace', () => {
     // On a phone the less-used pages wait behind one button.
     expect(screen.getByRole('link', { name: 'Location rules' }).className).toContain('max-sm:hidden');
     expect(screen.getByRole('link', { name: 'Team hours' }).className).not.toContain('max-sm:hidden');
-    fireEvent.click(screen.getByRole('button', { name: 'More pages' }));
+    const more = screen.getByRole('button', { name: 'More pages' });
+    // What it opens comes after it, so Tab and a swipe go on to those pages.
+    expect(more.compareDocumentPosition(screen.getByRole('link', { name: 'Activity' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.getElementById(more.getAttribute('aria-controls') ?? '')?.contains(screen.getByRole('link', { name: 'Activity' }))).toBe(true);
+    fireEvent.click(more);
     expect(screen.getByRole('link', { name: 'Location rules' }).className).not.toContain('max-sm:hidden');
 
     fireEvent.click(screen.getByRole('link', { name: 'Leave requests' }));

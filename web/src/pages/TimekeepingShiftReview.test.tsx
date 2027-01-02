@@ -880,6 +880,22 @@ describe('TimekeepingShiftReview', () => {
     expect(within(dialog).queryByText('Work categories')).toBeNull();
   });
 
+  it('opens the phone filters when the page starts with one on, and says so once they are closed', async () => {
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([buildShift()]));
+    render(<MemoryRouter initialEntries={['/?flag=overtime']}><TimekeepingShiftReview /></MemoryRouter>);
+    await screen.findByText('Ana Cruz');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide search and filters' }));
+    expect(screen.getByRole('button', { name: 'Search and filters (1 on)' }).getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show them all' }));
+    expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('all');
+    expect(screen.getByRole('button', { name: 'Search and filters' })).toBeTruthy();
+    expect(screen.queryByText('Some shifts are left out.')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Sort order'), { target: { value: 'oldest' } });
+    expect(screen.getByRole('button', { name: 'Search and filters' })).toBeTruthy();
+  });
+
   it('shows scheduled attendance as text in the drawer detail', async () => {
     const late = buildShift({
       attendance: {

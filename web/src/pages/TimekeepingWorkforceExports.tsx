@@ -1,5 +1,5 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement, type SetStateAction } from 'react';
 import { Download } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -155,7 +155,7 @@ function WorkforceExportsPage({
         if (!openingRangeSettledRef.current) {
           openingRangeSettledRef.current = true;
           const opening = quickRanges(today, preview.quick_pay_periods).find((option) => option.key === 'this_pay_period');
-          if (opening) {
+          if (opening && !rangeError(opening.range, MAX_RANGE_DAYS)) {
             setPickedKey(opening.key);
             if (opening.range.from !== scope.from_date || opening.range.to !== scope.to_date) {
               setRange(opening.range);
@@ -178,7 +178,7 @@ function WorkforceExportsPage({
     );
   }, [exportsApi, scope, scopeKey, invalidRange, today]);
 
-  const pickRange = (next: DateRange): void => {
+  const pickRange = (next: SetStateAction<DateRange>): void => {
     openingRangeSettledRef.current = true;
     setRange(next);
   };
@@ -304,14 +304,14 @@ function WorkforceExportsPage({
               type="date"
               value={payPeriodId && preview ? preview.scope.from_date : range.from}
               disabled={!!payPeriodId}
-              onChange={(event) => pickRange({ ...range, from: event.target.value })}
+              onChange={(event) => { const from = event.target.value; pickRange((current) => ({ ...current, from })); }}
             />
             <Input
               label="To"
               type="date"
               value={payPeriodId && preview ? preview.scope.to_date : range.to}
               disabled={!!payPeriodId}
-              onChange={(event) => pickRange({ ...range, to: event.target.value })}
+              onChange={(event) => { const to = event.target.value; pickRange((current) => ({ ...current, to })); }}
             />
             <Select
               label="Team"
@@ -355,7 +355,7 @@ function WorkforceExportsPage({
               {preview.scope.to_date === today ? ' (hours so far, through today)' : ''}
             </p>
             {stillIn.length > 0 && (
-              <p>Not counted yet: {stillIn.join(', ')} {stillIn.length === 1 ? 'hasn’t' : 'haven’t'} clocked out. Those hours are added after they do.</p>
+              <p>Not counted yet: {stillIn.length > 1 ? `${stillIn.slice(0, -1).join(', ')} and ${stillIn[stillIn.length - 1]}` : stillIn[0]} {stillIn.length === 1 ? 'hasn’t' : 'haven’t'} clocked out. Those hours are added after they do.</p>
             )}
           </div>
           <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-4">

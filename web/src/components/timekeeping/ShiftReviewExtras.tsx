@@ -191,7 +191,7 @@ export function BulkReviewDialog({
     const payload: BulkDecidePayload = retainedPayloadRef.current ?? {
       action_key: actionKeyRef.current,
       review_status: status,
-      reason: reason.trim() || BULK_APPROVE_DEFAULT_REASON,
+      reason: reason.trim() || (items.length === 1 ? 'Approved in review.' : BULK_APPROVE_DEFAULT_REASON),
       items: items.map((item) => ({
         shift_id: item.shift_id,
         expected_correction_revision: item.expected_correction_revision,

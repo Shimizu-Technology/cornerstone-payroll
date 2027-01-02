@@ -363,8 +363,9 @@ function TimekeepingShiftReviewContent({
   const [sortOrder, setSortOrder] = useState<ReviewQueueSort>(
     savedFilters?.sort === 'oldest' ? 'oldest' : 'newest',
   );
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const pickedFilterCount = [searchQuery.trim() !== '', groupFilter !== '', flagFilter !== 'all', sortOrder !== 'newest'].filter(Boolean).length;
+  const narrowingCount = [searchQuery.trim() !== '', groupFilter !== '', flagFilter !== 'all'].filter(Boolean).length;
+  // Phones only. Opens by itself when the page starts with one on, so nobody misses why shifts are left out.
+  const [filtersOpen, setFiltersOpen] = useState(narrowingCount > 0);
   const [dateFilter, setDateFilter] = useState<ReviewDateFilter>(savedFilters?.dates ?? 'all');
   const guamToday = useGuamToday();
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
@@ -404,6 +405,7 @@ function TimekeepingShiftReviewContent({
     setFlagFilter(
       VALID_FLAG_FILTERS.has(initialFlag as ReviewQueueFlag) ? (initialFlag as ReviewQueueFlag) : 'all',
     );
+    if (initialFlag) setFiltersOpen(true);
     setPageCursors([undefined]);
   }, [initialStatus, initialFlag]);
 
@@ -1968,8 +1970,25 @@ function TimekeepingShiftReviewContent({
                 aria-controls="review-more-filters"
                 onClick={() => setFiltersOpen((open) => !open)}
               >
-                {filtersOpen ? 'Hide search and filters' : `Search and filters${pickedFilterCount > 0 ? ` (${pickedFilterCount} on)` : ''}`}
+                {filtersOpen ? 'Hide search and filters' : `Search and filters${narrowingCount > 0 ? ` (${narrowingCount} on)` : ''}`}
               </Button>
+              {!filtersOpen && narrowingCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm text-neutral-700 sm:hidden">
+                  <p>Some shifts are left out.</p>
+                  <button
+                    type="button"
+                    className="min-h-11 font-semibold text-primary-700 underline underline-offset-4"
+                    onClick={() => {
+                      changeQueuePage([undefined]);
+                      setSearchQuery('');
+                      setGroupFilter('');
+                      setFlagFilter('all');
+                    }}
+                  >
+                    Show them all
+                  </button>
+                </div>
+              )}
               <div id="review-more-filters" className={`${filtersOpen ? 'grid' : 'hidden'} grid-cols-1 gap-2 sm:grid sm:grid-cols-2 lg:grid-cols-4`}>
                 <div className="min-w-0 sm:col-span-2 lg:col-span-1">
                   <Input

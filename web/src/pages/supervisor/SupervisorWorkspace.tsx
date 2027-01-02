@@ -243,19 +243,22 @@ export default function SupervisorWorkspace(): ReactElement {
                 <NavLink to={REVIEW_PATH} className={navLinkClass}>Review shifts</NavLink>
                 {leaveOpen && <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>}
                 <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
-                <NavLink to="/supervisor/activity" className={moreLinkClass}>Activity</NavLink>
-                <NavLink to={KIOSK_PINS_PATH} className={moreLinkClass}>Time clock PINs</NavLink>
-                {!statementsHidden && <NavLink to={PAY_STUBS_PATH} className={moreLinkClass}>Pay stubs</NavLink>}
-                <NavLink to="/supervisor/roles-access" className={moreLinkClass}>Roles &amp; access</NavLink>
-                <NavLink to="/supervisor/location-rules" className={moreLinkClass}>Location rules</NavLink>
                 <button
                   type="button"
                   aria-expanded={moreOpen}
+                  aria-controls="supervisor-more-pages"
                   onClick={() => setMoreOpen((open) => !open)}
                   className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 sm:hidden"
                 >
                   {moreOpen ? 'Show less' : 'More pages'}
                 </button>
+                <div id="supervisor-more-pages" className="contents">
+                  <NavLink to="/supervisor/activity" className={moreLinkClass}>Activity</NavLink>
+                  <NavLink to={KIOSK_PINS_PATH} className={moreLinkClass}>Time clock PINs</NavLink>
+                  {!statementsHidden && <NavLink to={PAY_STUBS_PATH} className={moreLinkClass}>Pay stubs</NavLink>}
+                  <NavLink to="/supervisor/roles-access" className={moreLinkClass}>Roles &amp; access</NavLink>
+                  <NavLink to="/supervisor/location-rules" className={moreLinkClass}>Location rules</NavLink>
+                </div>
               </nav>
               {context.companies.length > 1 && (
                 <label className="flex shrink-0 items-center gap-2 text-sm text-neutral-700">

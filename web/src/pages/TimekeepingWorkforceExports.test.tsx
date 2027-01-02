@@ -116,6 +116,21 @@ describe('TimekeepingWorkforceExports', () => {
     expect(api.preview).toHaveBeenCalledTimes(3);
   });
 
+  it('stays on the last 14 days when the pay period hasn’t started on this device yet, and names everyone still in', async () => {
+    const api = fakeApi();
+    const [open] = preview().open_shifts;
+    vi.mocked(api.preview).mockResolvedValue(preview({
+      quick_pay_periods: { current: { start_date: '2026-12-20', end_date: '2027-01-02' } },
+      open_shifts: [open, { ...open, shift_id: 91, employee_id: 2, worker_name: 'Ben Diaz' }],
+    }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+
+    expect((await screen.findByTestId('hours-coverage')).textContent).toContain('Not counted yet: Ana Cruz and Ben Diaz haven’t clocked out.');
+    expect(screen.queryByText('Loading hours…')).toBeNull();
+    expect(screen.queryByText('The end date must be on or after the start date.')).toBeNull();
+    expect(api.preview).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps dates a supervisor picked before the first hours arrived', async () => {
     const api = fakeApi();
     let answer: (value: WorkforceHoursPreview) => void = () => {};
