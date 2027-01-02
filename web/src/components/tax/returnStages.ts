@@ -9,8 +9,8 @@ export function finishedStage(stages: TaxWorkflowStage[]): TaxWorkflowStage | un
   return terminal.find((stage) => stage.platform_default_key === 'complete') ?? terminal[0];
 }
 
-/** One of the firm's own stages where a return is filed: it needs the signature, and isn't where the client picks it up. */
-const isOwnFilingStage = (stage: TaxWorkflowStage) => stage.requires_signature_before_entry && !isReadyForPickupStage(stage);
+/** One of the firm's own stages where a return is filed: it needs the signature, and isn't where the client picks it up or where it's finished. */
+const isOwnFilingStage = (stage: TaxWorkflowStage) => !stage.is_terminal && stage.requires_signature_before_entry && !isReadyForPickupStage(stage);
 
 /**
  * Where a return goes once it's signed, and once it's filed: the firm's own

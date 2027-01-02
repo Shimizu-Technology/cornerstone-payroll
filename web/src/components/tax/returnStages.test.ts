@@ -18,7 +18,10 @@ describe('Where a return goes next', () => {
   const own = stage(3, 'We file it', { requires_signature_before_entry: true });
   const pickup = stage(5, 'Ready for Pickup', { platform_default_key: 'ready_for_pickup', portal_action_kind: 'ready_for_pickup' });
   const filing = stage(4, 'Filing', { platform_default_key: 'filing', requires_signature_before_entry: true });
-  const names = (stages: TaxWorkflowStage[], from: TaxWorkflowStage = sign) => {
+  // Every firm has it, and it asks for the signature like a filing stage does.
+  const done = stage(9, 'Complete', { platform_default_key: 'complete', is_terminal: true, requires_signature_before_entry: true });
+  const names = (active: TaxWorkflowStage[], from: TaxWorkflowStage = sign) => {
+    const stages = [...active, done];
     const { toFile, toPickup } = stagesAhead(taxReturn({ stage: { id: from.id, name: from.name, color: null, is_terminal: false } }), stages);
     return [toFile?.name, toPickup?.name];
   };
