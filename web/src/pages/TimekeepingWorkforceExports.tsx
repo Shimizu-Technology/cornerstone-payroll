@@ -121,6 +121,9 @@ function WorkforceExportsPage({
   // Reserved line under the download buttons, so feedback never moves them (UI-07).
   const [downloadStatus, setDownloadStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const loadSeq = useRef(0);
+  // A supervisor's hours open on this pay period, whose dates come with the first answer. Dates they
+  // picked before it arrived stay.
+  const openingRangeSettledRef = useRef(audience !== 'supervisor');
 
   // Early in a pay period, "This pay period" and "This week" can be the same dates: only the one picked lights up.
   const sameDates = ranges.filter((option) => option.range.from === range.from && option.range.to === range.to);
@@ -147,9 +150,20 @@ function WorkforceExportsPage({
     exportsApi.preview(scope).then(
       (preview) => {
         if (seq !== loadSeq.current) return;
-        setState({ status: 'ready', preview, scopeKey });
         setReviewGroupOptions(preview.review_group_options);
         if (preview.quick_pay_periods) setQuickPayPeriods(preview.quick_pay_periods);
+        if (!openingRangeSettledRef.current) {
+          openingRangeSettledRef.current = true;
+          const opening = quickRanges(today, preview.quick_pay_periods).find((option) => option.key === 'this_pay_period');
+          if (opening) {
+            setPickedKey(opening.key);
+            if (opening.range.from !== scope.from_date || opening.range.to !== scope.to_date) {
+              setRange(opening.range);
+              return;
+            }
+          }
+        }
+        setState({ status: 'ready', preview, scopeKey });
         if (!scope.employee_id) {
           setWorkerOptions(preview.workers.flatMap((worker) => (worker.employee_id ? [{ id: worker.employee_id, name: worker.name }] : [])));
         }
@@ -162,7 +176,12 @@ function WorkforceExportsPage({
         else setState({ status: 'error', message: apiErrorMessage(error, 'Hours did not load. Try again.') });
       },
     );
-  }, [exportsApi, scope, scopeKey, invalidRange]);
+  }, [exportsApi, scope, scopeKey, invalidRange, today]);
+
+  const pickRange = (next: DateRange): void => {
+    openingRangeSettledRef.current = true;
+    setRange(next);
+  };
 
   const download = async (kind: WorkforceExportKind, label: string): Promise<void> => {
     setDownloading(kind);
@@ -226,6 +245,7 @@ function WorkforceExportsPage({
 
   const preview = state.status === 'ready' ? state.preview : null;
   const totals = preview?.totals;
+  const stillIn = [...new Set((preview?.open_shifts ?? []).map((shift) => shift.worker_name))];
   const missingClockOuts = preview?.rows.filter((row) => row.clock_out_missing) ?? [];
   const missingByWorker = new Map<number, WorkforceHoursRow[]>();
   for (const row of missingClockOuts) {
@@ -258,7 +278,7 @@ function WorkforceExportsPage({
                   size="sm"
                   className="min-h-11 shrink-0"
                   aria-pressed={active}
-                  onClick={() => { setPayPeriodId(''); setPickedKey(option.key); setRange(option.range); }}
+                  onClick={() => { setPayPeriodId(''); setPickedKey(option.key); pickRange(option.range); }}
                 >
                   {option.dates ? (
                     <span className="flex flex-col items-start leading-tight">
@@ -284,14 +304,14 @@ function WorkforceExportsPage({
               type="date"
               value={payPeriodId && preview ? preview.scope.from_date : range.from}
               disabled={!!payPeriodId}
-              onChange={(event) => setRange((current) => ({ ...current, from: event.target.value }))}
+              onChange={(event) => pickRange({ ...range, from: event.target.value })}
             />
             <Input
               label="To"
               type="date"
               value={payPeriodId && preview ? preview.scope.to_date : range.to}
               disabled={!!payPeriodId}
-              onChange={(event) => setRange((current) => ({ ...current, to: event.target.value }))}
+              onChange={(event) => pickRange({ ...range, to: event.target.value })}
             />
             <Select
               label="Team"
@@ -329,6 +349,15 @@ function WorkforceExportsPage({
               The clock filled in an estimated end time. Check the actual time before approving.
             </Alert>
           )}
+          <div data-testid="hours-coverage" className="space-y-1 text-sm text-neutral-700">
+            <p className="font-medium text-neutral-900">
+              {formatDateRange(preview.scope.from_date, preview.scope.to_date)}
+              {preview.scope.to_date === today ? ' (hours so far, through today)' : ''}
+            </p>
+            {stillIn.length > 0 && (
+              <p>Not counted yet: {stillIn.join(', ')} {stillIn.length === 1 ? 'hasn’t' : 'haven’t'} clocked out. Those hours are added after they do.</p>
+            )}
+          </div>
           <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <SummaryFigure
               label="Worked hours"
@@ -384,13 +413,6 @@ function WorkforceExportsPage({
               </p>
             </CardContent>
           </Card>
-
-          {preview.open_shifts.length > 0 && (
-            <Alert tone="info">
-              {preview.open_shifts.length === 1 ? '1 shift is' : `${preview.open_shifts.length} shifts are`} still open and not counted
-              until the worker clocks out.
-            </Alert>
-          )}
 
           <Card>
             <CardHeader>

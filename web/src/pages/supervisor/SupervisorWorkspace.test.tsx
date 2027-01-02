@@ -110,8 +110,15 @@ describe('SupervisorWorkspace', () => {
     expect(nav.contains(screen.getByRole('link', { name: 'Location rules' }))).toBe(true);
     expect(nav.contains(screen.getByLabelText('Company'))).toBe(false);
 
+    // On a phone the less-used pages wait behind one button.
+    expect(screen.getByRole('link', { name: 'Location rules' }).className).toContain('max-sm:hidden');
+    expect(screen.getByRole('link', { name: 'Team hours' }).className).not.toContain('max-sm:hidden');
+    fireEvent.click(screen.getByRole('button', { name: 'More pages' }));
+    expect(screen.getByRole('link', { name: 'Location rules' }).className).not.toContain('max-sm:hidden');
+
     fireEvent.click(screen.getByRole('link', { name: 'Leave requests' }));
     expect(await screen.findByText('Leave page for supervisor with its own API')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'More pages' }).getAttribute('aria-expanded')).toBe('false');
 
     cleanup();
     expect(api.getActiveCompanyId()).toBeNull();

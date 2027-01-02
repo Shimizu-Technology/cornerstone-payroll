@@ -189,6 +189,15 @@ export default function SupervisorWorkspace(): ReactElement {
   }, []);
 
   const hasCompanies = context !== null && context.companies.length > 0;
+
+  // On a phone the everyday pages show and the rest wait behind More, so the page itself starts
+  // near the top. The page you're on always shows.
+  const { pathname } = useLocation();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreLinkClass = ({ isActive }: { isActive: boolean }): string =>
+    `${navLinkClass({ isActive })} ${moreOpen || isActive ? '' : 'max-sm:hidden'}`;
+  useEffect(() => { setMoreOpen(false); }, [pathname]);
+
   const company = context?.companies.find((item) => item.id === companyId) ?? null;
   // Today needs only the phone clock. Leave requests (#878) follow the Phase 3 rollout:
   // demo companies, or real companies opted into cutoff controls.
@@ -234,11 +243,19 @@ export default function SupervisorWorkspace(): ReactElement {
                 <NavLink to={REVIEW_PATH} className={navLinkClass}>Review shifts</NavLink>
                 {leaveOpen && <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>}
                 <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
-                <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
-                <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
-                {!statementsHidden && <NavLink to={PAY_STUBS_PATH} className={navLinkClass}>Pay stubs</NavLink>}
-                <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
-                <NavLink to="/supervisor/location-rules" className={navLinkClass}>Location rules</NavLink>
+                <NavLink to="/supervisor/activity" className={moreLinkClass}>Activity</NavLink>
+                <NavLink to={KIOSK_PINS_PATH} className={moreLinkClass}>Time clock PINs</NavLink>
+                {!statementsHidden && <NavLink to={PAY_STUBS_PATH} className={moreLinkClass}>Pay stubs</NavLink>}
+                <NavLink to="/supervisor/roles-access" className={moreLinkClass}>Roles &amp; access</NavLink>
+                <NavLink to="/supervisor/location-rules" className={moreLinkClass}>Location rules</NavLink>
+                <button
+                  type="button"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((open) => !open)}
+                  className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 sm:hidden"
+                >
+                  {moreOpen ? 'Show less' : 'More pages'}
+                </button>
               </nav>
               {context.companies.length > 1 && (
                 <label className="flex shrink-0 items-center gap-2 text-sm text-neutral-700">

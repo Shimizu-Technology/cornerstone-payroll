@@ -97,6 +97,39 @@ describe('TimekeepingWorkforceExports', () => {
     expect(screen.getByText('Worked hours').parentElement?.textContent).toContain('0.00');
   });
 
+  it('opens a supervisor on this pay period and says what the total covers', async () => {
+    const api = fakeApi();
+    const quick = { current: { start_date: '2026-12-13', end_date: '2026-12-26' }, last: { start_date: '2026-11-29', end_date: '2026-12-12' } };
+    vi.mocked(api.preview).mockImplementation(async (scope) => preview({
+      quick_pay_periods: quick, scope: { ...preview().scope, from_date: scope.from_date, to_date: scope.to_date },
+    }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+
+    const coverage = await screen.findByTestId('hours-coverage');
+    expect(vi.mocked(api.preview).mock.calls.at(-1)?.[0]).toMatchObject({ from_date: '2026-12-13', to_date: '2026-12-19' });
+    expect(screen.getByRole('button', { name: /This pay period/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(coverage.textContent).toContain('(hours so far, through today)');
+    expect(coverage.textContent).toContain('Not counted yet: Ana Cruz hasn’t clocked out.');
+
+    fireEvent.click(screen.getByRole('button', { name: /Last 14 days/ }));
+    await waitFor(() => expect(vi.mocked(api.preview).mock.calls.at(-1)?.[0]).toMatchObject({ from_date: '2026-12-06', to_date: '2026-12-19' }));
+    expect(api.preview).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps dates a supervisor picked before the first hours arrived', async () => {
+    const api = fakeApi();
+    let answer: (value: WorkforceHoursPreview) => void = () => {};
+    vi.mocked(api.preview).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    vi.mocked(api.preview).mockResolvedValue(preview({ quick_pay_periods: { current: { start_date: '2026-12-13', end_date: '2026-12-26' } } }));
+    render(<TimekeepingWorkforceExports audience="supervisor" exportsApi={api} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Last week' }));
+    answer(preview());
+    await screen.findByTestId('hours-coverage');
+    expect(api.preview).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.preview).mock.calls.at(-1)?.[0]).toMatchObject({ from_date: '2026-12-06', to_date: '2026-12-12' });
+  });
+
   it('loads the last 14 days, shows totals by worker and downloads each file for the same scope', async () => {
     const api = fakeApi();
     vi.mocked(api.preview).mockResolvedValue(preview());
@@ -108,7 +141,7 @@ describe('TimekeepingWorkforceExports', () => {
     const table = await screen.findByRole('table');
     expect(within(table).getByText('Ana Cruz')).toBeTruthy();
     expect(within(table).getAllByText('6.50').length).toBeGreaterThan(0);
-    expect(screen.getByText(/1 shift is still open/)).toBeTruthy();
+    expect(screen.getByTestId('hours-coverage').textContent).toContain('Not counted yet: Ana Cruz hasn’t clocked out.');
     expect(screen.getByText('abc123def456')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Summary by worker/ }));

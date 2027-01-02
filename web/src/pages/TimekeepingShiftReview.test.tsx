@@ -317,7 +317,8 @@ describe('TimekeepingShiftReview', () => {
     expect((await screen.findByTestId('forgotten-clock-out')).textContent).toContain('Started yesterday at 1:00 PM. May have forgotten to clock out.');
     fireEvent.click(screen.getByRole('button', { name: 'Fix clock-out for Riley Tan' }));
     const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-05T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '17:00' } });
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clock out' }));
     await waitFor(() => expect(post).toHaveBeenCalledWith(clockOutPath, expect.objectContaining({
@@ -3680,10 +3681,9 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
       const dialog = await screen.findByRole('dialog');
       const submitBtn = within(dialog).getByRole('button', { name: 'Approve 1' }) as HTMLButtonElement;
-      expect(submitBtn.disabled).toBe(true);
+      expect(submitBtn.disabled).toBe(false);
 
       fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Verified weekly roster' } });
-      expect(submitBtn.disabled).toBe(false);
       fireEvent.click(submitBtn);
 
       await waitFor(() => expect(timekeepingReviewsApi.bulkDecide).toHaveBeenCalledTimes(1));
@@ -5467,7 +5467,8 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
     const drawer = await openDrawerFor('Riley Tan');
     fireEvent.click(within(drawer).getByRole('button', { name: 'Clock out Riley Tan' }));
     const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-05T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '17:00' } });
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
     const loadsBefore = reviewsApi.getWorkspace.mock.calls.length;
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clock out' }));
