@@ -1,0 +1,7 @@
+JournalNo,JournalDate,AccountName,Description,Debits,Credits,Name
+PR-0001,01/08/2026,Payroll:Contract Labor,Contractor fees — 01/08/2026 payday,250.00,,
+PR-0001,01/08/2026,Payroll:Wages,Regular wages — 01/08/2026 payday,100.00,,
+PR-0001,01/08/2026,Accounts Payable,Contractor take-home pay — 01/08/2026 payday,,250.00,Kai Builder
+PR-0001,01/08/2026,Payroll Checking,Take-home pay — 01/08/2026 payday,,50.00,
+PR-0001,01/08/2026,Payroll Liabilities:Garnishments,Court order — 01/08/2026 payday,,30.00,
+PR-0001,01/08/2026,Payroll Liabilities:Guam Withholding,Guam income tax withheld — 01/08/2026 payday,,20.00,

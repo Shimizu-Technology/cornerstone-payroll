@@ -50,6 +50,7 @@ require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
 require_relative "../db/migrate/support/books_account_guards"
 require_relative "../db/migrate/support/books_signed_entry_guards"
+require_relative "../db/migrate/support/books_export_guards"
 require_relative "../db/migrate/support/certified_payroll_guards"
 require_relative "../db/migrate/support/certified_payroll_line_guards"
 require_relative "../db/migrate/support/certified_payroll_report_guards"
@@ -110,6 +111,7 @@ module DatabaseIntegrity
     TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     **BooksAccountGuards::FUNCTION_NAMES.to_h { |name| [ name, BooksAccountGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **BooksSignedEntryGuards::FUNCTION_NAMES.to_h { |name| [ name, BooksSignedEntryGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **BooksExportGuards::FUNCTION_NAMES.to_h { |name| [ name, BooksExportGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **CertifiedPayrollGuards::WD_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
@@ -253,6 +255,7 @@ module DatabaseIntegrity
       TaxClientPortalCoreGuards.schema_sql(schema) +
       BooksAccountGuards.schema_sql +
       BooksSignedEntryGuards.schema_sql(schema) +
+      BooksExportGuards.schema_sql +
       CertifiedPayrollGuards.schema_sql(schema) +
       CertifiedPayrollGuards.project_schema_sql(retention_lock: true) +
       CertifiedPayrollGuards.wd_schema_sql(schema, retention_lock: true) +

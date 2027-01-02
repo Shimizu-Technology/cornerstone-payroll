@@ -279,6 +279,7 @@ class StaffRolePolicy
     "api/v1/admin/books/accounts" => :payroll_operations,
     "api/v1/admin/books/choices" => :payroll_operations,
     "api/v1/admin/books/entries" => :payroll_operations,
+    "api/v1/admin/books/exports" => :payroll_operations,
     "api/v1/admin/books/signed_entries" => :payroll_operations,
     # Certified payroll setup (CP-0.3): reading is payroll operations, changing it is client configuration.
     "api/v1/admin/certified_payroll/projects" => :manage_client_configuration,

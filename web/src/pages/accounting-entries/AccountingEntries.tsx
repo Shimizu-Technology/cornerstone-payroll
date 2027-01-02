@@ -9,14 +9,17 @@ import { supportToken } from '@/support/grant';
 import { Paydays } from './Paydays';
 import { PaydayReview } from './PaydayReview';
 import { Accounts } from './Accounts';
+import { QuickBooksExport } from './QuickBooksExport';
 import { panel } from './review';
 
-function ClientEntries({ companyId, signer, support, accountsView, changeView }: {
+type BooksView = 'paydays' | 'export' | 'accounts';
+
+function ClientEntries({ companyId, signer, support, view, changeView }: {
   companyId: number;
   signer: string;
   support: boolean;
-  accountsView: boolean;
-  changeView: (view: 'paydays' | 'accounts') => void;
+  view: BooksView;
+  changeView: (view: BooksView) => void;
 }) {
   const api = useMemo(() => booksApi(companyId), [companyId]);
   const [page, setPage] = useState(1);
@@ -26,22 +29,28 @@ function ClientEntries({ companyId, signer, support, accountsView, changeView }:
   return (
     <>
       <nav aria-label="Accounting entries views" className="flex gap-2 overflow-x-auto whitespace-nowrap border-b border-gray-200 [scrollbar-width:none]">
-        {(['paydays', 'accounts'] as const).map((view) => {
-          const current = accountsView === (view === 'accounts');
-          return <button key={view} type="button" aria-current={current ? 'page' : undefined}
-            onClick={() => changeView(view)}
-            className={`min-h-11 snap-start rounded-t-md border-b-2 px-4 font-medium ${current ? 'border-primary-600 text-primary-800' : 'border-transparent text-gray-700 hover:bg-gray-100'}`}>
-            {view === 'paydays' ? 'Paydays' : 'Accounts'}
+        {([
+          ['paydays', 'Paydays'],
+          ['export', 'QuickBooks file'],
+          ['accounts', 'Accounts'],
+        ] as const).map(([key, label]) => {
+          const current = view === key;
+          return <button key={key} type="button" aria-current={current ? 'page' : undefined}
+            onClick={() => changeView(key)}
+            className={`min-h-11 shrink-0 snap-start rounded-t-md border-b-2 px-4 font-medium ${current ? 'border-primary-600 text-primary-800' : 'border-transparent text-gray-700 hover:bg-gray-100'}`}>
+            {label}
           </button>;
         })}
       </nav>
       {(support || readOnly) && <p className="rounded-md bg-blue-50 p-3 text-sm text-blue-950">{readOnly
         ? 'You’re using View as. You can look at entries and accounts. Exit View as to make changes.'
-        : 'You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.'}</p>}
-      {accountsView ? <Accounts api={api} readOnly={readOnly} /> : selection
-        ? <PaydayReview key={selection.payday.id} api={api} selection={selection} signer={signer} support={support || readOnly}
-            readOnly={readOnly} open={open} onBack={() => setSelection(null)} />
-        : <Paydays key={page} api={api} page={page} setPage={setPage} open={open} />}
+        : 'You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign, withdraw, or download an entry for QuickBooks.'}</p>}
+      {view === 'accounts' ? <Accounts api={api} readOnly={readOnly} />
+        : view === 'export' ? <QuickBooksExport api={api} support={support} readOnly={readOnly} />
+          : selection
+            ? <PaydayReview key={selection.payday.id} api={api} selection={selection} signer={signer} support={support || readOnly}
+                readOnly={readOnly} open={open} openExport={() => changeView('export')} onBack={() => setSelection(null)} />
+            : <Paydays key={page} api={api} page={page} setPage={setPage} open={open} />}
     </>
   );
 }
@@ -52,6 +61,8 @@ export default function AccountingEntries() {
   const support = useSupportSession();
   const [params, setParams] = useSearchParams();
   const ready = activeCompany && activeCompany.id === activeCompanyId && user;
+  const rawView = params.get('view');
+  const view: BooksView = rawView === 'accounts' ? 'accounts' : rawView === 'export' ? 'export' : 'paydays';
   return (
     <PageContainer className="mx-auto w-full max-w-5xl space-y-5">
       <header>
@@ -60,7 +71,7 @@ export default function AccountingEntries() {
       </header>
       {loading ? <p role="status">Loading the selected client…</p>
         : ready ? <ClientEntries key={`${user.id}-${activeCompanyId}`} companyId={activeCompany.id} signer={user.name} support={support}
-            accountsView={params.get('view') === 'accounts'} changeView={(view) => setParams(view === 'accounts' ? { view } : {}, { replace: true })} />
+            view={view} changeView={(next) => setParams(next === 'paydays' ? {} : { view: next }, { replace: true })} />
           : <p className={panel}>Choose a client to see their accounting entries.</p>}
     </PageContainer>
   );

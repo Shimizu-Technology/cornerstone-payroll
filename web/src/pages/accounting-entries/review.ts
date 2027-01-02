@@ -78,8 +78,16 @@ export function statusText(entry: EntrySummary) {
     case 'needs_accounts': return 'Needs accounts';
     case 'payroll_changed': return 'Payroll changed after this was signed';
     case 'refused': return "Can't be booked yet";
-    case 'signed': return entry.signed_at && entry.signed_by
-      ? `Signed ${signerDate(entry.signed_at)} by ${entry.signed_by}` : 'Signed';
+    case 'signed': {
+      const base = entry.signed_at && entry.signed_by
+        ? `Signed ${signerDate(entry.signed_at)} by ${entry.signed_by}` : 'Signed';
+      const num = entry.journal_number ? ` (${entry.journal_number})` : '';
+      if (entry.export_status === 'imported') return `${base} · Imported${num}`;
+      if (entry.export_status === 'refused') return `${base} · Refused by QuickBooks${num}`;
+      if (entry.export_status === 'never_arrived') return `${base} · Marked never arrived${num}`;
+      if (entry.export_status === 'downloaded') return `${base} · In QuickBooks file${num}`;
+      return base;
+    }
   }
 }
 

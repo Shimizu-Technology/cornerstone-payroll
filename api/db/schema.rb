@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_03_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -491,6 +491,84 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
     t.check_constraint "account_type::text = ANY (ARRAY['asset'::character varying, 'liability'::character varying, 'equity'::character varying, 'income'::character varying, 'expense'::character varying]::text[])", name: "books_accounts_type_check"
     t.check_constraint "name::text = btrim(name::text) AND name::text <> ''::text AND name::text !~ '[[:cntrl:]]'::text", name: "books_accounts_name_check"
     t.check_constraint "number IS NULL OR number::text = btrim(number::text) AND number::text <> ''::text AND number::text !~ '[[:cntrl:]]'::text", name: "books_accounts_number_check"
+  end
+
+  create_table "books_export_batch_entries", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "export_batch_id", null: false
+    t.bigint "signed_entry_id", null: false
+    t.string "journal_number", limit: 11, null: false
+    t.integer "part_index", default: 1, null: false
+    t.integer "row_count", null: false
+    t.bigint "debit_cents", null: false
+    t.bigint "credit_cents", null: false
+    t.boolean "re_export", default: false, null: false
+    t.string "re_export_reason", limit: 200
+    t.string "import_status", limit: 20, default: "downloaded", null: false
+    t.string "import_note", limit: 500
+    t.bigint "import_status_updated_by_user_id"
+    t.string "import_status_updated_by_name"
+    t.datetime "import_status_updated_at"
+    t.datetime "created_at", null: false
+    t.index ["company_id", "signed_entry_id", "id"], name: "idx_books_export_batch_entries_history"
+    t.index ["company_id", "signed_entry_id"], name: "idx_books_export_batch_entries_first_new", unique: true, where: "((re_export = false) AND ((import_status)::text <> 'not_sent'::text))"
+    t.index ["export_batch_id", "company_id"], name: "idx_books_export_batch_entries_batch_tenant"
+    t.index ["export_batch_id", "signed_entry_id"], name: "idx_books_export_batch_entries_batch_entry", unique: true
+    t.index ["import_status_updated_by_user_id"], name: "idx_books_export_batch_entries_updated_by", where: "(import_status_updated_by_user_id IS NOT NULL)"
+    t.check_constraint "(import_status::text = 'downloaded'::text) = (import_status_updated_at IS NULL)", name: "books_export_batch_entries_status_time_check"
+    t.check_constraint "(import_status_updated_at IS NULL) = (import_status_updated_by_user_id IS NULL)", name: "books_export_batch_entries_status_actor_check"
+    t.check_constraint "debit_cents = credit_cents AND debit_cents > 0", name: "books_export_batch_entries_balance_check"
+    t.check_constraint "import_status::text = ANY (ARRAY['downloaded'::character varying, 'imported'::character varying, 'refused'::character varying, 'never_arrived'::character varying, 'not_sent'::character varying]::text[])", name: "books_export_batch_entries_status_check"
+    t.check_constraint "journal_number::text ~ '^[A-Z]{2,3}-[0-9]{4,7}$'::text", name: "books_export_batch_entries_journal_check"
+    t.check_constraint "part_index >= 1 AND row_count >= 2", name: "books_export_batch_entries_counts_check"
+  end
+
+  create_table "books_export_batches", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "edition", limit: 30, null: false
+    t.string "filename", limit: 255, null: false
+    t.integer "file_count", null: false
+    t.integer "row_count", null: false
+    t.integer "entry_count", null: false
+    t.bigint "debit_cents", null: false
+    t.bigint "credit_cents", null: false
+    t.string "file_fingerprint", limit: 64, null: false
+    t.jsonb "file_fingerprints", default: [], null: false
+    t.bigint "downloaded_by_user_id", null: false
+    t.string "downloaded_by_name", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "created_at", "id"], name: "idx_books_export_batches_company_recent"
+    t.index ["downloaded_by_user_id"], name: "idx_books_export_batches_downloaded_by"
+    t.index ["id", "company_id"], name: "idx_books_export_batches_tenant_key", unique: true
+    t.check_constraint "debit_cents = credit_cents AND debit_cents > 0", name: "books_export_batches_balance_check"
+    t.check_constraint "edition::text = ANY (ARRAY['quickbooks_online'::character varying, 'quickbooks_desktop'::character varying]::text[])", name: "books_export_batches_edition_check"
+    t.check_constraint "file_count >= 1 AND row_count >= 2 AND entry_count >= 1", name: "books_export_batches_counts_check"
+    t.check_constraint "file_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "books_export_batches_fingerprint_check"
+    t.check_constraint "jsonb_typeof(file_fingerprints) = 'array'::text AND jsonb_array_length(file_fingerprints) >= 1", name: "books_export_batches_files_check"
+  end
+
+  create_table "books_export_settings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "edition", limit: 30, default: "quickbooks_online", null: false
+    t.bigint "updated_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "idx_books_export_settings_company", unique: true
+    t.index ["updated_by_user_id"], name: "idx_books_export_settings_updated_by"
+    t.check_constraint "edition::text = ANY (ARRAY['quickbooks_online'::character varying, 'quickbooks_desktop'::character varying]::text[])", name: "books_export_settings_edition_check"
+  end
+
+  create_table "books_journal_numbers", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "signed_entry_id", null: false
+    t.integer "sequence_number", null: false
+    t.string "journal_number", limit: 11, null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "journal_number"], name: "idx_books_journal_numbers_number", unique: true
+    t.index ["company_id", "sequence_number"], name: "idx_books_journal_numbers_sequence", unique: true
+    t.index ["company_id", "signed_entry_id"], name: "idx_books_journal_numbers_entry", unique: true
+    t.check_constraint "journal_number::text ~ '^[A-Z]{2,3}-[0-9]{4,7}$'::text", name: "books_journal_numbers_format_check"
+    t.check_constraint "sequence_number >= 1", name: "books_journal_numbers_sequence_check"
   end
 
   create_table "books_signed_entries", force: :cascade do |t|
@@ -12819,6 +12897,16 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
   add_foreign_key "books_accounts", "companies", on_delete: :restrict
   add_foreign_key "books_accounts", "users", column: "created_by_user_id", name: "fk_books_accounts_created_by", on_delete: :restrict
   add_foreign_key "books_accounts", "users", column: "retired_by_user_id", name: "fk_books_accounts_retired_by", on_delete: :restrict
+  add_foreign_key "books_export_batch_entries", "books_export_batches", column: ["export_batch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_books_export_batch_entries_batch", on_delete: :restrict
+  add_foreign_key "books_export_batch_entries", "books_signed_entries", column: ["signed_entry_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_books_export_batch_entries_entry", on_delete: :restrict
+  add_foreign_key "books_export_batch_entries", "companies", on_delete: :restrict
+  add_foreign_key "books_export_batch_entries", "users", column: "import_status_updated_by_user_id", name: "fk_books_export_batch_entries_updated_by", on_delete: :restrict
+  add_foreign_key "books_export_batches", "companies", on_delete: :restrict
+  add_foreign_key "books_export_batches", "users", column: "downloaded_by_user_id", name: "fk_books_export_batches_downloaded_by", on_delete: :restrict
+  add_foreign_key "books_export_settings", "companies", on_delete: :restrict
+  add_foreign_key "books_export_settings", "users", column: "updated_by_user_id", name: "fk_books_export_settings_updated_by", on_delete: :restrict
+  add_foreign_key "books_journal_numbers", "books_signed_entries", column: ["signed_entry_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_books_journal_numbers_entry", on_delete: :restrict
+  add_foreign_key "books_journal_numbers", "companies", on_delete: :restrict
   add_foreign_key "books_signed_entries", "companies", on_delete: :restrict
   add_foreign_key "books_signed_entries", "users", column: "signed_by_user_id", name: "fk_books_signed_entries_signed_by", on_delete: :restrict
   add_foreign_key "books_signed_entry_events", "books_signed_entries", column: ["signed_entry_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_books_signed_entry_events_entry", on_delete: :restrict
