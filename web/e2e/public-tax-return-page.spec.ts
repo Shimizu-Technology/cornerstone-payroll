@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { ReturnDesk, STAGES } from './helpers/tax-return-page-mock';
+import { ReturnDesk, STAGES, unfold } from './helpers/tax-return-page-mock';
 
 // The one page for a return (Tax slice 5), on a phone and on a laptop: a whole
 // return and a whole letter done from the next-step box alone, the review and
@@ -170,7 +170,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.getByRole('button', { name: 'Save date' }).click();
       await expect(page.getByText('Answer by Mar 1, 2027. Saved.')).toBeVisible();
       await expect(page.getByText(/signature|reviewer/i)).toHaveCount(0);
-      await press(page, 'Record the answer');
+      await press(page, 'Mark as answered');
       const form = page.getByRole('dialog');
       await expect(form.getByLabel('Taxpayer’s signature')).toHaveCount(0);
       await form.getByRole('button', { name: 'Save the answer' }).click();
@@ -263,6 +263,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const desk = new ReturnDesk({ stageId: 3 });
       for (let index = 1; index <= 3; index += 1) desk.addFile(`paper-${index}.pdf`, 'w2');
       await desk.open(page);
+      await unfold(page, 'What Tomas can see');
       const waiting = page.getByRole('button', { name: 'Show client emails' });
       await expect(waiting).toBeAttached();
       await page.waitForTimeout(500);
@@ -325,6 +326,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       desk.others.push({ ...desk.record(), id: 72, tax_year: 2025, next_step: { key: 'finished', waiting_on: 'done', text: 'Finished', detail: null } });
       await desk.open(page);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      for (const heading of ['What Maria Concepcion can see', 'Also for Maria Concepcion', 'History']) await unfold(page, heading);
       for (const heading of ['What Maria Concepcion can see', 'Also for Maria Concepcion', 'History']) await page.getByRole('heading', { name: heading }).scrollIntoViewIfNeeded();
       await expect(page.getByRole('heading', { name: 'Signed permissions' })).toBeVisible();
       await expect(page.getByRole('link', { name: /2025 1040/ })).toBeVisible();
@@ -377,6 +379,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       expect(first.length).toBeLessThanOrEqual(8);
       // Reading the whole history or the signed permissions is written down, so neither happens on its own.
       expect(first.filter((item) => /events|consents/.test(item))).toEqual([]);
+      for (const heading of ['What Tomas can see', 'Also for Tomas', 'History']) await unfold(page, heading);
       for (const heading of ['What Tomas can see', 'Also for Tomas', 'History']) await page.getByRole('heading', { name: heading }).scrollIntoViewIfNeeded();
       await expect.poll(() => desk.requests.some((item) => item.includes('consents'))).toBe(true);
       expect(desk.requests.some((item) => item.includes('events'))).toBe(false);

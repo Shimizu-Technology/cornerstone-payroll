@@ -56,6 +56,7 @@ export class ReturnDesk {
   payments: Json[] = [];
   events: Json[] = [];
   emails: Json[] = [];
+  clientEmail: string | null = 'tomas.watanabe@example.test';
   others: Json[] = [];
   /** Paths the server can't answer right now. */
   broken = new Set<string>();
@@ -203,7 +204,7 @@ export class ReturnDesk {
       bill: { source: 'return', ...this.money() }, portal_visible: this.shown, documents_enabled: true, notice_category: this.letter ? 'income_tax' : null, received_at: MADE, completed_at: null,
       created_at: MADE, updated_at: this.updatedAt, notes: this.notes, notice_number: this.letter ? 'SAMPLE-1' : null, notice_received_on: null, payroll_notice_reference: null, related_tax_return_id: null,
       income_sources: this.letter ? [] : [{ id: 1, source_type: 'w2', payer_name: 'Example Hotel', notes: null }], events: this.events, document_count: this.files.length,
-      client: { short_name: this.first, phone: '671-555-3264', email: 'tomas.watanabe@example.test', mailing_address: '63 Example Way, Dededo, GU' },
+      client: { short_name: this.first, phone: '671-555-3264', email: this.clientEmail, mailing_address: '63 Example Way, Dededo, GU' },
       review: {
         expected_updated_at: this.updatedAt, approved_by: this.approvedBy, approved_at: this.approvedBy ? MADE : null, before_rule: false, in_review: this.stageId === this.approveAt,
         can_approve: this.canApprove, can_send_back: this.canApprove, requires_reason: false, signature_needed_to_move: false,
@@ -434,4 +435,11 @@ export class ReturnDesk {
     }
     return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
   }
+}
+
+/** On a phone the cards somebody seldom needs wait folded under their name. Opens one, if it is folded. */
+export async function unfold(page: Page, card: string): Promise<void> {
+  await page.getByRole('heading', { level: 2, name: card, exact: true }).waitFor();
+  const show = page.getByRole('button', { name: `Show ${card}`, exact: true });
+  if (await show.count()) await show.click();
 }

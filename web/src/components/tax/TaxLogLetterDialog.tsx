@@ -281,10 +281,11 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
                     onPick={chooseClient} showDetails wrapName emptyHint="No active client matches."
                   />}
                 </div>
-                {(changedClient || !who.tax_client_id) && <Button type="button" variant="outline" className={changedClient ? '' : 'sm:mt-[1.625rem]'}
-                  onClick={() => changeWho({ who: changedClient ? 'have' : 'new' })}>
+                {/* Stays when a client is chosen, so choosing one never moves the boxes below. */}
+                <Button type="button" variant="outline" className={changedClient ? '' : 'sm:mt-[1.625rem]'}
+                  onClick={() => changeWho({ who: changedClient ? 'have' : 'new', tax_client_id: null, client_name: '' })}>
                   {changedClient ? 'Find a client' : 'Someone new'}
-                </Button>}
+                </Button>
               </div>
               {changedClient && (
                 <div className="grid min-w-0 gap-3 sm:grid-cols-2">

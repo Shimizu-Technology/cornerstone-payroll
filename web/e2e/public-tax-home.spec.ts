@@ -299,6 +299,7 @@ for (const { name, width, height } of VIEWPORTS) {
       await form.getByRole('button', { name: /Harbor Kitchen LLC/ }).click();
       await form.getByLabel('Letter number').fill('CP2000');
       await form.getByRole('textbox', { name: 'What the letter is about' }).fill('Proposed changes');
+      await form.getByLabel('Who sent it').selectOption({ label: 'Guam DRT' });
       await form.getByLabel('Answer by').fill('2027-01-08');
       const before = firm.reads.filter((read) => read === 'home').length;
       await form.getByRole('button', { name: 'Log the letter' }).click();

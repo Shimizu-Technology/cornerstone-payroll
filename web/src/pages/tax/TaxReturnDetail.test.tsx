@@ -607,7 +607,7 @@ describe('Return page', () => {
   });
 
   it('says before anything is pressed that a client with no email can’t be emailed a bill, and what works instead', async () => {
-    const client = { ...CLIENT, email: null, first_name: 'Sample' };
+    const client = { short_name: 'Sample', phone: '671-555-0100', email: null, mailing_address: null };
     mocks.api.getReturn.mockResolvedValue(record({ client }));
     renderDetail('/tax/returns/71/fees');
     expect(await screen.findByText(/has no email, so a bill can’t be emailed\. Print it and hand it over, or/)).toBeTruthy();

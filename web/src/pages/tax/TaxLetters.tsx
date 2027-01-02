@@ -185,8 +185,8 @@ export function TaxLetters(): ReactElement {
         <h1 ref={heading} tabIndex={-1} className="font-display text-[1.65rem] font-extrabold tracking-tight text-neutral-950 sm:text-3xl">Letters</h1>
         <Button onClick={log}><Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />Log a letter</Button>
         {result?.meta.can_open_payroll && (
-          <p className="-my-2 w-full text-sm text-neutral-700">
-            Letters about a payroll client’s paycheck taxes are kept in <Link to={PAYROLL_LETTERS_PATH} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4">Tax agency letters</Link>.
+          <p className="w-full text-sm text-neutral-700">
+            Letters about a payroll client’s paycheck taxes are kept in <Link to={PAYROLL_LETTERS_PATH} className="py-3 font-semibold text-primary-800 underline underline-offset-4">Tax agency letters</Link>.
           </p>
         )}
       </header>

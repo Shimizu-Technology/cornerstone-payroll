@@ -278,7 +278,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.getByRole('dialog', { name: 'Invitation ready' }).getByRole('button', { name: 'Done' }).click();
 
       const spouseRow = page.getByRole('listitem').filter({ hasText: 'sample.spouse@example.test' });
-      await expect(spouseRow.getByText('Allowed as: Power of attorney (Form 2848)')).toBeVisible();
+      await expect(spouseRow.getByText('Why they’re allowed: Power of attorney (Form 2848)')).toBeVisible();
       await spouseRow.getByRole('button', { name: 'Cancel invitation' }).click();
       await page.getByRole('dialog').getByRole('button', { name: 'Cancel invitation' }).click();
       await expect.poll(() => state.revoked).toEqual([21]);

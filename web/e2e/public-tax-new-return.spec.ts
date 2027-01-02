@@ -140,7 +140,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await tap(page.getByRole('button', { name: 'Someone new' }));
       await expect(form(page)).toBeVisible();
       await check(page, 'new-return');
-      await expect(form(page).getByText('Social Security numbers stay in your tax software, not here.')).toBeVisible();
+      await expect(form(page).getByText('Don’t type Social Security numbers here. They stay in your tax software.')).toBeVisible();
       await type('First name', 'Mina');
       await type('Last name', 'Example');
       await type('Address (optional)', '12 Sample Street, Hagåtña');

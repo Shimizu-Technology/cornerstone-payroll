@@ -38,7 +38,8 @@ export function ReturnCard({ part, title, badge, actions, children }: ReturnCard
         {actions && !folded && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
         {foldable && <FoldButton label={<>{open ? 'Hide' : 'Show'}<span className="sr-only"> {title}</span></>} open={open} onOpenChange={setOpen} />}
       </div>
-      {foldable ? <div hidden={folded}>{children}</div> : children}
+      {/* The same box whether it folds or not, so finding room for two columns never draws it again and loses the focus. */}
+      <div hidden={folded}>{children}</div>
     </section>
   );
 }

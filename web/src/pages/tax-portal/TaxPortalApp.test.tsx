@@ -350,7 +350,7 @@ describe('one return', () => {
     expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
     expect(window.document.querySelector('input[type=file]')).toBeNull();
     expect(screen.queryByRole('link', { name: /Share with someone/ })).toBeNull();
-    expect(screen.getByRole('link', { name: /^Sharing/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /^Sharing ?Who/ })).toBeTruthy();
   });
 
   it('leads to the other returns, sharing and settings', async () => {
@@ -358,7 +358,7 @@ describe('one return', () => {
     const to = (name: RegExp) => screen.getByRole('link', { name }).getAttribute('href');
     expect(to(/Your other returns/)).toBe('/returns?all=1&profile=11');
     expect(to(/Share with someone/)).toBe('/consents/sign/portal_third_party_access?profile=11');
-    expect(to(/^Sharing/)).toBe('/consents?profile=11');
+    expect(to(/^Sharing ?Who/)).toBe('/consents?profile=11');
     expect(within(screen.getByRole('list', { name: 'More' })).getByRole('link', { name: /Settings/ }).getAttribute('href')).toBe('/settings?profile=11');
   });
 });
@@ -650,7 +650,7 @@ describe('sending a paper', () => {
     const form = sendForm('Send W-2');
     await choose(form, pdf());
     await userEvent.click(within(form).getByRole('button', { name: 'Send it' }));
-    const elsewhere = screen.getByRole('link', { name: /^Sharing/ });
+    const elsewhere = screen.getByRole('link', { name: /^Sharing ?Who/ });
     elsewhere.focus();
     const received = asked({ status: 'received', document_id: 530 });
     mocks.portal.getReturn.mockResolvedValue(askedReturn([received]));

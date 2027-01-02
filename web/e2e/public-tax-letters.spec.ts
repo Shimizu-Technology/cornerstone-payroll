@@ -176,7 +176,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page).toHaveURL(/\/tax\/letters\?client=12$/);
       const row = page.getByRole('list', { name: 'Letters' }).getByRole('listitem');
       await expect(row).toContainText(LONG_NAME);
-      await expect(row).toContainText('No answer-by date yet');
+      await expect(row).toContainText('No date yet');
       const select = row.getByRole('combobox');
       await row.getByRole('button', { name: /Change answer-by date/ }).press('Shift+Tab');
       await expect(select).toBeFocused();
@@ -211,9 +211,10 @@ for (const viewport of VIEWPORTS) {
       await expect(dialog.getByRole('radio', { name: 'Income tax or GRT' })).toHaveAttribute('aria-checked', 'true');
       await dialog.getByRole('searchbox', { name: 'Client' }).fill('555-0125');
       await dialog.getByRole('button', { name: new RegExp(LONG_NAME) }).click();
-      await expect(dialog.getByRole('button', { name: 'Someone new' })).toHaveCount(0);
+      await expect(dialog.getByRole('button', { name: 'Change' })).toBeFocused();
       expect(await dialog.getByText(LONG_NAME, { exact: true }).evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
       await dialog.getByLabel('Letter number').fill('DEMO-TEST');
+      await dialog.getByLabel('Who sent it').selectOption({ label: 'Guam DRT' });
       await dialog.getByRole('textbox', { name: 'What the letter is about' }).fill('Review a missing form');
       await dialog.getByRole('button', { name: 'Log the letter' }).click();
       await expect(dialog.getByLabel('Answer by')).toBeFocused();
@@ -261,9 +262,10 @@ for (const viewport of VIEWPORTS) {
       firm.failUpload = true;
       await firm.open(page, '/tax/letters?client=12&new=1');
       const dialog = page.getByRole('dialog', { name: 'Log a letter' });
+      await dialog.getByLabel('Who sent it').selectOption({ label: 'Guam DRT' });
       await dialog.getByRole('textbox', { name: 'What the letter is about' }).fill('Already saved');
       await dialog.getByLabel('Letter number').fill('DEMO-SAVED');
-      await dialog.getByLabel('The letter has no date').check();
+      await dialog.getByRole('checkbox', { name: /No date on the letter/ }).check();
       await dialog.getByLabel('Scan or photo').setInputFiles(PDF);
       await dialog.getByRole('button', { name: 'Log the letter' }).click();
       await expect(dialog.getByRole('alert')).toContainText('Letter saved.');
@@ -319,8 +321,9 @@ for (const viewport of VIEWPORTS) {
       await dialog.getByLabel('Client type').selectOption('individual');
       await dialog.getByLabel('First name').fill('Demo');
       await dialog.getByLabel('Last name').fill('Person');
+      await dialog.getByLabel('Who sent it').selectOption({ label: 'Guam DRT' });
       await dialog.getByRole('textbox', { name: 'What the letter is about' }).fill('Example follow-up');
-      await dialog.getByLabel('The letter has no date').check();
+      await dialog.getByRole('checkbox', { name: /No date on the letter/ }).check();
       await dialog.getByRole('button', { name: 'Log the letter' }).click();
       await expect(page).toHaveURL(/\/tax\/returns\/72$/);
       expect(firm.starts[0]).toMatchObject({ client: { first_name: 'Demo', last_name: 'Person', business_name: null } });
