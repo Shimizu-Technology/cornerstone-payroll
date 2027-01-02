@@ -19,6 +19,8 @@ Options:
   --create-database       Create the target database if it does not yet exist
   --storage-volume NAME   Target container volume for restored files (default: <project>_storage_data)
   --skip-storage          Restore and verify the database only (e.g. migration rehearsals)
+  --skip-role-grants      Skip re-applying current api/db/rls_runtime_role.sql (for restoring
+                          an older schema before running migrations)
 EOF
 }
 
@@ -28,6 +30,7 @@ TARGET_DB="$DB_NAME"
 CREATE_DB=false
 STORAGE_VOLUME=""
 SKIP_STORAGE=false
+SKIP_ROLE_GRANTS=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -37,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     --create-database) CREATE_DB=true; shift ;;
     --storage-volume) STORAGE_VOLUME="${2:-}"; shift 2 ;;
     --skip-storage) SKIP_STORAGE=true; shift ;;
+    --skip-role-grants) SKIP_ROLE_GRANTS=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -97,11 +101,14 @@ if ! openssl cms -decrypt -binary -inform DER -in "$db_cms" -inkey "$KEY_PATH" \
   die "CMS decryption or pg_restore failed"
 fi
 
-# Re-apply payroll_app grants/revokes on the restored database.
-if [[ "$(pg_exec_owner "$TARGET_DB" -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_RUNTIME'")" == "1" ]]; then
-  emit_runtime_role_sql grants "$API_DIR/db/rls_runtime_role.sql" | pg_exec_owner "$TARGET_DB" -1 -f - >/dev/null
-else
-  emit_runtime_role_sql create "$API_DIR/db/rls_runtime_role.sql" "$SH_APP_PASSWORD" | pg_exec_owner "$TARGET_DB" -1 -f - >/dev/null
+# Re-apply payroll_app grants/revokes on the restored database (skipped during
+# pre-migration rehearsal of an older schema whose new tables do not exist yet).
+if [[ "$SKIP_ROLE_GRANTS" != true ]]; then
+  if [[ "$(pg_exec_owner "$TARGET_DB" -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_RUNTIME'")" == "1" ]]; then
+    emit_runtime_role_sql grants "$API_DIR/db/rls_runtime_role.sql" | pg_exec_owner "$TARGET_DB" -1 -f - >/dev/null
+  else
+    emit_runtime_role_sql create "$API_DIR/db/rls_runtime_role.sql" "$SH_APP_PASSWORD" | pg_exec_owner "$TARGET_DB" -1 -f - >/dev/null
+  fi
 fi
 
 # 4. Restore stored files into an empty storage target (unless --skip-storage).

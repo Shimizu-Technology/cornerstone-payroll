@@ -139,7 +139,7 @@ npm_cache_vol="$(volume_name npm_cache)"
 log "step 3/4: rehearsing migrations on restored copy ($rehearsal_db)"
 if [[ -n "$BACKUP_KEY" ]]; then
   "$SCRIPT_DIR/restore.sh" --backup "$backup_dir" --key "$BACKUP_KEY" \
-    --database "$rehearsal_db" --create-database --skip-storage
+    --database "$rehearsal_db" --create-database --skip-storage --skip-role-grants
 else
   pg_exec_super -d postgres -c "CREATE DATABASE $rehearsal_db OWNER $DB_OWNER;" >/dev/null
   pg_exec_super -d "$rehearsal_db" -c "ALTER SCHEMA public OWNER TO $DB_OWNER;" >/dev/null
@@ -148,7 +148,6 @@ else
     pg_dump --format=custom --no-password -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$DB_NAME" \
     | "$ENGINE" exec -i -e "PGPASSWORD=$SH_OWNER_PASSWORD" "$pg_c" \
       pg_restore --no-owner --role="$DB_OWNER" --exit-on-error -h 127.0.0.1 -p 5432 -U "$DB_OWNER" -d "$rehearsal_db"
-  emit_runtime_role_sql grants "$API_DIR/db/rls_runtime_role.sql" | pg_exec_owner "$rehearsal_db" -1 -f - >/dev/null
 fi
 
 sed "s|/${DB_NAME}\$|/${rehearsal_db}|g" "$SELF_HOST_STATE_DIR/env/maint.env" >"$rehearsal_env"
