@@ -1216,7 +1216,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(payrollTable.getByRole('columnheader', { name: new RegExp(fixture.register_reconciliation_field_name) })).toBeVisible();
     const headerLabels = (await payrollTable.getByRole('columnheader').allTextContents())
       .map((label) => label.replace(/\s+/g, ' ').trim());
-    const totalsRow = payrollTable.getByRole('row').filter({ hasText: /Totals \(\d+ employees?\)/ });
+    const totalsRow = payrollTable.getByRole('row').filter({ hasText: /^Totals/ });
     const totalCells = totalsRow.getByRole('cell');
     expect(await totalCells.count()).toBe(headerLabels.length);
     expect((await totalCells.nth(headerLabels.indexOf('Hours')).textContent())?.trim()).toBe('169.00');
@@ -1254,7 +1254,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(totalsRow).toContainText('4 people paid');
     expect((await totalCells.allTextContents()).map((value) => value.trim())).toEqual(unfilteredTotalValues);
 
-    await page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Hours Low-High' }) }).last().selectOption('hours:asc');
+    await page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Hours low to high' }) }).last().selectOption('hours:asc');
     const referenceContractorRow = payrollTable.getByRole('row').filter({ hasText: 'Reference' });
     const historicalContractorBox = await historicalContractorRow.boundingBox();
     const referenceContractorBox = await referenceContractorRow.boundingBox();
@@ -1818,8 +1818,8 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     }));
     const metric = (label: string) => positions.find(position => position.label === label)!;
     for (const label of ['Total deductions', 'Net pay']) {
-      expect(metric(label).x).toBe(metric('Employees').x);
-      expect(metric(label).valueX).toBe(metric('Employees').valueX);
+      expect(metric(label).x).toBe(metric('People paid').x);
+      expect(metric(label).valueX).toBe(metric('People paid').valueX);
     }
     expect(metric('DRT deposit').x).toBe(metric('Gross pay').x);
     expect(metric('DRT deposit').valueX).toBe(metric('Gross pay').valueX);
