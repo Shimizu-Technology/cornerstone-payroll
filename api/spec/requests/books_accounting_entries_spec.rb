@@ -43,7 +43,7 @@ RSpec.describe "Books accounting entries", type: :request do
       [ :get, "choices", {} ], [ :get, "choices/history", { key: "category:net_pay" } ],
       [ :post, "choices", { key: "category:net_pay", treatment: "use_account", account_id: account.id } ],
       [ :post, "choices/bulk", { choices: [ { key: "category:net_pay", treatment: "use_account", account_id: account.id } ] } ],
-      [ :get, "entries", {} ],
+      [ :get, "entries", {} ], [ :get, "entries/unsigned", {} ],
       [ :get, "entries/#{period.id}", {} ], [ :post, "entries/#{period.id}/sign", match_simple ],
       [ :post, "signed_entries/#{copy.id}/withdraw", { reason: "Wrong account" } ]
     ]
@@ -184,13 +184,14 @@ RSpec.describe "Books accounting entries", type: :request do
 
     expect(requests.to_h { |method, path, params| call(method, path, user: user, target: own, **params) && [ "#{method} #{path}", response.status ] }).to eq(
       "get accounts" => 200, "post accounts" => 201, "patch accounts/#{account_id}" => 404, "get choices" => 200, "get choices/history" => 200,
-      "post choices" => 422, "post choices/bulk" => 422, "get entries" => 200,
+      "post choices" => 422, "post choices/bulk" => 422, "get entries" => 200, "get entries/unsigned" => 200,
       "get entries/#{period.id}" => 404, "post entries/#{period.id}/sign" => 404,
       "post signed_entries/#{BooksSignedEntry.sole.id}/withdraw" => 404
     )
     expect(call(:get, "accounts", user: user, target: own)["accounts"].pluck("name")).to eq([ "New" ])
     expect(call(:get, "choices", user: user, target: own)["choices"]).to eq([])
     expect(call(:get, "entries", user: user, target: own)["paydays"]).to eq([])
+    expect(call(:get, "entries/unsigned", user: user, target: own)["entries"]).to eq([])
     expect(BooksSignedEntryEvent.count).to eq(0)
   end
 

@@ -136,6 +136,8 @@ module Api
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent_on,
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
                 activation_blocker: blocker,
+                # Nothing for the office to finish: it opens when the module is released.
+                not_available_yet: !practice && ModuleSwitch.demo_only_refused?(@module_company, key),
                 activation_warnings: activation_warnings_for(key, practice: practice),
                 activation_blocker_runs: activation_blocker_runs_for(key, practice: practice, blocker: blocker),
                 **entitlements.switch_status(key, on: on, readiness_pending: practice || !parent_on || blocker.present?),

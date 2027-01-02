@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/services/api';
-import type { AccountType, EntryIdentity, EntrySummary, PaydayStatus, Treatment } from '@/services/books';
+import type { AccountType, BooksApi, EntryIdentity, EntrySummary, PaydayDetail, PaydayRun, PaydayStatus, Treatment } from '@/services/books';
 
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const signedDate = new Intl.DateTimeFormat('en-US', {
@@ -19,8 +19,38 @@ export function entryKey(entry: EntryIdentity) {
   return `${entry.kind}-${entry.source_id}`;
 }
 
-export function entryName(entry: EntryIdentity) {
-  return entry.kind === 'payday' ? 'Payday entry' : 'Void entry';
+export function entryName(entry: EntryIdentity & { person: string | null }) {
+  switch (entry.kind) {
+    case 'payday': return 'Payday entry';
+    case 'payroll_void': return 'Void of the payday';
+    case 'paycheck_reversal': return entry.person ? `Void of ${entry.person}’s paycheck` : 'Void of one paycheck';
+  }
+}
+
+const runTypes = { correction: 'Correction', bonus: 'Bonus' };
+
+/** "Correction" or "Bonus" after the date, when the run says it's one. */
+export function withRunType(text: string, payday: PaydayRun) {
+  return payday.run_type ? `${text} · ${runTypes[payday.run_type]}` : text;
+}
+
+export interface NextEntry {
+  payday: PaydayRun;
+  entry: EntrySummary;
+}
+
+/** The oldest unsigned entry that someone can work on now. Skips one payroll can't book. */
+export async function findNextEntry(api: BooksApi, open: PaydayDetail, signal: AbortSignal): Promise<NextEntry | null> {
+  const { entries } = await api.unsigned(signal);
+  const checked = new Map<number, EntrySummary[]>([[open.pay_period_id, open.summaries]]);
+  for (const waiting of entries) {
+    const { id } = waiting.payday;
+    const summaries = checked.get(id) ?? (await api.status(id, signal)).entries;
+    checked.set(id, summaries);
+    const entry = summaries.find((item) => entryKey(item) === entryKey(waiting));
+    if (entry && (entry.status === 'ready' || entry.status === 'needs_accounts')) return { payday: waiting.payday, entry };
+  }
+  return null;
 }
 
 export function statusText(entry: EntrySummary) {

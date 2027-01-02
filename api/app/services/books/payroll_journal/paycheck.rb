@@ -10,6 +10,13 @@ module Books
 
       EarningSource = Data.define(:key, :kind, :label)
 
+      # A payee as a key holds it. Spacing, capitals and punctuation don't count,
+      # so retyping the same name doesn't ask the question again. A blank payee
+      # is posted under a fixed name, such as "Garnishment payee".
+      def self.payee_key(authority)
+        authority.unicode_normalize(:nfkc).downcase.gsub(/['’.]/, "").gsub(/[^[:alnum:]]+/, " ").strip.presence || "unnamed"
+      end
+
       # loan_payments: what payroll recorded on the loan records for this paycheck.
       def initialize(item, date, entries, loan_payments)
         @item = item
@@ -355,13 +362,9 @@ module Books
         add(entry.category, :credit, entry.amount, label: entry.metadata["label"], choice: choice, source_ids: ids)
       end
 
-      # Who the posting says this is owed to. Spacing, capitals and punctuation
-      # don't count, so retyping the same name doesn't ask the question again.
-      # A blank payee is posted under a fixed name, such as "Garnishment payee".
+      # Who the posting says this is owed to.
       def payee(entry)
-        return unless entry
-
-        entry.authority.unicode_normalize(:nfkc).downcase.gsub(/['’.]/, "").gsub(/[^[:alnum:]]+/, " ").strip.presence || "unnamed"
+        self.class.payee_key(entry.authority) if entry
       end
 
       def posting_sources(entry)

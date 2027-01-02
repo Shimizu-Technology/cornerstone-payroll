@@ -4,17 +4,35 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatDate } from '@/lib/display-date';
 import { ApiError } from '@/services/api';
-import type { BooksApi, BooksEntry, EntrySummary, Payday, PaydayDetail, SetupItem } from '@/services/books';
+import type { BooksApi, BooksEntry, EntrySummary, PaydayDetail, PaydayRun, SetupItem } from '@/services/books';
 import { AccountSetup } from './AccountSetup';
 import { EntryChecks, EntryTable, SignedRecord } from './EntryRecord';
-import { entryKey, entryName, errorMessage, field, money, panel, signerDate, target, useBooksLoad, useBooksSave } from './review';
+import {
+  entryKey, entryName, errorMessage, field, findNextEntry, money, panel, signerDate, target, useBooksLoad, useBooksSave, withRunType,
+  type NextEntry,
+} from './review';
 
-export function PaydayReview({ api, selection, signer, support, readOnly, onBack }: {
+/** What to work on next, looked up once something here is signed. */
+function useNextEntry(api: BooksApi, data: PaydayDetail | null, enabled: boolean) {
+  const [found, setFound] = useState<{ data: PaydayDetail; next: NextEntry | null } | null>(null);
+  useEffect(() => {
+    if (!enabled || !data) return;
+    const controller = new AbortController();
+    findNextEntry(api, data, controller.signal).then((next) => {
+      if (!controller.signal.aborted) setFound({ data, next });
+    }, () => { /* The list of paydays still shows what's left. */ });
+    return () => controller.abort();
+  }, [api, data, enabled]);
+  return found && found.data === data ? found.next : null;
+}
+
+export function PaydayReview({ api, selection, signer, support, readOnly, open, onBack }: {
   api: BooksApi;
-  selection: { payday: Payday; focus?: string };
+  selection: { payday: PaydayRun; focus?: string };
   signer: string;
   support: boolean;
   readOnly: boolean;
+  open: (payday: PaydayRun, focus?: string) => void;
   onBack: () => void;
 }) {
   const { payday, focus } = selection;
@@ -30,6 +48,15 @@ export function PaydayReview({ api, selection, signer, support, readOnly, onBack
   }, [hasData, focus]);
 
   const canSign = !support && data?.can_sign === true;
+  const signedKeys = data?.summaries.filter((item) => item.status === 'signed').map(entryKey) ?? [];
+  const next = useNextEntry(api, data, canSign && signedKeys.length > 0);
+  const [justSigned, setJustSigned] = useState<string>();
+  const offerOn = [justSigned, focus].find((key) => key && signedKeys.includes(key)) ?? signedKeys[0];
+  const openNext = next && (() => {
+    if (next.payday.id === id) document.getElementById(entryKey(next.entry))?.focus();
+    else open(next.payday, entryKey(next.entry));
+  });
+  const voids = data?.summaries.filter((item) => item.kind !== 'payday' && item.status !== 'signed') ?? [];
   return <div className="space-y-4">
     <Button variant="ghost" className={target} onClick={onBack}><ArrowLeft aria-hidden className="size-4" /> Back to paydays</Button>
     {loading && <p role="status" className="text-gray-600">{data ? 'Checking the latest entry…' : 'Loading the payday…'}</p>}
@@ -37,8 +64,13 @@ export function PaydayReview({ api, selection, signer, support, readOnly, onBack
       <Button className={`${target} mt-2`} variant="secondary" onClick={() => void reload()}>Try again</Button></div>}
     {data && <>
       <h2 ref={paydayHeading} tabIndex={-1} className="text-xl font-semibold">
-        {formatDate(payday.pay_date)} payday
+        {withRunType(`${formatDate(payday.pay_date)} payday`, payday)}
       </h2>
+      {voids.length > 0 && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-amber-50 p-3 text-sm text-amber-950">
+        <p className="min-w-0 break-words">{voids.length === 1 ? `${entryName(voids[0])}: its entry is below and still needs to be signed.`
+          : `${voids.length} voids are below and still need to be signed.`}</p>
+        <Button variant="ghost" className={target} onClick={() => document.getElementById(entryKey(voids[0]))?.focus()}>Go to the void</Button>
+      </div>}
       {!support && !canSign && <p className="rounded-md bg-blue-50 p-3 text-sm text-blue-950">
         You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.
       </p>}
@@ -50,7 +82,8 @@ export function PaydayReview({ api, selection, signer, support, readOnly, onBack
       {!data.entries.length && !data.refused_reason && <p className={panel}>There’s no entry for this payday. Go back and choose another payday.</p>}
       {data.entries.map((entry, index) => <EntryReview key={entryKey(entry)} entry={entry} summary={data.summaries[index]}
         items={data.account_setup[index].items} data={data} api={api} signer={signer} canSign={canSign} readOnly={readOnly}
-        paydayDate={payday.pay_date} refreshing={loading || Boolean(error)} reload={reload} />)}
+        payday={payday} next={offerOn === entryKey(entry) ? next : null} openNext={openNext} onSigned={() => setJustSigned(entryKey(entry))}
+        refreshing={loading || Boolean(error)} reload={reload} />)}
       {data.withdrawn.length > 0 && <section className={panel}>
         <h3 className="mb-2 text-lg font-semibold">Earlier versions</h3>
         {data.withdrawn.map((copy) => <SignedRecord key={copy.id} copy={copy} />)}
@@ -59,7 +92,8 @@ export function PaydayReview({ api, selection, signer, support, readOnly, onBack
   </div>;
 }
 
-function EntryReview({ entry, summary, items, data, api, signer, canSign, readOnly, paydayDate, refreshing, reload }: {
+function EntryReview({ entry, summary, items, data, api, signer, canSign, readOnly, payday,
+  next, openNext, onSigned, refreshing, reload }: {
   entry: BooksEntry;
   summary: EntrySummary;
   items: SetupItem[];
@@ -68,7 +102,10 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
   signer: string;
   canSign: boolean;
   readOnly: boolean;
-  paydayDate: string;
+  payday: PaydayRun;
+  next: NextEntry | null;
+  openNext: (() => void) | null;
+  onSigned: () => void;
   refreshing: boolean;
   reload: () => Promise<void>;
 }) {
@@ -78,7 +115,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
   const nextStep = useRef<HTMLHeadingElement>(null);
   const chooseHeading = useRef<HTMLHeadingElement>(null);
   const { saving, run } = useBooksSave();
-  const payday = entry.kind === 'payday';
+  const isVoid = entry.kind !== 'payday';
   const signed = entry.signed;
   const shown = summary.status === 'signed' && signed ? signed : entry;
 
@@ -91,7 +128,10 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
       try {
         if (action === 'sign') {
           const result = await api.sign(data.pay_period_id, entry);
-          if (result.status === 'signed') setNotice({ text: 'Entry signed.' });
+          if (result.status === 'signed') {
+            setNotice({ text: 'Entry signed.' });
+            onSigned();
+          }
         } else if (signed) {
           await api.withdraw(signed.id, reason.trim());
           setNotice({ text: 'Signature withdrawn. The signed copy is in Earlier versions.' });
@@ -107,21 +147,29 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
     });
   };
 
-  const next = nextStepText(summary, items.length, canSign, readOnly, signed?.event?.type === 'exported');
+  const step = nextStepText(summary, items.length, canSign, readOnly, signed?.event?.type === 'exported');
   return <article className="space-y-4" aria-labelledby={`title-${entryKey(entry)}`}>
-    <h3 id={entryKey(entry)} tabIndex={-1} className="sr-only">{entryName(entry)} for {formatDate(entry.date)}</h3>
+    <h3 id={entryKey(entry)} tabIndex={-1} className="sr-only">{entryName(summary)} for {formatDate(entry.date)}</h3>
     <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 sm:p-6">
-      {!payday && <p id={`title-${entryKey(entry)}`} className="mb-3 text-lg font-semibold">Void entry · {formatDate(entry.date)}</p>}
-      {payday && <span id={`title-${entryKey(entry)}`} className="sr-only">Payday entry</span>}
+      {isVoid && <div className="mb-3 space-y-1">
+        <p id={`title-${entryKey(entry)}`} className="break-words text-lg font-semibold">{entryName(summary)} · {formatDate(entry.date)}</p>
+        {entry.date.slice(0, 4) !== payday.pay_date.slice(0, 4) && <p className="text-sm text-gray-800">
+          This void is dated {formatDate(entry.date)}, in a different year from its {formatDate(payday.pay_date)} payday.
+        </p>}
+      </div>}
+      {!isVoid && <span id={`title-${entryKey(entry)}`} className="sr-only">Payday entry</span>}
       <h3 ref={nextStep} tabIndex={-1} className="text-sm font-semibold text-primary-900">Next step</h3>
       <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <p className="min-w-0 break-words text-lg font-semibold text-gray-950">{next.text}</p>
-        {next.action === 'choose' && <Button className={target} onClick={() => chooseHeading.current?.focus()}>Choose accounts</Button>}
-        {next.action === 'sign' && <Button className={target} disabled={refreshing} onClick={() => setDialog('sign')}>Sign entry</Button>}
-        {next.action === 'withdraw' && <Button variant="secondary" className={target} disabled={refreshing} onClick={() => {
-          setReason('');
-          setDialog('withdraw');
-        }}>Withdraw signature</Button>}
+        <p className="min-w-0 break-words text-lg font-semibold text-gray-950">{step.text}</p>
+        {step.action === 'choose' && <Button className={target} onClick={() => chooseHeading.current?.focus()}>Choose accounts</Button>}
+        {step.action === 'sign' && <Button className={target} disabled={refreshing} onClick={() => setDialog('sign')}>Sign entry</Button>}
+        <div className="flex flex-wrap items-center gap-2">
+          {next && openNext && <Button className={target} wrap onClick={openNext}>Next: {nextName(next)}</Button>}
+          {step.action === 'withdraw' && <Button variant={summary.status === 'signed' ? 'ghost' : 'secondary'} className={target} disabled={refreshing} onClick={() => {
+            setReason('');
+            setDialog('withdraw');
+          }}>Withdraw signature</Button>}
+        </div>
       </div>
       {notice && <p className={`mt-3 break-words text-sm ${notice.error ? 'text-red-800' : 'text-green-900'}`}
         role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
@@ -133,18 +181,18 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
     }} />}
     <section className={`${panel} space-y-3`}>
       <h3 className="text-lg font-semibold">{shown === signed ? 'The signed entry' : 'The entry'}</h3>
-      {shown.lines ? <EntryTable lines={shown.lines} debit_cents={shown.debit_cents} credit_cents={shown.credit_cents} />
+      {shown.accounts ? <EntryTable accounts={shown.accounts} debit_cents={shown.debit_cents} credit_cents={shown.credit_cents} />
         : <p className="text-gray-700">Payday details are unavailable. The signed copy is below.</p>}
       {signed && shown !== signed && <SignedRecord copy={signed} />}
     </section>
-    {entry.lines && <EntryChecks data={data} loans={entry.loans} payday={payday} />}
+    {entry.accounts && <EntryChecks data={data} loans={entry.loans} payday={!isVoid} />}
     <Dialog open={dialog !== null} onOpenChange={(open) => { if (!saving && !open) setDialog(null); }}
       dismissOnEscape={!saving} returnFocusRef={nextStep}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{dialog === 'withdraw' ? 'Withdraw this signature?' : 'Sign this entry?'}</DialogTitle>
           <DialogDescription>{dialog === 'withdraw' ? 'The signed copy will stay under Earlier versions.'
-            : `${formatDate(paydayDate)} payday · ${!payday ? `Void on ${formatDate(entry.date)} · ` : ''}${money(entry.debit_cents ?? 0)} · Signing as ${signer}`}</DialogDescription>
+            : `${withRunType(`${formatDate(payday.pay_date)} payday`, payday)} · ${isVoid ? `${entryName(summary)}, ${formatDate(entry.date)} · ` : ''}${money(entry.debit_cents ?? 0)} · Signing as ${signer}`}</DialogDescription>
         </DialogHeader>
         <form className="mt-4" onSubmit={confirm}>
           {dialog === 'withdraw' && <label className="grid gap-1 text-sm font-medium">Reason for withdrawing
@@ -160,6 +208,10 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
       </DialogContent>
     </Dialog>
   </article>;
+}
+
+function nextName({ payday, entry }: NextEntry) {
+  return entry.kind === 'payday' ? withRunType(`${formatDate(payday.pay_date)} payday`, payday) : `${entryName(entry)}, ${formatDate(entry.date)}`;
 }
 
 function nextStepText(summary: EntrySummary, count: number, canSign: boolean, readOnly: boolean, closed: boolean): {

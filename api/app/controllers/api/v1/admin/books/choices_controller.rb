@@ -36,7 +36,7 @@ module Api
 
             rows = input.map { |row| bulk_row(row) }
             choices = ::Books::BulkAccountChoices.save!(user: current_user, company: current_company, choices: rows)
-            render json: { choices: choices.map { |choice| choice_json(choice) } }, status: :created
+            render json: { choices: with_labels(choices) }, status: :created
           rescue ::Books::BulkAccountChoices::RowError => error
             render json: { row: error.row, error: error.message, code: error.code }.compact, status: error.status
           end
@@ -51,12 +51,15 @@ module Api
           end
 
           def list(choices)
-            choices.includes(:account, :expense_account, :chosen_by).map { |choice| choice_json(choice) }
+            with_labels(choices.includes(:account, :expense_account, :chosen_by).to_a)
           end
 
-          def choice_json(choice)
-            ::Books::AccountChoices.json(choice).merge(label: ::Books::EntryReview.choice_label(choice.choice_key),
-              treatments: ::Books::ChoiceRules.treatments_for(choice.choice_key).to_a.index_with { |key| ::Books::ChoiceRules::TREATMENTS[key] })
+          def with_labels(choices)
+            labels = ::Books::ChoiceLabels.new(current_company, choices.map(&:choice_key))
+            choices.map do |choice|
+              ::Books::AccountChoices.json(choice).merge(label: labels.label(choice.choice_key),
+                treatments: ::Books::ChoiceRules.treatments_for(choice.choice_key).to_a.index_with { |key| ::Books::ChoiceRules::TREATMENTS[key] })
+            end
           end
         end
       end

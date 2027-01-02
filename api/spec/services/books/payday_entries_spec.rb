@@ -97,7 +97,7 @@ RSpec.describe Books::PaydayEntries do
     end
     question = books_entries(first).sole.missing.sole
     expect(question).to include(treatments: %w[reimbursement_claim new_expense], message: /\APhone allowance: Is this an existing/)
-    expect(Books::EntryReview.choice_label(question[:key])).to eq("Phone allowance")
+    expect(Books::ChoiceLabels.new(company, [ question[:key] ]).label(question[:key])).to eq("Phone allowance")
     choose_books_account(question[:key], books_account("Phone expense"), treatment: "new_expense")
 
     [ first, second ].each do |period|

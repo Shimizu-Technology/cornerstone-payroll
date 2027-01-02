@@ -6,7 +6,7 @@ module Books
   module EntryReview
     module_function
 
-    def summary(entry)
+    def summary(entry, names)
       reason = entry.missing.find { |item| item[:key].nil? }&.fetch(:message)
       status = if entry.status == "not_ready"
         reason ? "refused" : "needs_accounts"
@@ -14,24 +14,44 @@ module Books
         entry.status
       end
       {
-        kind: entry.kind, source_id: entry.source_id, date: entry.date, status: status, reason: reason,
+        kind: entry.kind, source_id: entry.source_id, date: entry.date, status: status, reason: reason, person: voided_person(entry, names),
         debit_cents: entry.debit_cents, signed_by: entry.signed&.signed_by_name, signed_at: entry.signed&.created_at&.iso8601
       }
     end
 
-    def setup(company, entries)
+    # Names by employee ID, for the lines about to be shown. Looked up each time
+    # the page is read and never saved: a signed copy holds only the ID.
+    def names(company, line_sets)
+      ids = line_sets.flat_map { |lines| employee_ids(lines) }.uniq
+      ids.empty? ? {} : Employee.where(company_id: company.id, id: ids).to_h { |employee| [ employee.id, employee.display_name ] }
+    end
+
+    def employee_ids(lines)
+      lines.to_a.filter_map { |line| line.dig("source_ids", "employee_id") }.uniq
+    end
+
+    def entry_lines(entry)
+      entry.lines || entry.signed&.lines
+    end
+
+    def voided_person(entry, names)
+      names[employee_ids(entry_lines(entry)).first] if entry.kind == "paycheck_reversal"
+    end
+
+    def setup(company, entries, names)
       keys = entries.flat_map { |entry| entry.missing.pluck(:key) }.compact.uniq
       keys += keys.grep(/\Acategory:[^:]+\z/).flat_map { |key| [ "#{key}:debit", "#{key}:credit" ] }
       current = BooksAccountChoice.current.where(company: company, choice_key: keys.uniq).index_by(&:choice_key)
+      labels = ChoiceLabels.new(company, keys)
       entries.map do |entry|
         {
           kind: entry.kind, source_id: entry.source_id,
-          items: setup_items(entry, current)
+          items: setup_items(entry, current, labels, names)
         }
       end
     end
 
-    def setup_items(entry, current)
+    def setup_items(entry, current, labels, names)
       return [] if entry.lines.nil?
 
       by_key = entry.lines.group_by { |line| line_choice_key(line, current) }
@@ -42,10 +62,11 @@ module Books
         next if lines.empty?
 
         line = lines.first
-        group, suggestion, type = describe(line["category"], key)
+        group, suggestion, type, likely_type = describe(line["category"], key)
         {
-          key: key, label: (key.start_with?("category:") ? choice_label(key) : line["description"]),
-          group: group, suggestion: suggestion, new_account_type: type,
+          key: key, label: labels.label(key, fallback: line["description"]),
+          group: group, suggestion: suggestion, new_account_type: type, suggested_type: type || likely_type,
+          overpaid: (overpaid(lines, names) if key.end_with?("negative_net_pay")),
           messages: choice ? items.pluck(:message).uniq : [], expected_id: choice&.id,
           amounts: lines.group_by { |row| row["side"] }.transform_values { |rows| rows.sum { |row| row["amount_cents"] } },
           treatments: items.first[:treatments].index_with { |treatment| ChoiceRules::TREATMENTS[treatment] }
@@ -61,12 +82,40 @@ module Books
       current.key?(side_key) ? side_key : key
     end
 
-    def display_entry(entry)
-      entry.merge(lines: display_lines(entry[:lines]), signed: display_copy(entry[:signed]))
+    # Take-home pay below zero is money to get back from these people.
+    def overpaid(lines, names)
+      people = employee_ids(lines)
+      { people: people.size, person: (names[people.first] if people.one?), cents: lines.sum { |line| line["amount_cents"] } }
     end
 
-    def display_copy(copy)
-      copy&.merge(lines: display_lines(copy[:lines]))
+    def display_entry(entry, names)
+      lines = display_lines(entry[:lines])
+      entry.merge(lines: lines, accounts: by_account(lines, names), signed: display_copy(entry[:signed], names))
+    end
+
+    def display_copy(copy, names)
+      return unless copy
+
+      lines = display_lines(copy[:lines])
+      copy.merge(lines: lines, accounts: by_account(lines, names))
+    end
+
+    # One row for each account, both sides shown and never netted, with the lines
+    # behind it. Debits come first, then the client's own account numbers.
+    def by_account(lines, names)
+      lines&.group_by { |line| line.dig("account", "id") }&.map do |_id, rows|
+        {
+          account: rows.first["account"], debit_cents: side_cents(rows, "debit"), credit_cents: side_cents(rows, "credit"),
+          lines: rows.map { |line| line.slice("description", "side", "amount_cents").merge("person" => names[line.dig("source_ids", "employee_id")]) }
+        }
+      end&.sort_by do |row|
+        number, name = row[:account]&.values_at("number", "name")
+        [ row[:account] ? 0 : 1, row[:debit_cents].zero? ? 1 : 0, number ? 0 : 1, number.to_s.rjust(50, "0"), name.to_s.downcase ]
+      end
+    end
+
+    def side_cents(rows, side)
+      rows.sum { |row| row["side"] == side ? row["amount_cents"] : 0 }
     end
 
     def display_lines(lines)
@@ -86,67 +135,35 @@ module Books
       end
     end
 
-    def split_key(key)
-      if (match = key.match(/\A(category:[a-z0-9_]+):(debit|credit)\z/))
-        [ match[1], match[2] ]
-      else
-        [ key, nil ]
-      end
-    end
-
+    # Group, suggested account name, its type when the item decides it, and
+    # otherwise the type it most likely is.
     def describe(category, key)
       case category
-      when /\A(?:contractor_)?net_pay\z/ then [ "Take-home pay", "Take-home pay payable", ("liability" unless key.include?("negative_net_pay")) ]
-      when /\A(?:wages|contractor)_/ then [ "Wages", "Wages expense", "expense" ]
+      when "contractor_net_pay", "net_pay"
+        if key.end_with?("negative_net_pay")
+          return [ "Take-home pay", key.start_with?("contractor:") ? "Contractor advances" : "Employee advances", "asset" ]
+        end
+
+        [ "Take-home pay", "Take-home pay payable", "liability" ]
+      when /\Acontractor_/ then [ "Wages", "Contract labor", "expense" ]
+      when /\Awages_/ then [ "Wages", "Wages expense", "expense" ]
       when "tips_in_paycheck" then [ "Wages", "Tips payable", "liability" ]
       when /retirement/ then [ "401(k) and benefits", *expense_or_payable(category, "401(k) expense", "401(k) payable") ]
       when /\A(?:social_security|medicare)_employer/ then [ "Employer taxes", *expense_or_payable(category, "Employer payroll tax expense", "Payroll taxes payable") ]
       when /(?:tax_withheld|social_security_employee|medicare_employee)/ then [ "Taxes withheld", "Payroll taxes payable", "liability" ]
-      when /insurance|benefit|contribution/ then [ "401(k) and benefits", "Benefits payable" ]
-      when "untaxed_pay" then [ "Loans and other deductions", "Reimbursements" ]
-      else [ "Loans and other deductions", ("Payroll deductions payable" unless ChoiceRules.treatments_for(key) == ChoiceRules::LOAN) ]
+      when /insurance|benefit|contribution/ then [ "401(k) and benefits", "Benefits payable", nil, "liability" ]
+      when "untaxed_pay" then [ "Untaxed pay to people", "Reimbursements" ]
+      when "garnishment" then [ "Loans and other deductions", "Garnishments payable", "liability" ]
+      when "child_support" then [ "Loans and other deductions", "Child support payable", "liability" ]
+      else
+        return [ "Loans and other deductions" ] if ChoiceRules.treatments_for(key) == ChoiceRules::LOAN
+
+        [ "Loans and other deductions", "Payroll deductions payable", nil, "liability" ]
       end
     end
 
     def expense_or_payable(category, expense, payable)
       category.end_with?("_expense") ? [ expense, "expense" ] : [ payable, "liability" ]
-    end
-
-    # Older choices may outlive the paycheck that first described them.
-    # Use plain labels or the typed description when the key still has it.
-    def choice_label(key)
-      base_key, side = split_key(key)
-      if base_key.start_with?("category:")
-        [ ChoiceRules.label(base_key.delete_prefix("category:")), side&.capitalize ].compact.join(" · ")
-      else
-        question_label(base_key.delete_prefix("contractor:"))
-      end
-    end
-
-    def question_label(key)
-      case key
-      when "negative_net_pay" then "Take-home pay to recover"
-      when "tips_in_paycheck" then "Tips paid in paychecks"
-      when /\Auntaxed_earning:/ then untaxed_label(key)
-      when /\Aloan:/ then "Loan repayment"
-      when /\Ainsurance:/ then "Insurance withheld"
-      when /\Aearning:/ then typed_label(key, "Other wages")
-      when /\Aemployer_contribution:/ then typed_label(key, "Employer contribution")
-      else typed_label(key, "Other deduction")
-      end
-    end
-
-    # Everything after the field's fixed parts is its label, colons and all.
-    def untaxed_label(key)
-      label = key[/\Auntaxed_earning:payroll_field:\d+:[a-z_]+:(.+)\z/m, 1]
-      label.nil? || key.match?(/:#{ChoiceRules::DIGEST}\z/) ? "Reimbursement or untaxed pay" : label
-    end
-
-    def typed_label(key, fallback)
-      label = key.split(":").last
-      return fallback if key.match?(/:#{ChoiceRules::DIGEST}\z/) || label.blank? || label.match?(/\A[0-9a-z_]+\z/)
-
-      label
     end
   end
 end

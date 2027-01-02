@@ -45,7 +45,8 @@ function ModuleStatusBadge({ item, practiceCopy }: { item: CompanyModule; practi
   const status = practiceCopy ? undefined : item.combined_status;
   if (!status || status === 'active') return <Badge variant={item.on ? 'success' : 'outline'}>{item.on ? 'On' : 'Off'}</Badge>;
   if (status === 'entitled_ready') return <Badge variant="info">Ready to turn on</Badge>;
-  if (status === 'entitled_off_readiness_pending') return <Badge variant="warning">Off · checks pending</Badge>;
+  if (status === 'entitled_off_readiness_pending') return item.not_available_yet
+    ? <Badge variant="outline">Off · not available yet</Badge> : <Badge variant="warning">Off · checks pending</Badge>;
   return <Badge variant="default">Not in plan</Badge>;
 }
 

@@ -2,8 +2,9 @@ import { useCallback, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatGuamDateTimeShort } from '@/lib/utils';
-import type { AccountChoiceInput, AccountType, BooksAccount, BooksApi, NewBooksAccount, SavedChoice } from '@/services/books';
+import type { AccountType, BooksAccount, BooksApi, NewBooksAccount, SavedChoice } from '@/services/books';
 import { ChoiceFields } from './AccountPicker';
+import { choiceInput, type Answers } from './answers';
 import { accountName, choiceNames, errorMessage, field, isStaleBooksConflict, panel, target, typeLabel, useBooksLoad, useBooksSave } from './review';
 
 const effectOfChanging = 'This applies to entries you sign from now on. Signed entries keep the account they were signed with.';
@@ -144,7 +145,7 @@ function ChoiceRow({ choice, accounts, types, api, readOnly, onSaved, reload }: 
 }) {
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [draft, setDraft] = useState<AccountChoiceInput>(choiceDraft(choice));
+  const [draft, setDraft] = useState<Answers>(choiceDraft(choice));
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
   const { saving, run } = useBooksSave();
@@ -154,7 +155,7 @@ function ChoiceRow({ choice, accounts, types, api, readOnly, onSaved, reload }: 
     void run(async () => {
       setError('');
       try {
-        await api.saveChoices([draft]);
+        await api.saveChoices([choiceInput(choice, choice.id, draft)]);
         setOpen(false);
         await onSaved('Account choice saved.');
       } catch (problem) {
@@ -186,7 +187,10 @@ function ChoiceRow({ choice, accounts, types, api, readOnly, onSaved, reload }: 
           <DialogDescription className="break-words">{choice.label}. {effectOfChanging}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="mt-4 space-y-3">
-          <ChoiceFields accounts={accounts} types={types} treatments={choice.treatments} label={choice.label} input={draft} onChange={setDraft} />
+          <ChoiceFields question={choice} questions={[choice]} lists={{ accounts, types }} answers={draft} onChange={(next) => {
+            setDraft(next);
+            if (!conflict) setError('');
+          }} />
           {error && <p role="alert" className="break-words text-sm text-red-800">{error}</p>}
           {conflict && <p className="text-sm">Close this window and reopen it to see the latest choice.</p>}
           <DialogFooter className="gap-2">
@@ -199,9 +203,8 @@ function ChoiceRow({ choice, accounts, types, api, readOnly, onSaved, reload }: 
   </li>;
 }
 
-function choiceDraft(choice: SavedChoice): AccountChoiceInput {
-  return { key: choice.key, expected_id: choice.id, treatment: choice.treatment,
-    account_id: choice.account.id, expense_account_id: choice.expense_account?.id };
+function choiceDraft(choice: SavedChoice): Answers {
+  return { rows: { [choice.key]: { treatment: choice.treatment, account: choice.account.id, expense: choice.expense_account?.id ?? null } }, added: [] };
 }
 
 function ChoiceAttribution({ choice }: { choice: SavedChoice }) {

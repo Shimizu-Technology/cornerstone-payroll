@@ -3,7 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import type { BooksApi, Payday, PaydayStatus } from '@/services/books';
-import { entryKey, money, panel, paydaySummary, statusText, target, useBooksLoad } from './review';
+import { entryKey, entryName, money, panel, paydaySummary, statusText, target, useBooksLoad, withRunType } from './review';
 
 export function Paydays({ api, page, setPage, open }: {
   api: BooksApi;
@@ -80,7 +80,7 @@ function PaydayRow({ payday, status, open }: {
       <button type="button" onClick={() => open(payday)}
         className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg p-3 text-left hover:bg-gray-50 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto] sm:gap-x-5">
         <span className="min-w-0">
-          <span className="block font-semibold text-primary-800">{formatDate(payday.pay_date)}</span>
+          <span className="block font-semibold text-primary-800">{withRunType(formatDate(payday.pay_date), payday)}</span>
           <span className="block text-sm text-gray-600">Pay period {formatDateRange(payday.start_date, payday.end_date)}</span>
         </span>
         <span className="text-right text-sm tabular-nums sm:text-left">
@@ -96,7 +96,7 @@ function PaydayRow({ payday, status, open }: {
       {available?.entries.filter((entry) => entry.kind !== 'payday').map((entry) => <button key={entryKey(entry)} type="button"
         onClick={() => open(payday, entryKey(entry))}
         className="ml-4 block min-h-11 max-w-[calc(100%-1rem)] rounded-md px-3 py-2 text-left text-sm hover:bg-gray-50">
-        <span className="font-medium text-primary-800">Void entry · {formatDate(entry.date)}</span>
+        <span className="font-medium text-primary-800">{entryName(entry)} · {formatDate(entry.date)}</span>
         <span className="block break-words text-gray-700">{statusText(entry)}{entry.reason && `. ${entry.reason}`}</span>
       </button>)}
     </li>
