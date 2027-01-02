@@ -1312,16 +1312,23 @@ module Timekeeping
       end
 
       # Who the kiosk rehearsal punches as: a worker with a Payroll PIN, or one
-      # who will still sign in with an old one.
-      KioskRehearsalWorker = Struct.new(:employee_id, :clock_subject)
-
+      # who will still sign in with an old one. Nobody here knows an old PIN, so
+      # that worker gets the credential their first sign-in will make
+      # (Kiosk#move_legacy_pin!) with a throwaway PIN. Only ever called inside
+      # the rehearsal's savepoint, which rolls it back.
       def kiosk_rehearsal_worker(site_ids:, at:)
         credential = eligible_kiosk_credentials(site_ids: site_ids, at: at).first
         return credential if credential
 
         usable_legacy_pins(site_ids: site_ids, at: at).each do |row|
-          subject = TimekeepingClockSubject.find_by(company_id: company.id, employee_id: row.employee_id)
-          return KioskRehearsalWorker.new(row.employee_id, subject) if subject
+          subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: row.employee_id)
+          next unless subject
+
+          return TimekeepingKioskWorkerCredential.create!(
+            company: company, employee: row.employee, clock_subject: subject, worker_code: "R#{SecureRandom.hex(4).upcase}",
+            pin_verifier: Timekeeping::KioskPinVerifier.hash_pin(format("%08d", SecureRandom.random_number(10**8))),
+            legacy_pin_carried_over: true, status: "active", configured_by_user: row.imported_by_user, configured_at: at
+          )
         end
         nil
       end

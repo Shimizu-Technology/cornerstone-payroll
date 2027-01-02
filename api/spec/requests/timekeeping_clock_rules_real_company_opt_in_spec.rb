@@ -98,7 +98,8 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         assignments.create_work_category!(company: target, params: { name: "Phones", code: "PH" }, authorize: auth)[:id]
       )
       assignments.assign_worker!(company: target, employee_id: employee.id,
-        params: { site_ids: [ site.id ], primary_site_id: site.id, work_category_ids: [ desk.id, phones.id ], review_group_id: group.id },
+        params: { site_ids: [ site.id ], primary_site_id: site.id, work_category_ids: [ desk.id, phones.id ], review_group_id: group.id,
+                  flexible_hours: false },
         authorize: auth)
       EmployeeWorkProfile.create!(
         company: target, employee: employee, effective_on: Date.new(2026, 1, 1), pay_basis: "hourly", overtime_status: "nonexempt",
