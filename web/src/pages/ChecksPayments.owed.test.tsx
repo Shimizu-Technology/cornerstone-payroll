@@ -35,7 +35,7 @@ it('shows what is owed, for which paydays, and asks about an amount that matches
   const user = userEvent.setup();
   render(<MemoryRouter initialEntries={['/checks-payments']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
   await user.click(await screen.findByRole('button', { name: /New payment/ }));
-  await user.selectOptions(screen.getByLabelText(/^Payment type/), 'tax_deposit');
+  await user.selectOptions(screen.getByLabelText(/^What is this payment for/), 'tax_deposit');
   fireEvent.change(screen.getByLabelText(/^Payable to/), { target: { value: 'Treasurer of Guam' } });
   expect(await screen.findByText('$250.00')).toBeTruthy();
   expect(screen.getByText(/Payroll shows \$250\.00 owed to .* for Dec 3, 2026 and Dec 17, 2026\./)).toBeTruthy();
