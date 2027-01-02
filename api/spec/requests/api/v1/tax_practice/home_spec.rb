@@ -251,6 +251,7 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
     def lists(user)
       { "late" => { due: "late", state: "open" }, "waiting_for_my_review" => { review: "me", state: "open" },
         "mine" => { assigned_to_id: user.id, state: "open" }, "due_soon" => { due: "week", state: "open" },
+        "due_thirty_days" => { due: "month", state: "open" },
         "nobody" => { assigned_to_id: "none", state: "open" }, "unpaid" => { balance: "unpaid", state: "all" }, "open" => { state: "open" }, "total" => { state: "all" } }
     end
 
@@ -272,7 +273,7 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
       return!("in_review", assigned_to: preparer, reviewed_by: reviewer)
       3.times { letter!("ready_to_sign", due_on: today + 7) }
       2.times { letter!("filing", signature_status: "waived") }
-      letter!("ready_for_pickup", signature_status: "waived")
+      letter!("ready_for_pickup", signature_status: "waived", due_on: today + 20)
       letter!(stages.values.find(&:is_terminal), due_on: today - 50, base_fee_cents: 5_000, signature_status: "waived")
     end
 
@@ -280,7 +281,7 @@ RSpec.describe "Api::V1::TaxPractice::Home", type: :request do
       fill!
       [ preparer, reviewer, admin ].each { |user| expect_counts_to_match(user) }
       body = home(reviewer)
-      expect(body.fetch("counts")).to include("late" => 1, "waiting_for_my_review" => 2, "mine" => 0)
+      expect(body.fetch("counts")).to include("late" => 1, "waiting_for_my_review" => 2, "mine" => 0, "due_soon" => 4, "due_thirty_days" => 5)
       expect(body.fetch("stages").map { |row| row.values_at("kind", "count") }).to eq([ [ "sign", 3 ], [ "file", 2 ], [ "pickup", 1 ] ])
     end
 
