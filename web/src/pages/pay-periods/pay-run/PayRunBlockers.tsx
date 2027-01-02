@@ -70,7 +70,7 @@ export function PayRunClientFiles({ payPeriod, canEdit = false, onApplied, onRai
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       {canUse && !period && <Button loading={loading} loadingLabel="Opening…" onClick={() => void openFiles()}>Use the client’s files</Button>}
       {onChooseAnotherFile ? canUse && <Button variant="outline" disabled={loading} onClick={onChooseAnotherFile}>Choose another file</Button>
-        : <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open Pay Period Files</Link>}
+        : <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${payPeriod.company_id}/payroll-submissions/${files.period_id}#revision-${files.submission_id}`}>Open pay period files</Link>}
     </div>
     {error && <p role="alert" className="break-words text-danger-800">{error}</p>}
     {/* Files linked to another payroll are used there, never reviewed from this run;

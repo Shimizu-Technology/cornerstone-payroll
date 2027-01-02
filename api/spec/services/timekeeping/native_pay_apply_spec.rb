@@ -222,7 +222,7 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(items(period)).to be_empty
     end
 
-    it "refuses time outside the actor's review groups so nobody is left out" do
+    it "pays every review group, whichever ones the person applying reviews" do
       other_group = TenantScope.with_company(company.id) do
         TimekeepingReviewGroup.create!(company: company, name: "Prep", code: "PREP", status: "active", created_by_user: admin)
       end
@@ -238,15 +238,9 @@ RSpec.describe Timekeeping::NativePayApply do
       approved_native_shifts!(company: company, employee: cara, admin: admin, setup: setup.merge(group: other_group),
         dates: [ Date.new(2026, 12, 8) ])
       project_native_time!(company, admin, period)
+      apply_native_time!(period, manager)
 
-      error = begin
-        apply_native_time!(period, manager)
-      rescue described_class::Error => e
-        e
-      end
-
-      expect([ error.code, error.status ]).to eq([ "outside_review_scope", :forbidden ])
-      expect(items(period)).to be_empty
+      expect(items(period).find { |item| item.employee_id == cara.id }.hours_worked.to_d).to eq(8)
     end
   end
 
@@ -283,11 +277,12 @@ RSpec.describe Timekeeping::NativePayApply do
       period
       reads = stub_ownership_fence!("native_active")
       expect(described_class.availability(period)).to include("enabled" => true)
+      expect(reads).not_to include([ company.id, "FOR SHARE" ])
 
       result = apply_native_time!(period, admin)
       expect(result.replayed).to be(false)
       expect(items(period).map(&:hours_source_key)).to eq([ "payroll_time" ])
-      expect(reads.last).to eq([ company.id, "FOR SHARE" ])
+      expect(reads).to include([ company.id, "FOR SHARE" ])
     end
 
     describe "dated ownership under a native_active fence" do
@@ -785,7 +780,7 @@ RSpec.describe Timekeeping::NativePayApply do
     end
   end
 
-  describe "workers outside the actor's review scope" do
+  describe "workers the person applying doesn't review" do
     let(:period) { native_pay_period!(company) }
     let(:other_group) do
       TenantScope.with_company(company.id) do
@@ -835,18 +830,18 @@ RSpec.describe Timekeeping::NativePayApply do
       e
     end
 
-    it "blocks when an out-of-scope worker's overnight shift began the day before the period" do
+    it "holds the run for an unreviewed overnight shift that began the day before the period" do
       raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 22), out_at: guam(Date.new(2026, 12, 6), 6),
         in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 6))
 
       error = manager_apply_error
 
-      expect([ error.code, error.status ]).to eq([ "outside_review_scope", :forbidden ])
-      expect(error.details).to include("missing_employee_count" => 1)
+      expect(error.code).to eq("apply_blocked")
+      expect(error.details["blockers"]).to contain_exactly(include("employee_id" => cara.id, "code" => "unreviewed_time"))
       expect(items(period)).to be_empty
     end
 
-    it "does not block on an out-of-scope worker whose shift ended at the opening midnight and paid nothing in the period" do
+    it "does not block on another group's worker whose shift ended at the opening midnight and paid nothing in the period" do
       raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 16), out_at: guam(Date.new(2026, 12, 6), 0),
         in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 6))
 
@@ -856,7 +851,7 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(items(period).map(&:employee_id)).to eq([ ana.id ])
     end
 
-    it "does not block on an out-of-scope worker whose corrected shift ends at the opening midnight" do
+    it "does not block on another group's worker whose corrected shift ends at the opening midnight" do
       shift = raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 16), out_at: guam(Date.new(2026, 12, 5), 23),
         in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 5))
       TenantScope.with_company(company.id) do
@@ -875,7 +870,7 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(items(period).map(&:employee_id)).to eq([ ana.id ])
     end
 
-    it "refuses a worker whose other workweek of the period sits with a review group the actor cannot see" do
+    it "pays a worker who moved to another review group between the workweeks of the period" do
       TenantScope.with_company(company.id) do
         subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: ana.id)
         moved_at = guam(Date.new(2026, 12, 13), 0)
@@ -888,14 +883,13 @@ RSpec.describe Timekeeping::NativePayApply do
       shift = native_pay_shift!(company: company, employee: ana, activation: setup[:activation], work_date: Date.new(2026, 12, 15))
       approve_native_shift!(company: company, shift: shift, admin: admin, group: other_group, activation: setup[:activation])
 
-      error = manager_apply_error
+      project_native_time!(company, admin, period)
+      apply_native_time!(period, manager)
 
-      expect(error.code).to eq("apply_blocked")
-      expect(error.details["blockers"]).to contain_exactly(include("employee_id" => ana.id, "code" => "incomplete_workweek"))
-      expect(items(period)).to be_empty
+      expect(items(period).sole.hours_worked.to_d).to eq(48)
     end
 
-    it "blocks when a correction moved an out-of-scope worker's shift into the period" do
+    it "holds the run when a correction moved another group's unreviewed shift into the period" do
       shift = raw_shift!(cara, in_at: guam(Date.new(2026, 12, 3), 8), out_at: guam(Date.new(2026, 12, 3), 16),
         in_date: Date.new(2026, 12, 3), out_date: Date.new(2026, 12, 3))
       TenantScope.with_company(company.id) do
@@ -910,7 +904,8 @@ RSpec.describe Timekeeping::NativePayApply do
 
       error = manager_apply_error
 
-      expect([ error.code, error.status ]).to eq([ "outside_review_scope", :forbidden ])
+      expect(error.code).to eq("apply_blocked")
+      expect(error.details["blockers"]).to contain_exactly(include("employee_id" => cara.id, "code" => "unreviewed_time"))
       expect(items(period)).to be_empty
     end
   end

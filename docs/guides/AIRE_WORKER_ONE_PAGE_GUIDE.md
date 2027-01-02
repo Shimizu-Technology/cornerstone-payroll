@@ -1,6 +1,6 @@
 # AIRE: new time clock, one-page guide for workers
 
-**When it starts.** Your supervisor will tell you the exact date. The target is **Saturday, January 16, 2027** at 12:00 AM (Guam time). It may move to **Monday, February 1, 2027**. Until your supervisor says it has started, keep using the old clock.
+**When it starts.** At 12:00 AM (Guam time) on **the day your manager tells you**. Until then, keep using the old clock.
 
 **One rule.** From the start date, clock in and out **only** on the new clock. Never use the old clock again, and never clock in twice.
 
@@ -67,8 +67,9 @@ The tablet also shows how many of your shifts are **waiting for approval**.
 
 ## Lunch and pay
 
-- A lunch of **30 minutes or more** is unpaid when you're fully off duty. A shorter lunch is paid.
-- **Worked during lunch?** Tell your supervisor, or tap **Worked during lunch? Tell your manager** on the tablet (phone: **I worked during lunch** on that shift). Your supervisor then marks that lunch paid. If it isn't fixed by payday, ask your supervisor.
+- Every finished lunch is **unpaid**, however short.
+- Short breaks are **paid**. Don't clock out for them.
+- **Had to work during lunch, even for part of it?** Tell your supervisor, or tap **Worked during lunch? Tell your manager** on the tablet (phone: **I worked during lunch** on that shift). Your supervisor then marks that lunch paid. If it isn't fixed by payday, ask your supervisor.
 
 ## Problems
 

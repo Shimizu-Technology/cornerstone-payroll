@@ -52,6 +52,7 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
         "usable_kiosk_device_count" => 1,
         "usable_kiosk_device_ids" => [ 3 ],
         "active_kiosk_worker_count" => 2,
+        "waiting_legacy_pin_worker_count" => 0,
         "kiosk_identification_mode" => "pin_only",
         "boundary_date_unlocked" => true,
         "blocking_period_lock_id" => nil,
@@ -444,6 +445,20 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
       # Valid when live_activation_ready is honestly false
       packet = build_packet(rehearsal_proof: blocked_proof, live_activation_ready: false)
       expect(described_class.verify!(packet)).to be(true)
+    end
+
+    it "counts waiting old PINs as ready only where the tablet asks for a PIN alone, and still verifies packets sealed before they were counted" do
+      checks = readiness_checks.deep_dup
+      clock = checks["phone_clock_and_kiosk_readiness"].merge!("active_kiosk_worker_count" => 0, "waiting_legacy_pin_worker_count" => 3)
+      expect(described_class.verify!(build_packet(readiness_checks: checks))).to be(true)
+
+      clock["kiosk_identification_mode"] = "worker_code_and_pin"
+      expect { build_packet(readiness_checks: checks) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      clock["active_kiosk_worker_count"] = 2
+      clock.delete("waiting_legacy_pin_worker_count")
+      expect(described_class.verify!(build_packet(readiness_checks: checks))).to be(true)
     end
 
     it "refuses duplicate obligation IDs, invalid owners, or paying_path_count != 1" do

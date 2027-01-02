@@ -37,7 +37,7 @@ describe('RecordCheckDeliveryDialog', () => {
     expect(screen.getByText(/released to the business or employee/)).toBeTruthy();
     expect(screen.getByText(/later distribution does not change this issue date/)).toBeTruthy();
     expect(screen.getByText(/Any linked time tracking hours will be marked as paid/i)).toBeTruthy();
-    const save = screen.getByRole('button', { name: 'Record Issued' }) as HTMLButtonElement;
+    const save = screen.getByRole('button', { name: 'Record issued' }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     await user.selectOptions(screen.getByLabelText('How it was issued'), 'mail');
     await user.type(screen.getByLabelText('Reference (optional)'), 'USPS receipt 123');
@@ -71,7 +71,7 @@ describe('RecordCheckDeliveryDialog', () => {
     await user.clear(date);
     await user.type(date, '2026-01-05');
     await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
-    const save = screen.getByRole('button', { name: 'Record Issued' }) as HTMLButtonElement;
+    const save = screen.getByRole('button', { name: 'Record issued' }) as HTMLButtonElement;
     expect(screen.getByText('This check is dated 2025 but was released in 2026. Confirm the date is right.')).toBeTruthy();
     expect(save.disabled).toBe(true);
     await user.click(screen.getByRole('checkbox', { name: 'Confirm the issue year' }));
@@ -95,7 +95,7 @@ describe('RecordCheckDeliveryDialog', () => {
     expect(screen.getByText('Check date: Mar 19, 2026')).toBeTruthy();
 
     await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
-    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+    await user.click(screen.getByRole('button', { name: 'Record issued' }));
 
     const notice = await screen.findByRole('alert');
     expect(within(notice).getByText('Nothing was recorded. A check changed since you opened this:')).toBeTruthy();
@@ -116,7 +116,7 @@ describe('RecordCheckDeliveryDialog', () => {
     render(<RecordCheckDeliveryDialog item={item} onClose={vi.fn()} onComplete={vi.fn().mockResolvedValue(undefined)} />);
     await screen.findByRole('list', { name: 'Checks to record' });
     await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
-    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+    await user.click(screen.getByRole('button', { name: 'Record issued' }));
 
     await screen.findByText('Loading the checks to review…');
     const confirm = screen.getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement;
@@ -137,7 +137,7 @@ describe('RecordCheckDeliveryDialog', () => {
     const year = screen.getByRole('checkbox', { name: 'Confirm the issue year' }) as HTMLInputElement;
     await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
     await user.click(year);
-    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+    await user.click(screen.getByRole('button', { name: 'Record issued' }));
 
     const retry = await screen.findByRole('button', { name: 'Try again' });
     await waitFor(() => expect(year.disabled).toBe(false));
@@ -154,7 +154,7 @@ describe('RecordCheckDeliveryDialog', () => {
     render(<RecordCheckDeliveryDialog item={item} onClose={vi.fn()} onComplete={vi.fn().mockResolvedValue(undefined)} />);
     await screen.findByRole('list', { name: 'Checks to record' });
     const box = screen.getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement;
-    const save = screen.getByRole('button', { name: 'Record Issued' }) as HTMLButtonElement;
+    const save = screen.getByRole('button', { name: 'Record issued' }) as HTMLButtonElement;
     const askedAgain = () => screen.queryByText('You changed the date or method. Confirm again.');
 
     // Filling in the details first asks for nothing extra.
@@ -195,7 +195,7 @@ describe('RecordCheckDeliveryDialog', () => {
     await user.selectOptions(screen.getByLabelText(/How (it was|they were) issued/), 'courier');
     const box = screen.getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement;
     await user.click(box);
-    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+    await user.click(screen.getByRole('button', { name: 'Record issued' }));
 
     expect((await screen.findByRole('alert')).textContent).toBe('Workspace access expired.');
     expect(box.checked).toBe(true);
@@ -215,7 +215,7 @@ describe('RecordCheckDeliveryDialog', () => {
       screen.getByLabelText(/How (it was|they were) issued/), screen.getByLabelText('Reference (optional)'), screen.getByLabelText('Note (optional)')] as HTMLInputElement[];
     await user.click(box);
     await user.click(fields[1]);
-    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+    await user.click(screen.getByRole('button', { name: 'Record issued' }));
 
     expect(fields.map((field) => field.disabled)).toEqual(fields.map(() => true));
     await act(async () => { refuse(new Error('Workspace access expired.')); });

@@ -309,6 +309,8 @@ module Timekeeping
         company_id: company.id,
         timezone: workweek&.timezone || PayrollBusinessClock::TIME_ZONE,
         workweek_starts_on_weekday: workweek&.starts_on_weekday || 0,
+        # What the form starts a worker with no assignment yet on.
+        flexible_hours_default: FlexibleHoursDefault.for_company?(company),
         # A support session (Sign in as) gives or ends no reviewer access (SupportSessionRefusal).
         can_manage_reviewers: !client_manager_company_scope? && actor.present? && !Current.impersonated_session? &&
           StaffRolePolicy.allowed?(actor, :manage_organization),
@@ -644,11 +646,12 @@ module Timekeeping
 
         next_version = (TimekeepingWorkerAssignment.where(company_id: locked_company.id, clock_subject_id: subject.id).maximum(:version) || 0) + 1
         # Flexible hours carries over from the previous revision unless the
-        # request sets it, so an older client cannot silently drop it.
+        # request sets it, so an older client cannot silently drop it. A new
+        # worker with no schedule takes the company's default.
         flexible_hours = if params.key?(:flexible_hours)
           parse_strict_boolean!(params[:flexible_hours], code: "invalid_flexible_hours", message: "Flexible hours must be true or false.")
         else
-          previous&.flexible_hours || false
+          previous ? previous.flexible_hours : schedule.nil? && FlexibleHoursDefault.for_company?(locked_company)
         end
 
         if previous

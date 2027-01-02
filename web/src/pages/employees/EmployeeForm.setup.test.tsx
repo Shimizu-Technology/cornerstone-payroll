@@ -44,7 +44,7 @@ it('defaults to the selected client frequency and retains entered fields when me
 });
 
 it('associates visible employee labels and gives added wage rows distinct labels and IDs', () => {
-  render(form()); fireEvent.click(screen.getByRole('button', { name: 'Add Rate' }));
+  render(form()); fireEvent.click(screen.getByRole('button', { name: 'Add rate' }));
   const ids = [...document.querySelectorAll<HTMLInputElement>('input[id], select[id]')].map((node) => node.id);
   expect(new Set(ids).size).toBe(ids.length);
   for (const label of document.querySelectorAll<HTMLLabelElement>('label')) {

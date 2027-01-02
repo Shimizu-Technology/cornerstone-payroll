@@ -313,7 +313,7 @@ class User < ApplicationRecord
   # - employee-only identities and time supervisors: no staff/client company
   #   access (supervisors reach their companies only through supervisor_company_ids)
   def accessible_company_ids
-    @accessible_company_ids ||= begin
+    within_practice_session(@accessible_company_ids ||= begin
       if employee? || portal_employee? || tax_only? || tax_client? || time_supervisor? || website_editor?
         []
       elsif practice_company_id?
@@ -336,7 +336,7 @@ class User < ApplicationRecord
           assigned_ids.presence || Array(company_id)
         end
       end
-    end
+    end)
   end
 
   # Single source of truth for effective client company grants (enforcing
@@ -346,11 +346,19 @@ class User < ApplicationRecord
   def effective_client_company_ids(fresh: false)
     return [] unless client?
     return practice_portal_open? ? [ practice_company_id ] : [] if practice_company_id?
-    return fresh ? query_demo_client_company_ids : demo_client_company_ids if demo_client?
+    return within_practice_session(fresh ? query_demo_client_company_ids : demo_client_company_ids) if demo_client?
 
     assigned_ids = active_assigned_company_ids(fresh: fresh) & organization_company_ids
-    client_company_boundary(assigned_ids)
+    within_practice_session(client_company_boundary(assigned_ids))
   end
+
+  # Practicing as this login reaches the session's company only, even if it was
+  # given another after the pass was checked (PracticeSession).
+  def within_practice_session(company_ids)
+    session = Current.practice_session
+    session && session.target_user_id == id ? company_ids & [ session.company_id ] : company_ids
+  end
+  private :within_practice_session
 
   def demo_website_editor?
     website_editor? && company&.demo? == true

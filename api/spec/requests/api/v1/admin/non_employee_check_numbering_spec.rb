@@ -64,7 +64,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       create_payment({ check_number: "3150" })
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to include("the paycheck for #{employee.full_name} in pay run PPE 11/30/2026 (#3150)")
+      expect(response.parsed_body.fetch("error")).to include("the paycheck for #{employee.full_name} in the payroll ending Nov 30, 2026 (#3150)")
       expect(response.parsed_body.dig("conflict", "link", "path")).to eq("/pay-periods/#{pay_period.id}")
     end
 
@@ -78,7 +78,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("conflict")).to include("kind" => "voided_paycheck", "live" => false)
-      expect(response.parsed_body.fetch("error")).to include("voided check #3155 (paycheck for #{employee.full_name} in pay run PPE 11/30/2026, voided Dec 6, 2026)")
+      expect(response.parsed_body.fetch("error")).to include("voided check #3155 (paycheck for #{employee.full_name} in the payroll ending Nov 30, 2026, voided Dec 6, 2026)")
     end
 
     it "keeps a replaced paycheck's number blocked and names it" do

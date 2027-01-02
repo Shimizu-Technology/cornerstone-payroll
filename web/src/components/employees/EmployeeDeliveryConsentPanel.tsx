@@ -36,7 +36,7 @@ export function EmployeeDeliveryConsentPanel({
 
   return (
     <Card>
-      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <div>
           <CardTitle>Electronic delivery consent</CardTitle>
           <p className="mt-1 text-sm text-neutral-500">

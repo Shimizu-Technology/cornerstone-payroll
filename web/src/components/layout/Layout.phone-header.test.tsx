@@ -12,6 +12,7 @@ const scope = vi.hoisted(() => ({
   hasUnreadReleaseNotes: false,
   companies: undefined as Array<{ id: number; name: string; organization_id: number }> | undefined,
   canSwitchCompany: false,
+  capabilities: [] as string[],
 }));
 
 vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
@@ -36,6 +37,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
       active: true,
       demo: scope.demo,
       workspace_can_write: true,
+      client_capabilities: scope.capabilities,
     },
     activeCompanyId: 7,
     activeOrganizationId: 1,
@@ -65,6 +67,7 @@ beforeEach(() => {
   scope.hasUnreadReleaseNotes = false;
   scope.companies = undefined;
   scope.canSwitchCompany = false;
+  scope.capabilities = [];
 });
 
 afterEach(() => {
@@ -174,6 +177,14 @@ describe('Phone header says what the page acts on, and offers Find', () => {
   ])('shows "$scopeLabel" and the page name on $path', ({ path, scopeLabel, page }) => {
     const scopeBlock = within(renderAt(path)).getByTestId('phone-header-scope');
     expect(scopeBlock.textContent).toBe(`${scopeLabel}${page}`);
+  });
+
+  it('names the client on Check printing setup for someone who types its bank details there', () => {
+    scope.capabilities = ['manage_client_check_settings'];
+    const scopeBlock = within(renderAt('/check-settings')).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toContain('Check printing setup');
+    expect(scopeBlock.textContent).toContain('Harbor Bakery LLC');
+    expect(scopeBlock.textContent).not.toContain('Your printer');
   });
 
   it('says All clients and the page name on the client list', () => {

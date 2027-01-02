@@ -268,8 +268,9 @@ for (const width of [390, 1280]) {
     test('the Bonus selection explains the next step without moving focus', async ({ page }) => {
       await fixtures(page);
       await page.goto('/companies/1/pay-runs');
-      await page.getByRole('button', { name: 'New Pay Period' }).press('Enter');
-      const dialog = page.getByRole('dialog', { name: 'New Pay Period' });
+      await page.getByRole('button', { name: 'New pay period' }).press('Enter');
+      // The window takes the bonus name once Bonus is chosen.
+      const dialog = page.getByRole('dialog', { name: /^New (pay period|bonus payday)$/ });
       const purpose = dialog.getByLabel('Run purpose');
       await purpose.focus();
       await purpose.selectOption('bonus');

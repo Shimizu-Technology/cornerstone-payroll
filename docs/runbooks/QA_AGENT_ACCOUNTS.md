@@ -1,6 +1,6 @@
 # QA Agent Accounts
 
-**Related docs:** [Release notes](RELEASE_NOTES.md) · [Write maintenance](WRITE_MAINTENANCE.md)
+**Related docs:** [Release notes](RELEASE_NOTES.md) · [Write maintenance](WRITE_MAINTENANCE.md) · [Practice as](PRACTICE_AS.md)
 
 > **Privacy rule:** This repository is public. Never put a QA Agent email address, the email pattern, user IDs, passwords, authenticator secrets or recovery codes in Git, PRs or chat.
 
@@ -43,6 +43,27 @@ The guard also fails when:
 - a login has a Tax Client Portal link that isn't revoked to a non-demo organization, even if that organization's portal is off today, including an invitation not yet redeemed that was sent to the login's address.
 
 Run it after creating or changing a QA Agent login, and before any agent test run in production.
+
+## Skip Clerk's "prove you're human" box for a test run
+
+Clerk sometimes shows a robot check on the sign-in page, which stops an automated browser. A Clerk testing token skips that box for a short time. It skips nothing else: the password and the two-step code still apply. Leon approved it for QA and practice logins on January 2, 2027.
+
+```bash
+umask 077
+bin/rails 'qa_agents:testing_token[<pattern>]' | sed -n 's/^TESTING_TOKEN=//p' > "$HOME/.qa-testing-token"
+test -s "$HOME/.qa-testing-token" && echo saved
+```
+
+The task runs the guard above first and stops if any login fails it. It prints when the token expires to the screen. Starting Rails also writes a few lines, so the `sed` keeps only the token for the file. No "saved" at the end means there is no token: read the error above it. The activity log records that a token was made, when it expires and which login IDs were checked, never the token.
+
+The token isn't tied to a person. Anyone holding it can skip the robot check on our sign-in page, so:
+
+- Use it only to sign in as a QA Agent or practice login.
+- Keep it in a file only you can read (mode 600, which `umask 077` gives).
+- Delete the file when the run ends.
+- Never paste it in a chat, a ticket, a PR or a command that gets logged.
+
+Once signed in as a super admin, **Practice as** opens a demo company's people without signing in as each one. See [Practice as](PRACTICE_AS.md).
 
 ## Switch them all off at once
 

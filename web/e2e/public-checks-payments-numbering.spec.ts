@@ -378,7 +378,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const field = page.getByRole('textbox', { name: 'Check number for Treasurer of Guam' });
       await expect(field).toHaveValue('');
       await expect(page.getByRole('button', { name: 'Fill in FIT number' })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Generate FIT Check' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Make income tax check' })).toHaveCount(0);
       const preview = page.getByRole('button', { name: 'Preview' }).nth(1);
       await expect(preview).toBeDisabled();
       await expect(preview).toHaveAttribute('title', 'Paid without a check number, so there is no check to preview');

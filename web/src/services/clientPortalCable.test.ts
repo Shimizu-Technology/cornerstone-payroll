@@ -91,3 +91,15 @@ describe('client-scoped portal subscriptions', () => {
     await vi.advanceTimersByTimeAsync(10000); expect(mocks.ticket).toHaveBeenCalledTimes(1);
   });
 });
+
+it('leaves messages readable in a practice tab, which only has no live updates', async () => {
+  vi.resetModules();
+  vi.doMock('@/support/practice', () => ({ practicePass: `practice_${'p'.repeat(43)}` }));
+  const { subscribeToClientPortalThreads: subscribe } = await import('./clientPortalCable');
+  const onUnavailable = vi.fn(); const onError = vi.fn();
+  const cleanup = await subscribe(2, { onThread: vi.fn(), onUnavailable, onError });
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(mocks.ticket).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalled(); expect(onUnavailable).not.toHaveBeenCalled();
+  cleanup(); vi.doUnmock('@/support/practice');
+});

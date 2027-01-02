@@ -47,7 +47,7 @@ const mutations = [
   {
     name: 'create', api: api.create,
     perform: () => {
-      fireEvent.click(screen.getByRole('button', { name: '+ Add Check' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add a check' }));
       fireEvent.change(screen.getByPlaceholderText('Payable To *'), { target: { value: 'New synthetic vendor' } });
       fireEvent.change(screen.getByPlaceholderText('Amount *'), { target: { value: '25' } });
       fireEvent.click(screen.getByRole('button', { name: 'Create Check' }));
@@ -77,7 +77,7 @@ const mutations = [
   },
   {
     name: 'FIT generation', api: api.generateFitCheck,
-    perform: () => { fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' })); },
+    perform: () => { fireEvent.click(screen.getByRole('button', { name: 'Make income tax check' })); },
   },
 ];
 
@@ -116,7 +116,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     expect(screen.queryByText('Synthetic vendor')).toBeNull();
     expect(screen.queryByText('No non-employee checks for this pay period.')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save check numbers' })).toBeNull();
-    expect((screen.getByRole('button', { name: '+ Add Check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Add a check' }) as HTMLButtonElement).disabled).toBe(true);
     expect(onChecksLoaded).not.toHaveBeenCalled();
     expect(onChecksChanged).toHaveBeenCalledOnce();
 
@@ -126,7 +126,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     expect(await screen.findByText('Current saved vendor')).toBeTruthy();
     await waitFor(() => expect(onChecksLoaded).toHaveBeenLastCalledWith([recovered]));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect((screen.getByRole('button', { name: '+ Add Check' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Add a check' }) as HTMLButtonElement).disabled).toBe(false);
     expect(mutation.api).toHaveBeenCalledOnce();
     expect(onChecksChanged).toHaveBeenCalledOnce();
   });
@@ -145,9 +145,9 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
   it('shows the no-check-needed response and removes the FIT action', async () => {
     api.generateFitCheck.mockResolvedValue({ message: 'No check needed.' });
     await renderChecks();
-    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make income tax check' }));
     expect(await screen.findByText('No check needed.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Make income tax check' })).toBeNull();
   });
 
   it('never offers numbering, Preview, Print or Fill in FIT number for an electronic payment', async () => {
@@ -162,7 +162,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Print' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Fill in FIT number' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Make income tax check' })).toBeNull();
   });
 
   it('lets paper check numbers save when an older electronic payment has a stored non-numeric number', async () => {
@@ -258,7 +258,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     await act(async () => older.resolve({ non_employee_checks: [check] }));
     expect(screen.getByRole('alert')).toBeTruthy();
     expect(screen.queryByText('Synthetic vendor')).toBeNull();
-    expect((screen.getByRole('button', { name: '+ Add Check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Add a check' }) as HTMLButtonElement).disabled).toBe(true);
     expect(onChecksLoaded).not.toHaveBeenCalled();
   });
 
@@ -274,7 +274,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     await act(async () => older.resolve({ non_employee_checks: [check] }));
     expect(screen.getByText('Loading...')).toBeTruthy();
     expect(screen.queryByText('Synthetic vendor')).toBeNull();
-    expect((screen.getByRole('button', { name: '+ Add Check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Add a check' }) as HTMLButtonElement).disabled).toBe(true);
     unmount();
     await act(async () => current.resolve({ non_employee_checks: [{ ...check, pay_period_id: 9 }] }));
     expect(onChecksLoaded).not.toHaveBeenCalled();
@@ -284,10 +284,10 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     const initial = deferred<{ non_employee_checks: NonEmployeeCheck[] }>();
     api.list.mockReturnValueOnce(initial.promise);
     const view = render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} />);
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add a check' }));
     expect(screen.queryByPlaceholderText('Payable To *')).toBeNull();
     await act(async () => initial.resolve({ non_employee_checks: [check] }));
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add a check' }));
     fireEvent.change(screen.getByPlaceholderText('Payable To *'), { target: { value: 'Retained draft' } });
     fireEvent.change(screen.getByPlaceholderText('Amount *'), { target: { value: '25' } });
     const reload = deferred<{ non_employee_checks: NonEmployeeCheck[] }>();
@@ -315,8 +315,8 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     await screen.findByText('Synthetic vendor');
 
     expect(screen.getByRole('status').textContent).toContain('This payroll is voided');
-    const generate = screen.getByRole('button', { name: 'Generate FIT Check' }) as HTMLButtonElement;
-    const add = screen.getByRole('button', { name: '+ Add Check' }) as HTMLButtonElement;
+    const generate = screen.getByRole('button', { name: 'Make income tax check' }) as HTMLButtonElement;
+    const add = screen.getByRole('button', { name: 'Add a check' }) as HTMLButtonElement;
     expect(generate.disabled).toBe(true);
     expect(add.disabled).toBe(true);
     fireEvent.click(generate);
@@ -331,7 +331,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
 
   it('preserves an open draft and allows Cancel when the payroll becomes voided', async () => {
     const view = await renderChecks();
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add a check' }));
     fireEvent.change(screen.getByPlaceholderText('Payable To *'), { target: { value: 'Retained draft' } });
     fireEvent.change(screen.getByPlaceholderText('Amount *'), { target: { value: '25' } });
 
@@ -344,13 +344,13 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     expect(api.create).not.toHaveBeenCalled();
     fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' })[0]);
     expect(screen.queryByPlaceholderText('Payable To *')).toBeNull();
-    expect((screen.getByRole('button', { name: '+ Add Check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Add a check' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('supports labeled keyboard entry and keeps the same payment payload after closing a draft', async () => {
     const user = userEvent.setup();
     await renderChecks();
-    await user.click(screen.getByRole('button', { name: '+ Add Check' }));
+    await user.click(screen.getByRole('button', { name: 'Add a check' }));
     await user.click(screen.getByText('Payable To *', { selector: 'label' }));
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Payable To *' }));
     await user.keyboard('Synthetic labeled payee');
@@ -367,7 +367,7 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
 
     await user.click(screen.getAllByRole('button', { name: 'Cancel' })[0]);
     expect(api.create).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: '+ Add Check' }));
+    await user.click(screen.getByRole('button', { name: 'Add a check' }));
     expect((screen.getByRole('textbox', { name: 'Payable To *' }) as HTMLInputElement).value).toBe('Synthetic labeled payee');
     expect((screen.getByRole('textbox', { name: 'Description' }) as HTMLTextAreaElement).value).toBe('Private QA draft');
     await user.click(screen.getByRole('button', { name: 'Create Check' }));
@@ -397,7 +397,7 @@ describe('NonEmployeeChecksPanel suggested check numbers and duplicates', () => 
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   const fillCheck = async () => {
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add a check' }));
     await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check #' }) as HTMLInputElement).value).toBe('3147'));
     fireEvent.change(screen.getByPlaceholderText('Payable To *'), { target: { value: 'Synthetic payee' } });
     fireEvent.change(screen.getByPlaceholderText('Amount *'), { target: { value: '25' } });
@@ -735,7 +735,7 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     api.generateFitCheck.mockResolvedValue({ message: 'FIT tax deposit check saved as a draft without a number.', check_id: 43, check_number: null, created: true, number_assigned: false });
     await renderChecks();
     api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
-    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make income tax check' }));
 
     const field = await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
     await waitFor(() => expect(field.value).toBe('3147'));
@@ -747,7 +747,7 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     api.generateFitCheck.mockResolvedValue({ message: 'FIT tax deposit is already recorded as an electronic payment (ACH)', outcome: 'existing', check_id: 43, check_number: null, created: false, number_assigned: false });
     await renderChecks();
     api.list.mockResolvedValue({ non_employee_checks: [check, { ...fitDraft, payment_method: 'ach' }] });
-    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make income tax check' }));
 
     expect(await screen.findByText('ACH · no check number')).toBeTruthy();
     expect(api.nextCheckNumber).not.toHaveBeenCalled();
@@ -824,7 +824,7 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
     api.nextCheckNumber.mockReturnValueOnce(suggestion.promise);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make income tax check' }));
     await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' });
     // The pay run asks for its own reload after the save; it lands after ours.
     const parentReload = deferred<{ non_employee_checks: NonEmployeeCheck[] }>();
@@ -883,7 +883,7 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
 
     await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' });
     expect(screen.queryByRole('button', { name: 'Fill in FIT number' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Make income tax check' })).toBeNull();
     const previews = screen.getAllByRole('button', { name: 'Preview' }) as HTMLButtonElement[];
     expect(previews[1].disabled).toBe(true);
     expect(previews[1].title).toBe('Paid without a check number, so there is no check to preview');
@@ -913,7 +913,7 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     await renderChecks();
     api.list.mockResolvedValue({ non_employee_checks: [check, paidFit] });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make income tax check' }));
 
     expect(await screen.findByText(/already paid without a check number/)).toBeTruthy();
     const fit = await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
@@ -940,7 +940,7 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     const pending = deferred<{ suggested_check_number: string; next_check_number: number }>();
     api.nextCheckNumber.mockReturnValueOnce(pending.promise);
     await renderChecks();
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add a check' }));
     const field = screen.getByRole('textbox', { name: 'Check #' }) as HTMLInputElement;
     fireEvent.change(field, { target: { value: '9' } });
     fireEvent.change(field, { target: { value: '' } });

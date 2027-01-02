@@ -1,8 +1,8 @@
 import { formatCurrency, formatGuamDateTime } from '@/lib/utils';
-import { formatDate } from '@/lib/display-date';
+import { formatDate, formatDateRange } from '@/lib/display-date';
 import { Alert } from '@/components/ui/alert';
 import { leavingReasons } from '@/lib/people-requests';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -20,6 +20,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Badge } from '@/components/ui/badge';
 import { adminEmployeeChangeRequestsApi } from '@/services/api';
 import type { EmployeeChangeRequest, EmployeeRaisePlan } from '@/services/api';
+import { adminPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
 
 type ApprovalWarnings = { forDate: string | null; list: NonNullable<EmployeeChangeRequest['approval_warnings']>; checking: boolean; raisePlan?: EmployeeRaisePlan };
 type JobPicks = { choices: Record<number, boolean>; dropped: Map<number, string> };
@@ -169,6 +170,17 @@ export function AdminEmployeeChangeRequestsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, isRaise, effectiveOn, checkAttempt]);
 
+  const changeStatus = (next: string) => {
+    pendingDeepSelection.current = null;
+    currentStatusRef.current = next;
+    invalidateRequests();
+    setSelected(null);
+    setReviewNotes('');
+    setStatus(next);
+  };
+  // With nothing in the list there are no details to show either.
+  const showDetails = Boolean(selected) || requests.length > 0;
+
   const updateRequest = async (action: 'approve' | 'reject') => {
     if (!selected || !canReview) return;
     const detailId = detailRequestIdRef.current;
@@ -187,7 +199,7 @@ export function AdminEmployeeChangeRequestsPage() {
       } else {
         await adminEmployeeChangeRequestsApi.reject(selected.id, reviewNotes);
       }
-      notify({ tone: 'success', message: message ?? (action === 'approve' ? 'Change request approved and applied.' : 'Change request rejected. The requester can see your note.') });
+      notify({ tone: 'success', message: message ?? (action === 'approve' ? 'Request approved and applied.' : 'Request declined. The person who asked can see your note.') });
       await load();
     } catch (err) {
       // Something changed since the page loaded: show what to check now.
@@ -212,37 +224,40 @@ export function AdminEmployeeChangeRequestsPage() {
 
   return (
     <div>
-      <Header title="Change requests" description="Review and approve payroll changes requested by client managers and employees." />
+      <Header title="Change requests" description="Changes to people and pay that the client or an employee asked for." />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <InboxReturnLink />
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
-        <div className="max-w-xs">
-          <Select aria-label="Change request status" value={status} disabled={saving} onChange={(e) => {
-            pendingDeepSelection.current = null;
-            currentStatusRef.current = e.target.value;
-            invalidateRequests();
-            setSelected(null);
-            setReviewNotes('');
-            setStatus(e.target.value);
-          }}>
-            <option value="pending">Pending</option>
+        {activeCompanyId && <RaisesWithFiles key={activeCompanyId} companyId={activeCompanyId} />}
+
+        <div className="sm:max-w-xs">
+          <Select label="Show" value={status} disabled={saving} onChange={(e) => changeStatus(e.target.value)}>
+            <option value="pending">Waiting for you</option>
             <option value="approved">Approved</option>
-            <option value="rejected">Rejected</option>
+            <option value="rejected">Declined</option>
             <option value="cancelled">Cancelled</option>
-            <option value="superseded">Superseded</option>
-            <option value="">All Statuses</option>
+            <option value="superseded">Replaced by a newer request</option>
+            <option value="">All requests</option>
           </Select>
         </div>
 
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div className={showDetails ? 'grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]' : undefined}>
           <Card>
             <CardContent className="p-0">
               {loading ? (
-                <div className="py-12 text-center text-sm text-gray-500">Loading requests...</div>
+                <div className="py-12 text-center text-sm text-gray-500">Loading requests…</div>
               ) : requests.length === 0 ? (
-                <div className="py-12 text-center text-sm text-gray-500">No requests found.</div>
+                <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+                  <p className="text-sm font-medium text-neutral-900">{error ? 'The requests didn’t load.' : status === 'pending' ? 'Nothing is waiting for you.' : status ? 'No requests here.' : 'No one has asked for a change yet.'}</p>
+                  {error
+                    ? <Button variant="outline" className="min-h-11" onClick={() => void load()}>Try again</Button>
+                    : status === 'pending' && <>
+                      <p className="max-w-md text-sm text-neutral-600">New workers, address changes, raises and people leaving show here when the client or an employee asks.</p>
+                      <Button variant="ghost" className="min-h-11" onClick={() => changeStatus('')}>See all requests</Button>
+                    </>}
+                </div>
               ) : (
                 <>
                 <div className="space-y-3 p-4 sm:hidden">
@@ -277,7 +292,7 @@ export function AdminEmployeeChangeRequestsPage() {
                       <TableHead>Employee</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead>Type</TableHead>
-                      <TableHead>Requested By</TableHead>
+                      <TableHead>Asked by</TableHead>
                       <TableHead>Submitted</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -299,9 +314,9 @@ export function AdminEmployeeChangeRequestsPage() {
             </CardContent>
           </Card>
 
-          <Card ref={detailRef} tabIndex={-1} className="scroll-mt-4 outline-none">
+          {showDetails && <Card ref={detailRef} tabIndex={-1} className="scroll-mt-4 outline-none">
             <CardHeader>
-              <CardTitle>{selected ? `Request #${selected.id}` : 'Request Details'}</CardTitle>
+              <CardTitle>{selected ? `Request #${selected.id}` : 'Request details'}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               {selected ? (
@@ -379,7 +394,7 @@ export function AdminEmployeeChangeRequestsPage() {
                         {savingAction === 'approve' ? 'Approving…' : 'Approve'}
                       </Button>
                       <Button variant="outline" disabled={saving || !canReview} onClick={() => void updateRequest('reject')}>
-                        {savingAction === 'reject' ? 'Rejecting…' : 'Reject'}
+                        {savingAction === 'reject' ? 'Declining…' : 'Decline'}
                       </Button>
                       {canWrite && selected.request_kind === 'create' && activeCompanyId && (
                         <RequestW9FirstAction key={selected.id} companyId={activeCompanyId} employeeId={selected.employee_id}
@@ -389,19 +404,47 @@ export function AdminEmployeeChangeRequestsPage() {
                   ) : null}
                 </>
               ) : (
-                <div className="text-sm text-gray-500">Select a request to view details.</div>
+                <div className="text-sm text-gray-500">Choose a request to see its details.</div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
         </div>
       </div>
     </div>
   );
 }
 
+const STATUS_WORDS: Record<EmployeeChangeRequest['status'], string> = {
+  pending: 'Waiting', approved: 'Approved', rejected: 'Declined', cancelled: 'Cancelled', superseded: 'Replaced',
+};
+
 function StatusBadge({ status }: { status: EmployeeChangeRequest['status'] }) {
   const variant = status === 'approved' ? 'success' : status === 'rejected' ? 'danger' : status === 'pending' ? 'warning' : 'default';
-  return <Badge variant={variant}>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
+  return <Badge variant={variant}>{STATUS_WORDS[status]}</Badge>;
+}
+
+/** Raises sent with payroll files are decided on that payday's files, so this page says where they are and how many wait. */
+function RaisesWithFiles({ companyId }: { companyId: number }) {
+  const [periods, setPeriods] = useState<PeriodSummary[]>([]);
+  useEffect(() => {
+    let current = true;
+    // Without an answer the page says nothing rather than guess at a number.
+    adminPayrollSubmissionsApi.list().then(({ data }) => {
+      if (current) setPeriods(data.filter((period) => (period.raises_waiting ?? 0) > 0));
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [companyId]);
+  if (!periods.length) return null;
+  const total = periods.reduce((sum, period) => sum + (period.raises_waiting ?? 0), 0);
+  return <Alert>
+    <p><span className="font-semibold">{total === 1 ? '1 raise is waiting' : `${total} raises are waiting`} on the client’s pay period files.</span>{' '}
+      Raises sent with payroll files aren’t in the list below. Approve or decline them with the files.</p>
+    <ul className="mt-1">{periods.map((period) => <li key={period.ref}>
+      <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${companyId}/payroll-submissions/${period.id ?? period.ref}#next-step`}>
+        {formatDateRange(period.start_date, period.end_date)}: {period.raises_waiting === 1 ? '1 raise' : `${period.raises_waiting} raises`} to decide
+      </Link>
+    </li>)}</ul>
+  </Alert>;
 }
 
 function PeopleRequestSummary({ request }: { request: EmployeeChangeRequest }) {

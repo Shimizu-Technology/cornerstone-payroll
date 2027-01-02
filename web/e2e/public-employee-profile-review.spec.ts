@@ -42,7 +42,7 @@ test('saves a hire-only correction without asking to re-enter an unchanged impor
   await page.goto('/companies/1/employees/31/edit');
   await expect(page.locator('[name="ssn"]')).toHaveValue('•••-••-0001');
   await page.locator('[name="hire_date"]').fill('2025-05-28');
-  await page.getByRole('button', { name: 'Update Employee', exact: true }).click();
+  await page.getByRole('button', { name: 'Save employee', exact: true }).click();
   await expect.poll(() => patches.length).toBe(1);
   expect(patches[0].hire_date).toBe('2025-05-28');
   expect(patches[0]).not.toHaveProperty('ssn');
@@ -56,7 +56,7 @@ test('requires confirmation when the identifier is actually replaced', async ({ 
   await page.getByRole('button', { name: 'Change Social Security number' }).click();
   await page.locator('[name="ssn"]').fill('000-00-0002');
   await expect(page.locator('[name="ssn_confirmation"]')).toHaveAttribute('required', '');
-  await page.getByRole('button', { name: 'Update Employee', exact: true }).click();
+  await page.getByRole('button', { name: 'Save employee', exact: true }).click();
   expect(patches).toHaveLength(0);
 });
 
@@ -66,7 +66,7 @@ test('keeps mobile navigation reachable while successful employee feedback is vi
   await page.goto('/companies/1/employees/31/edit');
   await expect(page.locator('[name="ssn"]')).toHaveValue('•••-••-0001');
   await page.locator('[name="hire_date"]').fill('2025-05-28');
-  await page.getByRole('button', { name: 'Update Employee', exact: true }).click();
+  await page.getByRole('button', { name: 'Save employee', exact: true }).click();
   await expect.poll(() => patches.length).toBe(1);
 
   const toast = page.getByRole('status').filter({ hasText: 'Employee updated.' });

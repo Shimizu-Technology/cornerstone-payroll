@@ -232,6 +232,86 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
     expect_readiness_storage_to_exist(document)
   end
 
+  context "with files a payroll was built from" do
+    let(:client) { create(:user, :with_client_assignment, company: company, role: "client", client_access_level: "manager", email: "sender@example.com") }
+
+    def send_with_files(import_status:)
+      run = create(:pay_period, company: company)
+      period = PayrollSubmissionPeriod.create!(company: company, pay_period: run, start_date: run.start_date, end_date: run.end_date, source: "pay_period")
+      submission = period.submissions.create!(company: company, revision: 1, submitted_by: client, submitted_at: Time.current,
+        content_fingerprint: "c", request_fingerprint: "r")
+      submission.submission_documents.create!(company: company, client_document: document, role: "revel_payroll", sha256: "a" * 64,
+        file_name_snapshot: "hours.pdf", file_size_snapshot: 1)
+      selection = PayrollImportRecord.create!(pay_period: run, status: import_status)
+      PayrollSubmissionImport.create!(payroll_import: selection, payroll_submission: submission, current_submission: submission,
+        selected_by: admin_user, source_route: "portal")
+    end
+
+    def used_in_payroll
+      get "/api/v1/admin/client_documents"
+      response.parsed_body.fetch("data").find { |row| row["id"] == document.id }.fetch("used_in_payroll")
+    end
+
+    it "refuses to delete or archive them and says why" do
+      %w[applied partially_applied].each do |status|
+        PayrollSubmissionImport.delete_all
+        PayrollSubmissionDocument.delete_all
+        PayrollSubmission.delete_all
+        PayrollSubmissionPeriod.delete_all
+        send_with_files(import_status: status)
+        expect(used_in_payroll).to be(true)
+
+        expect { delete "/api/v1/admin/client_documents/#{document.id}" }.not_to change(ClientDocument, :count)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to eq("error" => "A payroll was built from this file, so it can't be deleted.")
+        expect(document.reload.archived_at).to be_nil
+      end
+    end
+
+    it "refuses the client who sent them too" do
+      document.update!(uploaded_by: client, visible_to_client: true)
+      send_with_files(import_status: "applied")
+      stub_portal_user(Api::V1::Client::DocumentsController, client, company)
+
+      expect { delete "/api/v1/client/documents/#{document.id}" }.not_to change(ClientDocument, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("A payroll was built from this file")
+      expect(document.reload.archived_at).to be_nil
+    end
+
+    it "still archives files that were only looked at" do
+      send_with_files(import_status: "previewed")
+      expect(used_in_payroll).to be(false)
+
+      delete "/api/v1/admin/client_documents/#{document.id}"
+      expect(response).to have_http_status(:ok)
+      expect(document.reload.archived_at).to be_present
+    end
+
+    it "tells nobody else about them: another company, a view-only client or an employee" do
+      send_with_files(import_status: "applied")
+      other_company = create(:company, organization: company.organization)
+      allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_company_id).and_return(other_company.id)
+      get "/api/v1/admin/client_documents"
+      expect(response.parsed_body.to_s).not_to include("used_in_payroll")
+      delete "/api/v1/admin/client_documents/#{document.id}"
+      expect(response.status).to be_in([ 403, 404 ])
+
+      allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_company_id).and_return(company.id)
+      viewer = create(:user, :with_client_assignment, company: company, role: "client", client_access_level: "viewer", email: "viewer@example.com")
+      worker = create(:user, company: company, role: "employee", email: "worker@example.com")
+      [ viewer, worker ].each do |user|
+        allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_user).and_return(user)
+        allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_user_id).and_return(user.id)
+        get "/api/v1/admin/client_documents"
+        expect(response).to have_http_status(:forbidden)
+        delete "/api/v1/admin/client_documents/#{document.id}"
+        expect(response).to have_http_status(:forbidden)
+      end
+      expect(document.reload.archived_at).to be_nil
+    end
+  end
+
   it "writes an audit log only after a successful delete" do
     destroy_audit_count = AuditLog.where(action: "admin_client_documents#destroy", record_id: document.id).count
 

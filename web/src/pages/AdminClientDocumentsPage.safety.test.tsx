@@ -83,6 +83,16 @@ it('keeps archived evidence readable and offers staff unarchive', async () => {
   expect(screen.queryByText('File archived · kept as evidence')).toBeNull();
 });
 
+it('offers no Delete on a file a payroll was built from, and says why', async () => {
+  mocks.list.mockResolvedValue({ data: [{ ...document, title: 'Payroll hours · Dec 14–27 · revision 1', used_in_payroll: true }, { ...document, id: 2, title: 'Lease' }] });
+  render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  await screen.findAllByText('Payroll hours · Dec 14–27');
+  // One copy for phones and one for the table.
+  expect(screen.getAllByText('A payroll was built from this file, so it can’t be deleted.')).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: 'Download' })).toHaveLength(4);
+});
+
 it('uploads 30 images in three sequential requests and shows progress', async () => {
   const user = userEvent.setup();
   let finishFirst!: (value: unknown) => void;

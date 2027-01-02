@@ -56,7 +56,7 @@ it('counts a message being written as unsaved until it is sent, and keeps it whe
   fireEvent.click(screen.getByRole('button', { name: /Send/ }));
   await waitFor(() => expect(message).toHaveBeenCalledTimes(1));
   await waitFor(() => expect((screen.getByRole('button', { name: /Send/ }) as HTMLButtonElement).disabled).toBe(false));
-  expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+  await waitFor(() => expect(onUnsavedChange).toHaveBeenLastCalledWith(true));
 
   fireEvent.click(screen.getByRole('button', { name: /Send/ }));
   await waitFor(() => expect(onUnsavedChange).toHaveBeenLastCalledWith(false));

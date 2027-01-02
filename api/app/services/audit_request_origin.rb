@@ -5,7 +5,7 @@
 # Only ids: job arguments are readable outside the firm, and a name may be a
 # taxpayer's. The log looks a staff or client login's name up when it is shown.
 class AuditRequestOrigin
-  KEYS = %w[request_id ip_address user_agent started_by].freeze
+  KEYS = %w[request_id ip_address user_agent started_by practice_session].freeze
 
   class << self
     # The current request's, or (when a job starts another job) the one that
@@ -20,7 +20,8 @@ class AuditRequestOrigin
 
       {
         "request_id" => Current.request_id, "ip_address" => Current.ip_address, "user_agent" => Current.user_agent,
-        "started_by" => { "type" => actor.type, "id" => actor.id }.compact
+        "started_by" => { "type" => actor.type, "id" => actor.id }.compact,
+        "practice_session" => PracticeSession.running
       }.compact
     end
 

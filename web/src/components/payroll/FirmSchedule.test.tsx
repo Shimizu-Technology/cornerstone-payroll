@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, type RenderOptions } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, type RenderOptions, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FirmScheduleDates } from '@/services/api';
@@ -76,10 +76,10 @@ describe('FirmDeadlineOverrideForm', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Save firm dates' }));
     expect(await screen.findByText('Those dates did not save. Try again.')).toBeTruthy();
-    expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+    await waitFor(() => expect(onUnsavedChange).toHaveBeenLastCalledWith(true));
 
     await user.click(screen.getByRole('button', { name: 'Save firm dates' }));
     expect(await screen.findByText('Firm dates saved for this period.')).toBeTruthy();
-    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect(onUnsavedChange).toHaveBeenLastCalledWith(false));
   });
 });

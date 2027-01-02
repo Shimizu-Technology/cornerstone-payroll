@@ -40,7 +40,7 @@ interface WorkerDraft {
   flexibleHours: boolean;
 }
 
-function buildDraftFromDetail(detail: TimekeepingWorkerDetail): WorkerDraft {
+function buildDraftFromDetail(detail: TimekeepingWorkerDetail, flexibleHoursDefault: boolean): WorkerDraft {
   const current = detail.current_assignment;
   const activeSites = (current?.sites ?? []).filter((s) => s.status === 'active');
   const primary = activeSites.find((s) => s.is_primary) ?? activeSites[0] ?? null;
@@ -52,7 +52,8 @@ function buildDraftFromDetail(detail: TimekeepingWorkerDetail): WorkerDraft {
     siteIds: activeSites.map((s) => s.id),
     primarySiteId: primary ? primary.id : null,
     categoryIds: activeCategories.map((c) => c.id),
-    flexibleHours: current?.flexible_hours === true,
+    // A worker with no setup yet starts on the company's default; a saved choice always stays.
+    flexibleHours: current ? current.flexible_hours === true : flexibleHoursDefault,
   };
 }
 
@@ -101,6 +102,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
 
   const selectedEmployeeIdRef = useRef<number | null>(null);
   const evidencePageRef = useRef(1);
+  const flexibleHoursDefaultRef = useRef(false);
   const detailRequestSeqRef = useRef(0);
   selectedEmployeeIdRef.current = selectedEmployeeId;
 
@@ -118,6 +120,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
     setSwitchedOff(false);
     try {
       const data = await workspaceApi.getWorkspace();
+      flexibleHoursDefaultRef.current = data.flexible_hours_default === true;
       setWorkspace(data);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
@@ -155,7 +158,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
         if (options?.preserveDraft && prev && prev.employeeId === detail.employee.id) {
           return prev;
         }
-        return buildDraftFromDetail(detail);
+        return buildDraftFromDetail(detail, flexibleHoursDefaultRef.current);
       });
     } catch (err) {
       if (detailRequestSeqRef.current !== requestSeq || selectedEmployeeIdRef.current !== employeeId) {

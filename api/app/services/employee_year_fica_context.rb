@@ -8,8 +8,8 @@ require "digest"
 class EmployeeYearFicaContext
   class UnreconciledLedgerError < ArgumentError; end
 
-  STALE_MESSAGE = "Recalculate — another payroll for this employee changed their year-to-date. If approved, select Roll Back Approval, then recalculate, review and approve again.".freeze
-  MISSING_MESSAGE = "Recalculate — this payroll lacks annual context verification. If approved, select Roll Back Approval, then recalculate, review and approve again.".freeze
+  STALE_MESSAGE = "Recalculate — another payroll for this employee changed their year-to-date. If approved, select Roll back approval, then recalculate, review and approve again.".freeze
+  MISSING_MESSAGE = "Recalculate — this payroll lacks annual context verification. If approved, select Roll back approval, then recalculate, review and approve again.".freeze
   UNLOADED = Object.new.freeze
   VERSION = 3
   LEDGER_FIELDS = %w[

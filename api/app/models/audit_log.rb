@@ -4,6 +4,7 @@ class AuditLog < ApplicationRecord
   belongs_to :user, optional: true
   belongs_to :company, optional: true
   belongs_to :organization, optional: true
+  belongs_to :real_user, class_name: "User", optional: true
 
   # What a person or a shared tablet does. These entries always say from where.
   PERSON_ACTOR_TYPES = %w[staff_user client_user employee operator kiosk].freeze
@@ -14,7 +15,7 @@ class AuditLog < ApplicationRecord
   COLLECTED_KEYS = %w[record_changes record_changes_left_out recalculated started_by written_from].freeze
 
   before_validation :derive_actor, :attribute_clerk_sign_in_as, on: :create
-  before_create :record_where_from, :carry_record_changes
+  before_create :record_where_from, :carry_record_changes, :mark_practice_session
 
   validates :actor_type, inclusion: { in: AuditActor::TYPES }
   validate :forbid_tax_client_actor
@@ -169,6 +170,15 @@ class AuditLog < ApplicationRecord
     add_metadata(details) if details.any?
   rescue StandardError => error
     AuditLogFailure.report(error, doing: "Adding changes to an activity log entry", action: action)
+  end
+
+  # Every entry a practice session or a job it started writes, however it is
+  # created, names the session and the super admin behind it.
+  def mark_practice_session
+    return unless (practice = PracticeSession.running)
+
+    self.practice_session_id = practice["id"]
+    self.real_user_id = practice["staff_user_id"]
   end
 
   def add_metadata(details)

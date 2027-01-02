@@ -360,6 +360,9 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     relation = double("TimekeepingPeriodOwnershipFence relation")
     allow(relation).to receive(:lock).and_return(relation)
     allow(relation).to receive(:first).and_return(row)
+    none = double("No TimekeepingPeriodOwnershipFence", first: nil)
+    allow(none).to receive(:lock).and_return(none)
+    allow(fake_fence_class).to receive(:where).and_return(none)
     allow(fake_fence_class).to receive(:where).with(company_id: target_company.id).and_return(relation)
   end
 
@@ -477,6 +480,17 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       travel_to Time.find_zone!(NativeTimePayFixture::GUAM).local(2027, 1, 19, 15, 0)
     end
 
+    # The old payroll's final hours for the week: nine a day, Monday to Thursday.
+    def stub_old_clock_hours!
+      reader = Timekeeping::Cutover::SpanningWorkweekEvidence
+      lines = (28..31).map do |day|
+        reader::Line.new(work_date: Date.new(2026, 12, day), hours: BigDecimal("9"), rate: BigDecimal("20"), employee_wage_rate_id: nil, label: "Regular")
+      end
+      allow_any_instance_of(reader).to receive(:call).and_return(source: reader::SOURCE, authoritative: true, reason: nil,
+        message: nil, batch_ids: [], batches: [], as_of: nil,
+        employees: { ana.id => { total_hours: BigDecimal("36"), lines: lines, problem: nil } })
+    end
+
     def build_jan_2027_period!(reconcile_spanning_ot: true)
       period = build_committed_native_period!(
         workers_shifts: {
@@ -532,6 +546,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
 
     it "requires affirmative boolean authoritative == true and strictly requires a days Array (no aggregate prior_regular_hours fallback)" do
       stub_active_fence!(effective_on: native_effective_on)
+      stub_old_clock_hours!
       period = build_jan_2027_period!(reconcile_spanning_ot: true)
 
       [
@@ -603,6 +618,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
 
     it "passes with 0.00h variance when reconciled against authoritative Sun Dec 27..Thu Dec 31 legacy hours" do
       stub_active_fence!(effective_on: native_effective_on)
+      stub_old_clock_hours!
       period = build_jan_2027_period!(reconcile_spanning_ot: true)
 
       report = TenantScope.with_company(company.id) do
@@ -637,7 +653,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(emp_row["overtime_hours_variance"]).to eq("0.00")
     end
 
-    it "auto-discovers DB regular finalized legacy batch hours and refuses to assume zero hours for an absent employee" do
+    it "auto-discovers DB regular finalized legacy batch hours and counts a worker the final batch leaves out as a real zero" do
       ctx = create_live_aire_company!
       live_company = ctx[:company]
       live_emp = ctx[:employee]
@@ -757,10 +773,15 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       passing = TenantScope.with_company(live_company.id) do
         described_class.call(company: live_company, pay_period: period, native_effective_on: native_effective_on)
       end
-      expect(passing["passed"]).to be(true)
+      spanning_codes = %w[missing_spanning_workweek_evidence invalid_spanning_workweek_evidence spanning_workweek_overtime_mismatch]
+      expect(passing.dig("summary", "blocker_codes")).not_to include(*spanning_codes)
+      # This run was calculated before the old payroll was final, so it's out of date.
+      expect(passing["passed"]).to be(false)
+      expect(passing.dig("checks", "spanning_workweek", "employees").sole).to include("prior_week_legacy_hours" => "36.00",
+        "regular_hours_variance" => "0.00", "overtime_hours_variance" => "0.00")
       expect(passing.dig("checks", "spanning_workweek", "evidence_source")).to eq("db_finalized_legacy_batch")
 
-      # Second period containing second_emp (who is ABSENT from the legacy DB batch) MUST fail closed!
+      # The final batch left Marco out, so they really worked none of those days.
       period_with_absent_worker = create_live_native_period!(
         ctx: ctx,
         start_date: Date.new(2027, 1, 1),
@@ -779,8 +800,9 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       absent_report = TenantScope.with_company(live_company.id) do
         described_class.call(company: live_company, pay_period: period_with_absent_worker, native_effective_on: native_effective_on)
       end
-      expect(absent_report["passed"]).to be(false)
-      expect(absent_report.dig("summary", "blocker_codes")).to include("missing_spanning_workweek_evidence")
+      expect(absent_report["passed"]).to be(true), absent_report["summary"].inspect
+      expect(absent_report.dig("checks", "spanning_workweek", "employees").sole).to include("prior_week_legacy_hours" => "0.00",
+        "overtime_hours_variance" => "0.00")
     end
   end
 
@@ -1613,12 +1635,14 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       # Undefined TimekeepingPeriodOwnershipFence MUST fail closed with fence_not_deployed
       # (p3.16 now defines it, so hide it to keep a Payroll without p3.16 covered).
       hide_const("TimekeepingPeriodOwnershipFence")
+      allow(Timekeeping::PeriodOwnershipFence).to receive(:fence_for).and_return(nil)
       undeployed_report = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
       end
       expect(undeployed_report["passed"]).to be(false)
       expect(undeployed_report["fence_checked"]).to be(false)
       expect(undeployed_report.dig("summary", "blocker_codes")).to include("fence_not_deployed")
+      allow(Timekeeping::PeriodOwnershipFence).to receive(:fence_for).and_call_original
 
       fence_struct = Struct.new(:id, :company_id, :state, :native_effective_on, :activation_generation, :time_tracking_source_id)
 

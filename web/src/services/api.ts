@@ -146,6 +146,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import { practicePass, watchPracticeResponse } from '@/support/practice';
 import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, writeInFlight } from '@/lib/tracked-fetch';
 import type { AuthEntitlements } from './platform-entitlements';
 import type { W4EditionOption } from './w4-paper-entry';
@@ -233,22 +234,36 @@ function forgetPrefetchedReads(): void {
 // A step-up prompt means the server now wants more proof; nothing read before it is reused.
 globalThis.window?.addEventListener?.(MFA_REQUIRED_EVENT, forgetPrefetchedReads);
 
+// The selected company is the staff member's own, shared with their other tabs.
+// A support view or practice tab neither reads it nor changes it.
+const ownCompanyOnly = Boolean(supportToken || practicePass);
+
+// A support view's or practice tab's credential goes only to the API.
+function requireApiAddress(input: RequestInfo | URL, unavailable: string): void {
+  const base = new URL(API_BASE_URL, globalThis.location.origin);
+  const url = new URL(input instanceof Request ? input.url : String(input), base.origin);
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname.replace(/\/$/, '') + '/')) {
+    throw new ApiError(unavailable, 403);
+  }
+}
+
 /** `trackedFetch` that refuses writes in a support view and turns a lost connection into an ApiError saying what to check. */
 export async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (supportToken) {
     if (!isReadOnlyRequest(init)) throw new ApiError('This support session is view only.', 403);
 
-    const base = new URL(API_BASE_URL, globalThis.location.origin);
-    const url = new URL(String(input), base.origin);
-    if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname.replace(/\/$/, '') + '/')) {
-      throw new ApiError('This request is unavailable in a support view.', 403);
-    }
+    requireApiAddress(input, 'This request is unavailable in a support view.');
     const headers = new Headers(init?.headers);
     headers.set(SUPPORT_HEADER, supportToken);
     init = { ...init, headers, cache: 'no-store', redirect: 'error' };
+  } else if (practicePass) {
+    requireApiAddress(input, 'This request is unavailable while you’re practicing.');
+    init = { ...init, cache: 'no-store', credentials: 'omit', redirect: 'error' };
   }
   try {
-    return await trackedFetch(input, init);
+    const response = await trackedFetch(input, init);
+    watchPracticeResponse(response);
+    return response;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     // A read or download changes nothing, so don't ask the user to check for saved changes.
@@ -5841,20 +5856,20 @@ export const companiesApi = {
   switchCompany: (companyId: number, organizationId?: number) => {
     api.setActiveCompanyId(companyId);
     api.setActiveOrganizationId(organizationId ?? null);
-    if (!supportToken) localStorage.setItem('activeCompanyId', String(companyId));
+    if (!ownCompanyOnly) localStorage.setItem('activeCompanyId', String(companyId));
   },
   clearActiveCompanyId: () => {
     api.setActiveCompanyId(null);
     api.setActiveOrganizationId(null);
-    if (!supportToken) localStorage.removeItem('activeCompanyId');
+    if (!ownCompanyOnly) localStorage.removeItem('activeCompanyId');
   },
   getActiveCompanyId: (): number | null => {
-    if (supportToken) return api.getActiveCompanyId();
+    if (ownCompanyOnly) return api.getActiveCompanyId();
     const stored = localStorage.getItem('activeCompanyId');
     return stored ? parseInt(stored, 10) : null;
   },
   initFromStorage: () => {
-    if (supportToken) return;
+    if (ownCompanyOnly) return;
     const stored = localStorage.getItem('activeCompanyId');
     if (stored) {
       api.setActiveCompanyId(parseInt(stored, 10));
@@ -6088,6 +6103,8 @@ export type BoundedListParams = { page?: number; per_page?: number };
 
 export interface ClientDocument {
   submission_groups?: { id: number; label: string; submitted_at?: string | null }[];
+  /** Staff lists only: a payroll was built from this file, so it can't be deleted. */
+  used_in_payroll?: boolean;
   reviewed_at?: string | null;
   reviewed_by_id?: number | null;
   id: number;

@@ -711,6 +711,7 @@ module Timekeeping
 
         phone_worker_ids = eligible_phone_links(at: now).map(&:employee_id).uniq
         kiosk_worker_ids = eligible_kiosk_credentials(site_ids: active_sites, at: now).map(&:employee_id).uniq
+        legacy_pin_worker_ids = usable_legacy_pins(site_ids: active_sites, at: now).map(&:employee_id).uniq - kiosk_worker_ids
         covering_lock = Timekeeping::PeriodLocks.covering_lock(
           company_id: company.id,
           from: native_effective_on,
@@ -732,7 +733,7 @@ module Timekeeping
         blockers << "no_eligible_phone_clock_workers" if phone_worker_ids.empty?
         blockers << "no_active_timekeeping_sites" if active_sites.empty?
         blockers << "no_usable_paired_kiosk_devices" if usable_devices.empty?
-        blockers << "no_active_kiosk_workers" if kiosk_worker_ids.empty?
+        blockers << "no_active_kiosk_workers" if kiosk_worker_ids.empty? && legacy_pin_worker_ids.empty?
         blockers << "boundary_date_locked" unless boundary_date_unlocked
 
         passed = blockers.empty?
@@ -749,6 +750,7 @@ module Timekeeping
           "usable_kiosk_device_count" => usable_devices.size,
           "usable_kiosk_device_ids" => usable_devices,
           "active_kiosk_worker_count" => kiosk_worker_ids.size,
+          "waiting_legacy_pin_worker_count" => legacy_pin_worker_ids.size,
           "kiosk_identification_mode" => kiosk_settings.identification_mode,
           "boundary_date_unlocked" => boundary_date_unlocked,
           "blocking_period_lock_id" => covering_lock&.id,
@@ -1292,6 +1294,48 @@ module Timekeeping
           end
       end
 
+      # Workers whose old time clock PIN will sign them in on the first Payroll
+      # day: the tablet asks for a PIN alone (an old PIN has no worker code), the
+      # lookup key is set, the PIN hasn't expired by then, no Payroll worker
+      # shares it, and it still belongs to the same worker.
+      def usable_legacy_pins(site_ids:, at: now)
+        return [] if site_ids.empty? || !Timekeeping::KioskSettings.for(company).pin_only?
+
+        first_use_at = [ at, PayrollBusinessClock.zone.local(native_effective_on.year, native_effective_on.month, native_effective_on.day) ].max
+        cutoff_date = PayrollBusinessClock.date_for(first_use_at)
+        assigned = TimekeepingWorkerAssignment.active.where(company_id: company.id).joins(:assignment_sites)
+          .where(timekeeping_worker_assignment_sites: { site_id: site_ids }).select(:employee_id)
+        Timekeeping::KioskLegacyPins.usable_scope(company.id, now: first_use_at)
+          .where(employee_id: assigned)
+          .where.not(employee_id: Timekeeping::KioskLegacyPins.conflict_employee_ids(company.id, now: at))
+          .includes(:employee).order(:id)
+          .select { |row| (row.employee.termination_date.nil? || row.employee.termination_date > cutoff_date) && Timekeeping::KioskLegacyPins.mapping_current?(row) }
+      end
+
+      # Who the kiosk rehearsal punches as: a worker with a Payroll PIN, or one
+      # who will still sign in with an old one. Nobody here knows an old PIN, so
+      # that worker gets the credential their first sign-in will make
+      # (Kiosk#move_legacy_pin!) with a throwaway PIN. Only ever called inside
+      # the rehearsal's savepoint, which rolls it back.
+      def kiosk_rehearsal_worker(site_ids:, at:)
+        credential = eligible_kiosk_credentials(site_ids: site_ids, at: at).first
+        return credential if credential
+
+        usable_legacy_pins(site_ids: site_ids, at: at).each do |row|
+          subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: row.employee_id)
+          next unless subject
+          # One sign-in per worker: a locked one can't be rehearsed with.
+          next if TimekeepingKioskWorkerCredential.exists?(company_id: company.id, employee_id: row.employee_id)
+
+          return TimekeepingKioskWorkerCredential.create!(
+            company: company, employee: row.employee, clock_subject: subject, worker_code: "R#{SecureRandom.hex(4).upcase}",
+            pin_verifier: Timekeeping::KioskPinVerifier.hash_pin(format("%08d", SecureRandom.random_number(10**8))),
+            legacy_pin_carried_over: true, status: "active", configured_by_user: row.imported_by_user, configured_at: at
+          )
+        end
+        nil
+      end
+
       # Exercises the GENUINE Timekeeping::PhoneClock and Timekeeping::Kiosk
       # services inside the rolled-back savepoint. Never fabricates 201 rows
       # or bypasses ModuleSwitch eligibility.
@@ -1331,7 +1375,7 @@ module Timekeeping
           .first
         return failed_scenario("no_usable_paired_kiosk_devices") unless kiosk_device
 
-        kiosk_cred = eligible_kiosk_credentials(site_ids: [ kiosk_device.site_id ], at: current_rehearsal_time).first
+        kiosk_cred = kiosk_rehearsal_worker(site_ids: [ kiosk_device.site_id ], at: current_rehearsal_time)
         return failed_scenario("no_active_kiosk_workers_for_device_site") unless kiosk_cred
 
         phone_outcome = exercise_real_phone_clock!(phone_link, at: current_rehearsal_time)

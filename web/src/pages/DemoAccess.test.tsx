@@ -12,7 +12,11 @@ const api = vi.hoisted(() => ({
   companies: vi.fn(), show: vi.fn(), setOnlyListed: vi.fn(), addEmail: vi.fn(), removeEmail: vi.fn(),
 }));
 
+const auth = vi.hoisted(() => ({ isSuperAdmin: false }));
+
 vi.mock('@/services/demo-access-api', () => ({ demoAccessApi: api }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
+vi.mock('@/support/PracticeAs', () => ({ PracticeAs: ({ companyName }: { companyName: string }) => <p>Practice as at {companyName}</p> }));
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, description }: { title: string; description?: ReactNode }) => <header><h1>{title}</h1><p>{description}</p></header>,
 }));
@@ -34,6 +38,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   setClerkImpersonating(false);
+  auth.isSuperAdmin = false;
 });
 
 beforeEach(() => {
@@ -43,6 +48,23 @@ beforeEach(() => {
 });
 
 describe('Demo access page', () => {
+  it('offers Practice as to super admins only, and never during Sign in as', async () => {
+    const { unmount } = render(<DemoAccess />);
+    await screen.findByText('tester+one@example.org');
+    expect(screen.queryByText(/Practice as at/)).toBeNull();
+    unmount();
+
+    auth.isSuperAdmin = true;
+    const own = render(<DemoAccess />);
+    expect(await screen.findByText('Practice as at Harbor Finch Kitchen')).toBeTruthy();
+    own.unmount();
+
+    setClerkImpersonating(true);
+    render(<DemoAccess />);
+    await screen.findByText('tester+one@example.org');
+    expect(screen.queryByText(/Practice as at/)).toBeNull();
+  });
+
   it('lists the addresses during Sign in as but offers no add or remove, and says why once', async () => {
     setClerkImpersonating(true);
     render(<DemoAccess />);

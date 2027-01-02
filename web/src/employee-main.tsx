@@ -9,6 +9,7 @@ import { captureInitialStatementLinkToken, STATEMENT_LINK_PATH } from './employe
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { initSentry } from './lib/sentry';
 import { supportToken } from './support/grant';
+import { practicePass } from './support/practice';
 import App from './App';
 
 // Strip #token= from window.location before telemetry initializes so an invite
@@ -38,5 +39,5 @@ function render(): void {
 
 // A kiosk loads the time clock first, then renders it ready to use. A failed
 // load renders anyway: the app loads it again and shows its error screen.
-if (!supportToken && isKioskPath(window.location.pathname)) void loadKioskScreen().then(render, render);
+if (!supportToken && !practicePass && isKioskPath(window.location.pathname)) void loadKioskScreen().then(render, render);
 else render();

@@ -25,6 +25,7 @@ import { employeePath } from '@/lib/routes';
 import { payrollHoursInputLabel, sentWorksheetHours, TABLE_STICKY_TOP_CLASS, toNumber } from './payRunSupport';
 import { PayrollFieldAppliedNotice } from './PayrollFieldAppliedNotice';
 import { WorksheetDraftBar } from './WorksheetDraftControls';
+import { RaiseNotApplied } from './RaiseNotApplied';
 import type { PayRunSectionProps } from './usePayRunController';
 
 type HoursCheck = ReturnType<typeof worksheetHoursCheck>;
@@ -335,6 +336,7 @@ export function PayRunHoursWorksheet({
                     <div className="min-w-0"><Link onClick={confirmEmployeeNavigation} className="font-semibold text-primary-800" to={employeePath(companyId, emp.id, 'overview', { returnTo: currentPath })}>{name}</Link><p className="mt-1 text-xs capitalize text-neutral-600">{isHourlyContractor ? '1099 hourly' : isFlatContractor ? '1099 flat fee' : emp.employment_type}{emp.department?.name ? ` · ${emp.department.name}` : ''}</p></div>
                     <span className="shrink-0 text-sm font-semibold tabular-nums text-neutral-700">{rateLabel}</span>
                   </div>
+                  <p className="text-sm"><RaiseNotApplied payPeriod={payPeriod} companyId={companyId} employeeId={emp.id} name={name} onClick={confirmEmployeeNavigation} /></p>
                   {amountRun && bonusField}
                   <p className="text-sm font-semibold tabular-nums text-neutral-950">{isCalculated || correctionHold ? 'Saved gross' : 'Estimated gross'}: {estimateWorksheetGross(emp) == null ? 'Unavailable — review pay setup' : formatCurrency(estimateWorksheetGross(emp)!)}</p>
                   {correctionHold && <div role="note" className="rounded-xl border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950"><p className="font-semibold">Retained saved gross {formatCurrency(toNumber(savedItem?.gross_pay))}</p><p className="mt-1">{correctionHold.reason}</p></div>}
@@ -483,6 +485,7 @@ export function PayRunHoursWorksheet({
                               {isContractorHourly ? '1099 (Hourly)' : isContractorFlat ? '1099 (Flat Fee)' : emp.employment_type}
                               {emp.department?.name ? ` · ${emp.department.name}` : ''}
                             </p>
+                            <p className="text-xs"><RaiseNotApplied payPeriod={payPeriod} companyId={companyId} employeeId={emp.id} name={`${emp.first_name} ${emp.last_name}`} onClick={confirmEmployeeNavigation} /></p>
                             <div className="max-w-[260px]"><HoursCheckNote check={hoursCheck} id={hoursCheckId} name={`${emp.first_name} ${emp.last_name}`} onPutBack={() => restoreSavedHours(emp.id)} /></div>
                           </div>
                         </TableCell>
