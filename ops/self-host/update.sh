@@ -91,6 +91,7 @@ publishable="$(awk -F= '$1=="CLERK_PUBLISHABLE_KEY"{print $2; exit}' "$SELF_HOST
 mkdir -p "$stage_web/staff" "$stage_web/employee"
 chmod 755 "$stage_web" "$stage_web/staff" "$stage_web/employee"
 npm_cache_vol="$(volume_name npm_cache)"
+# shellcheck disable=SC2016
 "$ENGINE" run --rm \
   -e "PUBLISHABLE_KEY=${publishable}" \
   -e "STAFF_API_URL=${API_ORIGIN}/api/v1" \

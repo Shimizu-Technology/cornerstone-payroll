@@ -314,6 +314,7 @@ build_web_bundles() {
   npm_cache_vol="$(volume_name npm_cache)"
 
   log "building staff and employee web bundles using pinned ${NODE_BUILD_IMAGE}"
+  # shellcheck disable=SC2016
   "$ENGINE" run --rm \
     -e "PUBLISHABLE_KEY=${publishable}" \
     -e "STAFF_API_URL=${API_ORIGIN}/api/v1" \

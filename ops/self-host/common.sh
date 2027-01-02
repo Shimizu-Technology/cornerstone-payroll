@@ -3,9 +3,12 @@
 set -euo pipefail
 umask 077
 
+# shellcheck disable=SC2034
 SELF_HOST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SELF_HOST_DIR/../.." && pwd)"
+# shellcheck disable=SC2034
 API_DIR="$REPO_ROOT/api"
+# shellcheck disable=SC2034
 WEB_DIR="$REPO_ROOT/web"
 
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-practice-install}"
@@ -15,23 +18,34 @@ SELF_HOST_HTTPS_PORT="${SELF_HOST_HTTPS_PORT:-58400}"
 SELF_HOST_CLERK_MODE="${SELF_HOST_CLERK_MODE:-real}"
 SELF_HOST_OFFLINE="${SELF_HOST_OFFLINE:-false}"
 SELF_HOST_API_IMAGE="${SELF_HOST_API_IMAGE:-${COMPOSE_PROJECT_NAME}-api:current}"
+# shellcheck disable=SC2034
 SELF_HOST_BACKUP_DIR="${SELF_HOST_BACKUP_DIR:-$SELF_HOST_STATE_DIR/backups}"
+# shellcheck disable=SC2034
 BACKUP_CERT_FILE="${BACKUP_CERT_FILE:-$SELF_HOST_STATE_DIR/certs/backup-recipient.pem}"
 
 DB_NAME="cornerstone_payroll"
 DB_OWNER="cornerstone_owner"
 DB_RUNTIME="payroll_app"
 
+# shellcheck disable=SC2034
 POSTGRES_IMAGE="docker.io/library/postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
+# shellcheck disable=SC2034
 NODE_BUILD_IMAGE="docker.io/library/node:22.22-alpine@sha256:e58326d0d441090181ac150dc2078d3e2cf6a0d42e809aebba3ef5880935ffdd"
 
+# shellcheck disable=SC2034
 STAFF_ORIGIN="https://payroll.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
+# shellcheck disable=SC2034
 API_ORIGIN="https://api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
+# shellcheck disable=SC2034
 EMPLOYEE_API_ORIGIN="https://employee-api.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
+# shellcheck disable=SC2034
 STUB_CLERK_API_BASE="https://clerk-stub.${SELF_HOST_ROOT_DOMAIN}:${SELF_HOST_HTTPS_PORT}"
 
+# shellcheck disable=SC2034
 STUB_CLERK_ISSUER="https://local-prod-stub.clerk.accounts.dev"
+# shellcheck disable=SC2034
 STUB_CLERK_PUBLISHABLE_KEY="pk_test_Y2xlcmstc3R1Yi5jb3JuZXJzdG9uZS5sb2NhbGhvc3Qk"
+# shellcheck disable=SC2034
 STUB_CLERK_SECRET_KEY="sk_test_localprodstubnotakey"
 
 log() {
@@ -55,8 +69,9 @@ validate_common_settings() {
     die "COMPOSE_PROJECT_NAME must match ^[a-z0-9][a-z0-9_-]{0,40}$ (got: $COMPOSE_PROJECT_NAME)"
   [[ "$SELF_HOST_ROOT_DOMAIN" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+localhost$ ]] ||
     die "SELF_HOST_ROOT_DOMAIN must be a subdomain of .localhost (got: $SELF_HOST_ROOT_DOMAIN)"
-  [[ "$SELF_HOST_HTTPS_PORT" =~ ^[0-9]+$ ]] && ((SELF_HOST_HTTPS_PORT >= 1024 && SELF_HOST_HTTPS_PORT <= 65535)) ||
+  if ! [[ "$SELF_HOST_HTTPS_PORT" =~ ^[0-9]+$ ]] || ((SELF_HOST_HTTPS_PORT < 1024 || SELF_HOST_HTTPS_PORT > 65535)); then
     die "SELF_HOST_HTTPS_PORT must be an unprivileged port between 1024 and 65535 (got: $SELF_HOST_HTTPS_PORT)"
+  fi
   [[ "$SELF_HOST_CLERK_MODE" == "real" || "$SELF_HOST_CLERK_MODE" == "stub" ]] ||
     die "SELF_HOST_CLERK_MODE must be real or stub (got: $SELF_HOST_CLERK_MODE)"
   [[ "$SELF_HOST_OFFLINE" == "true" || "$SELF_HOST_OFFLINE" == "false" ]] ||
@@ -99,11 +114,12 @@ compose() {
   if [[ "$SELF_HOST_OFFLINE" == "true" ]]; then
     files+=(-f "$SELF_HOST_DIR/compose.offline.yml")
   fi
-  COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
-  SELF_HOST_STATE_DIR="$SELF_HOST_STATE_DIR" \
-  SELF_HOST_ROOT_DOMAIN="$SELF_HOST_ROOT_DOMAIN" \
-  SELF_HOST_HTTPS_PORT="$SELF_HOST_HTTPS_PORT" \
-  SELF_HOST_API_IMAGE="$SELF_HOST_API_IMAGE" \
+  env \
+    "COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME" \
+    "SELF_HOST_STATE_DIR=$SELF_HOST_STATE_DIR" \
+    "SELF_HOST_ROOT_DOMAIN=$SELF_HOST_ROOT_DOMAIN" \
+    "SELF_HOST_HTTPS_PORT=$SELF_HOST_HTTPS_PORT" \
+    "SELF_HOST_API_IMAGE=$SELF_HOST_API_IMAGE" \
     "${COMPOSE_CMD[@]}" -p "$COMPOSE_PROJECT_NAME" "${files[@]}" "$@"
 }
 

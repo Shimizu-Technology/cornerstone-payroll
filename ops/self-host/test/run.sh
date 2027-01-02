@@ -130,7 +130,7 @@ PY
 pass "compose.yml and compose.offline.yml hardening and image pinning"
 
 # 4. Nginx config rendering & security headers carryover.
-# shellcheck source=../common.sh
+# shellcheck source=common.sh
 source "$SELF_HOST_DIR/common.sh"
 
 mkdir -p "$TMP_ROOT/web/staff" "$TMP_ROOT/web/employee"
@@ -154,6 +154,7 @@ assert_contains "real nginx carries X-Content-Type-Options nosniff" "$real_conf"
 assert_contains "real nginx carries Referrer-Policy" "$real_conf" 'add_header Referrer-Policy "no-referrer" always;'
 assert_contains "real nginx carries employee Cache-Control no-store" "$real_conf" 'add_header Cache-Control "no-store" always;'
 assert_contains "real nginx proxies /api/" "$real_conf" "location /api/ {"
+# shellcheck disable=SC2016
 assert_contains "real nginx proxies /cable WebSocket" "$real_conf" 'proxy_set_header Upgrade $http_upgrade;'
 assert_contains "real nginx rewrites /terms" "$real_conf" "rewrite ^ /legal/employee-terms-2026-12-11.html break;"
 assert_not_contains "real nginx omits clerk-stub server block" "$real_conf" "clerk-stub.cornerstone.localhost"
