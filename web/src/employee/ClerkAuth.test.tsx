@@ -114,6 +114,11 @@ it('allows Clerk to show alternative factors while keeping sign-up invitation-on
   expect(provider?.appearance?.elements).toMatchObject({
     formFieldInputShowPasswordButton: { minWidth: '44px', minHeight: '44px' },
   });
+  // Only the forms on the page lose their card. Clerk's pop-ups need theirs to be readable.
+  for (const part of ['cardBox', 'card', 'footer']) expect(provider?.appearance?.elements).not.toHaveProperty(part);
+  for (const form of [provider?.appearance?.signIn, provider?.appearance?.signUp]) {
+    expect(form?.elements).toMatchObject({ cardBox: { background: 'transparent' }, card: { background: 'transparent' } });
+  }
   expect(provider?.localization?.signIn?.emailCodeMfa?.subtitle).toBe('to continue to Example Kitchen');
   expect(provider?.localization?.unstable__errors).toMatchObject({
     form_identifier_exists__phone_number: expect.stringContaining('Choose the authenticator app instead'),
