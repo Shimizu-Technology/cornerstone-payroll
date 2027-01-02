@@ -87,7 +87,8 @@ module Timekeeping
       # Every check except the request's origin.
       def destination_allowed?(user, grant)
         company = grant.company
-        grant.active? && grant.user_id == user.id && login_eligible?(user) && company_eligible?(company) &&
+        [ nil, company.id ].include?(Current.practice_session&.company_id) &&
+          grant.active? && grant.user_id == user.id && login_eligible?(user) && company_eligible?(company) &&
           company.organization_id == user.organization_id &&
           ModuleSwitch.on?(company, SWITCH_KEY) &&
           EmployeeLinks.phone_login_allowed_at?(user, company) &&

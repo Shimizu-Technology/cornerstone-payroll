@@ -66,7 +66,7 @@ module ClerkAuthenticatable
     # here (PayrollInvitation#bind_from_metadata): Tax Practice, the website
     # editor and cable tickets use this concern; the employee and Tax portals
     # only look a login up.
-    return head :unauthorized if !@current_user && (view_as_requested? || Current.clerk_impersonated)
+    return head :unauthorized if !@current_user && (view_as_requested? || Current.clerk_impersonated || Current.practice_session)
 
     unless @current_user || portal_origin_token
       denied_user = nil

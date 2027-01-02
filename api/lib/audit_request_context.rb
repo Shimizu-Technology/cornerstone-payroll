@@ -19,7 +19,7 @@ class AuditRequestContext
     request = ActionDispatch::Request.new(env)
     changes = AuditChanges.new unless SAFE_METHODS.include?(env["REQUEST_METHOD"])
     Current.set(request_id: request.request_id, ip_address: remote_ip(request), user_agent: request.user_agent,
-      audit_changes: changes) { @app.call(env) }
+      audit_changes: changes, practice_session: nil) { @app.call(env) }
   end
 
   private

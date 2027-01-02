@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { supportToken } from './support/grant';
+import { practicePass } from './support/practice';
 import { isAssistedW4Path } from './lib/analytics';
 import { isPublicFormLinkPath, isPublicWebsitePath } from './lib/public-routes';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -33,7 +34,7 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>
 );
 
-if (!tenantHost && !portalHost && !supportToken && !assistedW4Route && !publicWebsiteRoute && !publicFormLinkRoute && 'serviceWorker' in navigator && !import.meta.env.DEV) {
+if (!tenantHost && !portalHost && !supportToken && !practicePass && !assistedW4Route && !publicWebsiteRoute && !publicFormLinkRoute && 'serviceWorker' in navigator && !import.meta.env.DEV) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')

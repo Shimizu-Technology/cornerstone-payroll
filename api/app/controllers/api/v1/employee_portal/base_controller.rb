@@ -11,6 +11,7 @@ module Api
         before_action :authenticate_employee_user!, :enforce_mfa!
         include ViewAsEnforcement
         include SupportSessionRefusal
+        include PracticePassSignIn
         before_action :require_live_runtime_protections!
         before_action :require_employee_link!
         before_action :require_guarded_demo_process!
@@ -43,6 +44,10 @@ module Api
         end
 
         attr_reader :current_user
+
+        def verify_employee_portal_token(token)
+          PracticeSession.pass?(token) ? practice_pass_claims : super
+        end
 
         # Set no-store before auth/link/feature checks so every non-enumerating
         # 404 returns identical caching headers regardless of where it failed.

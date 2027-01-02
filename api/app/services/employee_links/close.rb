@@ -101,6 +101,10 @@ module EmployeeLinks
           subject_name: user.name, event_category: "security", metadata: { reason: "last_employee_link_closed" }
         )
       end
+      # The closed login is refused here whatever Clerk says, so a practice
+      # session leaves Clerk alone.
+      return if PracticeSession.running
+
       user_id = user.id
       cutoff = closed_at.iso8601(6)
       ActiveRecord.after_all_transactions_commit { RevokeEmployeeSessionsJob.perform_later(user_id, cutoff) }

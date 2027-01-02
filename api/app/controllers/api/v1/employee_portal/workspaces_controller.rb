@@ -29,6 +29,12 @@ module Api
           "Resolve workspace destinations for verified Clerk user"
         end
 
+        # Finding links reads the subdomain registry, which a company scope
+        # can't. EmployeeLinks.openable? holds a practice pass to its own link.
+        def pinned_rls_company_id
+          nil
+        end
+
         def current_company_id
           nil
         end

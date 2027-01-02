@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_02_000000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -433,6 +433,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_000000) do
     t.bigint "user_id"
     t.bigint "real_user_id"
     t.bigint "view_as_grant_id"
+    t.bigint "practice_session_id"
     t.index "company_id, ((metadata ->> 'pay_period_id'::text))", name: "idx_audit_logs_company_pay_period"
     t.index ["company_id", "action", "created_at"], name: "idx_audit_logs_company_action_created_at"
     t.index ["company_id", "actor_type", "created_at"], name: "idx_audit_logs_company_actor_type_created_at"
@@ -7930,6 +7931,23 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_000000) do
     t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_service_types_description_check"
   end
 
+  create_table "practice_sessions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "staff_user_id", null: false
+    t.bigint "target_user_id"
+    t.bigint "target_employee_id"
+    t.string "token_digest", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "ended_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "index_practice_sessions_on_company_id"
+    t.index ["token_digest"], name: "index_practice_sessions_on_token_digest", unique: true
+    t.check_constraint "expires_at > created_at AND expires_at <= (created_at + 'PT8H'::interval)", name: "practice_sessions_max_lifetime"
+    t.check_constraint "num_nonnulls(target_user_id, target_employee_id) = 1", name: "practice_sessions_one_target"
+    t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "practice_sessions_token_digest"
+  end
+
   create_table "printer_profiles", force: :cascade do |t|
     t.datetime "archived_at"
     t.jsonb "check_layout_config", default: {}, null: false
@@ -13808,6 +13826,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_000000) do
   add_foreign_key "practice_service_tasks", "organizations", on_delete: :restrict
   add_foreign_key "practice_service_tasks", "practice_service_types", column: ["practice_service_type_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_service_tasks_practice_service_type_tenant", on_delete: :restrict
   add_foreign_key "practice_service_types", "organizations", on_delete: :restrict
+  add_foreign_key "practice_sessions", "companies", on_delete: :cascade
   add_foreign_key "printer_profiles", "organizations"
   add_foreign_key "printer_profiles", "printer_profiles", column: "source_profile_id", on_delete: :nullify
   add_foreign_key "printer_profiles", "users", column: "created_by_id", on_delete: :nullify

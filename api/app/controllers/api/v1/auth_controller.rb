@@ -15,15 +15,15 @@ module Api
           TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload&.fetch("azp", nil))
         company_ids = if tax_portal_only_session
           []
-        elsif Current.view_as_grant
-          [ current_company_id ]
+        elsif Current.pinned_company_id
+          [ Current.pinned_company_id ]
         else
           current_user.accessible_company_ids
         end
         home_company_id = if tax_portal_only_session
           nil
-        elsif Current.view_as_grant
-          current_company_id
+        elsif Current.pinned_company_id
+          Current.pinned_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
         elsif current_user.tax_only? || current_user.tax_client? || current_user.time_supervisor? || current_user.website_editor?
@@ -32,7 +32,7 @@ module Api
           current_user.company_id
         end
         impersonated = @clerk_token_payload&.key?("act") == true
-        links = if current_user.website_editor? || Current.view_as_grant || current_user.tax_client? || tax_portal_only_session ||
+        links = if current_user.website_editor? || Current.pinned_company_id || current_user.tax_client? || tax_portal_only_session ||
             (current_user.tax_only? && impersonated)
           []
         else
@@ -100,7 +100,7 @@ module Api
             time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
             payload[:user][:time_entry_url] = time_entry_url if time_entry_url
           end
-        elsif !current_user.website_editor? && !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session
+        elsif !current_user.website_editor? && !Current.pinned_company_id && !current_user.tax_client? && !tax_portal_only_session
           if current_user.portal_employee? || current_user.time_supervisor?
             url = employee_app_url
             payload[:user][:employee_app_url] = url if url
@@ -191,7 +191,7 @@ module Api
       # during View-As and Clerk impersonated sessions, built via
       # TaxPortalOriginRegistry with zero taxpayer PII.
       def tax_portal_switcher_links
-        return [] if Current.view_as_grant || @clerk_token_payload&.key?("act") == true
+        return [] if Current.pinned_company_id || @clerk_token_payload&.key?("act") == true
 
         TaxClientAccountLink.active_links_for_user(current_user.id).filter_map do |link|
           next if link.portal_host_label.blank?
