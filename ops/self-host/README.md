@@ -13,9 +13,10 @@ This folder runs the full Cornerstone Payroll stack in containers on a single Li
 
 ## Hardware
 
-- **Minimum for practice:** 4 CPU cores, 4 GB RAM, 20 GB free disk.
-- **Recommended for an office server:** 4–6 CPU cores, 8 GB RAM, 50+ GB SSD with encrypted disk and separate off-server backup storage.
-- **Software:** Linux with Docker + Docker Compose v2 (or Podman 4.9+ with `podman-compose`), `bash`, `openssl` 3, `curl`, and `python3`.
+- **Runtime footprint (measured):** ~1.2–1.5 GB RAM across all 6 containers (idle ~1.24–1.36 GB; payday peak ~1.50 GB), ~1.15 GB runtime container images, ~160 MB PostgreSQL data on a freshly bootstrapped install, and ~5–6 MB per encrypted backup.
+- **Minimum when building from source on the server:** 4 CPU cores, 8 GB RAM, 20 GB free disk. Building the web app runs `tsc -b` inside Node 22 with `NODE_OPTIONS=--max-old-space-size=4096` (the default 2 GB V8 heap runs out of memory). Shipping pre-built container images instead of compiling on the server removes that build-time RAM spike.
+- **Recommended for an office server:** 4–6 CPU cores, 8+ GB RAM, 50+ GB SSD with full-disk encryption and separate off-server backup storage.
+- **Software:** Linux with Docker + Docker Compose v2 (or Podman 4.9+ with `podman-compose`), `bash`, `openssl` 3+, `curl`, and `python3`.
 
 ## Quick start
 
