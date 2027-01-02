@@ -99,7 +99,7 @@ RSpec.describe "ops/database-backup/backup.sh" do
   end
 
   it "refuses an encrypted file that openssl can't read back" do
-    openssl = `command -v openssl`.strip
+    openssl = ENV.fetch("PATH").split(":").map { |folder| File.join(folder, "openssl") }.find { |path| File.executable?(path) }
     tool("openssl", <<~SH)
       case "$*" in
         *-encrypt*) cat >/dev/null; while [ "$1" != -out ]; do shift; done; echo junk > "$2" ;;
