@@ -465,6 +465,8 @@ jobs:
   # within seconds of its 8), so each job runs one Playwright shard of each. A matrix job
   # reports one result: success only if every shard passed, which is what the `frontend`
   # check requires. To add a shard, extend the `shard` list (1/n .. n/n).
+  # Four since Jan 2, 2027: with three, the Chromium part took 10 to 16 minutes against
+  # its 16-minute limit and timed out on slower runners with every finished test passing.
   frontend-e2e:
     name: Frontend E2E (Chromium + WebKit ${{ matrix.shard }})
     needs: [changes, prepare-playwright-image]
@@ -477,7 +479,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/3, 2/3, 3/3]
+        shard: [1/4, 2/4, 3/4, 4/4]
     env:
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
     defaults:
