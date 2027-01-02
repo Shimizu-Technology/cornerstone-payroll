@@ -604,8 +604,8 @@ firm is still `pending`, and any `infected` or `error` count is explained.
   preparer who only has Tax access.
   - **Home:** search by name, by phone number and by letter number, then open a
     client. "Your next one" and today's tasks load.
-  - **Returns:** List and Board both load with every stage, the firm's own
-    included. Returns in review follow the firm's self-approval choice, and
+  - **Returns:** List loads with every stage, the firm's own included, and
+    Board with every stage that isn't a finished one. Returns in review follow the firm's self-approval choice, and
     returns moved in at Ready to Sign or later don't ask for a review.
   - **One moved client and return:** check the assignment, amounts and history
     privately, and open a clean document.

@@ -229,7 +229,7 @@ module TaxReturns
     end
 
     # Our own returns carry a finished date only in a closing stage
-    # (TaxReturn#sync_completed_at). One that was finished in the old Tax app
+    # (TaxReturn#apply_stage_entry). One that was finished in the old Tax app
     # can arrive in any stage: nobody is waiting to pick it up.
     def already_done(tax_return, balance)
       owes = "#{client_name(tax_return)} still owes #{money(balance)}." if balance.positive?
