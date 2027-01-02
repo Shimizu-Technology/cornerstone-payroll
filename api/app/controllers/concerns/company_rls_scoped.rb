@@ -23,12 +23,16 @@ module CompanyRlsScoped
 
   def in_action_rls_scope(&action)
     return yield unless RlsContextGuard.enabled?
-    return TenantScope.with_company(Current.view_as_grant.company_id, &action) if Current.view_as_grant
+    return TenantScope.with_company(pinned_rls_company_id, &action) if pinned_rls_company_id
 
     return TenantScope.as_system(reason: rls_system_reason, &action) if rls_system_reason
 
     company_id = rls_company_id
     company_id ? TenantScope.with_company(company_id, &action) : yield
+  end
+
+  def pinned_rls_company_id
+    Current.pinned_company_id
   end
 
   def rls_system_reason

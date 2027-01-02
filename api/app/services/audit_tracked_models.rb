@@ -571,6 +571,7 @@ class AuditTrackedModels
     ],
     "A practice run or a support view, with its own entry when it starts and ends. No payroll record changes." => %w[
       TimekeepingFinalPayRehearsal TimekeepingHandoffRehearsal TimekeepingHandoffRehearsalItem ViewAsGrant
+      PracticeSession
     ]
   }.freeze
 

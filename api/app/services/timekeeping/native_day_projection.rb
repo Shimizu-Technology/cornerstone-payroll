@@ -38,6 +38,9 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
     CONTROLLER_PATH = "api/v1/admin/timekeeping_native_hours_previews"
     SCHEMA_VERSION = 1
+    # Payroll staff bring every worker's approved hours into a pay run, whoever
+    # reviews them, including shifts in no review group.
+    EVERY_GROUP = :every_group
 
     Result = Data.define(
       :clock_subject_id,
@@ -76,38 +79,41 @@ module Timekeeping
       end
     end
 
+    # Firm staff who may run this client's payroll. This opens approved hours to
+    # the preview and apply only: approving, denying or editing a shift still
+    # takes a review group of one's own (Timekeeping::ShiftReview), and neither
+    # a time supervisor nor anyone at the client passes here.
+    def self.payroll_staff?(user:, company:, request_method:, action_name:)
+      return false if Current.view_as_grant.present?
+      return false unless user.is_a?(User) && company.is_a?(Company)
+      return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
+      return false unless company.active? && company.operating? && !company.practice_copy?
+      return false unless StaffRolePolicy.allowed?(user, :staff_workspace) && StaffRolePolicy.allowed?(user, :payroll_operations)
+      return false unless user.can_access_company?(company.id)
+      if (user.manager? || user.accountant?) && !user.company_assignments.active_access.exists?(company_id: company.id)
+        return false
+      end
+
+      TestWorkspaceAccessPolicy.allowed?(user: user, company: company, request_method: request_method,
+        capability: :payroll_operations, controller_path: CONTROLLER_PATH, action_name: action_name)
+    end
+
+    # Returns the locked, freshly read actor and the review groups whose shifts
+    # they may project: every group, for payroll staff.
     def self.authorize_preview_actor!(organization:, company:, actor:, request_method:, action_name:)
       fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
       company.company_assignments.where(user_id: fresh_actor&.id).order(:id).lock("FOR SHARE").load
       fresh_actor.association(:organization).target = organization if fresh_actor&.organization_id == organization.id
       fresh_actor.association(:company).target = company if fresh_actor&.company_id == company.id
 
-      unless Timekeeping::ShiftReview.can_review_company?(
-        user: fresh_actor,
-        company: company,
-        request_method: request_method,
-        action_name: action_name,
-        controller_path: CONTROLLER_PATH
-      ) && StaffRolePolicy.allowed?(fresh_actor, :payroll_operations)
+      unless payroll_staff?(user: fresh_actor, company: company, request_method: request_method, action_name: action_name)
         raise Timekeeping::ShiftReview::ForbiddenError.new(
           "review_unauthorized",
           "You are not authorized to preview native timekeeping hours for this company."
         )
       end
 
-      assigned_group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(
-        company: company,
-        actor: fresh_actor,
-        lock: "FOR SHARE"
-      )
-      if assigned_group_ids.empty?
-        raise Timekeeping::ShiftReview::ForbiddenError.new(
-          "reviewer_scope_required",
-          "You are not assigned to any timekeeping review group for this company."
-        )
-      end
-
-      [ fresh_actor, assigned_group_ids ]
+      [ fresh_actor, EVERY_GROUP ]
     end
 
     def project_subject_days!(
@@ -190,15 +196,16 @@ module Timekeeping
       persist: true,
       now: Time.current.floor(6)
     )
-      unless assigned_group_ids.is_a?(Array) && assigned_group_ids.any? &&
-          assigned_group_ids.all? { |id| id.is_a?(Integer) && id.positive? }
+      every_group = assigned_group_ids == EVERY_GROUP
+      unless every_group || (assigned_group_ids.is_a?(Array) && assigned_group_ids.any? &&
+          assigned_group_ids.all? { |id| id.is_a?(Integer) && id.positive? })
         raise Timekeeping::ShiftReview::ForbiddenError.new(
           "reviewer_scope_required",
           "You are not assigned to any timekeeping review group for this company."
         )
       end
 
-      group_id_set = assigned_group_ids.to_set
+      group_id_set = every_group ? nil : assigned_group_ids.to_set
       # The dated period ownership fence (p3.16, #889): the whole range is
       # read, so overtime sees the full workweek, but a native record is only
       # written or superseded for a date native timekeeping owns. With a fence,
@@ -407,7 +414,7 @@ module Timekeeping
           group_id = group_id_by_shift_id.fetch(prior_shift.id) do
             Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: prior_shift, lock: "FOR SHARE")
           end
-          group_id.present? && group_id_set.include?(group_id)
+          in_group_scope?(group_id, group_id_set)
         end
         unless prior_in_scope
           inaccessible_dates << stale_record.work_date
@@ -458,7 +465,12 @@ module Timekeeping
     def resolve_and_record_group!(shift:, group_id_by_shift_id:, group_id_set:, accessible_shift_ids:)
       group_id = Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE")
       group_id_by_shift_id[shift.id] = group_id
-      accessible_shift_ids.add(shift.id) if group_id.present? && group_id_set.include?(group_id)
+      accessible_shift_ids.add(shift.id) if in_group_scope?(group_id, group_id_set)
+    end
+
+    # A nil set is every group, shifts in no group included.
+    def in_group_scope?(group_id, group_id_set)
+      group_id_set.nil? || (group_id.present? && group_id_set.include?(group_id))
     end
 
     def collect_hold_reasons(entries)

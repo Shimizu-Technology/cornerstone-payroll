@@ -124,6 +124,10 @@ module Timekeeping
         block = Timekeeping::PeriodOwnershipFence.native_period_block(pay_period: pay_period)
         raise Timekeeping::ShiftReview::ConflictError.new(block.code, block.message, details: block.details) if block
 
+        # Set only when the clock change splits a workweek this payroll pays
+        # days in; the old clock's hours are read once, when a worker needs them.
+        @old_clock_span = Timekeeping::Cutover::SpanningWorkweekEvidence.span_for_run(pay_period, company: locked_company)
+
         locked_subjects = if probed_subject_ids.any?
           TimekeepingClockSubject.where(company_id: locked_company.id, id: probed_subject_ids)
             .order(:id)
@@ -234,9 +238,11 @@ module Timekeeping
             "generated_at" => now.utc.iso8601(6)
           },
           "employees" => employee_rows
-        }
+        }.merge(old_clock_payload)
       end
     ensure
+      @old_clock_span = nil
+      @old_clock_evidence = nil
       @company_workweek_cache = nil
       @employee_work_profile_cache = nil
       @employee_work_profiles_by_employee_id = nil
@@ -247,7 +253,89 @@ module Timekeeping
 
     private
 
+    OLD_CLOCK_NOT_FINAL = "old_clock_hours_not_final"
+    OLD_CLOCK_UNSETTLED = "old_clock_hours_unsettled"
+
+    def old_clock_evidence(company_id)
+      @old_clock_evidence ||= Timekeeping::Cutover::SpanningWorkweekEvidence.new(company_id: company_id, span: @old_clock_span).call
+    end
+
+    # Whether the old clock's hours for the split workweek are final, for the
+    # screen and for apply. Absent unless some worker on this payroll needs them.
+    def old_clock_payload
+      return {} unless @old_clock_span && @old_clock_evidence
+
+      final = @old_clock_evidence[:authoritative]
+      { "old_clock_hours" => {
+        "status" => final ? "final" : "not_final",
+        "reason" => @old_clock_evidence[:reason],
+        "message" => @old_clock_evidence[:message],
+        "from" => @old_clock_span.starts_on.iso8601,
+        "to" => @old_clock_span.prior_ends_on.iso8601
+      } }
+    end
+
+    # The split workweek's old-clock side for one worker: day entries that count
+    # toward the week's overtime and its weighted rate but are never paid here,
+    # or why they can't be read. Nil when the worker has no overtime to work out
+    # in that week (no Payroll time in it, a contractor, or an exempt worker).
+    def old_clock_week(company:, employee:, projected_days:)
+      needs_hours = @old_clock_span.native_dates.any? do |date|
+        entry = projected_days[date]
+        entry && entry[:exact_seconds].positive? && entry[:work_profile_exempt] != true &&
+          !contractor_profile?(employee_work_profile_for(employee.id, date))
+      end
+      return unless needs_hours
+
+      evidence = old_clock_evidence(company.id)
+      unless evidence[:authoritative]
+        return { reason: OLD_CLOCK_NOT_FINAL, message: evidence[:message], entries: [],
+          facts: Timekeeping::Cutover::SpanningWorkweekEvidence.facts(evidence, employee.id) }
+      end
+
+      hours = Timekeeping::Cutover::SpanningWorkweekEvidence.for_employee(evidence, employee.id)
+      summary = {
+        reason: (OLD_CLOCK_UNSETTLED if hours[:problem]), message: hours[:problem_message], entries: [],
+        facts: Timekeeping::Cutover::SpanningWorkweekEvidence.facts(evidence, employee.id)
+      }
+      return summary if hours[:problem]
+
+      total = format("%.2f", hours[:total_hours])
+      note = if hours[:total_hours].positive?
+        "Includes #{total} hours from the old clock, #{@old_clock_span.label}, for overtime only."
+      else
+        "No hours from the old clock, #{@old_clock_span.label}."
+      end
+      entries = hours[:lines].group_by(&:work_date).map do |work_date, lines|
+        seconds = lines.map { |line| (line.hours * 3600).to_i }
+        profile = employee_work_profile_for(employee.id, work_date)
+        [ work_date, {
+          old_clock: true,
+          workweek_started_on: @old_clock_span.starts_on,
+          exact_seconds: Rational(seconds.sum),
+          reported_seconds: seconds.sum,
+          work_profile_confirmed: profile&.confirmed? == true,
+          work_profile_exempt: profile&.exempt? == true,
+          old_clock_rates: lines.each_with_index.map do |line, index|
+            [ line.rate, line.label || "Old clock", line.employee_wage_rate_id, seconds[index] ]
+          end
+        } ]
+      end
+      summary.merge(message: note, entries: entries, total_hours: total)
+    end
+
     def build_employee_preview_row(company:, employee:, pay_period:, projected_days:, held_days:, inaccessible_dates:, now:)
+      old_clock = nil
+      if @old_clock_span
+        # The old clock paid the week's days before the change. Payroll may hold
+        # converted copies of those shifts; the final old payroll is the one
+        # record of them, so the copies are never counted beside it.
+        old_dates = @old_clock_span.prior_dates
+        projected_days = projected_days.reject { |date, _entry| old_dates.cover?(date) }
+        held_days = held_days.reject { |date, _held| old_dates.cover?(date) }
+        inaccessible_dates = Array(inaccessible_dates).reject { |date| old_dates.cover?(date) }
+        old_clock = old_clock_week(company: company, employee: employee, projected_days: projected_days)
+      end
       period_range = pay_period.start_date..pay_period.end_date
       period_dates = (projected_days.keys + held_days.keys).select { |d| period_range.cover?(d) }.uniq.sort
       return nil if period_dates.empty?
@@ -265,6 +353,8 @@ module Timekeeping
       projected_days.each do |work_date, entry|
         projected_by_ww[entry[:workweek_started_on]] << [ work_date, entry ]
       end
+      # Kept out of projected_days, so these days are never paid or listed as this payroll's.
+      projected_by_ww[@old_clock_span.starts_on].concat(old_clock[:entries]) if old_clock
 
       held_dates_by_ww = Hash.new { |h, k| h[k] = [] }
       held_days.each_key do |work_date|
@@ -325,6 +415,8 @@ module Timekeeping
             "mixed_pay_basis_workweek"
           elsif has_held_or_inaccessible
             "incomplete_workweek_context"
+          elsif old_clock && old_clock[:reason] && ww_start == @old_clock_span.starts_on
+            old_clock[:reason]
           end
           next [ reason, nil ] if reason
 
@@ -438,6 +530,16 @@ module Timekeeping
             "crosses_period_boundary" => ww_start < pay_period.start_date || ww_end > pay_period.end_date
           }
         end
+
+        next unless old_clock && ww_start == @old_clock_span.starts_on
+
+        workweek_summaries[ww_start]["old_clock"] = {
+          "from" => @old_clock_span.starts_on.iso8601,
+          "to" => @old_clock_span.prior_ends_on.iso8601,
+          "hours" => old_clock[:total_hours],
+          "message" => old_clock[:message],
+          "evidence" => old_clock[:facts]
+        }
       end
 
       relevant_workweeks = period_workweek_starts.filter_map { |ww| workweek_summaries[ww] }
@@ -608,6 +710,7 @@ module Timekeeping
         day_split_by_date: day_split_by_date,
         allocation_complete: allocation_complete,
         incomplete_reason: first_incomplete_reason,
+        old_clock_message: (old_clock[:message] if old_clock && old_clock[:reason]),
         now: now
       )
 
@@ -674,7 +777,8 @@ module Timekeeping
       day_split_by_date:,
       allocation_complete:,
       incomplete_reason:,
-      now:
+      now:,
+      old_clock_message: nil
     )
       unless allocation_complete
         status = incomplete_reason || "incomplete_workweek_context"
@@ -687,6 +791,8 @@ module Timekeeping
           "Workweek contains both exempt and nonexempt work profile days; weekly overtime allocation and preview pay are suppressed while worked hours remain preserved."
         when "mixed_pay_basis_workweek"
           "The work profile's pay basis changes inside this workweek; weekly overtime allocation and preview pay are suppressed while worked hours remain preserved."
+        when OLD_CLOCK_NOT_FINAL, OLD_CLOCK_UNSETTLED
+          old_clock_message
         else
           "Weekly overtime allocation and preview pay are unavailable while the workweek has unapproved or out-of-scope time."
         end
@@ -712,8 +818,9 @@ module Timekeeping
             )
           end
 
-          comp = employee.payroll_compensation_on(work_date)
-          unless hourly_pay_basis?(comp, work_profile)
+          # An old-clock day was paid, and its rates recorded, by the old payroll.
+          comp = employee.payroll_compensation_on(work_date) unless entry[:old_clock]
+          unless entry[:old_clock] || hourly_pay_basis?(comp, work_profile)
             return suppressed_pay_preview(
               "unsupported_pay_basis",
               "Preview pay estimate is only available for nonexempt hourly workers and hourly contractors with verified rate profiles."
@@ -730,9 +837,11 @@ module Timekeeping
             )
           end
 
-          active_rates_on_date = employee.wage_rates_on(work_date)
+          active_rates_on_date = entry[:old_clock] ? [] : employee.wage_rates_on(work_date)
           split = day_split_by_date.fetch(work_date)
-          day_rates = if active_rates_on_date.size > 1
+          day_rates = if entry[:old_clock]
+            entry[:old_clock_rates]
+          elsif active_rates_on_date.size > 1
             shares = category_rate_shares(company_id: employee.company_id, employee: employee, work_date: work_date,
               entry: entry, rates: active_rates_on_date, now: now)
             return suppressed_pay_preview(*shares[:problem]) if shares[:problem]
@@ -773,6 +882,7 @@ module Timekeeping
               work_date: work_date,
               workweek_started_on: ww_start,
               in_period: period_range.cover?(work_date),
+              **(entry[:old_clock] ? { old_clock: true } : {}),
               work_profile: work_profile,
               rate: rate_on_date,
               label: rate_label,
@@ -900,10 +1010,10 @@ module Timekeeping
       segments = []
       resolved_by_ww.keys.sort.each do |ww_start|
         grouped = resolved_by_ww[ww_start].select { |entry| entry[:worked_seconds].positive? }
-          .group_by { |entry| [ entry[:rate], entry[:label], entry[:employee_wage_rate_id] ] }
+          .group_by { |entry| [ entry[:rate], entry[:label], entry[:employee_wage_rate_id], entry[:old_clock] == true ] }
 
-        grouped.keys.sort_by { |rate, label, id| [ rate, label.to_s, id.to_i ] }.each do |key|
-          rate, label, wage_rate_id = key
+        grouped.keys.sort_by { |rate, label, id, old_clock| [ rate, label.to_s, id.to_i, old_clock ? 1 : 0 ] }.each do |key|
+          rate, label, wage_rate_id, old_clock = key
           entries = grouped.fetch(key)
           ww_seconds = entries.sum { |e| e[:worked_seconds] }
           period_seconds = entries.sum { |e| e[:in_period] ? e[:worked_seconds] : 0 }
@@ -925,6 +1035,8 @@ module Timekeeping
             "period_straight_time_pay" => period_straight_r.to_d(12).round(2).to_f,
             "dates" => entries.map { |e| e[:work_date].iso8601 }.sort
           }
+          # Hours the old payroll paid: they set the week's rate, nothing more.
+          segments.last["old_clock"] = true if old_clock
         end
       end
       segments
@@ -942,6 +1054,9 @@ module Timekeeping
         entries = resolved_by_ww[ww_start]
         is_mixed_ww = mixed_workweek_starts.include?(ww_start)
         before_entries = entries.select { |e| e[:work_date] < pay_period.start_date }
+        # Cents carry over only from a payroll this clock priced. The old
+        # payroll rounded its own pay, so its hours leave these cents alone.
+        carried_entries = before_entries.reject { |e| e[:old_clock] }
         in_entries = entries.select { |e| e[:in_period] }
 
         ww_worked_sec = entries.sum { |e| e[:worked_seconds] }
@@ -955,17 +1070,18 @@ module Timekeeping
 
         # Conserve cents across period-spanning workweeks via cumulative rounding:
         # round(prior + in_period) - round(prior) guarantees Period 1 + Period 2 == full workweek.
-        before_straight_r = before_entries.sum(0r) { |e| Rational(e[:worked_seconds], 3600) * e[:rate].to_r }
+        before_straight_r = carried_entries.sum(0r) { |e| Rational(e[:worked_seconds], 3600) * e[:rate].to_r }
         in_straight_r = in_entries.sum(0r) { |e| Rational(e[:worked_seconds], 3600) * e[:rate].to_r }
         period_ww_straight_d = ((before_straight_r + in_straight_r).to_d(12).round(2) - before_straight_r.to_d(12).round(2)).round(2)
 
         before_ot_sec = before_entries.sum { |e| e[:overtime_seconds] }
+        carried_ot_sec = carried_entries.sum { |e| e[:overtime_seconds] }
         prior_period_ot_hours = nil
         prior_period_partial_rate = nil
         prior_period_ot_true_up = nil
 
         if is_mixed_ww
-          before_ot_prem_r = Rational(1, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
+          before_ot_prem_r = Rational(1, 2) * ww_effective_rate_r * Rational(carried_ot_sec, 3600)
           in_ot_prem_r = Rational(1, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
           period_ww_ot_premium_d = ((before_ot_prem_r + in_ot_prem_r).to_d(12).round(2) - before_ot_prem_r.to_d(12).round(2)).round(2)
           period_ww_gross_d = (period_ww_straight_d + period_ww_ot_premium_d).round(2)
@@ -973,29 +1089,30 @@ module Timekeeping
           # Regular pay is each regular hour at its own rate, and overtime pay
           # the rest (each overtime hour at its own rate plus the premium), as
           # Payroll time prices the paycheck's rate buckets.
-          before_reg_pay_r = before_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
+          before_reg_pay_r = carried_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
           in_reg_pay_r = in_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
           period_ww_reg_pay_d = ((before_reg_pay_r + in_reg_pay_r).to_d(12).round(2) - before_reg_pay_r.to_d(12).round(2)).round(2)
           period_ww_ot_pay_d = (period_ww_gross_d - period_ww_reg_pay_d).round(2)
 
           if ww_start < pay_period.start_date && before_ot_sec.positive?
             before_worked_sec = before_entries.sum { |e| e[:worked_seconds] }
-            before_partial_rate_r = before_worked_sec.positive? ? (before_straight_r / Rational(before_worked_sec, 3600)) : nil
+            before_worked_straight_r = before_entries.sum(0r) { |e| Rational(e[:worked_seconds], 3600) * e[:rate].to_r }
+            before_partial_rate_r = before_worked_sec.positive? ? (before_worked_straight_r / Rational(before_worked_sec, 3600)) : nil
             if before_partial_rate_r && before_partial_rate_r != ww_effective_rate_r
               before_partial_ot_prem_d = (Rational(1, 2) * before_partial_rate_r * Rational(before_ot_sec, 3600)).to_d(12).round(2)
-              before_final_ot_prem_d = before_ot_prem_r.to_d(12).round(2)
+              before_final_ot_prem_d = (Rational(1, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)).to_d(12).round(2)
               prior_period_ot_hours = seconds_to_hours(before_ot_sec)
               prior_period_partial_rate = before_partial_rate_r.to_d(12).round(4).to_f
               prior_period_ot_true_up = (before_final_ot_prem_d - before_partial_ot_prem_d).round(2).to_f
             end
           end
         else
-          before_reg_sec = before_entries.sum { |e| e[:regular_seconds] }
+          before_reg_sec = carried_entries.sum { |e| e[:regular_seconds] }
           before_reg_pay_r = Rational(before_reg_sec, 3600) * ww_effective_rate_r
           in_reg_pay_r = Rational(period_ww_reg_sec, 3600) * ww_effective_rate_r
           period_ww_reg_pay_d = ((before_reg_pay_r + in_reg_pay_r).to_d(12).round(2) - before_reg_pay_r.to_d(12).round(2)).round(2)
 
-          before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
+          before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(carried_ot_sec, 3600)
           in_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
           period_ww_ot_pay_d = ((before_ot_pay_r + in_ot_pay_r).to_d(12).round(2) - before_ot_pay_r.to_d(12).round(2)).round(2)
 

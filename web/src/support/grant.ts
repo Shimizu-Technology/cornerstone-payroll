@@ -1,4 +1,5 @@
 import { trackedFetch } from '@/lib/tracked-fetch';
+import { practicePass } from './practice';
 
 export const SUPPORT_HEADER = 'X-View-As-Grant';
 const STORAGE_KEY = 'payroll-support-view';
@@ -7,7 +8,8 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 // The handoff travels in a fragment, never in a request URL or referrer.
 // Tab storage survives Clerk's sign-in redirect and a refresh on this site.
 function openGrant(): string | null {
-  if (typeof window === 'undefined') return null;
+  // A tab that practices as someone is never a support view too.
+  if (typeof window === 'undefined' || practicePass) return null;
   const hash = new URLSearchParams(window.location.hash.slice(1));
   const handoff = hash.get('support-view');
   if (handoff !== null) {

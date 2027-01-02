@@ -28,7 +28,7 @@ module Api
           total = scope.count
           page = [ params.fetch(:page, 1).to_i, 1 ].max
           per_page = params.fetch(:per_page, DEFAULT_PER_PAGE).to_i.clamp(1, MAX_PER_PAGE)
-          logs = ordered(scope).includes(:user, :company, :organization).offset((page - 1) * per_page).limit(per_page).to_a
+          logs = ordered(scope).includes(:user, :real_user, :company, :organization).offset((page - 1) * per_page).limit(per_page).to_a
           pay_period_subjects = AuditLogPresenter.preload_pay_period_subjects(logs)
           employee_names = AuditLogPresenter.preload_employee_names(logs)
           change_names = AuditChangeList.preload_names(logs)
@@ -311,7 +311,7 @@ module Api
         end
 
         def export_batch(scope, cursor)
-          relation = scope.includes(:user, :company, :organization)
+          relation = scope.includes(:user, :real_user, :company, :organization)
           if cursor
             operator = audit_order == :asc ? ">" : "<"
             relation = relation.where(

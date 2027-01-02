@@ -22,6 +22,9 @@ class AuditLogSerializer
       user_name: log.actor_name.presence || log.user&.name,
       actor_email: log.actor_email.presence || log.user&.email,
       actor_role: log.actor_role.presence || log.user&.role,
+      # Set when a super admin was practicing as this person at a demo company.
+      practice_session_id: log.practice_session_id,
+      practiced_by: (log.real_user&.name if log.practice_session_id),
       organization_id: log.organization_id,
       organization_name: log.organization&.name,
       company_id: log.company_id,

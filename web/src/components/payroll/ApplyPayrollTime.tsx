@@ -18,6 +18,8 @@ interface ApplyPayrollTimeProps {
   hasStagedChanges?: boolean;
   // The preview above is loading or refreshing; its digest is not final yet.
   previewBusy?: boolean;
+  // Why the old clock's hours aren't ready, when this payroll needs them for overtime.
+  oldClockMessage?: string | null;
   // Told when an apply starts and when it, and the reload after it, finish.
   onApplyingChange?: (applying: boolean) => void;
   onApplied?: () => void | Promise<unknown>;
@@ -61,12 +63,14 @@ function disabledReason(
   heldDayCount: number,
   hasStagedChanges: boolean,
   previewBusy: boolean,
+  oldClockMessage: string | null,
 ): string | null {
   if (!availability) return null;
   if (!availability.enabled) return availability.message ?? 'Payroll time cannot be applied to this payroll.';
   if (previewBusy) return 'Refreshing the Payroll time preview. Apply once it finishes.';
   if (hasStagedChanges) return 'Calculate or discard your unsaved worksheet changes before applying Payroll time.';
   if (!manifestDigest) return 'Load the Payroll time preview first.';
+  if (oldClockMessage) return oldClockMessage;
   if (pendingDayCount > 0) return 'Some approved days are not on the worksheet yet. Select Refresh preview first.';
   if (heldDayCount > 0) return 'Some time is not approved yet. Approve or correct it in Time review first.';
   return null;
@@ -81,6 +85,7 @@ export function ApplyPayrollTime({
   heldDayCount,
   hasStagedChanges = false,
   previewBusy = false,
+  oldClockMessage = null,
   onApplyingChange,
   onApplied,
 }: ApplyPayrollTimeProps) {
@@ -112,7 +117,7 @@ export function ApplyPayrollTime({
     return () => controller.abort();
   }, [payPeriodId]);
 
-  const blockedBy = disabledReason(availability, manifestDigest, pendingDayCount, heldDayCount, hasStagedChanges, previewBusy);
+  const blockedBy = disabledReason(availability, manifestDigest, pendingDayCount, heldDayCount, hasStagedChanges, previewBusy, oldClockMessage);
   const canApply = !applying && availability?.enabled === true && blockedBy === null && manifestDigest !== null;
 
   const handleApply = async () => {

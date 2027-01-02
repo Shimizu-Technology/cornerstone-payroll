@@ -21,7 +21,8 @@ module Api
         PortalNotificationPreference.transaction do
           changes = PortalNotifications::Preferences.update!(current_user, preference_params)
           if changes.any?
-            AuditLog.record!(user: current_user, company_id: nil, organization_id: current_user.organization_id,
+            # While practicing, the demo's own history: its scope can't write the firm's.
+            AuditLog.record!(user: current_user, company_id: Current.pinned_company_id, organization_id: current_user.organization_id,
               action: "notification_settings#update", record_type: "users", record_id: current_user.id,
               subject_name: current_user.name, metadata: { changes: changes })
           end

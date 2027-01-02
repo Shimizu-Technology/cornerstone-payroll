@@ -15,6 +15,11 @@ function client(fetchImpl: typeof fetch, { token = 'tok_123', online = true }: {
 }
 
 describe('employee API client', () => {
+  it('names the sign-in changes a practice session refuses, and leaves a plain 403 as not found', () => {
+    expect(errorForStatus(403, null, 'practice_sign_in_change').kind).toBe('practice_sign_in_change');
+    expect(errorForStatus(403, null, null).kind).toBe('not_found');
+  });
+
   it('sends the Clerk token and the link header, and never caches', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
     await client(fetchImpl).context('42');

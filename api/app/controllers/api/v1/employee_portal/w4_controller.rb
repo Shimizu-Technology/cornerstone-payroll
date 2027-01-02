@@ -43,7 +43,8 @@ module Api
 
           bytes = R2StorageService.new.download_with_limit(signature.pdf_storage_key, max_bytes: W4EvidenceCopy::MAX_PDF_BYTES)
           return copy_unavailable unless bytes && Digest::SHA256.hexdigest(bytes) == signature.pdf_sha256
-          return head :not_found unless W4EmployeeSigning.history_open?(refreshed_document_access_context)
+          open = ActiveRecord::Base.uncached { W4EmployeeSigning.history_open?(refreshed_document_access_context) }
+          return head :not_found unless open
 
           AuditLog.record!(user: current_user, company_id: signature.company_id,
             action: "employee_w4#employee_copy", record_type: "EmployeeW4Signature", record_id: signature.id,

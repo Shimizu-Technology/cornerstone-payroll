@@ -24,8 +24,12 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 
 import { supportToken } from '@/support/grant';
+import { practicePass } from '@/support/practice';
 import { useRouteScroll } from './useRouteScroll';
 import type { TaxPracticeContext } from '@/services/tax-practice';
+
+// A support view or practice tab keeps its bar above this layout.
+const hasTopBar = Boolean(supportToken || practicePass);
 
 const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
@@ -251,7 +255,7 @@ export function Layout({ children, taxContext, taxLetterDetail }: LayoutProps = 
     <ReleaseNotesUnreadProvider>
     <div
       data-testid="app-shell"
-      className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'} ${taxPage ? 'tax-shell' : ''}`}
+      className={`flex bg-transparent text-neutral-950 ${hasTopBar ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'} ${taxPage ? 'tax-shell' : ''}`}
       style={{ '--sidebar-width': collapsed ? '4rem' : '18rem' } as CSSProperties}
     >
       <Sidebar
@@ -267,7 +271,7 @@ export function Layout({ children, taxContext, taxLetterDetail }: LayoutProps = 
       />
 
       <div className={`relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden ${taxPage ? 'print:block print:overflow-visible' : ''}`}>
-        <div data-app-top-bar className={`sticky z-40 flex items-center gap-2 border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${taxPage ? 'print:hidden' : ''} ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
+        <div data-app-top-bar className={`sticky z-40 flex items-center gap-2 border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${taxPage ? 'print:hidden' : ''} ${hasTopBar ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
           <MobileNavTrigger
             expanded={mobileNavOpen}
             onOpen={() => setMobileNavOpen(true)}

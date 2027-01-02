@@ -195,6 +195,9 @@ already_refuses:
   api/v1/employee_portal/kiosk_pin:
     actions: [update, generate]
     how: require_kiosk_pin_access! answers 404 to any impersonated session.
+  api/v1/practice_sessions:
+    actions: [create]
+    how: require_demo_company! answers 403 to a token with an "act" claim or a View As header.
   api/v1/view_as_grants:
     actions: [create]
     how: require_support_company! answers 403 to a token with an "act" claim.
@@ -245,6 +248,7 @@ allowed:
     api/v1/admin/certified_payroll/reports: [create, update, rebuild, ready, reopen, revise]
     api/v1/admin/payroll_go_live: [apply_setup, preview_setup, record_parallel_run, review_company_setup, update_review]
     api/v1/admin/employee_w4_assisted_sessions: [in_person_copy]
+    api/v1/practice_sessions: [destroy]
     api/v1/view_as_grants: [destroy]
 
   payroll, tax and money:
