@@ -2953,6 +2953,8 @@ export interface CheckListMeta {
   earnings_statement_count?: number;
   /** Sent only while the payment hold rule is on. */
   hold_rule?: 'on';
+  /** This payroll's own payment hold, sent only while the rule is on. A voided check carries none, but reissuing it makes a new one. */
+  payment_hold_code?: string;
   statement_only_count?: number;
   total: number;
   direct_deposit_count: number;

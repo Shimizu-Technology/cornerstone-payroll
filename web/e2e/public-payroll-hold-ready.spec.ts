@@ -13,9 +13,12 @@ const SENTENCES = {
 };
 const RELOAD_SENTENCE = 'Time or a paycheck changed while you were reviewing. Reload the hours and try again.';
 type Hold = keyof typeof SENTENCES;
-type Scene = { rule?: 'on' | 'off'; hold?: Hold; admin?: boolean; canWrite?: boolean };
+type Scene = { rule?: 'on' | 'off'; hold?: Hold; admin?: boolean; canWrite?: boolean; printed?: boolean; voided?: boolean };
+const RECORD_LATER = 'If you already sent this payment, record it once the hold is cleared.';
 
 const confirmation = { confirmed_at: '2026-11-20T02:00:00Z', confirmed_by_name: 'Orla Fernwood', reason: 'Checked the paper timesheets for both workers.', worker_decisions: [] };
+const cleared = { state: 'confirmed', code: null as unknown as Hold, release_allowed: true, confirm_allowed: false, confirmation_workers: [], confirmation,
+  message: "Time for this payroll was confirmed and hasn't changed since." };
 const worker = (employee_id: number, employee_name: string, clocked_hours: string) => ({
   employee_id, employee_name, work_dates: ['2026-11-03'], clocked_hours, shift_statuses: { approved: 1 }, on_this_payroll: true, paid_hours: '80.0', entry_count: 2,
 });
@@ -52,14 +55,18 @@ const registerRow = {
 };
 
 async function mockApi(page: Page, scene: Scene) {
-  const { rule = 'on', hold = 'payroll_source_unconfirmed', admin = true, canWrite = true } = scene;
+  const { rule = 'on', hold = 'payroll_source_unconfirmed', admin = true, canWrite = true, printed = false, voided = false } = scene;
   const on = rule === 'on';
   const state = { freshness: freshness(scene) as ReturnType<typeof freshness>, confirm: async (): Promise<{ status: number; json: unknown }> => ({ status: 500, json: {} }) };
   // The server names the hold on a refusal only while the rule is on.
   const refusal = { status: 422, json: { error: SENTENCES[hold], ...(on ? { code: hold, pay_period_id: 703 } : {}) } };
   const check = { id: 3, pay_period_id: 703, employee_id: 7, employee_name: 'Quill Moonfield', check_number: '5101', check_status: 'printed', reconciliation_status: 'prepared',
     check_print_count: 1, check_printed_at: '2026-11-20T00:00:00Z', check_prepared_at: '2026-11-20T00:00:00Z', voided: false, voided_at: null, void_reason: null,
-    reprint_of_check_number: null, gross_pay: 800, net_pay: 700, events: [], source_payment_blocker: SENTENCES[hold], source_payment_hold_code: hold };
+    reprint_of_check_number: null, gross_pay: 800, net_pay: 700, events: [], source_payment_blocker: SENTENCES[hold], source_payment_hold_code: hold,
+    // A voided check carries no hold of its own.
+    ...(voided ? { voided: true, check_status: 'voided', voided_at: '2026-11-21T00:00:00Z', void_reason: 'Damaged', source_payment_blocker: null, source_payment_hold_code: null } : {}) };
+  const payment = printed ? { ...taxCheck, printed_at: '2026-11-20T01:00:00Z', print_count: 1, check_status: 'printed', list_status: 'printed' } : taxCheck;
+  const row = printed ? { ...registerRow, status: 'prepared', issue_state: 'printed' } : registerRow;
   await page.clock.setFixedTime(new Date('2026-12-01T02:00:00Z'));
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
@@ -76,14 +83,15 @@ async function mockApi(page: Page, scene: Scene) {
     if (path.endsWith('/pay_periods/703')) return route.fulfill({ json: { pay_period: payPeriod } });
     if (path.endsWith('/pay_periods/703/source_freshness')) return route.fulfill({ json: { source_freshness: state.freshness } });
     if (path.endsWith('/pay_periods/703/checks')) return route.fulfill({ json: { checks: [check], direct_deposit_items: [], earnings_statement_items: [],
-      meta: { total: 1, unprinted: 0, prepared: 0, printed: 1, delivered: 0, voided: 0, direct_deposit_count: 0, check_stock_type: 'bottom_check', ...(on ? { hold_rule: 'on' } : {}) } } });
-    if (path.endsWith('/check_pdf')) return route.fulfill(refusal);
+      meta: { total: 1, unprinted: 0, prepared: 0, printed: 1, delivered: 0, voided: 0, direct_deposit_count: 0, check_stock_type: 'bottom_check', ...(on ? { hold_rule: 'on', payment_hold_code: hold } : {}) } } });
+    if (path.endsWith('/check_pdf') || path.endsWith('/payroll_items/3/check')) return route.fulfill(refusal);
+    if (path.endsWith('/mark_paid')) return route.fulfill({ ...refusal, json: { ...refusal.json, error: `${SENTENCES[hold]} ${RECORD_LATER}` } });
     if (path.endsWith('/next_check_number')) return route.fulfill({ json: { suggested_check_number: '9051', next_check_number: 9051 } });
-    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: [taxCheck], summary: { count: 1, active_count: 1, active_amount: 100 },
+    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: [payment], summary: { count: 1, active_count: 1, active_amount: 100 },
       pagination: { page: 1, per_page: 25, total_count: 1, total_pages: 1, next_page: null } } });
     if (path.endsWith('/check_register')) {
       const none = { count: 0, amount: '0.0' };
-      return route.fulfill({ json: { check_register: { from: '2026-11-01', to: '2026-12-01', rows: [{ ...registerRow, ...(on ? { payment_hold_code: hold } : {}) }],
+      return route.fulfill({ json: { check_register: { from: '2026-11-01', to: '2026-12-01', rows: [{ ...row, ...(on ? { payment_hold_code: hold } : {}) }],
         summary: { count: 1, amount: '700.00', active_amount: '700.00', voided_count: 0, reconciled_count: 0, outstanding_count: 1, action_required_count: 0,
           by_status: { unprepared: { count: 1, amount: '700.00' }, prepared: none, issued: none, cleared: none, replacement_required: none, voided: none, not_reconcilable: none } },
         pagination: { page: 1, per_page: 25, total_count: 1, total_pages: 1, next_page: null } } } });
@@ -191,8 +199,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
     test('someone else confirmed first: the page shows their record', async ({ page }) => {
       const state = await mockApi(page, {});
       state.confirm = async () => {
-        state.freshness = { ...freshness({}), state: 'confirmed', code: null as unknown as Hold, release_allowed: true, confirm_allowed: false, confirmation_workers: [], confirmation,
-          message: "Time for this payroll was confirmed and hasn't changed since." };
+        state.freshness = { ...freshness({}), ...cleared };
         return { status: 409, json: { error: 'Someone already confirmed the time for this payroll.', code: 'payroll_time_already_confirmed' } };
       };
       await page.goto('/companies/1/pay-runs/703/work');
@@ -265,6 +272,73 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
       await expect(row).toContainText('On hold. Time clock hours came in after this payroll was committed');
       await expect(row.getByRole('link', { name: /^Open the pay run/ })).toBeVisible();
       await shot(page, 'check-register-view-only');
+    });
+
+    test('a refused paycheck says why, and the note at the top loads again', async ({ page }) => {
+      if (before) return;
+      const state = await mockApi(page, {});
+      // Nothing held the payroll when the page opened.
+      state.freshness = { ...freshness({}), ...cleared };
+      await page.goto('/companies/1/pay-runs/703/checks');
+      const preview = page.getByRole('button', { name: /^Preview/ }).filter({ visible: true }).first();
+      await expect(page.getByText(/Time confirmed by Orla Fernwood/).filter({ visible: true }).first()).toBeVisible();
+      const paused = page.getByText('Printing is paused for this payroll').filter({ visible: true });
+      await expect(paused).toHaveCount(0);
+      state.freshness = freshness({});
+      await preview.click();
+      const toast = page.getByRole('alert').filter({ hasText: 'Nothing is wrong with the checks themselves' }).filter({ visible: true }).last();
+      await expect(toast).toContainText('Review the hours and mark each worker as already paid or still owed.');
+      await expect(toast).not.toContainText('before payment is released');
+      await expect(paused.first()).toBeVisible();
+      await shot(page, 'paycheck-preview-refused');
+      await toast.getByRole('link', { name: 'Review time for this payroll' }).press('Enter');
+      await expectOnTimeCheck(page);
+    });
+
+    test('a tax payment can’t be marked paid during the hold, and a printed check says to keep the paper', async ({ page }) => {
+      if (before) return;
+      await mockApi(page, { hold: 'payroll_source_changed', printed: true });
+      await page.goto('/checks-payments?tab=register');
+      const row = page.getByTestId('register-row-payroll_item-3');
+      await expect(row).toContainText("On hold. Someone changed time after this payroll was committed. Keep this paper check and don't hand it out until the hold is cleared.");
+      await expect(row).not.toContainText("can't print yet");
+      await row.scrollIntoViewIfNeeded();
+      await shot(page, 'check-register-printed');
+
+      await page.goto('/checks-payments?tab=payments');
+      await page.locator('[data-payment-id="5"]').filter({ visible: true }).first().getByRole('button', { name: /mark paid/i }).first().click();
+      await page.getByRole('dialog', { name: 'Confirm payment was issued' }).getByRole('button', { name: 'Confirm Paid' }).click();
+      const toast = page.getByRole('alert').filter({ hasText: 'Someone changed time' }).first();
+      await expect(toast).toContainText(RECORD_LATER);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await shot(page, 'mark-paid-refused');
+      await toast.getByRole('link', { name: 'Open the pay run' }).press('Enter');
+      await expectOnTimeCheck(page);
+    });
+
+    test('reissuing a voided check waits for the hold, and says so first', async ({ page }) => {
+      if (before) return;
+      await mockApi(page, { voided: true });
+      await page.goto('/companies/1/pay-runs/703/checks');
+      await seen(page, 'button', /^Reissue/).click();
+      const dialog = page.getByRole('dialog', { name: 'Reissue Check #5101' });
+      await expect(dialog).toContainText("This payroll is on hold. The new check can't be made until the hold is cleared.");
+      await dialog.getByLabel(/^Reason/).fill('Damaged check stock');
+      await expect(dialog.getByRole('button', { name: 'Reissue Check' })).toBeDisabled();
+      await shot(page, 'reissue');
+      await dialog.getByRole('link', { name: 'Review time for this payroll' }).press('Enter');
+      await expectOnTimeCheck(page);
+    });
+
+    test('an Organization Admin who can only view this client is told who can clear it', async ({ page }) => {
+      if (before) return;
+      await mockApi(page, { canWrite: false });
+      await page.goto('/checks-payments?tab=payments');
+      await page.locator('[data-payment-id="5"]').filter({ visible: true }).first().getByRole('button', { name: /preview/i }).first().click();
+      const toast = page.getByRole('alert').filter({ hasText: 'Time clock hours were recorded' }).first();
+      await expect(toast).toContainText('Ask an Organization Admin to open this pay run and choose Review time for this payroll.');
+      await expect(toast.getByRole('link')).toHaveText('Open the pay run');
+      await shot(page, 'view-only-admin');
     });
 
     // Changed time holds payment with the rule off too. Nothing here is new then.

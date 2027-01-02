@@ -16,7 +16,8 @@ type Props = {
   freshness: PayrollSourceFreshness;
   onOpenChange: (open: boolean) => void;
   onConfirmed: (next: PayrollSourceFreshness, owed: boolean) => void;
-  // Load this payroll's hours again, in place. Resolves false if they didn't load.
+  // Load this payroll's hours again, in place. Resolves true once the newest
+  // answer is on screen, and false if it didn't load.
   onReload: () => Promise<boolean>;
   // There is nothing left to confirm here: close, and show the payroll as it is now.
   onLeave: () => void;
@@ -153,7 +154,7 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
 
   const owed = workers.some((worker) => decisions[worker.employee_id] === 'still_owed');
   const close = (next: boolean) => {
-    if (saving) return;
+    if (saving || reloading) return;
     // Closing on a refusal with nothing left to confirm still shows what is true now.
     if (!next && refusal?.next === 'leave') onLeave();
     else onOpenChange(next);
@@ -208,7 +209,7 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
   }
 
   return (
-    <Dialog open={open} onOpenChange={close} dismissOnEscape={!saving}>
+    <Dialog open={open} onOpenChange={close} dismissOnEscape={!saving && !reloading}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <form ref={formRef} onSubmit={(event) => void submit(event)} noValidate className="min-w-0 space-y-4">
           <DialogHeader>
@@ -273,7 +274,7 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
           {(refusal || error) && <p role="alert" className="break-words rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">{refusal?.message ?? error}</p>}
 
           <DialogFooter className="gap-2 sm:gap-0">
-            {refusal?.next !== 'leave' && <Button type="button" variant="outline" className="min-h-11" onClick={() => close(false)} disabled={saving}>Cancel</Button>}
+            {refusal?.next !== 'leave' && <Button type="button" variant="outline" className="min-h-11" onClick={() => close(false)} disabled={saving || reloading}>Cancel</Button>}
             {refusal
               ? <Button key="next" ref={nextRef} type="button" className="min-h-11" loading={reloading} loadingLabel="Loading the new hours" onClick={() => void doNext()}>{NEXT_LABEL[refusal.next]}</Button>
               : <Button key="confirm" type="submit" className="min-h-11" loading={saving} loadingLabel="Confirming time">Confirm time</Button>}

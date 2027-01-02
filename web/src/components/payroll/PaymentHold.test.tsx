@@ -10,6 +10,7 @@ import { CheckRegister } from '@/components/checks/CheckRegister';
 import { NonEmployeeChecksPanel } from '@/components/checks/NonEmployeeChecksPanel';
 import { PAYROLL_SOURCE_FRESHNESS_EVENT } from '@/lib/payroll-source-freshness-event';
 import { ChecksPanel } from './ChecksPanel';
+import { PaymentHoldNote } from './PaymentHoldNote';
 import { ReplaceCheckModal } from './ReplaceCheckModal';
 
 // With the payment hold rule on, every window that meets a hold says what is
@@ -21,7 +22,8 @@ const api = vi.hoisted(() => ({
 }));
 const auth = vi.hoisted(() => ({ capabilities: new Set<string>() }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: (key: string) => auth.capabilities.has(key) }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 7, workspace_can_write: true } }) }));
+const company = vi.hoisted(() => ({ active: { id: 7, workspace_can_write: true } }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: company.active }) }));
 vi.mock('@/services/api', () => ({
   checksApi: { list: api.list, checkPdf: api.checkPdf, replaceCheckPreview: vi.fn(), replaceCheck: vi.fn(), reprint: vi.fn() },
   payStubsApi: {}, payPeriodsApi: {},
@@ -46,16 +48,17 @@ const check = {
   voided: false, voided_at: null, void_reason: null, reprint_of_check_number: null, gross_pay: 1000, net_pay: 800, events: [],
 } satisfies CheckItem;
 
-function checksList(item: CheckItem, ruleOn: boolean) {
+// payrollHold: the payroll's own hold, which the server sends only with the rule on.
+function checksList(item: CheckItem, ruleOn: boolean, payrollHold?: string) {
   return { checks: [item], direct_deposit_items: [], earnings_statement_items: [], meta: {
     total: 1, unprinted: 0, prepared: 0, printed: 1, delivered: 0, voided: 0, direct_deposit_count: 0, check_stock_type: 'bottom_check',
-    ...(ruleOn ? { hold_rule: 'on' } : {}) } };
+    ...(ruleOn ? { hold_rule: 'on' as const, ...(payrollHold ? { payment_hold_code: payrollHold } : {}) } : {}) } };
 }
 const held = (code: string, sentence: string, extra: Partial<CheckItem> = {}): CheckItem =>
   ({ ...check, source_payment_blocker: sentence, source_payment_hold_code: code, ...extra });
 const renderChecks = () => render(<Page><ChecksPanel payPeriod={{ id: 8, company_id: 7, status: 'committed' } as PayPeriod} /></Page>);
 
-beforeEach(() => { Object.values(api).forEach((mock) => mock.mockReset()); auth.capabilities = new Set(); });
+beforeEach(() => { Object.values(api).forEach((mock) => mock.mockReset()); auth.capabilities = new Set(); company.active = { id: 7, workspace_can_write: true }; });
 afterEach(cleanup);
 
 describe('Replace check during a hold', () => {
@@ -114,6 +117,17 @@ describe('Paychecks list during a hold', () => {
     expect(api.list).toHaveBeenCalledTimes(loads);
   });
 
+  it('a refused check says what is on hold in plain words, with the link, and not the server’s sentence', async () => {
+    api.list.mockResolvedValue(checksList(check, true));
+    api.checkPdf.mockRejectedValue(Object.assign(new Error(CHANGED_SENTENCE), { status: 422, data: { error: CHANGED_SENTENCE, code: 'payroll_source_changed', pay_period_id: 8 } }));
+    renderChecks();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Preview' }))[0]);
+    const toast = await screen.findByRole('alert');
+    expect(plain(toast)).toContain('Someone changed time after this payroll was committed. The amounts on these checks stay the same.');
+    expect(plain(toast)).not.toContain(CHANGED_SENTENCE);
+    expect(within(toast).getByRole('link', { name: 'Open the pay run' }).getAttribute('href')).toBe(HOLD_LINK);
+  });
+
   async function openLost() {
     fireEvent.click((await screen.findAllByRole('button', { name: 'More for check #8101 for Avery Example' }))[0]);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Lost check #8101 for Avery Example' }));
@@ -136,6 +150,18 @@ describe('Paychecks list during a hold', () => {
     expect(within(dialog).getByRole('link', { name: 'Review time for this payroll' }).getAttribute('href')).toBe(HOLD_LINK);
   });
 
+  it.each([
+    ['can only view this company', { id: 7, workspace_can_write: false }],
+    ['is working in another company', { id: 6, workspace_can_write: true }],
+  ])('tells an Organization Admin who %s who can clear the hold', async (_name, active) => {
+    auth.capabilities = new Set(['confirm_payroll_time_source']);
+    company.active = active;
+    render(<Page><PaymentHoldNote code="payroll_source_unconfirmed" companyId={7} payPeriodId={8} /></Page>);
+    expect(screen.getByText(/Ask an Organization Admin to open this pay run and choose Review time for this payroll\./)).toBeTruthy();
+    expect(screen.queryByText(/It takes your second sign-in step/)).toBeNull();
+    expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['Open the pay run']);
+  });
+
   it('Lost check keeps the server’s words, and no link, with the rule off', async () => {
     api.list.mockResolvedValue(checksList(held('payroll_source_changed', CHANGED_SENTENCE), false));
     renderChecks();
@@ -144,14 +170,27 @@ describe('Paychecks list during a hold', () => {
     expect(within(dialog).queryByRole('link')).toBeNull();
   });
 
-  it.each([[true, 1], [false, 0]])('Reissue on a voided check with the rule on=%s: %i hold note(s)', async (ruleOn, notes) => {
-    api.list.mockResolvedValue(checksList(held('payroll_source_changed', CHANGED_SENTENCE, { voided: true, check_status: 'voided' }), ruleOn));
+  // A voided check carries no hold of its own; the list says whether its payroll is on hold.
+  const voidedCheck: CheckItem = { ...check, voided: true, check_status: 'voided', source_payment_blocker: null, source_payment_hold_code: null };
+  it.each([
+    ['the payroll on hold', true, 'payroll_source_changed', 1],
+    ['nothing on hold', true, undefined, 0],
+    ['the rule off', false, undefined, 0],
+  ] as const)('Reissue on a voided check with %s', async (_name, ruleOn, payrollHold, notes) => {
+    api.list.mockResolvedValue(checksList(voidedCheck, ruleOn, payrollHold));
+    api.checkPdf.mockResolvedValue(new Blob(['pdf']));
     renderChecks();
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Reissue' }))[0]);
+    // Its own copy still opens.
+    fireEvent.click((await screen.findAllByRole('button', { name: /^More for check #8101/ }))[0]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^View voided check/ }));
+    await screen.findByRole('dialog', { name: 'Check preview' });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reissue' })[0]);
     const dialog = screen.getByRole('dialog', { name: 'Reissue Check #8101' });
     fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: 'Damaged check stock' } });
     expect(within(dialog).queryAllByText(/This payroll is on hold\. The new check can't be made until the hold is cleared\./)).toHaveLength(notes);
-    expect((within(dialog).getByRole('button', { name: 'Reissue Check' }) as HTMLButtonElement).disabled).toBe(ruleOn);
+    expect(within(dialog).queryAllByRole('link', { name: 'Open the pay run' }).map((link) => link.getAttribute('href'))).toEqual(Array(notes).fill(HOLD_LINK));
+    expect((within(dialog).getByRole('button', { name: 'Reissue Check' }) as HTMLButtonElement).disabled).toBe(notes === 1);
   });
 });
 
@@ -202,6 +241,16 @@ describe('Check register during a hold', () => {
     expect(within(line).getByRole('link', { name: 'Open the pay run holding check #8101 for Avery Example' }).getAttribute('href')).toBe(HOLD_LINK);
     expect(within(line).queryByRole('button', { name: /^Print check/ })).toBeNull();
     expect(plain(screen.getByRole('region', { name: 'Paydays that have passed' }))).toContain('(1) · on hold');
+  });
+
+  it.each([
+    ['payroll_source_unconfirmed', 'Time clock hours came in after this payroll was committed.', 'An Organization Admin checks whether they were already paid.'],
+    ['payroll_source_changed', 'Someone changed time after this payroll was committed.', 'The change has to be assigned to a later payroll first.'],
+    ['payroll_source_missing_seal', "This payroll's saved time record is missing.", 'Contact support with the pay date.'],
+  ])('%s: tells people to keep a check that is already on paper', async (code, why, next) => {
+    const line = await show({ payment_hold_code: code, status: 'prepared', issue_state: 'printed' });
+    expect(plain(line)).toContain(`On hold. ${why} Keep this paper check and don't hand it out until the hold is cleared. ${next}`);
+    expect(plain(line)).not.toContain("can't print yet");
   });
 
   it('offers Print as before with no hold on the row', async () => {

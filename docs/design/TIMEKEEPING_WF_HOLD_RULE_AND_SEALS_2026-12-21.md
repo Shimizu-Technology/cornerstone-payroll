@@ -498,12 +498,18 @@ Each one says what is on hold, why and the next step, and links to the pay run's
 | Screen | What it shows |
 |---|---|
 | Replace check | Before anything is typed: "This payroll is on hold. You can fix the amount now. The new check can't be printed until the hold is cleared." Link: **Clear the hold**, or **See what has to be cleared** for someone who can't clear it. Replacing stays allowed. |
-| Lost check, Reissue | The hold's words above and the link. No new check can be made until the hold is cleared. |
-| Check register | On a check that hasn't been handed out: "On hold.", the reason and **Open the pay run**, in place of **Print check**. A passed payday reads "· on hold". |
-| Tax and other checks on a pay run, and Payments | A refused preview or print shows the hold's words and the link, and the list loads again. |
-| An open check preview | It closes when a print or download is refused, and the list loads again. |
+| Lost check, Reissue | The hold's words above and the link. No new check can be made until the hold is cleared. A voided check has no hold of its own, so Reissue reads the payroll's. Its voided copy still opens. |
+| Check register | On a check that hasn't been handed out: "On hold.", the reason and **Open the pay run**, in place of **Print check**. One that is already printed reads "Keep this paper check and don't hand it out until the hold is cleared." A passed payday reads "· on hold". |
+| Paychecks, tax and other checks on a pay run, and Payments | A refused preview or print shows the hold's words and the link, and the list and the note at the top load again. |
+| Mark Paid, and Record payment in Taxes owed | Nothing is recorded. The hold's words, "If you already sent this payment, record it once the hold is cleared.", and the link. Voiding stays allowed. |
+| Catch up past payments | The check is listed under Excluded: "Its payroll is on hold. Clear the hold, then build a new preview.", with the link. |
+| An open check preview or saved checks | It closes when a print or download is refused, or when the list loads again and the payroll is on hold. |
 
-The server marks these only while the rule is `on`: `hold_rule` in the meta of the checks list and the print queue, `payment_hold_code` on a register row, and `code` with `pay_period_id` on a tax check's refusal. Time changed after commit holds payment with the rule `off` too, so a screen must not choose the new words from that code alone.
+An Organization Admin who can't change the company reads who can clear the hold, like everyone else who can't.
+
+A payment with no payroll of its own is never held, including one receipt that covers several payrolls.
+
+The server marks these only while the rule is `on`: `hold_rule` in the meta of the checks list and the print queue, `payment_hold_code` in the checks list's meta and on a register row, and `code` with `pay_period_id` when a check's PDF, or recording a tax or other payment, is refused. Time changed after commit holds payment with the rule `off` too, so a screen must not choose the new words from that code alone.
 
 ### Confirm window refusals
 

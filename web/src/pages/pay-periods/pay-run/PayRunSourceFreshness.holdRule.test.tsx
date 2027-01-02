@@ -390,6 +390,64 @@ describe('Confirm time dialog', () => {
     expect(within(dialog).getByRole('button', { name: 'Confirm time' })).toBeTruthy();
   });
 
+  // "Show the new hours", then something else on the page loads the time check
+  // again before the first answer came back. Both answers are held here.
+  async function overtaken() {
+    const { dialog } = await refusedWith(apiError('Changed.', 409, 'payroll_source_changed_again'));
+    const answers: { resolve: (next: PayrollSourceFreshness) => void; reject: (error: Error) => void }[] = [];
+    apiMocks.sourceFreshness.mockImplementation(() => new Promise((resolve, reject) => {
+      answers.push({ resolve: (next) => resolve({ source_freshness: next }), reject });
+    }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show the new hours' }));
+    fireEvent(window, new Event('payroll:source-freshness-changed'));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    return { dialog, older: answers[0], newer: answers[1] };
+  }
+  const cancel = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement;
+  const hours = (digest: string, clocked: string) => ({ ...unconfirmed, expected_source_digest: digest.repeat(64), confirmation_workers: [{ ...workers[0], clocked_hours: clocked }, workers[1]] });
+
+  it('stays locked when an older answer comes first, and opens on the newest one', async () => {
+    const { dialog, older, newer } = await overtaken();
+    await act(async () => { older.resolve(hours('d', '12.0')); });
+    expect(within(dialog).queryByRole('button', { name: 'Confirm time' })).toBeNull();
+    expect(text(dialog)).toContain('Clocked: 15.5 hours');
+    // Cancel waits for the same answer, by button and by key.
+    expect(cancel(dialog).disabled).toBe(true);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    await act(async () => { newer.resolve(hours('e', '9.0')); });
+    expect(text(dialog)).toContain('Clocked: 9 hours');
+    expect(within(dialog).getByText('Time changed. Review the updated hours and answer again.')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Confirm time' })).toBeTruthy();
+    expect(cancel(dialog).disabled).toBe(false);
+  });
+
+  it('stays locked and says so when the older answer comes first and the newer one fails', async () => {
+    const { dialog, older, newer } = await overtaken();
+    await act(async () => { older.resolve(hours('d', '12.0')); });
+    await act(async () => { newer.reject(new Error('offline')); });
+
+    expect(within(dialog).getByText("The new hours didn't load. Check your connection and try again.")).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Confirm time' })).toBeNull();
+    expect(within(dialog).getAllByRole('radio').every((radio) => (radio.closest('fieldset') as HTMLFieldSetElement).disabled)).toBe(true);
+    expect(cancel(dialog).disabled).toBe(false);
+
+    apiMocks.sourceFreshness.mockReset().mockResolvedValue({ source_freshness: hours('f', '7.0') });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show the new hours' }));
+    await waitFor(() => expect(text(dialog)).toContain('Clocked: 7 hours'));
+    expect(within(dialog).getByRole('button', { name: 'Confirm time' })).toBeTruthy();
+  });
+
+  it('opens on the newest answer when it arrives before the older one fails', async () => {
+    const { dialog, older, newer } = await overtaken();
+    await act(async () => { newer.resolve(hours('e', '9.0')); });
+    await act(async () => { older.reject(new Error('offline')); });
+    expect(text(dialog)).toContain('Clocked: 9 hours');
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Confirm time' })).toBeTruthy();
+  });
+
   it('closes and shows the payroll when the new hours need no confirmation, and does not open again by itself', async () => {
     const { dialog } = await refusedWith(apiError('Changed.', 409, 'payroll_source_changed_again'),
       { applies: false, state: 'not_applicable', hold_rule: 'on' } as PayrollSourceFreshness);

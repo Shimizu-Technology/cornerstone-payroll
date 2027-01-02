@@ -638,6 +638,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
           />
           <UnifiedCheckPrintDialog
             open={checkPrintOpen}
+            companyId={companyId}
             payPeriodId={payRun.id}
             onOpenChange={setCheckPrintOpen}
             onPackageGenerated={handlePrintConfirmed}

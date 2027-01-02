@@ -13,6 +13,10 @@ module Api
                     PayrollLiabilityCheckAllocationService::Error do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
+        rescue_from RemittanceSettlements::RecordRemittanceService::PayRunOnHold do |error|
+          render json: { error: error.message, code: error.code, pay_period_id: error.pay_period_id }.compact,
+            status: :unprocessable_entity
+        end
         rescue_from RemittanceSettlements::RecordRemittanceService::DuplicateReceipt do |error|
           render json: { error: error.message, code: "duplicate_remittance_receipt", settlement_id: error.settlement_id,
             recorded_on: error.recorded_on, can_apply_reviewed_duplicate: error.can_apply_reviewed_duplicate }, status: :conflict

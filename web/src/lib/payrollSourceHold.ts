@@ -104,14 +104,28 @@ export function paymentHoldWords(code: PaymentHoldCode, canConfirmTime: boolean)
   return `${SOURCE_HOLD_BODY[code]} ${canConfirmTime ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}`;
 }
 
+/** A tax or other payment can't be marked printed or paid during a hold. */
+export const ALREADY_SENT_PAYMENT = 'If you already sent this payment, record it once the hold is cleared.';
+
 export const REPLACE_DURING_HOLD = "This payroll is on hold. You can fix the amount now. The new check can't be printed until the hold is cleared.";
 
 export const VOIDED_NOTHING_TO_CONFIRM = "This payroll was voided, so there is no time to confirm and nothing to print.";
 export const NOTHING_LEFT_TO_CONFIRM = 'There is no time left to confirm. This payroll isn\'t on hold.';
 
-// The check register's one line on a held check: why, and who can clear it.
-export const REGISTER_HOLD_REASON: Record<PaymentHoldCode, string> = {
+const REGISTER_NOT_PRINTED: Record<PaymentHoldCode, string> = {
   payroll_source_unconfirmed: "Time clock hours came in after this payroll was committed, so it can't print yet. An Organization Admin checks whether they were already paid.",
   payroll_source_changed: "Someone changed time after this payroll was committed, so it can't print yet. The change has to be assigned to a later payroll first.",
   payroll_source_missing_seal: "This payroll's saved time record is missing, so it can't print yet. Contact support with the pay date.",
 };
+
+const KEEP_THE_PAPER = "Keep this paper check and don't hand it out until the hold is cleared.";
+const REGISTER_PRINTED: Record<PaymentHoldCode, string> = {
+  payroll_source_unconfirmed: `Time clock hours came in after this payroll was committed. ${KEEP_THE_PAPER} An Organization Admin checks whether they were already paid.`,
+  payroll_source_changed: `Someone changed time after this payroll was committed. ${KEEP_THE_PAPER} The change has to be assigned to a later payroll first.`,
+  payroll_source_missing_seal: `This payroll's saved time record is missing. ${KEEP_THE_PAPER} Contact support with the pay date.`,
+};
+
+/** The check register's line on a held check: why, what to do with one already on paper, and who can clear it. */
+export function registerHoldReason(code: PaymentHoldCode, issueState?: string | null): string {
+  return (issueState === 'printed' ? REGISTER_PRINTED : REGISTER_NOT_PRINTED)[code];
+}

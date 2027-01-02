@@ -153,6 +153,7 @@ for (const width of [390, 1280]) {
       await expect(banner).toContainText('Other checks on this pay run wait as well, because the print file covers the whole pay run.');
       await expect(banner).not.toContainText("Payroll's note");
       const review = banner.getByRole('link', { name: 'Review time for this payroll' });
+      await expect(review).toHaveAttribute('href', '/companies/1/pay-runs/703/work#payroll-source-freshness');
       await expect(review).toBeVisible();
       // Uniform buttons: the same height as the dialog's own actions.
       const generate = dialog.getByRole('button', { name: 'Get checks ready' });

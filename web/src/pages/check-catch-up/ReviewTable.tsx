@@ -1,4 +1,6 @@
+import { Link } from 'react-router';
 import { Input } from '@/components/ui/input';
+import { OPEN_PAY_RUN_ACTION, paymentHoldPath } from '@/lib/payrollSourceHold';
 import { formatCurrency, formatDate, formatGuamDate } from '@/lib/utils';
 import { earliest, exclusions, missingDecision, type PreviewRow, type Selection } from './catchUps';
 
@@ -78,6 +80,10 @@ function CheckRow({ row, editor }: { row: PreviewRow; editor?: Editor }) {
       </td>
       <td className={cell + ' col-span-2 space-y-1'}>
         {exclusion && <p className="font-medium">{exclusions[exclusion] ?? exclusion.replaceAll('_', ' ')}</p>}
+        {exclusion === 'payroll_on_hold' && before.company_id && row.pay_period_id && (
+          <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2"
+            aria-label={`${OPEN_PAY_RUN_ACTION} holding ${label}`} to={paymentHoldPath(before.company_id, row.pay_period_id)}>{OPEN_PAY_RUN_ACTION}</Link>
+        )}
         {collision === 'supersede_only' && <p className="font-medium text-warning-800">Same number and amount. Review for supersession in Payments. This check cannot be marked paid here.</p>}
         {row.collisions.map(match => (
           <p key={match.id} className="text-warning-800">

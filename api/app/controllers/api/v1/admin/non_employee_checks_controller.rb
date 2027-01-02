@@ -411,6 +411,8 @@ module Api
           render json: { non_employee_check: check_payload(@check.reload) }
         rescue ReviewedCheckState::Changed => e
           render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
+        rescue NonEmployeeCheck::PayRunOnHold => e
+          render_on_hold(e)
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -453,6 +455,8 @@ module Api
           render json: { non_employee_check: check_payload(@check.reload) }
         rescue ReviewedCheckState::Changed => e
           render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
+        rescue NonEmployeeCheck::PayRunOnHold => e
+          render_on_hold(e)
         rescue ActionController::ParameterMissing, ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -540,6 +544,8 @@ module Api
           render json: { marked_printed: marked_count }
         rescue ReviewedCheckState::Changed => e
           render json: e.payload, status: :conflict
+        rescue NonEmployeeCheck::PayRunOnHold => e
+          render_on_hold(e)
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e

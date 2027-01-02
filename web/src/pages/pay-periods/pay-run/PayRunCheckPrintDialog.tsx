@@ -16,6 +16,7 @@ export function PayRunCheckPrintDialog({
 {isCommitted && (
           <UnifiedCheckPrintDialog
             open={checkPrintOpen}
+            companyId={payPeriod.company_id}
             payPeriodId={payPeriod.id}
             onOpenChange={setCheckPrintOpen}
             onPackageGenerated={() => {

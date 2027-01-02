@@ -21,8 +21,11 @@ import {
   SOURCE_HOLD_TITLE,
   UNCONFIRMED_NEXT_STEP_ADMIN,
   UNCONFIRMED_NEXT_STEP_OTHERS,
+  paymentHoldCode,
+  paymentHoldPath,
   payrollSourceHoldCode,
 } from '@/lib/payrollSourceHold';
+import { useCanConfirmTime } from '@/lib/useCanConfirmTime';
 import { CheckPrintWorkspaceSkeleton } from './CheckPrintWorkspaceSkeleton';
 import { InlineCheckNumberField } from './InlineCheckNumberField';
 import { OperationStatusPanel } from './OperationStatusPanel';
@@ -40,6 +43,7 @@ import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberCh
 
 interface UnifiedCheckPrintDialogProps {
   open: boolean;
+  companyId?: number;
   payPeriodId: number;
   onOpenChange: (open: boolean) => void;
   onPackageGenerated: () => void;
@@ -213,10 +217,10 @@ function wasRefused(err: unknown): boolean {
   return typeof status === 'number' && status >= 400 && status < 500;
 }
 
-export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPackageGenerated, printerStepTimeoutMs = PRINTER_STEP_TIMEOUT_MS }: UnifiedCheckPrintDialogProps) {
+export function UnifiedCheckPrintDialog({ open, companyId, payPeriodId, onOpenChange, onPackageGenerated, printerStepTimeoutMs = PRINTER_STEP_TIMEOUT_MS }: UnifiedCheckPrintDialogProps) {
   const auth = useOptionalAuth();
   const canClearStaleHold = auth?.hasCapability('approve_late_time_correction') === true;
-  const canConfirmTime = auth?.hasCapability('confirm_payroll_time_source') === true;
+  const canConfirmTime = useCanConfirmTime(companyId);
   const [mobileCheckList, setMobileCheckList] = useState(() => typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(max-width: 767px)').matches);
@@ -367,6 +371,14 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     const previousQueue = queueRef.current;
     queueRef.current = data;
     setQueue(data);
+    // With the hold rule on, a list that shows this payroll on hold also
+    // closes the open copy: it can't be printed, nor one still loading.
+    if (data.meta.hold_rule === 'on' && data.items.some((item) => paymentHoldCode(item.hold_code))) {
+      previewRequestRef.current += 1;
+      setBusyAction((action) => (action === 'preview' || action === 'print' ? null : action));
+      revokePreview();
+      setArtifactVerified(false);
+    }
     const previousSaved = new Map((previousQueue?.items || []).map((item) => [item.key, item.check_number || '']));
     setDraftNumbersState((current) => Object.fromEntries(data.items.map((item) => {
       const saved = item.check_number || '';
@@ -413,7 +425,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     if (dropped.length > 0) {
       setSelectionNotice(`${dropped.length === 1 ? 'A check was' : `${dropped.length} checks were`} taken out of the selection because ${dropped.length === 1 ? 'it' : 'they'} changed while you worked: ${dropped.join('; ')}. Look ${dropped.length === 1 ? 'it' : 'them'} over before you add ${dropped.length === 1 ? 'it' : 'them'} back.`);
     }
-  }, []);
+  }, [revokePreview]);
 
   // applied: whether this response became the list on screen. A newer load
   // or another dialog session makes it false, and the response is dropped.
@@ -692,6 +704,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   // Hover text on the disabled buttons: the same words as the hold note.
   const holdTitleWords = sourceHold ? SOURCE_HOLD_BODY[sourceHold] : releaseHoldWords;
   // The stale hold is cleared on the pay run's page, so the banner links there.
+  const holdPath = companyId ? paymentHoldPath(companyId, payPeriodId) : `/pay-periods/${payPeriodId}`;
   const staleHoldOnQueue = releaseHolds.reasons.includes(STALE_HOLD);
   const visibleHeldCount = visibleItems.filter((item) => heldReason(item) !== null).length;
   // The hold explains a disabled button only when nothing else could be chosen.
@@ -1345,7 +1358,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             {releaseHoldWords && <p className="mt-2 text-sm leading-6">{releaseHoldWords}</p>}
                             {sourceHold === 'payroll_source_unconfirmed' && <p className="mt-2 text-sm leading-6">{canConfirmTime ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}</p>}
                             {releaseHolds.paychecks > 0 && releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{SOURCE_HOLD_OTHER_CHECKS}</p>}
-                            <ButtonLink to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="mt-3 min-h-11"
+                            <ButtonLink to={holdPath} onClick={() => onOpenChange(false)} className="mt-3 min-h-11"
                               variant={sourceHold === 'payroll_source_unconfirmed' && canConfirmTime ? 'primary' : 'outline'}>
                               {sourceHold === 'payroll_source_unconfirmed' && canConfirmTime ? REVIEW_TIME_ACTION : OPEN_PAY_RUN_ACTION}
                             </ButtonLink>
@@ -1356,7 +1369,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           {releaseHolds.paychecks > 0 && releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: all checks for this payday wait until the hold is cleared.</p>}
                           {staleHoldOnQueue && (
                             <p className="mt-2 text-sm">
-                              <Link to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800">
+                              <Link to={queue?.meta.hold_rule === 'on' ? holdPath : `/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800">
                                 {canClearStaleHold ? 'Go to the pay run to clear the hold' : 'Go to the pay run'}
                               </Link>
                             </p>

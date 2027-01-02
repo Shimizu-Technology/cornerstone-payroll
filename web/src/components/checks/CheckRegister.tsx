@@ -20,7 +20,7 @@ import { paymentTypeName } from './savedPayeeLabels';
 import { NOT_RECONCILABLE, OUTSIDE_APP, PAYMENT_STATUS, paymentLinkPath, registerStatusWord } from './paymentStatus';
 import { PaychecksPointer } from './PaychecksPointer';
 import { LOST_CHECK_LABEL, paycheckPath } from './lostCheck';
-import { OPEN_PAY_RUN_ACTION, paymentHoldCode, paymentHoldPath, REGISTER_HOLD_REASON } from '@/lib/payrollSourceHold';
+import { OPEN_PAY_RUN_ACTION, paymentHoldCode, paymentHoldPath, registerHoldReason } from '@/lib/payrollSourceHold';
 
 // The register's reconciliation filter, in the page's status words. The
 // server files a printed check that isn't issued yet under prepared
@@ -391,7 +391,7 @@ export function CheckRegister({ companyId, readOnly = false, refreshVersion }: C
                   )}
                   {holdCode && companyId && row.pay_period_id && (
                     <div className="text-warning-900">
-                      <p><span className="font-semibold">On hold.</span> {REGISTER_HOLD_REASON[holdCode]}</p>
+                      <p><span className="font-semibold">On hold.</span> {registerHoldReason(holdCode, row.issue_state)}</p>
                       <Link className="flex min-h-11 w-fit items-center font-semibold text-primary-800 underline underline-offset-2"
                         aria-label={`${OPEN_PAY_RUN_ACTION} holding check #${row.check_number} for ${row.payee}`}
                         to={paymentHoldPath(companyId, row.pay_period_id)}>{OPEN_PAY_RUN_ACTION}</Link>

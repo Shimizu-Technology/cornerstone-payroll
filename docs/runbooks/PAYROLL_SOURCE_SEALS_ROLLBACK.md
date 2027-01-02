@@ -49,6 +49,7 @@ One rule holds for every version: **convert history before approving the company
 With it `on`, a committed payroll that is on hold:
 
 - can't print, download, reissue or hand out a check, and can't confirm a bank payment. Pay stubs still open, because they pay nobody.
+- can't have a tax or other payment printed, or recorded as printed or paid: not one at a time, not in a batch, not with a receipt in Taxes owed, and not through **Catch up past payments**. If the payment already went out, record it once the hold is cleared. It can still be voided.
 - can still have a check's amount fixed with **Replace check**. The new check waits for the same hold.
 - says so on the pay run, the print window, the paychecks list, the check register, Lost check, Reissue, Replace check, and tax and other payments, with a link to the pay run's time check, where it is cleared.
 

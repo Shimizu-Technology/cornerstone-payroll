@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { UnifiedCheckPrintDialog } from '@/components/checks/UnifiedCheckPrintDialog';
+import { CompanyProvider } from '@/contexts/CompanyContext';
 import { AuthProvider, useOptionalAuth } from '@/contexts/AuthContext';
 import { PayRunSourceFreshness } from '@/pages/pay-periods/pay-run/PayRunSourceFreshness';
 
@@ -24,7 +25,7 @@ function PayRun(): ReactNode {
 
 function PrintDialog(): ReactNode {
   const [open, setOpen] = useState(true);
-  return <UnifiedCheckPrintDialog open={open} payPeriodId={703} onOpenChange={setOpen} onPackageGenerated={(): void => undefined} />;
+  return <UnifiedCheckPrintDialog open={open} companyId={1} payPeriodId={703} onOpenChange={setOpen} onPackageGenerated={(): void => undefined} />;
 }
 
 export function mountPayrollHoldHarness(view: 'print' | 'payrun'): void {
@@ -33,7 +34,7 @@ export function mountPayrollHoldHarness(view: 'print' | 'payrun'): void {
   document.body.appendChild(container);
   createRoot(container).render(
     <MemoryRouter>
-      <AuthProvider>{view === 'print' ? <PrintDialog /> : <PayRun />}</AuthProvider>
+      <AuthProvider><CompanyProvider>{view === 'print' ? <PrintDialog /> : <PayRun />}</CompanyProvider></AuthProvider>
     </MemoryRouter>
   );
 }

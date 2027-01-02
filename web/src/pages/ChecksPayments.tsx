@@ -888,9 +888,21 @@ export function ChecksPayments() {
         setPayingCheck(null);
         await reloadAfterRefusal({ afterSave: true });
         setError(checkChangedMessage(changed, 'marked paid'));
-      } else {
-        setError(err instanceof Error ? err.message : 'Failed to mark payment paid');
+        return;
       }
+      const message = err instanceof Error ? err.message : 'Failed to mark payment paid';
+      const hold = paymentHoldFromError(err);
+      if (!hold) {
+        setError(message);
+        return;
+      }
+      // Its payroll is on hold, so nothing was recorded: say why, link to
+      // where it is cleared, and show the payment as it is now. The server
+      // names a hold only while the hold rule is on.
+      setPayingCheck(null);
+      notify({ tone: 'error', message,
+        children: <PaymentHoldNote code={hold.code} companyId={payingCheck.company_id} payPeriodId={hold.payPeriodId} recording /> });
+      void reloadAfterRefusal();
     } finally {
       setBusyId(null);
     }

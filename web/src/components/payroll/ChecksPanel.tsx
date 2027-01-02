@@ -35,7 +35,8 @@ import { canWriteCompany, companyReadOnlyMessage, isTestWorkspaceCompany } from 
 import { RecordCheckDeliveryDialog } from './RecordCheckDeliveryDialog';
 import { RecordChecksIssuedDialog } from './RecordChecksIssuedDialog';
 import { CheckPrintingSetupLink } from '@/components/checks/CheckPrintingSetupLink';
-import { paymentHoldCode, payrollSourceHoldCode, SOURCE_HOLD_ROW_NOTE } from '@/lib/payrollSourceHold';
+import { paymentHoldCode, paymentHoldFromError, payrollSourceHoldCode, SOURCE_HOLD_ROW_NOTE } from '@/lib/payrollSourceHold';
+import { PaymentHoldNote } from './PaymentHoldNote';
 import { LostCheckDialog } from './LostCheckDialog';
 import { InAppLink } from '@/components/checks/InAppLink';
 import { LOST_CHECK_LABEL, lostCheckState, offersLostCheck } from '@/components/checks/lostCheck';
@@ -273,11 +274,12 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   // The hold's words and link for one check. The two holds only the rule puts
   // on have their own codes; changed time holds with the rule off too, and
   // keeps its old words there.
-  const holdOn = (item: CheckItem) => {
-    const code = paymentHoldCode(item.source_payment_hold_code);
+  const holdFor = (holdCode?: string | null) => {
+    const code = paymentHoldCode(holdCode);
     return code && payPeriod.company_id && (holdRuleOn || code !== 'payroll_source_changed')
       ? { code, companyId: payPeriod.company_id, payPeriodId: payPeriod.id } : undefined;
   };
+  const holdOn = (item: CheckItem) => holdFor(item.source_payment_hold_code);
 
   const invalidateLoad = useCallback(() => { loadRequest.current++; }, []);
 
@@ -337,9 +339,13 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       setPreviewItem(item);
     } catch (err) {
       if (request === previewRequest.current && scope === currentRunScope.current) {
-        notify({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to load check PDF' });
+        const hold = paymentHoldFromError(err);
+        notify({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to load check PDF',
+          children: hold && payPeriod.company_id ? <PaymentHoldNote code={hold.code} companyId={payPeriod.company_id} payPeriodId={hold.payPeriodId} /> : undefined });
         // With the hold rule on, a refusal can mean payment just went on hold:
         // no earlier copy stays open, and the list shows what can print now.
+        // The note at the top of the page loads again by itself: the API
+        // client announces every refused check release (isPayrollReleaseRefusal).
         if (holdRuleOn && [409, 422].includes(Number((err as { status?: unknown } | null)?.status))) {
           setCheckPreview(null);
           setPreviewItem(null);
@@ -1101,7 +1107,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         <ReprintCheckModal
           readOnly={readOnly}
           item={reprintTarget}
-          hold={holdOn(reprintTarget)}
+          hold={holdFor(holdRuleOn ? meta?.payment_hold_code : null)}
           onClose={() => setReprintTarget(null)}
           onComplete={handleReprintComplete}
         />

@@ -104,19 +104,21 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
   const [nothingLeft, setNothingLeft] = useState(false);
   const statusRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef(0);
+  const newestLoad = useRef<Promise<boolean> | null>(null);
   const lastRelease = useRef<{ scope: string; held: boolean } | null>(null);
   const headingId = useId();
   const committed = payPeriod.status === 'committed';
   // Payment release only exists once payroll is committed.
   const hidden = placement === 'release' && !committed;
 
-  const load = useCallback(async (background = false): Promise<boolean> => {
+  // Resolves true once the newest answer is on screen. A load that a newer
+  // one overtook waits for that one, and gives its result.
+  const fetchNewest = useCallback(async (background: boolean): Promise<boolean | 'overtaken'> => {
     const request = ++requestRef.current;
     if (!background) setLoading(true);
     try {
       const response = await payPeriodsApi.sourceFreshness(payPeriod.id, payPeriod.company_id ?? undefined);
-      // A newer load is on its way, and it answers.
-      if (request !== requestRef.current) return true;
+      if (request !== requestRef.current) return 'overtaken';
       const next = response.source_freshness;
       if (onReleaseChanged) {
         const scope = `${payPeriod.company_id}:${payPeriod.id}`;
@@ -130,13 +132,22 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
       setLoadError('');
       return true;
     } catch (err) {
-      if (request !== requestRef.current) return true;
+      if (request !== requestRef.current) return 'overtaken';
       if (!background) setLoadError(err instanceof Error ? err.message : 'Could not check time changes for this payroll.');
       return false;
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
   }, [payPeriod.id, payPeriod.company_id, onFreshness, onReleaseChanged]);
+  const load = useCallback((background = false): Promise<boolean> => {
+    const mine: Promise<boolean> = fetchNewest(background).then((result) => {
+      if (result !== 'overtaken') return result;
+      // Nothing newer is loading only when this page moved on or closed.
+      return newestLoad.current && newestLoad.current !== mine ? newestLoad.current : false;
+    });
+    newestLoad.current = mine;
+    return mine;
+  }, [fetchNewest]);
 
   // The client's answer is part of the check, and doesn't change the pay period's own updated_at.
   const review = payPeriod.payroll_review;
