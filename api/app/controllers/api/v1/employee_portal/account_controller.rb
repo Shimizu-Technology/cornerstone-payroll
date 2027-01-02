@@ -63,7 +63,7 @@ module Api
         # This device's mark for its next phone sign-in. The session has passed
         # the text code by now (EmployeeLinks::PhoneSignInDevice).
         def phone_device_token
-          return if impersonated_session? || !@current_user.phone_sign_in?
+          return if impersonated_session? || Current.practice_session || !@current_user.phone_sign_in?
 
           EmployeeLinks::PhoneSignInDevice.issue(@current_user.sign_in_phone_e164)
         end

@@ -25,6 +25,8 @@ module EmployeePortalFrozenDocuments
   end
 
   def refreshed_document_access_context
+    return if Current.practice_session && !Current.practice_session.still_open?
+
     if Current.view_as_grant
       grant = ViewAsGrant.find_by(id: Current.view_as_grant.id)
       return unless grant&.open? && ViewAsGrant.allowed_staff?(grant.staff_user) &&

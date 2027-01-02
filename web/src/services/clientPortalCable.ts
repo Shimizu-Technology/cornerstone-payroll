@@ -1,6 +1,7 @@
 import { createConsumer, type Cable, type Channel } from '@rails/actioncable';
 import { ApiError, authApi, getApiBaseUrl } from '@/services/api';
 import type { ClientPortalThread } from '@/services/api';
+import { practicePass } from '@/support/practice';
 
 type PortalCablePayload = {
   event: 'thread_created' | 'thread_updated' | 'message_created';
@@ -65,6 +66,11 @@ export async function subscribeToClientPortalThreads(companyId: number, callback
 
   const connect = async () => {
     if (stopped || connecting) return;
+    // A practice pass can't open live updates; the page still reads when it's opened.
+    if (practicePass) {
+      stopUnavailable(connectionGeneration);
+      return;
+    }
     connecting = true;
     const generation = connectionGeneration + 1;
     connectionGeneration = generation;

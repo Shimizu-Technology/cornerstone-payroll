@@ -4,6 +4,7 @@ import { isPublicFormLinkPath, isPublicWebsitePath } from '@/lib/public-routes';
 import { isStaging } from '@/lib/staging';
 import { clientSubdomainHost } from '@/lib/tenant-subdomain';
 import { supportToken } from '@/support/grant';
+import { practicePass } from '@/support/practice';
 
 export const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com';
 /**
@@ -247,8 +248,9 @@ function isW9LinkPath(path: string): boolean {
   return isPublicFormLinkPath(path.split(/[?#]/)[0]);
 }
 
+/** A tab running as someone else, in a support view or while practicing: nothing it does is tracked. */
 export function isSupportSession(hasSupportToken?: boolean): boolean {
-  return hasSupportToken ?? Boolean(supportToken);
+  return hasSupportToken ?? Boolean(supportToken || practicePass);
 }
 
 export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boolean {

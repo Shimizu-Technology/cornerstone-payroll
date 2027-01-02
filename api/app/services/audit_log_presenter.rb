@@ -35,6 +35,8 @@ class AuditLogPresenter
     "employee_w9#invalid" => "returned a Form W-9",
     "employee_w9#invite_complained" => "recorded a spam complaint about the W-9 invite email for",
     "view_as#started" => "viewed as",
+    "practice_session#started" => "started practicing as",
+    "practice_session#ended" => "stopped practicing",
     "companies#create" => "created",
     "client_operating_profile.update" => "updated the operating profile for",
     "test_workspace#create" => "created the test workspace",
@@ -410,8 +412,14 @@ class AuditLogPresenter
     end
   end
 
+  # "Marisol (practice, by Ana Cruz)". Only the firm's own view names the
+  # super admin.
   def actor_name
-    log.actor_name.presence || log.user&.name.presence || "System"
+    name = log.actor_name.presence || log.user&.name.presence || "System"
+    return name unless log.practice_session_id
+
+    staff_name = log.real_user&.name if @staff_view
+    staff_name.present? ? "#{name} (practice, by #{staff_name})" : "#{name} (practice)"
   end
 
   def verb

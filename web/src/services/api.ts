@@ -146,6 +146,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import { practicePass, watchPracticeResponse } from '@/support/practice';
 import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, writeInFlight } from '@/lib/tracked-fetch';
 import type { AuthEntitlements } from './platform-entitlements';
 import type { W4EditionOption } from './w4-paper-entry';
@@ -233,6 +234,10 @@ function forgetPrefetchedReads(): void {
 // A step-up prompt means the server now wants more proof; nothing read before it is reused.
 globalThis.window?.addEventListener?.(MFA_REQUIRED_EVENT, forgetPrefetchedReads);
 
+// The selected company is the staff member's own, shared with their other tabs.
+// A support view or practice tab neither reads it nor changes it.
+const ownCompanyOnly = Boolean(supportToken || practicePass);
+
 /** `trackedFetch` that refuses writes in a support view and turns a lost connection into an ApiError saying what to check. */
 export async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (supportToken) {
@@ -248,7 +253,9 @@ export async function fetchWithFeedback(input: RequestInfo | URL, init?: Request
     init = { ...init, headers, cache: 'no-store', redirect: 'error' };
   }
   try {
-    return await trackedFetch(input, init);
+    const response = await trackedFetch(input, init);
+    watchPracticeResponse(response);
+    return response;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     // A read or download changes nothing, so don't ask the user to check for saved changes.
@@ -5839,20 +5846,20 @@ export const companiesApi = {
   switchCompany: (companyId: number, organizationId?: number) => {
     api.setActiveCompanyId(companyId);
     api.setActiveOrganizationId(organizationId ?? null);
-    if (!supportToken) localStorage.setItem('activeCompanyId', String(companyId));
+    if (!ownCompanyOnly) localStorage.setItem('activeCompanyId', String(companyId));
   },
   clearActiveCompanyId: () => {
     api.setActiveCompanyId(null);
     api.setActiveOrganizationId(null);
-    if (!supportToken) localStorage.removeItem('activeCompanyId');
+    if (!ownCompanyOnly) localStorage.removeItem('activeCompanyId');
   },
   getActiveCompanyId: (): number | null => {
-    if (supportToken) return api.getActiveCompanyId();
+    if (ownCompanyOnly) return api.getActiveCompanyId();
     const stored = localStorage.getItem('activeCompanyId');
     return stored ? parseInt(stored, 10) : null;
   },
   initFromStorage: () => {
-    if (supportToken) return;
+    if (ownCompanyOnly) return;
     const stored = localStorage.getItem('activeCompanyId');
     if (stored) {
       api.setActiveCompanyId(parseInt(stored, 10));

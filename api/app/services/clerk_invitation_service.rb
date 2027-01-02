@@ -381,6 +381,26 @@ class ClerkInvitationService
     { listed: false, error: e.class.name }
   end
 
+  # A Clerk testing token: for a short while it skips Clerk's "prove you're
+  # human" check, and nothing else. It belongs to the whole instance, not to a
+  # person, so only QaAgents::TestingToken asks for one.
+  def create_testing_token
+    raise "CLERK_SECRET_KEY not configured" unless configured?
+
+    response = post_json("/testing_tokens", {})
+    return { success: false, error: "Clerk answered #{response.code}" } unless response.is_a?(Net::HTTPSuccess)
+
+    body = parse_body(response)
+    token, expires_at = body.values_at("token", "expires_at")
+    unless token.is_a?(String) && token.present? && expires_at.is_a?(Integer)
+      return { success: false, error: "Clerk's answer had no testing token" }
+    end
+
+    { success: true, token: token, expires_at: Time.zone.at(expires_at) }
+  rescue *REQUEST_ERRORS => e
+    { success: false, error: "Could not reach Clerk (#{e.class})" }
+  end
+
   # A Clerk session (its id, user_id, status, created_at), or nil.
   def fetch_session(session_id)
     return unless session_id.is_a?(String) && SESSION_PATTERN.match?(session_id)
@@ -747,6 +767,9 @@ class ClerkInvitationService
   # DeadlineReached so the pass is rescheduled; running out of the call's
   # own budget, or an oversized body, is a request failure.
   def request_json(path, method, body = nil)
+    # Nothing done while practicing changes a real Clerk account or session.
+    PracticeSession.refuse_sign_in_change! unless method == Net::HTTP::Get
+
     deadline = Thread.current[DEADLINE_KEY]
     raise DeadlineReached, "Clerk pass deadline reached" if deadline && Time.current >= deadline
 

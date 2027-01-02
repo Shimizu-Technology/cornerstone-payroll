@@ -19,6 +19,7 @@ class ApplicationController < ActionController::API
   include ViewAsEnforcement
   include PdfGenerationFailureHandling
   include SupportSessionRefusal
+  include PracticePassSignIn
 
   around_action :reset_current_context, prepend: true
   before_action :restrict_website_editor
@@ -70,7 +71,8 @@ class ApplicationController < ActionController::API
   end
 
   def track_authenticated_user_activity
-    return if view_as_requested?
+    # Practicing as someone isn't a sign-in of theirs; starting it is recorded.
+    return if view_as_requested? || Current.practice_session
     return unless current_user.is_a?(User)
     if !current_user.tax_client? &&
         (@tax_portal_only_auth_session == true ||
@@ -126,6 +128,10 @@ class ApplicationController < ActionController::API
     end
   rescue ActiveRecord::ActiveRecordError, TaxAuditLog::AppendFailed => e
     Rails.logger.warn("[UserActivity] Failed to record activity for user=#{current_user&.id}: #{e.message}")
+  end
+
+  def verify_clerk_token(token)
+    PracticeSession.pass?(token) ? practice_pass_claims : super
   end
 
   def auth_disabled?

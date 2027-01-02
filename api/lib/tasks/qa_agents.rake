@@ -14,4 +14,16 @@ namespace :qa_agents do
       exit 1
     end
   end
+
+  desc "One Clerk testing token for a test run as QA Agent or practice logins. Checks the logins first (qa_agents:verify) and " \
+       "refuses unless they pass. Only the token goes to stdout, so pipe it into a private file; the rest goes to stderr. " \
+       "See docs/runbooks/QA_AGENT_ACCOUNTS.md."
+  task :testing_token, [ :pattern ] => :environment do |_task, args|
+    result = QaAgents::TestingToken.issue!(args[:pattern].presence || ENV["PATTERN"])
+    result.guard&.reasons&.each { |reason| warn "FAIL  #{reason}" }
+    abort result.error if result.error
+
+    warn "expires_at=#{result.expires_at.iso8601}"
+    $stdout.puts result.token
+  end
 end
