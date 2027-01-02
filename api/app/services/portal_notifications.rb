@@ -21,15 +21,15 @@ module PortalNotifications
     },
     "payroll_finalized" => {
       audience: "client", default_mode: "digest", label: "Payroll finalized",
-      description: "Payroll is final and pay statements post on pay date."
+      description: "Payroll is final. Pay stubs show on payday."
     },
     "payroll_corrections" => {
       audience: "client", default_mode: "immediate", label: "Payroll reopened",
-      description: "A finalized payroll was rolled back or reopened."
+      description: "A finished payroll was opened again for a fix."
     },
     "payroll_corrections_staff" => {
       audience: "staff", default_mode: "immediate", label: "Payroll reopened",
-      description: "A client's payroll was rolled back or reopened."
+      description: "A client's finished payroll was opened again for a fix."
     },
     "payroll_super_admin" => {
       audience: "staff", default_mode: "immediate", mandatory: true, label: "Payroll oversight",

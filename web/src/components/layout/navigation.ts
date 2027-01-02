@@ -109,7 +109,6 @@ import {
   FileCheck2,
   type LucideIcon,
   UserPlus,
-  UserRoundPlus,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import type { TaxPracticeContext } from '@/services/tax-practice';
@@ -1463,17 +1462,6 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.isClient,
     icon: ShieldCheck,
     keywords: ['support access', 'firm visits', 'who opened my portal', 'view as', 'audit', 'logs'],
-  },
-  {
-    id: 'settings-give-coworker-access',
-    label: 'Give a coworker access',
-    description: 'Ask your payroll firm to set up a login for someone at your company. Only the firm creates logins.',
-    group: 'client_setup',
-    scope: 'client',
-    href: () => '/give-coworker-access',
-    visible: canAskForCoworkerAccess,
-    icon: UserRoundPlus,
-    keywords: ['add user', 'add a user', 'invite coworker', 'coworker', 'new login', 'give access', 'team access', 'add someone'],
   },
 
   // ── Your firm (all clients; folded) ──────────────────────────────────

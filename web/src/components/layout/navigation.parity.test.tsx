@@ -613,7 +613,6 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
         ...(showEmployeeApp && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
         ...(teamAccess ? [item('Team Access', '/team-access', 'lucide-user-cog')] : []),
         item('Visits from your payroll firm', '/support-access', 'lucide-shield-check'),
-        ...(coworkerAccess ? [item('Give a coworker access', '/give-coworker-access', 'lucide-user-round-plus')] : []),
       ],
     },
   ];
@@ -683,9 +682,9 @@ function beforeRegroupHrefs(role: TestRole, clientKind: ClientKind): string[] {
 
 /** Buried pages the regroup surfaces, each shown only to people its own route already lets in. */
 function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
-  // Give a coworker access (Dec 2026): a client manager asks the firm for a login. It's under People and Settings,
+  // Give a coworker access (Dec 2026): a client manager asks the firm for a login. It's under People, once,
   // only where the plan lets the client portal send messages (Portals & HR).
-  if (role === 'client') return clientKind === 'no_portals' ? [] : ['/give-coworker-access', '/give-coworker-access'];
+  if (role === 'client') return clientKind === 'no_portals' ? [] : ['/give-coworker-access'];
   return [
     // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
     ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
