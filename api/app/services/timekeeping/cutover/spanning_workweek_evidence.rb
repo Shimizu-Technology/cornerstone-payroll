@@ -206,7 +206,8 @@ module Timekeeping
         end
         paid_entries = allocations.to_set { |row| [ row.time_tracking_source_id, row.source_time_entry_id.to_s ] }
         manual_payments.each do |row|
-          # A hand-recorded payment always covers the whole entry.
+          # An entry split over two paychecks looks the same as one paid twice,
+          # and nothing here says how long it was, so a person has to look.
           duplicate!(row.employee_id) unless paid_entries.add?([ row.time_tracking_source_id, row.source_time_entry_id.to_s ])
           count_line!(row.employee_id, row.payroll_item, row.original_work_date, row.total_hours) { snapshot_rate({}, row.payroll_item) }
         end
@@ -375,11 +376,11 @@ module Timekeeping
       # An hourly paycheck whose hours aren't all dated (typed by hand, or
       # changed after the import) may hold time in the span that no line shows.
       # Looks at every payroll covering any of those days (an extra payroll for
-      # missed hours too), every one that paid a dated line in them, and every
-      # paycheck correcting one of theirs.
+      # missed hours too) and every paycheck correcting one of theirs. Later
+      # payrolls pay their own days: a late line there is counted by its date.
       def check_paychecks_add_up
-        period_ids = (standing_periods.where("pay_periods.start_date <= ? AND pay_periods.end_date >= ?", @span.prior_ends_on, @span.starts_on)
-          .pluck(:id) + (allocations + manual_payments).map(&:pay_period_id) + corrections.map { |row| row.corrective_payroll_item.pay_period_id }).uniq
+        period_ids = standing_periods.where("pay_periods.start_date <= ? AND pay_periods.end_date >= ?", @span.prior_ends_on, @span.starts_on)
+          .pluck(:id)
         hourly = PayrollItem.joins(:pay_period).includes(:pay_period).merge(standing_periods)
           .where(company_id: @company_id, employment_type: "hourly", payroll_reversed_at: nil)
         on_those = hourly.where(pay_period_id: period_ids)
@@ -387,12 +388,12 @@ module Timekeeping
         dated = dated_hours_by_item(items.map(&:id))
         items.each do |item|
           paid = (item.hours_worked.to_d + item.overtime_hours.to_d).round(2)
-          if !item.pay_period.committed?
-            next if paid.zero?
+          next if paid == dated[item.id].round(2)
 
+          if !item.pay_period.committed?
             problem!(item.employee_id, "legacy_hours_on_open_payroll", "Some of their hours for #{@span.label} may be on a payroll that " \
               "isn't committed yet. Commit that payroll, or take their hours off it, first.")
-          elsif paid != dated[item.id].round(2)
+          else
             problem!(item.employee_id, "legacy_hours_not_dated", "A past paycheck covering #{@span.label} has hours that were typed in or " \
               "changed by hand, so Payroll can't tell which days they were worked. Correct that payroll first.")
           end

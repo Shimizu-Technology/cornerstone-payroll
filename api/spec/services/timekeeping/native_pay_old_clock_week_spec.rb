@@ -383,10 +383,10 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(hours(item)).to eq([ 4, 4 ])
     end
 
-    def recorded_by_hand!(period, date, entry_id)
+    def recorded_by_hand!(period, date, entry_id, item: period.payroll_items.sole)
       TenantScope.with_company(company.id) do
         TimeTrackingManualAllocation.create!(company: company, time_tracking_source: old_clock_source, pay_period: period,
-          payroll_item: period.payroll_items.sole, employee: ana, created_by: admin, source_user_uuid: SecureRandom.uuid,
+          payroll_item: item, employee: ana, created_by: admin, source_user_uuid: SecureRandom.uuid,
           source_time_entry_id: entry_id, source_time_entry_version: 1, original_work_date: date, regular_hours: 4, overtime_hours: 0,
           reconciliation_note: "Made-up hours for this example", status: "committed")
       end
@@ -399,6 +399,33 @@ RSpec.describe Timekeeping::NativePayApply do
       item, = paid!(new_run!, ana)
       expect(hours(item)).to eq([ 0, 8 ])
       expect(item.gross_pay.to_d).to eq(BigDecimal("220.44"))
+    end
+
+    it "still counts everyone's old hours when a later payroll also pays a missed old shift" do
+      ben = native_pay_employee!(company, admin, setup[:group], first_name: "Ben", pay_rate: 21.15)
+      old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")), ben => weekdays(8) })
+      TenantScope.with_company(company.id) do
+        later = create(:pay_period, company: company, start_date: Date.new(2027, 2, 1), end_date: Date.new(2027, 2, 15),
+          pay_date: Date.new(2027, 2, 28), status: "draft")
+        [ [ ana, 84 ], [ ben, 80 ] ].each do |employee, worked|
+          later.payroll_items.create!(company: company, employee: employee, employment_type: "hourly", pay_rate: employee.pay_rate,
+            hours_worked: worked, payment_delivery_method: "paper_check").calculate!
+        end
+        later.update_columns(status: "committed", committed_at: Time.current)
+        recorded_by_hand!(later, jan(14), "9001", item: later.payroll_items.find_by!(employee_id: ana.id))
+
+        span = Timekeeping::Cutover::SpanningWorkweekEvidence.span_for(company_id: company.id, native_effective_on: saturday)
+        evidence = Timekeeping::Cutover::SpanningWorkweekEvidence.new(company_id: company.id, span: span).call
+        expect(evidence[:employees].transform_values { |entry| entry.values_at(:total_hours, :problem) })
+          .to eq(ana.id => [ 40, nil ], ben.id => [ 40, nil ])
+      end
+    end
+
+    it "doesn't wait for an open payroll whose hours are all dated before the split week" do
+      old = old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")) })
+      recorded_by_hand!(extra_payroll!(old, status: "calculated"), jan(5), "9001")
+      item, = paid!(new_run!, ana)
+      expect(hours(item)).to eq([ 4, 4 ])
     end
 
     it "holds a worker whose old entry was recorded by hand on two payrolls" do
