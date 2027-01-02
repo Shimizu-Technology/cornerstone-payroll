@@ -1139,6 +1139,7 @@ describe('employee app shell', () => {
       if (path === '/employee/links/claim') {
         return Response.json({ error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' }, { status: 403 });
       }
+      if (path === '/employee/links') return Response.json({ links: [] });
       return new Response(null, { status: 404 });
     }));
     render(<EmployeeApp />);

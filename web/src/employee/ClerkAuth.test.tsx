@@ -9,7 +9,8 @@ import { ClerkAuthBridge, ClerkAuthProvider } from './ClerkAuth';
 import { brandFrom } from './brand';
 import { EmployeeAuthContext, type EmployeeAuthValue } from './contexts';
 
-const { openUserProfile, providerProps, signInProps, signOut } = vi.hoisted(() => ({
+const { openUserProfile, providerProps, session, signInProps, signOut } = vi.hoisted(() => ({
+  session: { status: 'active' as 'active' | 'pending' | 'none' },
   openUserProfile: vi.fn(),
   providerProps: vi.fn<(props: ComponentProps<typeof ClerkProvider>) => void>(),
   signInProps: vi.fn<(props: ComponentProps<typeof SignIn>) => void>(),
@@ -23,7 +24,10 @@ vi.mock('@clerk/react', async (importOriginal) => ({
     return props.children;
   },
   SignIn: (props: ComponentProps<typeof SignIn>) => { signInProps(props); return null; },
-  useAuth: () => ({ isLoaded: true, isSignedIn: true, getToken: vi.fn(async () => 'token'), signOut }),
+  // As Clerk answers: a pending session counts as signed out unless asked.
+  useAuth: (options?: { treatPendingAsSignedOut?: boolean }) => ({ isLoaded: true,
+    isSignedIn: session.status === 'active' || (session.status === 'pending' && options?.treatPendingAsSignedOut === false),
+    getToken: vi.fn(async () => 'token'), signOut }),
   useClerk: () => ({ openUserProfile, on: vi.fn(), off: vi.fn() }),
   useUser: () => ({ user: { primaryEmailAddress: { emailAddress: 'employee@example.test' } } }),
 }));
@@ -52,6 +56,7 @@ beforeEach(() => {
   providerProps.mockClear();
   signInProps.mockClear();
   signOut.mockReset();
+  session.status = 'active';
 });
 afterEach(cleanup);
 
@@ -77,12 +82,18 @@ describe('employee ClerkAuthBridge', () => {
     expect(auth.current.AccountSecurityPanel).toBeTypeOf('function');
   });
 
-  it('shows the Clerk account email and can sign out back to the claim route', async () => {
+  it('shows the Clerk account email and can sign out back to sign-up with the invite', async () => {
     const auth = renderBridge();
     expect(auth.current.email).toBe('employee@example.test');
-    await auth.current.signOut('/claim');
-    expect(signOut).toHaveBeenCalledExactlyOnceWith({ redirectUrl: '/claim' });
+    await auth.current.signOut('/activate');
+    expect(signOut).toHaveBeenCalledExactlyOnceWith({ redirectUrl: '/activate' });
   });
+
+  it.each([['active', true, false], ['pending', false, true], ['none', false, false]] as const)(
+    'with a session that is %s, says signed in: %s, two-step setup left: %s', (status, isSignedIn, setupPending) => {
+      session.status = status;
+      expect(renderBridge().current).toMatchObject({ isSignedIn, setupPending });
+    });
 });
 
 it('allows Clerk to show alternative factors while keeping sign-up invitation-only', () => {
@@ -108,6 +119,10 @@ it('allows Clerk to show alternative factors while keeping sign-up invitation-on
     form_identifier_exists__phone_number: expect.stringContaining('Choose the authenticator app instead'),
     phone_number_exists: expect.stringContaining('Choose the authenticator app instead'),
   });
+  // Clerk's own words here are "Fill in missing fields" and "Set up two-step verification".
+  expect(provider?.localization?.signUp?.continue?.title).toBe('Set up your sign-in');
+  expect(provider?.localization?.signUp?.start?.title).toBe('Create your account');
+  expect(provider?.localization?.taskSetupMfa?.start?.title).toBe('Add a code to your sign-in');
   expect(signIn).toMatchObject({ withSignUp: false, forceRedirectUrl: '/claim' });
   expect(signIn?.appearance?.elements).toEqual({ footerAction__signIn: { display: 'none' } });
 });

@@ -1,7 +1,7 @@
 // Local development without a Clerk key, and the public Playwright suite.
 // EmployeeApp only mounts this when import.meta.env.DEV is true, so it is
 // tree-shaken out of every production build (appSurfaceBuild.test.ts checks).
-import { useCallback, useMemo, useRef, useState, type ReactNode, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ReactElement } from 'react';
 import { useNavigate } from 'react-router';
 import { StepUpCancelledError, StepUpRequiredError } from './api';
 import { EmployeeAuthContext, useEmployeeAuth, type EmployeeAuthValue } from './contexts';
@@ -104,6 +104,10 @@ function DevPreviewAccountSettings({ onClose }: { onClose: () => void }): ReactE
 }
 
 export function DevPreviewAuthProvider({ children }: { children: ReactNode }): ReactElement {
+  // Kept in a ref: navigate changes with every page, and the sign-in functions shouldn't.
+  const latestNavigate = useNavigate();
+  const navigate = useRef(latestNavigate);
+  useEffect(() => { navigate.current = latestNavigate; }, [latestNavigate]);
   const [signedIn, setSignedIn] = useState(readSignedIn);
   const signOutFailuresLeft = useRef<number | null>(null);
   signOutFailuresLeft.current ??= readSignOutFailures();
@@ -131,11 +135,13 @@ export function DevPreviewAuthProvider({ children }: { children: ReactNode }): R
     isSignedIn: signedIn,
     email: signedIn ? 'preview.employee@example.test' : null,
     getToken: async () => (signedIn ? (verified.current ? 'dev-preview-token-verified' : 'dev-preview-token') : null),
-    signOut: async (): Promise<void> => {
+    signOut: async (redirectTo): Promise<void> => {
       if ((signOutFailuresLeft.current ?? 0) > 0) {
         signOutFailuresLeft.current = (signOutFailuresLeft.current ?? 0) - 1;
         throw new Error('Preview sign-out failed');
       }
+      // As Clerk does: open the destination first, then end the session.
+      navigate.current(redirectTo ?? '/');
       writeSignedIn(false);
       verified.current = false;
       setSignedIn(false);
