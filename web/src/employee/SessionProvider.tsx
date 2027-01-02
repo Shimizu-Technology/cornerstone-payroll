@@ -12,6 +12,9 @@ export const PAYDAY_REFRESH_GAP_MS = 30_000;
 
 class SessionLoadTimeout extends Error {}
 
+/** Answers that mean this login has no invite waiting, rather than "not now". */
+const NO_INVITE_WAITING = new Set<unknown>(['unauthorized', 'not_found', 'resource_not_found']);
+
 /**
  * Opens the signed-in employee's pay: finds their link for this client
  * (GET /employee/links), asks them to pick an employer when there's more than
@@ -58,7 +61,18 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
     setState({ status: 'loading' });
     void (async (): Promise<void> => {
       try {
-        const links = support ? [support.link] : await bounded(api.links(controller.signal));
+        const links = support ? [support.link] : await bounded(api.links(controller.signal)).catch(async (error: unknown) => {
+          // No worker behind this login yet. Someone who left sign-up before its
+          // last page and signed in later still has the invite to connect.
+          if (viewOnly || !(error instanceof EmployeeApiError) || error.status !== 404) throw error;
+          try {
+            await bounded(api.bindAccount());
+          } catch (bindError) {
+            throw bindError instanceof EmployeeApiError && NO_INVITE_WAITING.has(bindError.kind) ? error : bindError;
+          }
+          if (cancelled) throw error;
+          return bounded(api.links(controller.signal));
+        });
         const choice = support?.link ?? chooseLink(links, today(), TENANT_SLUG, chosenId);
         if (cancelled) return;
         if (choice === 'choose') {
@@ -89,7 +103,7 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [api, attempt, chosenId, support]);
+  }, [api, attempt, chosenId, support, viewOnly]);
 
   // An expected payday becomes a real one (or moves) once payroll starts, often
   // while the app sits open. Coming back to the app re-reads the context

@@ -3,7 +3,7 @@
 // instead of an email, the API answers sign_in_phone, and the person signs in
 // with the password and a text code on /sign-up/phone before /sign-up/done
 // binds the login. Signing in later uses the same form (phoneSignIn.tsx).
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -195,19 +195,26 @@ describe('phone sign-up from an emailed invite link', () => {
 });
 
 describe('finishing a sign-up whose session still needs its second step', () => {
-  it('offers to sign in again, which comes back to finish, instead of moving on unbound', async () => {
+  it('asks for the code right there, then finishes, instead of moving on unbound', async () => {
     sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
     window.history.pushState({}, '', '/sign-up/done');
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+    let verified = false;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
       const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
-      if (path === '/auth/me') return Response.json({ mfa_required: true, mfa_verified: false, code: 'mfa_required', error: 'Finish two-step sign-in.' });
+      verified ||= new Headers(init?.headers).get('Authorization') === 'Bearer dev-preview-token-verified';
+      if (path === '/auth/me') {
+        return Response.json(verified ? { roles: { employee_links_count: 1 } }
+          : { mfa_required: true, mfa_verified: false, code: 'mfa_required', error: 'Finish two-step sign-in.' });
+      }
       return new Response(null, { status: 404 });
     }));
     render(<EmployeeApp />);
 
-    expect(await screen.findByText('Sign in again and finish your second step. Then we\'ll connect your pay.')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Sign in again' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'One more step to keep your pay secure' })).toBeTruthy();
     expect(window.location.pathname).toBe('/sign-up/done');
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(window.location.pathname).not.toBe('/sign-up/done'));
+    expect(screen.queryByText('Sign in again')).toBeNull();
   });
 });
 
