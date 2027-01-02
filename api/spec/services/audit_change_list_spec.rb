@@ -120,4 +120,17 @@ RSpec.describe AuditChangeList do
     expect(list({ written_from: "operator" }).written_from).to eq("Run by an operator, not from the app")
     expect(described_class.new(build(:audit_log, metadata: {})).written_from).to be_nil
   end
+
+  it "says limits kept in minutes, import formats and work types in plain words" do
+    label = PayrollIntake::Registry.label_for("mosa_revel")
+    expect(label).to be_present
+    expect(lines({ before_values: { weekly_limit_minutes: 2400, adapter_key: nil }, after_values: { weekly_limit_minutes: 90, adapter_key: "mosa_revel" } }))
+      .to contain_exactly(a_string_ending_with(": 40 hours → 1 hour 30 minutes"), a_string_ending_with(": blank → #{label}"))
+
+    metadata = { record_changes: [ { record_type: "TimekeepingWorkCategory", record_id: 4, name: "Front desk", event: "created", before_values: {}, after_values: { active: true } } ] }
+    expect(list(metadata).groups.map(&:record)).to eq([ "Work type Front desk" ])
+    log = create(:audit_log, company: company, organization: company.organization, action: "timekeeping_work_categories#create",
+      record_type: "TimekeepingWorkCategory", record_id: 4, subject_name: nil, metadata: metadata)
+    expect(AuditLogPresenter.new(log).headline).to end_with("the work type Front desk")
+  end
 end

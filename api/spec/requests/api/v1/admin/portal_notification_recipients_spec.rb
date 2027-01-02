@@ -52,7 +52,7 @@ RSpec.describe "Client portal alert recipients", :portal_notifications, type: :r
     expect(log).to have_attributes(user_id: admin.id, company_id: company.id, subject_name: "Recipient Client")
     expect(log.metadata).to include("added_users" => [ { "id" => reviewer.id, "name" => "Riley Reviewer" } ],
       "added_emails" => [ "owner@example.test", "books@example.test" ], "removed_emails" => [], "recipient_count" => 3)
-    expect(AuditLogPresenter.new(log).headline).to include("updated the Cornerstone account team for", "Recipient Client")
+    expect(AuditLogPresenter.new(log).headline).to include("updated the account team for", "Recipient Client")
 
     save(user_ids: [], emails: [ "books@example.test" ])
     expect(PortalNotificationRecipient.where(company: company).pluck(:email)).to eq([ "books@example.test" ])
