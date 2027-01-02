@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Check, Plus } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -143,7 +143,8 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
   // Goes up with each refused save, to move the cursor to the first problem.
   const [refusals, setRefusals] = useState(0);
 
-  useEffect(() => {
+  // Before the form is shown, so nothing typed the moment it appears is overwritten.
+  useLayoutEffect(() => {
     if (!open) return;
     setErrors({});
     setFailure(undefined);

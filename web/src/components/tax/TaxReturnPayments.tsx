@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useId, useLayoutEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -216,7 +216,8 @@ function RecordPaymentDialog({ open, returnId, balanceCents, closing, onClose, o
   const formId = useId();
   const { stage } = closing;
   const email = useMoveEmail(returnId, open ? stage : undefined, busy);
-  useEffect(() => {
+  // Before the form is shown, so nothing typed the moment it appears is overwritten.
+  useLayoutEffect(() => {
     if (!open) return;
     setDraft(emptyPayment(balanceCents));
     setOwed(balanceCents);
@@ -376,7 +377,7 @@ function PaidBeforeDialog({ open, returnId, current, onClose, onDone }: {
   const [failure, setFailure] = useState<string>();
   const [busy, run] = useSingleFlight();
   const formId = useId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setAmount(centsToDollarsInput(current));
     setProblem(undefined);

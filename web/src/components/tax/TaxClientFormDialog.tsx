@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -139,7 +139,8 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
 
-  useEffect(() => {
+  // Before the form is shown, so nothing typed the moment it appears is overwritten.
+  useLayoutEffect(() => {
     if (!open) return;
     setErrors({});
     setFailure(undefined);
