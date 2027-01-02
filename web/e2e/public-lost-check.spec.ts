@@ -25,15 +25,20 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
 
     // The table shows from 640 wide, the cards below it.
     const visible = (page: Page, name: string | RegExp) => page.getByRole('button', { name }).filter({ visible: true });
+    // Lost check and Void wait in the check's own More menu on the Paychecks tab.
+    const choose = async (page: Page, check: string, action: string | RegExp) => {
+      await visible(page, `More for check ${check}`).click();
+      await page.getByRole('menuitem', { name: action }).click();
+    };
 
     test('a printed check requires a stop-payment answer before reissue and keeps the amount', async ({ page }) => {
       await mount(page, 'paychecks');
-      await expect(visible(page, 'Lost check #8101 for Avery Sample')).toHaveCount(1);
-      await expect(visible(page, 'Lost check #8102 for Blake Example')).toHaveCount(1);
+      await expect(visible(page, 'More for check #8101 for Avery Sample')).toHaveCount(1);
+      await expect(visible(page, 'More for check #8102 for Blake Example')).toHaveCount(1);
       await expect(visible(page, 'Reissue')).toHaveCount(1);
       await picture(page, 'paychecks');
 
-      await visible(page, 'Lost check #8101 for Avery Sample').click();
+      await choose(page, '#8101 for Avery Sample', 'Lost check #8101 for Avery Sample');
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
       await expect(dialog).toBeVisible();
       const yes = dialog.getByRole('radio', { name: 'Yes' });
@@ -50,20 +55,17 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       expect(calls).toEqual([expect.objectContaining({ method: 'POST', url: expect.stringContaining('/payroll_items/41/reprint'), body: { expected_check_number: '8101', purpose: 'lost_check', bank_stop_payment: 'requested' } })]);
     });
 
-    test('no print record asks about printing outside Payroll and offers Print checks', async ({ page }) => {
+    test('a check that was never printed offers Void, not Lost check', async ({ page }) => {
       await mount(page, 'paychecks');
-      await visible(page, 'Lost check #8103 for Casey Demo').click();
-      const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8103' });
-      await expect(dialog.getByText(/Was it printed outside Payroll/)).toBeVisible();
-      await picture(page, 'lost-check-no-print-record', { window: true });
-      await dialog.getByRole('button', { name: 'Print checks' }).click();
-      await expect(page.getByRole('status').filter({ hasText: 'Print checks opened' })).toBeVisible();
-      expect(await page.evaluate(() => window.__lostCheckCalls)).toEqual([]);
+      await visible(page, 'More for check #8103 for Casey Demo').click();
+      await expect(page.getByRole('menuitem', { name: 'Void check #8103 for Casey Demo' })).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: /Lost check/ })).toHaveCount(0);
+      await picture(page, 'never-printed-check', { window: true });
     });
 
     test('keeps the lost-check flow for a check in an outdated package', async ({ page }) => {
       await mount(page, 'paychecks');
-      await visible(page, 'Lost check #8102 for Blake Example').click();
+      await choose(page, '#8102 for Blake Example', 'Lost check #8102 for Blake Example');
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8102' });
       await expect(dialog.getByText(/may already be on paper/)).toBeVisible();
       await expect(dialog.getByText(/no record of this check being printed/)).toHaveCount(0);
@@ -93,7 +95,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
 
     test('opens the existing void and reissue windows on the reviewed number', async ({ page }) => {
       await mount(page, 'paychecks');
-      await visible(page, /^Void$/).first().click();
+      await choose(page, '#8101 for Avery Sample', /^Void/);
       const voidCheck = page.getByRole('dialog', { name: 'Void Check' });
       await expect(voidCheck.getByText('Void Check #8101')).toBeVisible();
       await picture(page, 'void-paycheck', { window: true });
@@ -124,7 +126,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
 
     test('after a lost check opened from its own row gets a new number, focus is on that check', async ({ page }) => {
       await mount(page, 'paychecks');
-      await page.getByRole('button', { name: /^Lost check #8101/ }).filter({ visible: true }).click();
+      await choose(page, '#8101 for Avery Sample', /^Lost check #8101/);
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
       await dialog.getByRole('radio', { name: 'Yes' }).check();
       await dialog.getByRole('button', { name: 'Make the new check' }).click();
@@ -134,7 +136,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
 
     test('with a slow list reload, focus goes to the check only once the list has loaded, on its new number', async ({ page }) => {
       await mount(page, 'paychecks', { slowReload: true });
-      await page.getByRole('button', { name: /^Lost check #8101/ }).filter({ visible: true }).click();
+      await choose(page, '#8101 for Avery Sample', /^Lost check #8101/);
       const dialog = page.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
       await dialog.getByRole('radio', { name: 'Yes' }).check();
       // Every element that takes focus from here on, so a moment in an old row is caught too.
@@ -156,7 +158,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       await page.evaluate(() => window.__releaseChecksReload?.());
       const row = page.locator('[data-check-row="41"]').filter({ visible: true });
       await expect(row).toBeFocused();
-      await expect(row.locator('input').first()).toHaveValue('8150');
+      await expect(row).toContainText('8150');
     });
 
     test('a read-only payment link highlights and scrolls to the named check', async ({ page }) => {

@@ -404,7 +404,7 @@ describe('fixed semimonthly paydays', () => {
     await waitFor(() => expect((screen.getByLabelText('Pay date') as HTMLInputElement).value).toBe(payday));
     expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe(start);
     expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe(end);
-    expect(screen.getByText(/scheduled paydays are the 15th and month end/)).toBeTruthy();
+    expect(screen.getByText(/Paydays are the 15th and the end of the month/)).toBeTruthy();
   });
 });
 
