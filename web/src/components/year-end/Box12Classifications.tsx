@@ -573,6 +573,16 @@ export function Box12Classifications({
     return true;
   });
 
+  // No one to check: one line instead of a card of zeros.
+  if (workspace && !loadError && employees.length === 0) {
+    return (
+      <section aria-labelledby="box12-classifications" className="rounded-2xl border border-neutral-200/80 bg-white px-4 py-3 sm:px-5">
+        <h2 ref={heading} id="box12-classifications" className="scroll-mt-24 text-base font-display font-bold text-neutral-950">Tips and overtime on the W-2 (Box 12 TP and TT)</h2>
+        <p className="text-sm text-neutral-600">No employees have tips or overtime to check for {year}.</p>
+      </section>
+    );
+  }
+
   return (
     <section aria-labelledby="box12-classifications">
       <Card>
@@ -584,7 +594,7 @@ export function Box12Classifications({
                 id="box12-classifications"
                 className="scroll-mt-24 text-base font-display font-bold text-neutral-950"
               >
-                Box 12 TP &amp; TT classifications
+                Tips and overtime on the W-2 (Box 12 TP and TT)
               </h2>
               <CardDescription className="mt-1">
                 Reporting-only reviewed cash tips (TP) and FLSA qualified overtime premiums (TT) for {year} W-2GUs. Committed and imported checks are never modified.

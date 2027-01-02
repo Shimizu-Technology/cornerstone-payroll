@@ -77,10 +77,10 @@ it('serializes submitter saves through update and reload and clears confirmation
   mocks.submitterUpdate.mockReturnValueOnce(update.promise);
   mocks.submitterGet.mockResolvedValueOnce(submitter).mockReturnValueOnce(reload.promise);
   render(<FilingSubmitterCard />);
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Your firm’s e-file details' }).hasAttribute('disabled')).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: 'Your firm’s e-file details' }));
-  const name = screen.getByLabelText('Practice name');
-  const form = screen.getByRole('button', { name: 'Save submitter profile' }).closest('form')!;
+  await waitFor(() => expect(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }).hasAttribute('disabled')).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }));
+  const name = screen.getByLabelText('Your firm’s name');
+  const form = screen.getByRole('button', { name: 'Save e-file details' }).closest('form')!;
   fireEvent.submit(form);
   fireEvent.submit(form);
   expect(mocks.submitterUpdate).toHaveBeenCalledTimes(1);
@@ -89,43 +89,43 @@ it('serializes submitter saves through update and reload and clears confirmation
   expect(name.hasAttribute('disabled')).toBe(true);
   expect(screen.getByRole('button', { name: 'Saving…' }).hasAttribute('disabled')).toBe(true);
   await act(async () => reload.resolve(submitter));
-  expect(screen.getByRole('status').textContent).toBe('Submitter profile saved.');
+  expect(screen.getByRole('status').textContent).toBe('E-file details saved.');
   expect(name.hasAttribute('disabled')).toBe(false);
   fireEvent.change(name, { target: { value: 'Updated Practice' } });
-  expect(screen.queryByText('Submitter profile saved.')).toBeNull();
+  expect(screen.queryByText('E-file details saved.')).toBeNull();
 });
 
 it('releases submitter pending state after failure and clears obsolete errors on edits', async () => {
   mocks.submitterUpdate.mockRejectedValueOnce(new Error('Save failed'));
   render(<FilingSubmitterCard />);
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Your firm’s e-file details' }).hasAttribute('disabled')).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: 'Your firm’s e-file details' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Save submitter profile' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }).hasAttribute('disabled')).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save e-file details' }));
   await screen.findByRole('alert');
-  expect(screen.getByLabelText('Practice name').hasAttribute('disabled')).toBe(false);
-  fireEvent.change(screen.getByLabelText('Practice name'), { target: { value: 'Updated Practice' } });
+  expect(screen.getByLabelText('Your firm’s name').hasAttribute('disabled')).toBe(false);
+  fireEvent.change(screen.getByLabelText('Your firm’s name'), { target: { value: 'Updated Practice' } });
   expect(screen.queryByRole('alert')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Save submitter profile' }));
-  await screen.findByText('Submitter profile saved.');
+  fireEvent.click(screen.getByRole('button', { name: 'Save e-file details' }));
+  await screen.findByText('E-file details saved.');
 });
 
 it('shows completeness read-only for non-admin staff', async () => {
   mocks.submitterGet.mockResolvedValue({ ...submitter, exists: true, can_edit: false });
   render(<FilingSubmitterCard />);
   await screen.findByText('E-file details complete.');
-  fireEvent.click(screen.getByRole('button', { name: 'Your firm’s e-file details' }));
-  expect(screen.getByLabelText('Practice name').hasAttribute('disabled')).toBe(true);
-  expect(screen.queryByRole('button', { name: 'Save submitter profile' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }));
+  expect(screen.getByLabelText('Your firm’s name').hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Save e-file details' })).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('shows a missing profile as setup, with editable fields for admins', async () => {
   mocks.submitterGet.mockResolvedValue({ ...submitter, exists: false, profile: {}, missing_fields: ['ein'] });
   render(<FilingSubmitterCard />);
-  await screen.findByText("Not set up yet — add your payroll firm's e-file details");
-  fireEvent.click(screen.getByRole('button', { name: 'Your firm’s e-file details' }));
-  expect(screen.getByLabelText('Practice name').hasAttribute('disabled')).toBe(false);
-  expect(screen.getByRole('button', { name: 'Save submitter profile' })).toBeTruthy();
+  await screen.findByText("Not set up yet. Add your payroll firm's e-file details");
+  fireEvent.click(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }));
+  expect(screen.getByLabelText('Your firm’s name').hasAttribute('disabled')).toBe(false);
+  expect(screen.getByRole('button', { name: 'Save e-file details' })).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
 });
 

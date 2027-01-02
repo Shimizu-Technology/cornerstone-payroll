@@ -10,7 +10,6 @@ import {
   Link2,
   Lock,
   RefreshCw,
-  ShieldAlert,
   Upload,
   XCircle,
 } from 'lucide-react';
@@ -466,7 +465,7 @@ export function Form941xCorrections() {
   if (!activeCompanyId) {
     return (
       <>
-        <Header contextLabel="Corrected Filings" title="Form 941-X" description="Select a client to work on Form 941-X corrections." />
+        <Header title={PAGE_TITLE} description="Pick a client to fix a quarterly return it filed." />
         <div className="p-4 sm:p-6 lg:p-8">
           <Alert tone="info">Choose a client from the company switcher first.</Alert>
         </div>
@@ -484,6 +483,8 @@ export function Form941xCorrections() {
     />
   );
 }
+
+const PAGE_TITLE = 'Fix a filed 941 (941-X)';
 
 function Form941xWorkspace({ companyName, initialCorrectionId }: {
   companyName: string;
@@ -525,19 +526,22 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
   }, [revision]);
 
   const refresh = useCallback(() => setRevision(current => current + 1), []);
+  const startCorrection = () => { setCreating(true); setSelectedId(null); };
+  // One message with the button in it, instead of three empty boxes.
+  const nothingYet = meta !== null && !loading && !error && rows.length === 0 && !creating && !selectedId;
   const heldQuarters = useMemo(() => rows.filter(row => row.holds_quarter), [rows]);
 
   return (
     <>
       <Header
-        contextLabel="Corrected Filings"
+        contextLabel="Client"
         contextValue={companyName}
-        title="Form 941-X"
-        description="Guam-adjusted federal Form 941-X corrections with a shared IRS quarter baseline and quarter hold."
-        actions={meta?.can_write ? (
-          <Button onClick={() => { setCreating(true); setSelectedId(null); }}>
+        title={PAGE_TITLE}
+        description="Use this when a federal quarterly return you filed was wrong. Guam income tax is fixed on the W-1 instead."
+        actions={meta?.can_write && !nothingYet ? (
+          <Button onClick={startCorrection}>
             <FilePlus2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            New Form 941-X
+            Start a correction
           </Button>
         ) : undefined}
       />
@@ -554,18 +558,25 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
             </div>
           </Alert>
         )}
-        {meta && (
-          <Alert tone="info" className="text-sm">
-            <div className="flex items-start gap-3">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-primary-700" aria-hidden="true" />
-              <p data-testid="guam-w1-guidance">{meta.guam_w1_guidance}</p>
-            </div>
-          </Alert>
-        )}
         {error && <Alert tone="error">{error}</Alert>}
 
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
-          <section aria-label="Form 941-X corrections" className="rounded-xl border border-neutral-200 bg-white shadow-2xs">
+        {nothingYet && (
+          <section aria-label="Form 941-X corrections" className="rounded-xl border border-neutral-200 bg-white p-8 text-center">
+            <h2 className="font-semibold text-neutral-950">No corrections for this client yet</h2>
+            <p className="mx-auto mt-1 max-w-md text-sm text-neutral-600">{meta?.can_write
+              ? 'Pick the quarter and type the right numbers. We fill in the form for you to mail.'
+              : 'A correction will show here once someone at your firm starts one.'}</p>
+            {meta?.can_write && (
+              <Button className="mt-4" onClick={startCorrection}>
+                <FilePlus2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                Start a correction
+              </Button>
+            )}
+          </section>
+        )}
+
+        {!nothingYet && <div className={rows.length > 0 || loading ? 'grid gap-5 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]' : ''}>
+          {(rows.length > 0 || loading) && <section aria-label="Form 941-X corrections" className="rounded-xl border border-neutral-200 bg-white shadow-2xs">
             <div className="flex items-center justify-between border-b border-neutral-200 px-4 py-3">
               <h2 className="text-sm font-semibold text-neutral-950">Corrections</h2>
               <Button variant="ghost" size="sm" className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9" onClick={refresh} disabled={loading} aria-label="Refresh corrections">
@@ -577,9 +588,7 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
                 Held quarters: {Array.from(new Set(heldQuarters.map(row => `Q${row.quarter} ${row.tax_year}`))).join(', ')}
               </p>
             )}
-            {!loading && rows.length === 0 && (
-              <p className="px-4 py-6 text-sm text-neutral-600">No Form 941-X corrections for this client yet.</p>
-            )}
+            {loading && rows.length === 0 && <p role="status" className="px-4 py-6 text-sm text-neutral-600">Loading corrections…</p>}
             <ul className="divide-y divide-neutral-100">
               {rows.map(row => (
                 <li key={row.id}>
@@ -604,7 +613,7 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
                 </li>
               ))}
             </ul>
-          </section>
+          </section>}
 
           <div className="min-w-0">
             {creating && meta && (
@@ -623,13 +632,13 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
                 onSelectCorrection={id => { setSelectedId(id); setCreating(false); }}
               />
             )}
-            {!creating && !selectedId && (
-              <div className="rounded-xl border border-dashed border-neutral-300 p-8 text-center text-sm text-neutral-600">
-                Choose a correction to see its lines, proof, and IRS outcome.
-              </div>
+            {!creating && !selectedId && rows.length > 0 && (
+              <p className="hidden p-8 text-center text-sm text-neutral-600 lg:block">
+                Choose a correction to see its lines, proof and what the IRS decided.
+              </p>
             )}
           </div>
-        </div>
+        </div>}
       </div>
     </>
   );
@@ -876,7 +885,8 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
     <form onSubmit={event => void save(event)} className="space-y-5 rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-neutral-950">{existing ? `Edit ${existing.label}` : 'New Form 941-X'}</h2>
+          <h2 className="text-base font-semibold text-neutral-950">{existing ? `Edit ${existing.label}` : 'New correction'}</h2>
+          {!existing && <p className="mt-0.5 text-sm text-neutral-600">Pick the quarter. Type the right numbers. We fill in the form for you to mail.</p>}
           <p className="text-sm text-neutral-600">Column 3 and Column 4 update as you type. Column 2 comes from the verified IRS baseline once one exists.</p>
         </div>
       </div>
@@ -971,10 +981,10 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
           />
           <span>
             <span className="font-medium text-neutral-900">Include Lines 6–7 (U.S. income tax withholding)</span>
-            <span className="block text-xs text-neutral-600">
+            <span className="block text-xs text-neutral-600" data-testid="guam-w1-guidance">
               {form941ss
                 ? 'Lines 6–7 do not apply to a Form 941-SS original.'
-                : 'Leave off for Guam employers. Guam withholding is corrected on the W-1 / Form 500 track.'}
+                : meta.guam_w1_guidance}
             </span>
           </span>
         </label>

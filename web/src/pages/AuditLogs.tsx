@@ -2,20 +2,11 @@ import { useLocation, useSearchParams } from 'react-router';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactElement } from 'react';
 import { Header } from '@/components/layout/Header';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
-import { AuditChangeLines } from '@/components/audit/AuditChangeLines';
-import { AuditEventDetails } from '@/components/audit/AuditEventDetails';
-import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
+import { ActionMenu } from '@/components/ui/action-menu';
+import { AuditEventList } from '@/components/audit/AuditEventList';
 import { Input } from '@/components/ui/input';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { ApiError, auditLogsApi, usersApi } from '@/services/api';
 import type { AuditLogEntry, AuditWorkerChoice } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
@@ -23,16 +14,10 @@ import { useCompany } from '@/contexts/CompanyContext';
 import type { User } from '@/types';
 import { Button } from '@/components/ui/button';
 import { ArrowDownUp, ChevronDown, ClipboardList, Download, RotateCcw, TriangleAlert } from 'lucide-react';
-import {
-  auditChangeSummary,
-  auditOrigin,
-  displayAuditGroupAction,
-  groupAuditEntries,
-  humanizeAuditKey as humanizeKey,
-} from '@/lib/audit-display';
-import { formatGuamDateTime } from '@/lib/utils';
+import { groupAuditEntries } from '@/lib/audit-display';
 
 type ActivityView = 'important' | 'documents' | 'all';
+const PER_PAGE = 20;
 const ACTIVITY_VIEWS: ActivityView[] = ['important', 'documents', 'all'];
 
 export function AuditLogs(): ReactElement {
@@ -72,7 +57,6 @@ function CompanyActivityHistory(): ReactElement {
   const [workers, setWorkers] = useState<{ companyId: number; choices: AuditWorkerChoice[] } | null>(null);
   const [workersError, setWorkersError] = useState(false);
   const [loadedWorker, setLoadedWorker] = useState<{ companyId: number | undefined; employeeId: number; name: string } | null>(null);
-  const [selectedLogId, setSelectedLogId] = useState<number | null>(null);
   // The page belongs to one visit of one link. When the link changes any way
   // (a filter, Back, the menu link, a pasted link), the list starts again from
   // page 1 instead of adding the new list's page 2 onto the old one.
@@ -126,7 +110,7 @@ function CompanyActivityHistory(): ReactElement {
         from: fromFilter || undefined,
         to: toFilter || undefined,
         page,
-        per_page: 50,
+        per_page: PER_PAGE,
         sort_direction: sortDirection,
         company_id: effectiveCompanyId,
         employee_id: workerFilter,
@@ -144,9 +128,6 @@ function CompanyActivityHistory(): ReactElement {
       });
       setTotalPages(response.meta.total_pages || 1);
       setLoadedTotal({ countKey, count: response.meta.total_count });
-      if (!append) {
-        setSelectedLogId((current) => response.data.find((log) => log.id === current)?.id || null);
-      }
     } catch (err) {
       if (requestId !== latestRequestId.current) return;
 
@@ -259,23 +240,16 @@ function CompanyActivityHistory(): ReactElement {
   };
 
   const groups = useMemo(() => groupAuditEntries(logs), [logs]);
-  const selectedGroup = useMemo(
-    () => groups.find((group) => group.primary.id === selectedLogId) || null,
-    [groups, selectedLogId]
-  );
-  const selectedLog = selectedGroup?.primary || null;
-
   return (
     <div>
       <Header title="Activity history" organizationWide={isAdmin && !companyIdFilter} description="Track who changed what, when it happened, and what changed." />
 
       <div className="p-4 sm:p-6 lg:p-8">
         <Card className="mb-4 p-4">
-          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="mb-4 flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="font-semibold text-neutral-950">{isAdmin && !effectiveCompanyId ? 'Complete activity history' : 'Client activity history'}</p>
-              <p className="text-sm text-neutral-500">
-                {total === null ? 'Recorded actions' : `${total.toLocaleString()} recorded actions`} {effectiveCompanyId ? `for ${shownClientName || 'the selected client'}` : 'across the organization'}
+              <p className="text-sm text-neutral-700" role="status">
+                {total === null ? 'Recorded actions' : `${total.toLocaleString()} recorded ${total === 1 ? 'action' : 'actions'}`} {effectiveCompanyId ? `for ${shownClientName || 'the selected client'}` : 'for the whole firm, every client'}
                 {workerFilter && ` · ${workerName || 'one worker'}`}
               </p>
               {/* Admins start on every client, even while working on one. Say so, and offer the one. */}
@@ -285,43 +259,33 @@ function CompanyActivityHistory(): ReactElement {
                 </Button>
               )}
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Button
-                variant="outline"
-                onClick={() => setFilters({ sort: sortDirection === 'desc' ? 'asc' : undefined })}
-              >
-                <ArrowDownUp className="mr-2 h-4 w-4" />
-                {sortDirection === 'desc' ? 'Newest first' : 'Oldest first'}
-              </Button>
-              <Button variant="outline" onClick={() => void handleExport()} disabled={isExporting}>
-                <Download className="mr-2 h-4 w-4" />
-                {isExporting ? 'Exporting...' : 'Export CSV'}
-              </Button>
-            </div>
+            <ActionMenu menuLabel="More for activity history" items={[
+              { key: 'sort', label: sortDirection === 'desc' ? 'Show oldest first' : 'Show newest first', icon: <ArrowDownUp className="h-4 w-4" aria-hidden="true" />,
+                onSelect: () => setFilters({ sort: sortDirection === 'desc' ? 'asc' : undefined }) },
+              { key: 'export', label: isExporting ? 'Downloading…' : 'Download as a spreadsheet (CSV)', icon: <Download className="h-4 w-4" aria-hidden="true" />,
+                onSelect: () => { if (!isExporting) void handleExport(); } },
+            ]} />
           </div>
           {exportError && (
             <ActionFeedback retryKey={exportErrorFeedbackAttempt} tone="error" message={exportError} />
           )}
-          <fieldset className="mb-4">
-            <legend className="mb-2 text-xs font-bold uppercase tracking-[0.12em] text-neutral-500">Activity view</legend>
-            <div className="grid grid-cols-1 gap-2 rounded-xl bg-neutral-100 p-1 sm:grid-cols-3">
-              {([
-                ['important', isAdmin ? 'Changes & sign-ins' : 'Changes'],
-                ['documents', 'Document access'],
-                ['all', 'All records'],
-              ] as const).map(([value, label]) => (
-                <button
-                  className={`min-h-11 rounded-lg px-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${activityView === value ? 'bg-white text-neutral-950 shadow-sm' : 'text-neutral-600 hover:text-neutral-950'}`}
-                  key={value}
-                  type="button"
-                  aria-pressed={activityView === value}
-                  onClick={() => setFilters({ view: value === 'important' ? undefined : value })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </fieldset>
+          <div role="group" aria-label="What to show" className="mb-4 flex gap-1 overflow-x-auto rounded-xl bg-neutral-100 p-1">
+            {([
+              ['important', isAdmin ? 'Changes & sign-ins' : 'Changes'],
+              ['documents', 'Files opened'],
+              ['all', 'Everything'],
+            ] as const).map(([value, label]) => (
+              <button
+                className={`min-h-11 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:min-h-10 ${activityView === value ? 'bg-white text-neutral-950 shadow-sm' : 'text-neutral-600 hover:text-neutral-950'}`}
+                key={value}
+                type="button"
+                aria-pressed={activityView === value}
+                onClick={() => setFilters({ view: value === 'important' ? undefined : value })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             <div className="space-y-1.5 text-sm font-medium text-neutral-700">
               <label className="block" htmlFor="audit-client-filter">Client</label>
@@ -451,7 +415,7 @@ function CompanyActivityHistory(): ReactElement {
           <div className="flex items-center justify-center py-12">
             <div className="text-center">
               <div className="mx-auto h-8 w-8 animate-spin rounded-full border-b-2 border-primary-600" />
-              <p className="mt-2 text-sm text-gray-500">Loading logs...</p>
+              <p className="mt-2 text-sm text-gray-500">Loading activity…</p>
             </div>
           </div>
         ) : logs.length === 0 ? (
@@ -473,161 +437,25 @@ function CompanyActivityHistory(): ReactElement {
             </Button>
           </Card>
         ) : (
-          <div className="grid gap-6 xl:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]">
-            <Card>
-              <div className="space-y-4 p-4 xl:hidden">
-                {groups.map((group) => (
-                  <MobileRecordCard key={group.key} tone={selectedLogId === group.primary.id ? 'primary' : 'default'}>
-                    <button
-                      className="min-h-11 w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
-                      type="button"
-                      aria-expanded={selectedLogId === group.primary.id}
-                      onClick={() => setSelectedLogId((current) => current === group.primary.id ? null : group.primary.id)}
-                    >
-                      <p className="break-words font-semibold text-neutral-950">{displayAuditGroupAction(group)}</p>
-                      <ChangeSummary log={group.primary} />
-                      <p className="mt-1 break-words text-sm text-neutral-500">
-                        {group.primary.user_name || 'System'} • {formatGuamDateTime(group.primary.created_at)}
-                      </p>
-                      <p className="mt-1 break-words text-sm text-neutral-500">{auditOrigin(group.primary)}</p>
-                      <div className="mt-4 grid grid-cols-2 gap-4">
-                        <MobileField className="min-w-0 break-words" label="About" value={aboutRecord(group.primary)} />
-                        <MobileField className="min-w-0 break-words" label="Client" value={group.primary.company_name || 'Organization-wide'} />
-                      </div>
-                      <span className="mt-4 flex items-center justify-between border-t border-neutral-100 pt-3 text-sm font-semibold text-primary-700">
-                        {selectedLogId === group.primary.id ? 'Hide details' : 'View details'}
-                        <ChevronDown
-                          className={`h-4 w-4 transition-transform ${selectedLogId === group.primary.id ? 'rotate-180' : ''}`}
-                          aria-hidden="true"
-                        />
-                      </span>
-                    </button>
-                    {selectedLogId === group.primary.id && (
-                      <div className="mt-4 border-t border-primary-100 pt-4"><AuditEventDetails group={group} /></div>
-                    )}
-                  </MobileRecordCard>
-                ))}
-              </div>
-              <div className="hidden xl:block">
-                {/* Three columns, wrapping, so nothing is cut off beside the details panel at 1280. */}
-                <Table className="table-fixed">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-44">When and who</TableHead>
-                    <TableHead>What happened</TableHead>
-                    <TableHead className="w-36">Client</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {groups.map((group) => (
-                    <TableRow
-                      key={group.key}
-                      className={`${selectedLogId === group.primary.id ? 'bg-primary-50/70' : ''} cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300`}
-                      aria-selected={selectedLogId === group.primary.id}
-                      tabIndex={0}
-                      onClick={() => setSelectedLogId(group.primary.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          setSelectedLogId(group.primary.id);
-                        }
-                      }}
-                    >
-                      <TableCell className="whitespace-normal! align-top">
-                        <span className="block text-sm text-neutral-900">{formatGuamDateTime(group.primary.created_at)}</span>
-                        <span className="mt-1 block break-words text-sm text-neutral-600">{group.primary.user_name || 'System'}</span>
-                        <span className="mt-1 block break-words text-sm text-neutral-600">{auditOrigin(group.primary)}</span>
-                      </TableCell>
-                      <TableCell className="whitespace-normal! break-words align-top">
-                        <span className="block font-medium text-neutral-900">{displayAuditGroupAction(group)}</span>
-                        <ChangeSummary log={group.primary} />
-                        {!displayAuditGroupAction(group).includes(aboutRecord(group.primary)) && (
-                          <span className="mt-1 block text-sm text-neutral-600">{aboutRecord(group.primary)}</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-normal! break-words align-top text-sm">{group.primary.company_name || 'Organization-wide'}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-                </Table>
-              </div>
+          <Card className="overflow-hidden">
+            <AuditEventList groups={groups} showClient={!effectiveCompanyId} />
+            <div className="flex flex-col items-center gap-2 border-t border-neutral-200 px-4 py-4 text-center">
+              {loadMoreError && <p className="text-sm text-danger-700" role="alert">{loadMoreError}</p>}
+              {total !== null && <p className="text-sm text-neutral-600">Showing {Math.min(logs.length, total).toLocaleString()} of {total.toLocaleString()}</p>}
               {(page < totalPages || loadMoreError) && (
-                <div className="border-t border-neutral-200 px-4 py-4 text-center">
-                  {loadMoreError && <p className="mb-3 text-sm text-danger-700" role="alert">{loadMoreError}</p>}
-                  <Button
-                    className="min-h-11"
-                    variant="outline"
-                    onClick={() => loadMoreError ? void fetchLogs() : setPaging({ filtersKey, page: Math.min(totalPages, page + 1) })}
-                    disabled={isLoadingMore}
-                  >
-                    <ChevronDown className="mr-2 h-4 w-4" aria-hidden="true" />
-                    {isLoadingMore ? 'Loading more activity…' : loadMoreError ? 'Try loading more activity again' : 'Load more activity'}
-                  </Button>
-                </div>
+                <Button
+                  variant="outline"
+                  onClick={() => loadMoreError ? void fetchLogs() : setPaging({ filtersKey, page: Math.min(totalPages, page + 1) })}
+                  disabled={isLoadingMore}
+                >
+                  <ChevronDown className="mr-2 h-4 w-4" aria-hidden="true" />
+                  {isLoadingMore ? 'Loading more…' : loadMoreError ? 'Try again' : `Show ${PER_PAGE} more`}
+                </Button>
               )}
-            </Card>
-
-            <Card className="hidden xl:block">
-              <CardHeader>
-                <CardTitle>{selectedLog ? 'What happened' : 'Details'}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-5">
-                {selectedGroup && selectedLog ? (
-                  <>
-                    <div className="rounded-2xl border border-neutral-200 bg-neutral-50 px-4 py-4">
-                      <p className="text-lg font-semibold text-neutral-900">{displayAuditGroupAction(selectedGroup)}</p>
-                      <p className="mt-1 text-sm text-neutral-500">
-                        {selectedLog.user_name || 'System'} • {formatGuamDateTime(selectedLog.created_at)}
-                      </p>
-                    </div>
-
-                    <DetailList
-                      rows={[
-                        ['Person', selectedLog.user_name || 'System'],
-                        ['About', aboutRecord(selectedLog)],
-                        ['Client', selectedLog.company_name || 'Organization-wide'],
-                        ['From', auditOrigin(selectedLog)],
-                      ]}
-                    />
-
-                    <AuditEventDetails group={selectedGroup} />
-                  </>
-                ) : (
-                  <p className="text-sm text-neutral-500">Choose an entry to see everything recorded about it.</p>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+            </div>
+          </Card>
         )}
       </div>
-    </div>
-  );
-}
-
-const ROW_CHANGE_LIMIT = 4;
-
-function aboutRecord(log: AuditLogEntry): string {
-  return log.display_subject || log.subject_name || humanizeKey(log.record_type || 'General');
-}
-
-function ChangeSummary({ log }: { log: AuditLogEntry }): ReactElement | null {
-  const summary = auditChangeSummary(log);
-  // A pay change and a payroll calculation have their own shorter wording.
-  const hasOwnWording = log.action === 'employee#compensation_changed' || (log.detail_lines?.length ?? 0) > 0;
-  const said = (log.changes?.groups.length ?? 0) + (log.changes?.notes.length ?? 0);
-  if (said > 0 && !(summary && hasOwnWording)) return <AuditChangeLines log={log} limit={ROW_CHANGE_LIMIT} />;
-  return summary ? <span className="mt-1 block break-words text-sm text-neutral-800">{summary}</span> : null;
-}
-
-function DetailList({ rows }: { rows: Array<[string, string]> }) {
-  return (
-    <div className="space-y-3">
-      {rows.map(([label, value]) => (
-        <div key={label} className="flex items-start justify-between gap-4 rounded-xl border border-neutral-200 px-4 py-3">
-          <p className="text-sm font-medium text-neutral-500">{label}</p>
-          <p className="text-right text-sm text-neutral-900">{value}</p>
-        </div>
-      ))}
     </div>
   );
 }

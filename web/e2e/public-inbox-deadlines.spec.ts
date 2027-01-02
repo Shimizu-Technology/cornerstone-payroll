@@ -130,6 +130,7 @@ async function mockPaySchedule(page: Page): Promise<void> {
     const count = Number(new URL(route.request().url()).searchParams.get('count') ?? 6);
     return json(route, { upcoming_paydays: paydays.slice(0, count), firm_ops_enabled: true, reason: null });
   });
+  await page.route(/\/api\/v1\/admin\/pay_schedule_settings\/payday_preview(\?.*)?$/, route => json(route, { current_paydays: [], proposed_paydays: [], reason: null }));
 }
 
 async function mockClient(page: Page, access: 'manager' | 'viewer' = 'manager'): Promise<void> {
@@ -202,6 +203,7 @@ for (const viewport of VIEWPORTS) {
     await mockPaySchedule(page);
     await page.goto('/pay-schedule-settings');
     if (after) {
+      await page.getByRole('button', { name: 'Change schedule or workweek' }).click();
       const files = page.getByLabel('Files due', { exact: true });
       await expect(files).toBeVisible();
       await expect(files.locator('option:checked')).toHaveText('Usual: Friday (4 days before payday is a Sunday)');

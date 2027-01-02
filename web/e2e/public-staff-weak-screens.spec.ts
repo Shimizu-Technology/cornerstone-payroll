@@ -323,7 +323,7 @@ const SCREENS: Screen[] = [
   } },
   { name: 'year-end-records', path: '/companies/1/year-end?year=2026&step=print_and_file', bodies: YEAR_END, open: openRecords, check: async (page) => {
     await expect(seen(page, '1 needs firm details')).toBeVisible();
-    await expect(seen(page, /Missing firm details: contact name, street address\./)).toBeVisible();
+    await expect(seen(page, /need: contact name, street address\./)).toBeVisible();
   } },
   { name: 'paychecks', path: '/companies/1/pay-runs/2/checks', bodies: PAY_RUN, check: async (page) => {
     await expect(button(page, 'More for Jordan Sample')).toBeVisible();

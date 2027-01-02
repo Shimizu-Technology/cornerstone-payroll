@@ -184,7 +184,7 @@ describe('Box12Classifications', () => {
 
     mount();
 
-    const region = screen.getByRole('region', { name: 'Box 12 TP & TT classifications' });
+    const region = screen.getByRole('region', { name: 'Tips and overtime on the W-2 (Box 12 TP and TT)' });
     await within(region).findByText('Sample Worker');
     expect(within(region).getByText(/unresolved preview fallback/)).toBeTruthy();
 
@@ -302,7 +302,7 @@ describe('Box12Classifications', () => {
 
     mount();
 
-    const region = screen.getByRole('region', { name: 'Box 12 TP & TT classifications' });
+    const region = screen.getByRole('region', { name: 'Tips and overtime on the W-2 (Box 12 TP and TT)' });
     await within(region).findByText('Sample Worker');
     expect(within(region).getAllByText('Wage vs tip correction needed').length).toBeGreaterThanOrEqual(1);
     expect(within(region).getByText('Box 14b gap')).toBeTruthy();
@@ -388,7 +388,7 @@ describe('Box12Classifications', () => {
 
     mount();
 
-    const region = screen.getByRole('region', { name: 'Box 12 TP & TT classifications' });
+    const region = screen.getByRole('region', { name: 'Tips and overtime on the W-2 (Box 12 TP and TT)' });
     await within(region).findByText('Sample Worker');
     expect(within(region).getByText(/Remove check-level reviews first to classify at the balance level/i)).toBeTruthy();
     expect(within(region).getByText(/Invalidated check-level reviews \(1\) — remove to review full bridge balance/i)).toBeTruthy();

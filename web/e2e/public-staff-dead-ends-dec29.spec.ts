@@ -275,16 +275,16 @@ for (const viewport of VIEWPORTS) {
     check(report.problems).toEqual([]);
     if (width === 1280) {
       const person = page.getByRole('rowgroup', { name: 'Riley Example' });
-      await check(person.getByRole('row').first()).toHaveCSS('border-bottom-width', '0px');
-      await check(person.getByRole('row').nth(1)).toHaveCSS('border-top-width', '0px');
+      // One row for each person, with the actions at its right.
+      await check(person.getByRole('row')).toHaveCount(1);
+      await check(person.getByRole('group', { name: 'Actions for Riley Example' })).toBeVisible();
     }
     await shot(page, 'users-access', width, true);
     if (width === 1280 && PREFIX !== 'before-') {
       const person = page.getByRole('rowgroup', { name: 'Riley Example' });
       await person.getByRole('button', { name: 'Edit', exact: true }).click();
-      await expect(page.getByRole('dialog', { name: 'Edit access for Riley Example' }).getByText('Payroll clients for')).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Edit access for Riley Example' }).getByText('Clients Riley Example can see')).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(person.getByRole('row').nth(1)).toHaveCSS('border-bottom-width', '0px');
     }
   });
 }

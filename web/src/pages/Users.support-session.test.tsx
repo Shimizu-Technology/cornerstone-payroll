@@ -53,7 +53,7 @@ beforeEach(() => {
 });
 
 const changeButtons = () => [
-  ...screen.queryAllByRole('button', { name: 'Invite User' }),
+  ...screen.queryAllByRole('button', { name: 'Invite user' }),
   ...screen.queryAllByRole('button', { name: 'Edit' }),
   ...screen.queryAllByRole('button', { name: /^Resend/ }),
   ...screen.queryAllByRole('button', { name: /^(Activate|Deactivate)$/ }),
@@ -78,7 +78,7 @@ describe('Users & access during Sign in as', () => {
 
     expect((await screen.findAllByText('Sam Pending')).length).toBeGreaterThan(0);
     expect(screen.queryByText(SUPPORT_SESSION_ACCESS_NOTE)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Invite User' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Invite user' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Edit' }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('button', { name: /^Resend/ }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('button', { name: /^Delete user/ }).length).toBeGreaterThan(0);

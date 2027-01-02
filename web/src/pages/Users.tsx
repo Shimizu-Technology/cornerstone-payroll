@@ -17,6 +17,7 @@ import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { Select } from '@/components/ui/select';
 import {
   Table,
@@ -49,6 +50,43 @@ import {
   type AssignmentOption,
 } from '@/lib/user-company-access';
 
+/** Roles that see every client, so nobody has to guess from an empty client list. */
+const EVERY_CLIENT_ROLES: UserRole[] = ['super_admin', 'org_admin', 'admin'];
+
+type PeopleFilter = 'all' | 'firm' | 'client' | 'employee';
+const PEOPLE_FILTERS: { key: PeopleFilter; label: string }[] = [
+  { key: 'all', label: 'Everyone' },
+  { key: 'firm', label: 'Your firm' },
+  { key: 'client', label: 'Client logins' },
+  { key: 'employee', label: 'Employee app' },
+];
+
+function peopleGroup(user: User): PeopleFilter {
+  if (user.role === 'client') return 'client';
+  return user.role === 'portal_employee' || user.role === 'employee' ? 'employee' : 'firm';
+}
+
+/** An email that wraps after the @, never in the middle of a word it could keep whole. */
+function EmailText({ email }: { email?: string | null }) {
+  if (!email) return null;
+  const at = email.lastIndexOf('@');
+  return at < 1 ? <>{email}</> : <>{email.slice(0, at + 1)}<wbr />{email.slice(at + 1)}</>;
+}
+
+const COMPANY_PILL = 'inline-flex items-center rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700 [overflow-wrap:anywhere]';
+
+function TaxStaffPill({ grant }: { grant: NonNullable<User['active_tax_staff_access_grant']> }) {
+  return (
+    <span className="inline-flex items-center rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700">
+      Tax staff: {grant.tax_role === 'admin' ? 'Admin' : 'Employee'}
+      {grant.tax_user_id ? ` · Tax User ID #${grant.tax_user_id}` : ''}
+    </span>
+  );
+}
+
+/** Enough clients that finding one by eye is slow. */
+const SEARCHABLE_CLIENTS = 8;
+
 const PRIVILEGED_ROLES: UserRole[] = ['super_admin', 'org_admin'];
 
 const allRoleOptions: RoleOption[] = [
@@ -57,7 +95,7 @@ const allRoleOptions: RoleOption[] = [
   { value: 'admin', label: 'Organization Admin (legacy)', scope: 'Every client in their organization', can: 'Same access as Organization Admin, except employee readiness overrides which require Organization Admin or Super Admin.', cannot: 'Legacy role name retained for existing accounts; use Organization Admin for new invitations.', assignment: 'Automatically receives all organization clients.', legacy: true },
   { value: 'manager', label: 'Manager', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees, verify client employee changes, configure client settings, and manage the shared printer-profile library.', cannot: 'Cannot manage users, organization tax configuration, employee readiness overrides, or organization-wide audit history.', assignment: 'At least one payroll client should be assigned.' },
   { value: 'accountant', label: 'Accountant', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees and payroll fields, view employee verification queues and assigned-client history, and create, select, or copy printer profiles.', cannot: 'Client management (including verifying client employee changes) is off by default. An administrator can grant it separately for each assigned client. This never grants Users, employee readiness overrides, source credentials, firm-wide settings, or another person’s printer-profile access.', assignment: 'At least one payroll client should be assigned.' },
-  { value: 'client', label: 'Client Portal User', scope: 'Only assigned client portal workspaces', can: 'As a Client manager: add, edit, terminate, and rehire employees (directly in client-managed mode, where incomplete setup blocks pay unless an Organization Admin overrides it and Cornerstone verifies afterwards), upload documents, review payroll and reports, and submit approvals or change requests. A Client viewer can only view.', cannot: 'Cannot enter the internal payroll workspace, print checks, override incomplete setup, or see firm-wide settings and audit history.', assignment: 'Assign only the client companies this person represents.' },
+  { value: 'client', label: 'Client', scope: 'Only the client portal of the companies you pick', can: 'With “Can make changes”: add, edit, terminate and rehire employees (straight away when the client keeps its own employee list; otherwise your firm approves first), upload documents, review payroll and reports, and approve payroll or ask for changes. With “Can only look”: see the same pages, change nothing.', cannot: 'Cannot open the firm’s payroll pages, print checks, pay someone whose setup isn’t finished, or see firm settings and activity history.', assignment: 'Pick only the companies this person works for.' },
   { value: 'tax_only', label: 'Tax-Only Staff', scope: 'Cornerstone Tax staff entrance only', can: 'Sign in at the Cornerstone Tax staff entrance with two-step sign-in (MFA) using an explicit Tax staff access grant.', cannot: 'Cannot open the Payroll console, access any payroll client company, view employee records, or see pay data.', assignment: 'No payroll client assignment allowed.' },
   { value: 'website_editor', label: 'Website Editor', scope: 'Assigned company websites', can: 'Edit pages, publish and read inquiries.', cannot: 'Cannot open payroll, HR, timekeeping or tax workspaces.', assignment: 'Choose companies with Website access.' },
   { value: 'time_supervisor', label: 'Time Supervisor', scope: 'Team time in assigned review groups at assigned companies', can: 'Review, correct and approve team shifts and decide leave requests in the review groups an Organization Admin assigns, and open their own employee view with the same sign-in.', cannot: 'Cannot see pay, pay statements, identity or tax details, run payroll, change settings or the weekly schedule, decide their own shifts or leave, or open other companies.', assignment: 'Invite from a company’s Roles & access page.', separateInvite: true },
@@ -93,22 +131,22 @@ function accountRoleLabel(role: UserRole): string {
 }
 
 const clientAccessOptions: { value: ClientAccessLevel; label: string; hint: string }[] = [
-  { value: 'manager', label: 'Client manager', hint: 'Full client portal access: add and edit employees (sent to Cornerstone for approval first, or saved directly in client-managed mode, which also lets them terminate and rehire), approve payroll, upload documents, send messages and invite employees.' },
-  { value: 'viewer', label: 'Client viewer', hint: 'View only: sees payroll, employees, reports and documents, and can send messages. Can’t change anything.' },
+  { value: 'manager', label: 'Can make changes', hint: 'Adds and edits employees, approves payroll, uploads documents, sends messages and invites employees. Employee changes wait for your firm’s approval unless this client keeps its own employee list.' },
+  { value: 'viewer', label: 'Can only look', hint: 'Sees payroll, employees, reports and documents, and can send messages. Can’t change anything.' },
 ];
 
 function clientAccessLabel(level: ClientAccessLevel | null | undefined): string {
-  return clientAccessOptions.find((option) => option.value === (level ?? 'manager'))?.label ?? 'Client manager';
+  return clientAccessOptions.find((option) => option.value === (level ?? 'manager'))?.label ?? 'Can make changes';
 }
 
 function userRoleLabel(user: User): string {
-  return user.role === 'client' ? `${accountRoleLabel(user.role)} · ${clientAccessLabel(user.client_access_level)}` : accountRoleLabel(user.role);
+  return user.role === 'client' ? `${accountRoleLabel(user.role)} · ${clientAccessLabel(user.client_access_level).toLowerCase()}` : accountRoleLabel(user.role);
 }
 
 function ClientAccessField({ value, onChange, disabled }: { value: ClientAccessLevel; onChange: (level: ClientAccessLevel) => void; disabled?: boolean }) {
   return (
     <div className="space-y-1">
-      <Select label="Client access" value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as ClientAccessLevel)}>
+      <Select label="What they can do" value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as ClientAccessLevel)}>
         {clientAccessOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </Select>
       <p className="text-xs text-neutral-600">{clientAccessOptions.find((option) => option.value === value)?.hint}</p>
@@ -135,7 +173,7 @@ function TaxRoleField({ value, onChange, disabled }: { value: TaxStaffRole; onCh
 type InviteFieldErrors = { email?: string; clients?: string; taxUserId?: string };
 const INVALID_EMAIL_MESSAGE = 'Enter a full email address, like name@example.com.';
 const DEMO_INVITE_NOTE = 'This person will see demo data and get emails from the demo.';
-const CLIENT_REQUIRED_MESSAGE = 'Choose at least one client for a client portal user.';
+const CLIENT_REQUIRED_MESSAGE = 'Choose at least one company for this client login.';
 const TAX_USER_ID_REQUIRED_MESSAGE = 'Enter a valid positive Tax User ID from Cornerstone Tax.';
 const TAX_USER_ID_HELPER_TEXT = 'Copy the Tax User ID from Cornerstone Tax → Admin → Users.';
 
@@ -223,6 +261,9 @@ export function Users() {
   const roleGuideOptions = roleOptions.filter((role) => !role.legacy && !role.separateInvite);
 
   const [users, setUsers] = useState<User[]>([]);
+  const [peopleSearch, setPeopleSearch] = useState('');
+  const [peopleFilter, setPeopleFilter] = useState<PeopleFilter>('all');
+  const [clientSearch, setClientSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setErrorMessage, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   // Next steps offered beside a refused action, such as Move for a login whose practice copy closed.
@@ -400,6 +441,7 @@ export function Users() {
   // --- New user form ---
   const handleStartAddNew = async () => {
     setIsAddingNew(true);
+    setClientSearch('');
     setNewError(null);
     setNewFieldErrors({});
     setNewEmailExisting(null);
@@ -472,6 +514,9 @@ export function Users() {
       }
 
       handleCancelAddNew();
+      // A search or filter could leave the new person out of the list.
+      setPeopleSearch('');
+      setPeopleFilter('all');
       await fetchUsers();
     } catch (err) {
       if (isReverificationCancelledError(err)) {
@@ -512,9 +557,10 @@ export function Users() {
   // --- Edit user ---
   const handleStartEdit = (user: User, opener: HTMLButtonElement): void => {
     editOpener.current = opener;
+    setClientSearch('');
     const activeGrant = user.active_tax_staff_access_grant ?? null;
     setEditingId(user.id);
-    setEditName(user.name);
+    setEditName(user.name ?? '');
     setEditRole(user.role);
     setEditClientAccess(user.client_access_level ?? 'manager');
     setEditOpenedAccess(user.client_access_level ?? 'manager');
@@ -769,36 +815,34 @@ export function Users() {
       const assigned = user.assigned_companies ?? [];
       const home = availableCompanies.find(company => company.id === user.company_id);
       const names = [...new Set([...assigned.map(company => company.name), ...(home ? [home.name] : [])])];
-      return names.length ? <p className="mt-2 break-words text-sm text-neutral-700">{names.join(', ')}</p> : null;
+      return names.length ? <div className="mt-1 flex flex-wrap gap-1.5">{names.map(name => <span key={name} className={COMPANY_PILL}>{name}</span>)}</div> : null;
+    }
+    if (EVERY_CLIENT_ROLES.includes(user.role)) {
+      return <div className="mt-1 flex flex-wrap gap-1.5"><span className={COMPANY_PILL}>All clients</span>{user.active_tax_staff_access_grant && <TaxStaffPill grant={user.active_tax_staff_access_grant} />}</div>;
     }
     const assignedCompanies = assignedCompaniesForUser(user);
     const activeTaxGrant = user.active_tax_staff_access_grant;
     if (assignedCompanies.length === 0 && !activeTaxGrant) {
       return needsClientAssignment(user.role) ? (
-        <p className="mt-1 text-xs text-neutral-600">No assigned payroll clients</p>
+        <p className="mt-1 text-xs text-neutral-600">No clients picked</p>
       ) : null;
     }
 
     return (
       <div className="mt-1 space-y-1">
         <div className="flex flex-wrap gap-1.5">
-          {activeTaxGrant && (
-            <span className="inline-flex items-center rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700">
-              Tax staff: {activeTaxGrant.tax_role === 'admin' ? 'Admin' : 'Employee'}
-              {activeTaxGrant.tax_user_id ? ` · Tax User ID #${activeTaxGrant.tax_user_id}` : ''}
-            </span>
-          )}
+          {activeTaxGrant && <TaxStaffPill grant={activeTaxGrant} />}
           {assignedCompanies.map((company) => (
             <span
               key={company.id}
-              className="inline-flex items-center rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 [overflow-wrap:anywhere]"
+              className={COMPANY_PILL}
             >
               {company.name}{company.test_workspace ? user.role === 'client' ? ' · Practice copy only' : ` · ${company.workspace_access_level?.replace('_', ' ') || 'operator'}` : ''}
             </span>
           ))}
         </div>
         {assignedCompanies.length === 0 && needsClientAssignment(user.role) && (
-          <p className="text-xs text-neutral-600">No assigned payroll clients</p>
+          <p className="text-xs text-neutral-600">No clients picked</p>
         )}
       </div>
     );
@@ -922,25 +966,36 @@ export function Users() {
     }
 
     if (isLoadingCompanies && availableCompanies.length === 0) {
-      return <p className="text-sm text-neutral-500">Loading payroll clients...</p>;
+      return <p className="text-sm text-neutral-500">Loading clients…</p>;
     }
 
     const groups = groupAssignmentCompanies(availableCompanies, role, selectedIds);
     if (groups.production.length + groups.practice.length + groups.unavailable.length === 0) {
-      return <p className="text-sm text-neutral-500">No payroll clients available.</p>;
+      return <p className="text-sm text-neutral-500">No clients yet.</p>;
     }
+    const total = groups.production.length + groups.practice.length + groups.unavailable.length;
+    const query = total > SEARCHABLE_CLIENTS ? clientSearch.trim().toLowerCase() : '';
+    const matching = (options: AssignmentOption[]) => query ? options.filter(({ company }) => company.name.toLowerCase().includes(query)) : options;
+    const production = matching(groups.production);
+    const practice = matching(groups.practice);
+    const unavailable = matching(groups.unavailable);
+    const nothingFound = query !== '' && production.length + practice.length + unavailable.length === 0;
     const grid = singleColumn ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3';
     const refreshing = isLoadingCompanies && availableCompanies.length > 0;
 
     return (
       <div className="space-y-4" aria-busy={refreshing || undefined}>
-        {groups.production.length > 0 && (
+        {total > SEARCHABLE_CLIENTS && <div>
+          <Input type="search" label="Find a client" value={clientSearch} onChange={event => setClientSearch(event.target.value)} className="min-h-11" />
+          <p aria-live="polite" className="mt-1 text-xs text-neutral-600">{nothingFound ? `No client matches “${clientSearch.trim()}”.` : query ? 'Clients you already picked stay picked while you search.' : ''}</p>
+        </div>}
+        {production.length > 0 && (
           <section>
             <h4 className="mb-2 text-xs font-bold text-neutral-600">Clients</h4>
-            <div className={grid}>{groups.production.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
+            <div className={grid}>{production.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
           </section>
         )}
-        {role !== 'website_editor' && <section>
+        {role !== 'website_editor' && (!query || practice.length > 0) && <section>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-bold text-neutral-600">Practice copies</h4>
             <div className="flex items-center gap-2">
@@ -956,22 +1011,22 @@ export function Users() {
               For practice, use a separate email and choose one practice copy. This login cannot access real clients and is deactivated when the copy is archived or expires.
             </p>
           )}
-          {groups.practice.length > 0 ? (
-            <div className={grid}>{groups.practice.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
+          {practice.length > 0 ? (
+            <div className={grid}>{practice.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
           ) : (
             <p className="text-xs text-neutral-500">
               {role === 'client' ? 'No ready practice copies. Make one from Client Management.' : 'No open test workspaces.'}
             </p>
           )}
         </section>}
-        {groups.unavailable.length > 0 && (
+        {unavailable.length > 0 && (
           <details className="group">
             <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-semibold text-neutral-600 marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
               <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-              Archived, expired or read-only ({groups.unavailable.length})
+              Archived, expired or read-only ({unavailable.length})
             </summary>
             <p className="mb-2 mt-2 text-xs text-neutral-500">These can’t take new access.</p>
-            <div className={grid}>{groups.unavailable.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
+            <div className={grid}>{unavailable.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
           </details>
         )}
         {summaryLabel && (
@@ -992,11 +1047,11 @@ export function Users() {
           Resend
         </Button>
       )}
-      <details data-user-more className="group col-span-2 open:basis-full" onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
+      <details data-user-more className="group open:col-span-2 sm:open:basis-full" onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.preventDefault(); event.currentTarget.removeAttribute('open'); event.currentTarget.querySelector('summary')?.focus(); } }}>
         <summary aria-label={`More actions for ${user.name}`} className="inline-flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-medium text-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 sm:min-h-9 sm:w-auto [&::-webkit-details-marker]:hidden">
           <MoreHorizontal className="h-4 w-4" aria-hidden="true" />More
         </summary>
-        <div className="mt-2 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+        <div className="mt-2 grid grid-cols-1 gap-2">
           <Button size="sm" variant="outline" onClick={event => { activityOpener.current = event.currentTarget; setActivityUser(user); }}><Activity className="mr-1 h-4 w-4" />Activity</Button>
           {managementAction(user)}
           {recoveryAction(user)}
@@ -1017,17 +1072,24 @@ export function Users() {
     </>
   );
 
+  const searchedUsers = users.filter((user) => {
+    const words = peopleSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const text = [user.name, user.email, userRoleLabel(user), ...(user.assigned_companies ?? []).map(company => company.name)].join(' ').toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+  const shownUsers = searchedUsers.filter((user) => peopleFilter === 'all' || peopleGroup(user) === peopleFilter);
+
   return (
     <div>
       <Header
         title="Users & access"
         organizationWide
-        description="Manage staff accounts, roles, and payroll client access"
+        description="Who can sign in, what they can do, and which clients they see"
         actions={
           !isAddingNew && !supportSession && (
             <Button onClick={handleStartAddNew}>
               <Plus className="w-4 h-4 mr-2" />
-              Invite User
+              Invite user
             </Button>
           )
         }
@@ -1035,11 +1097,6 @@ export function Users() {
 
       <div className="p-4 sm:p-6 lg:p-8">
         {supportSession && <SupportSessionNote className="mb-4" />}
-        <RoleGuide roles={roleGuideOptions} />
-        {!supportSession && (currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
-          <PhoneNumberLookupCard users={users} onResetTwoStep={setTwoStepUser} />
-        )}
-
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>
             <div className="space-y-2">
@@ -1077,9 +1134,9 @@ export function Users() {
         {/* Invite New User Form */}
         {isAddingNew && (
           <Card className="mb-6 p-5">
-            <h3 className="text-sm font-semibold text-neutral-900 mb-1">Invite New User</h3>
+            <h3 className="text-sm font-semibold text-neutral-900 mb-1">Invite a user</h3>
             <p className="text-xs text-neutral-600 mb-4">
-              Create a pending account and request an invitation email. Their name will update from their profile when they accept.
+              They get an email with a link to set up their sign-in.
             </p>
             {newError && (
               <ActionFeedback retryKey={newErrorFeedbackAttempt} tone="error" message={newError}><p className="text-sm text-danger-600">{newError}</p></ActionFeedback>
@@ -1092,7 +1149,7 @@ export function Users() {
                   onBlur={() => setNewEmail((value) => cleanEmailInput(value))}
                   onChange={(e) => { setNewEmail(e.target.value); setNewEmailExisting(null); setNewFieldErrors((current) => ({ ...current, email: undefined })); }} />
                 {newEmailExisting && newFieldErrors.email && (
-                  <button type="button" onClick={() => { setPersonInView(newEmailExisting.id); setPersonInViewName(newEmailExisting.name || newEmailExisting.email); setPersonMissing(null); setPersonScrollRequest((count) => count + 1); }}
+                  <button type="button" onClick={() => { setPeopleSearch(''); setPeopleFilter('all'); setPersonInView(newEmailExisting.id); setPersonInViewName(newEmailExisting.name || newEmailExisting.email); setPersonMissing(null); setPersonScrollRequest((count) => count + 1); }}
                     className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">
                     Show {newEmailExisting.name || newEmailExisting.email} in the list
                   </button>
@@ -1135,7 +1192,7 @@ export function Users() {
             {needsClientAssignment(newRole) && (
               <div className="mt-4 pt-4 border-t border-neutral-200">
                 <p id={inviteClientsId} tabIndex={-1} className="text-sm font-medium text-neutral-700 mb-2">
-                  {newRole === 'website_editor' ? 'Assign company websites' : 'Assign Payroll Clients'}
+                  {newRole === 'website_editor' ? 'Which company websites?' : 'Which clients can they see?'}
                   <span className="text-xs font-normal text-neutral-600 ml-2">
                     {newRole === 'client' || newRole === 'website_editor' ? '(choose at least one)' : '(can also be changed later)'}
                   </span>
@@ -1159,7 +1216,7 @@ export function Users() {
             <div className="mt-4 flex gap-2">
               <Button onClick={handleAddNew} disabled={isSavingNew}>
                 <Mail className="w-4 h-4 mr-2" />
-                {isSavingNew ? 'Sending...' : 'Send Invitation'}
+                {isSavingNew ? 'Sending…' : 'Send invitation'}
               </Button>
               <Button variant="ghost" onClick={handleCancelAddNew} disabled={isSavingNew}>Cancel</Button>
             </div>
@@ -1177,8 +1234,23 @@ export function Users() {
           </div>
         ) : (
           <>
+            <div className="mb-4 space-y-3">
+              <div className="max-w-md">
+                <Input type="search" label="Find a person" value={peopleSearch} onChange={event => setPeopleSearch(event.target.value)} className="min-h-11" />
+              </div>
+              <FilterChipRow ariaLabel="Show" onPage>
+                {PEOPLE_FILTERS.map(({ key, label }) => (
+                  <FilterChip key={key} label={label} active={peopleFilter === key} onClick={() => setPeopleFilter(key)}
+                    count={searchedUsers.filter(user => key === 'all' || peopleGroup(user) === key).length} />
+                ))}
+              </FilterChipRow>
+            </div>
+            {shownUsers.length === 0 && <p role={peopleSearch.trim() ? 'status' : undefined} className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">
+              {peopleSearch.trim() ? `Nobody here matches “${peopleSearch.trim()}”.` : 'Nobody here yet.'}{' '}
+              {(peopleSearch.trim() || peopleFilter !== 'all') && <button type="button" className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4" onClick={() => { setPeopleSearch(''); setPeopleFilter('all'); }}>Show everyone</button>}
+            </p>}
             <div className="space-y-3 sm:hidden">
-              {users.map((user) => (
+              {shownUsers.map((user) => (
                 <div key={user.id} id={`user-card-${user.id}`} tabIndex={-1} className={personInView === user.id ? 'rounded-2xl outline-none ring-2 ring-primary-500' : 'outline-none'}>
                 <MobileRecordCard>
                   <div className="flex items-start gap-3">
@@ -1192,7 +1264,7 @@ export function Users() {
                             {user.name}
                             {user.platform_owner && <OwnerBadge />}
                           </p>
-                          <p className="break-all text-sm text-neutral-500">{user.email}</p>
+                          <p className="text-sm text-neutral-600 [overflow-wrap:anywhere]"><EmailText email={user.email} /></p>
                         </div>
                         <StatusBadges user={user} />
                       </div>
@@ -1208,28 +1280,28 @@ export function Users() {
                 </div>
               ))}
             </div>
-            <Card className="hidden sm:block">
+            {shownUsers.length > 0 && <Card className="hidden sm:block">
               <Table className="[&_td]:px-4 [&_th]:px-4">
                 <TableHeader>
                 <TableRow>
-                  <TableHead>User</TableHead>
-                  <TableHead>Role</TableHead>
+                  <TableHead>Person</TableHead>
+                  <TableHead>Role and clients</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Last Active</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
-                {/* One row group per person: their details, then their actions on a full-width line. */}
-                {users.map((user) => (
+                {/* One row group per person, named for screen readers. More opens inside its own column, so nothing is cut off at 1280. */}
+                {shownUsers.map((user) => (
                   <TableBody key={user.id} aria-label={user.name} className="divide-y-0 border-b border-neutral-200 last:border-b-0">
                     <TableRow id={`user-row-${user.id}`} tabIndex={-1} className={`border-b-0 ${personInView === user.id ? 'bg-primary-50 outline-none ring-2 ring-inset ring-primary-500' : 'outline-none'}`}>
-                      <TableCell className="min-w-[11rem] whitespace-normal">
+                      <TableCell className="min-w-[11rem] whitespace-normal! align-top">
                         <span className="flex flex-wrap items-center gap-2 font-medium text-neutral-900">
                           {user.name}
                           {user.platform_owner && <OwnerBadge />}
                         </span>
-                        <span className="mt-0.5 block break-all text-xs text-neutral-600">{user.email}</span>
+                        <span className="mt-0.5 block text-xs text-neutral-600 [overflow-wrap:anywhere]"><EmailText email={user.email} /></span>
                       </TableCell>
-                      <TableCell className="min-w-[10rem] whitespace-normal">
+                      <TableCell className="min-w-[10rem] whitespace-normal! align-top">
                         <div>
                           <span className="inline-flex items-center gap-1.5">
                             {userRoleLabel(user)}
@@ -1237,30 +1309,31 @@ export function Users() {
                           {renderAssignedCompanies(user)}
                         </div>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-normal! align-top">
                         <StatusBadges user={user} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-neutral-600">
-                        {user.last_active_at ? (
-                          <time dateTime={user.last_active_at} title={formatGuamDateTime(user.last_active_at)}>
+                        <span className="mt-1 block text-xs text-neutral-600">
+                          {user.last_active_at ? <>Last here <time dateTime={user.last_active_at} title={formatGuamDateTime(user.last_active_at)}>
                             {formatGuamDateTime(user.last_active_at, { second: undefined })}
-                          </time>
-                        ) : 'Not signed in yet'}
+                          </time></> : 'Not signed in yet'}
+                        </span>
+                      </TableCell>
+                      <TableCell className="w-[17rem] whitespace-normal! align-top">
+                        <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap items-start justify-end gap-2">{userActions(user)}</div>
                       </TableCell>
                     </TableRow>
-                    {/* Actions get the row's full width, so an opened More isn't cut off at 1280. */}
-                    <TableRow className={personInView === user.id ? 'bg-primary-50' : 'hover:bg-transparent'}>
-                      <TableCell colSpan={4} className="whitespace-normal pt-0">
-                        <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap items-start gap-2">{userActions(user)}</div>
-                      </TableCell>
-                    </TableRow>
-
                   </TableBody>
                 ))}
               </Table>
-            </Card>
+            </Card>}
           </>
         )}
+
+        <div className="mt-6">
+          <RoleGuide roles={roleGuideOptions} />
+          {!supportSession && (currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
+            <PhoneNumberLookupCard users={users} onResetTwoStep={setTwoStepUser} />
+          )}
+        </div>
       </div>
       {editingUser && (
         <Dialog open returnFocusRef={editOpener} onOpenChange={open => { if (!open && !isSavingEdit) handleCancelEdit(); }}>
@@ -1280,7 +1353,7 @@ export function Users() {
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="min-w-0 break-words text-sm font-medium text-neutral-700">
-                      Payroll clients for <strong>{editName || editingUser.name}</strong>
+                      Clients <strong>{editName || editingUser.name}</strong> can see
                     </p>
                     <span className="text-xs text-neutral-600">{editClientIds.length} selected</span>
                   </div>
@@ -1288,7 +1361,7 @@ export function Users() {
                 </>
               ) : (
                 <p className="rounded-xl bg-neutral-50 p-3 text-sm text-neutral-500">
-                  This role does not use payroll client assignments. Saving will clear any existing client assignments.
+                  {EVERY_CLIENT_ROLES.includes(editRole) ? 'This role sees every client, so there’s nothing to pick.' : 'This role doesn’t use a list of clients.'} Saving clears any clients picked before.
                 </p>
               )}
             </div>

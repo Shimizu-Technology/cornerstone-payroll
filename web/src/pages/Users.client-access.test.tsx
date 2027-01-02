@@ -66,19 +66,19 @@ describe('Client access level', () => {
     apiMocks.users.create.mockResolvedValue({ data: { id: 9 }, invitation_delivery_status: 'queued', invitation_sent: false });
     const user = userEvent.setup();
     render(<Users />);
-    await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+    await user.click(await screen.findByRole('button', { name: 'Invite user' }));
 
-    expect(screen.queryByRole('combobox', { name: 'Client access' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'What they can do' })).toBeNull();
     await user.type(screen.getByLabelText('Email address'), 'viewer.new@example.test');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
-    const access = screen.getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement;
+    const access = screen.getByRole('combobox', { name: 'What they can do' }) as HTMLSelectElement;
     expect(access.value).toBe('manager');
-    expect(within(access).getAllByRole('option').map((option) => option.textContent)).toEqual(['Client manager', 'Client viewer']);
+    expect(within(access).getAllByRole('option').map((option) => option.textContent)).toEqual(['Can make changes', 'Can only look']);
 
     await user.selectOptions(access, 'viewer');
-    expect(screen.getByText(/View only: sees payroll, employees, reports and documents, and can send messages\. Can’t change anything\./)).toBeTruthy();
+    expect(screen.getByText(/Sees payroll, employees, reports and documents, and can send messages\. Can’t change anything\./)).toBeTruthy();
     await user.click(await screen.findByRole('checkbox', { name: /Sample Bakery/ }));
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await waitFor(() => expect(apiMocks.users.create).toHaveBeenCalledExactlyOnceWith({
       email: 'viewer.new@example.test', name: 'viewer.new', role: 'client', client_access_level: 'viewer', company_ids: [1],
     }));
@@ -90,14 +90,14 @@ describe('Client access level', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    expect((await screen.findAllByText('Client Portal User · Client viewer')).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Client Portal User · Client manager').length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('Client · can only look')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Client · can make changes').length).toBeGreaterThan(0);
 
     // The desktop table row (the mobile cards render alongside it in tests).
     const row = screen.getByRole('rowgroup', { name: 'Sample Viewer' });
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
     const editor = within(screen.getByRole('dialog', { name: 'Edit access for Sample Viewer' }));
-    const access = editor.getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement;
+    const access = editor.getByRole('combobox', { name: 'What they can do' }) as HTMLSelectElement;
     expect(access.value).toBe('viewer');
     await user.selectOptions(access, 'manager');
     const save = editor.getByRole('button', { name: 'Save' });
@@ -116,7 +116,7 @@ describe('Client access level', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await screen.findAllByText('Client Portal User · Client viewer');
+    await screen.findAllByText('Client · can only look');
     const row = screen.getByRole('rowgroup', { name: 'Sample Viewer' });
     await user.click(within(row).getByRole('button', { name: 'Edit' }));
     const editor = within(screen.getByRole('dialog', { name: 'Edit access for Sample Viewer' }));
@@ -145,13 +145,13 @@ describe('Client access level', () => {
     const user = userEvent.setup();
     render(<Users />);
 
-    await screen.findAllByText('Client Portal User · Client viewer');
+    await screen.findAllByText('Client · can only look');
     const pendingRow = within(screen.getByRole('rowgroup', { name: 'Pending Person' }));
     await user.click(pendingRow.getByRole('button', { name: /Resend/ }));
     const viewerRow = within(screen.getByRole('rowgroup', { name: 'Sample Viewer' }));
     await user.click(viewerRow.getByRole('button', { name: 'Edit' }));
     const editor = within(screen.getByRole('dialog', { name: 'Edit access for Sample Viewer' }));
-    expect((editor.getByRole('combobox', { name: 'Client access' }) as HTMLSelectElement).value).toBe('viewer');
+    expect((editor.getByRole('combobox', { name: 'What they can do' }) as HTMLSelectElement).value).toBe('viewer');
 
     // The resend started before Edit. Its response refreshes the list mid-edit.
     finishResend();
@@ -175,7 +175,8 @@ it('labels employee app logins and shows their business when the list can identi
     { ...viewer, id: 41, role: 'portal_employee', name: 'Kai Example', company_id: 99, assigned_companies: [] },
   ] });
   render(<Users />);
-  expect(await screen.findAllByText('Employee app')).toHaveLength(4);
+  // Two logins, each on a phone card and a table row, and the filter that shows only them.
+  expect(await screen.findAllByText('Employee app')).toHaveLength(5);
   expect(await screen.findAllByText('Sample Bakery')).toHaveLength(2);
   expect(screen.queryByText('Portal Employee')).toBeNull();
 });

@@ -246,13 +246,13 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     // Each setting's layer, inherited value and Reset describe version 3, not today's version 2.
     const meta = (key: string) => within(document.querySelector<HTMLElement>(`[data-setting-meta="${key}"]`)!);
     expect(meta('tips.default').getByText('Firm default')).toBeTruthy();
-    expect(meta('tips.default').queryByText('Client override')).toBeNull();
-    expect(meta('employee_portal.former_access_years').getByText('Client override')).toBeTruthy();
+    expect(meta('tips.default').queryByText('Client’s own setting')).toBeNull();
+    expect(meta('employee_portal.former_access_years').getByText('Client’s own setting')).toBeTruthy();
     expect(meta('employee_portal.former_access_years').getByText(/Inherited value: 6 years\./)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Reset Former employee portal access window (years) to inherited' }));
     const reset = screen.getByRole('dialog', { name: 'Reset Former employee portal access window (years) to inherited?' });
     // “Now” is version 3’s own value, not today’s 5 years from the firm.
-    expect(within(reset).getAllByRole('cell')[0].textContent).toBe('4 yearsClient override');
+    expect(within(reset).getAllByRole('cell')[0].textContent).toBe('4 yearsClient’s own setting');
     await user.click(within(reset).getByRole('button', { name: 'Cancel' }));
 
     fireEvent.change(field('Former employee portal access window (years)'), { target: { value: '8' } });
@@ -316,19 +316,19 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     ] } });
     vi.mocked(operatingProfileApi.get).mockResolvedValue(all);
     open();
-    for (const label of ['Adapter/Legacy settings', 'Workbook default', 'Platform default', 'Plan default']) {
+    for (const label of ['From its file import', 'From its payroll workbook', 'Standard setting', 'Plan default']) {
       expect((await screen.findAllByText(label)).length).toBeGreaterThan(0);
     }
     cleanup();
     vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture());
     open();
-    expect((await screen.findAllByText('Client override')).length).toBe(2);
+    expect((await screen.findAllByText('Client’s own setting')).length).toBe(2);
     expect(screen.getAllByText('Firm default').length).toBeGreaterThanOrEqual(3);
     cleanup();
     vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture({ layered_settings: { ...fixture().layered_settings!, legacy_pinned: true,
       settings: settings.map((setting) => ({ ...setting, provenance: 'Pinned to client', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false })) } }));
     open();
-    expect((await screen.findAllByText('Pinned to client')).length).toBe(5);
+    expect((await screen.findAllByText('Kept its earlier setting')).length).toBe(5);
   });
 
   it('names the layers inherited settings come from in the summary', async () => {
@@ -338,7 +338,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
       layered('employee_portal.former_access_years', 2, 'platform'),
     ] } }));
     open();
-    expect(await screen.findByText('1 firm-defaultable setting is this client’s own value (Client override); the rest are inherited (Workbook default, Plan default, Platform default).')).toBeTruthy();
+    expect(await screen.findByText('1 firm-defaultable setting is this client’s own; the rest are inherited (From its payroll workbook, Plan default, Standard setting).')).toBeTruthy();
   });
 
   it('drops an unsaved workbook overtime edit when the overtime pair is reset, so a later save can’t bring it back', async () => {
@@ -394,7 +394,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     await user.click(screen.getByRole('button', { name: 'Reset Default tip treatment to inherited' }));
     const dialog = screen.getByRole('dialog', { name: 'Reset Default tip treatment to inherited?' });
     const row = within(dialog).getByRole('row', { name: /Default tip treatment/ });
-    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Already paid outClient override', 'Paid on the checkFirm default']);
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Already paid outClient’s own setting', 'Paid on the checkFirm default']);
     expect(within(dialog).getByLabelText('Effective date · Guam (ChST)')).toHaveProperty('value', '2026-12-14');
     expect(within(dialog).getByText(/This changes how pay is calculated/)).toBeTruthy();
     await user.type(within(dialog).getByLabelText('Reason for this change'), 'Follow the firm tip policy');
@@ -437,10 +437,10 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     open();
     await part('Firm defaults');
     const user = userEvent.setup();
-    expect(await screen.findByText(/This client is kept at its earlier values \(Pinned to client\)/)).toBeTruthy();
+    expect(await screen.findByText(/This client is kept at its earlier settings/)).toBeTruthy();
     const card = within(document.getElementById('profile-firm-defaults')!);
     expect(card.getByRole('link', { name: 'Firm defaults' }).getAttribute('href')).toBe('/settings/organization-package?tab=firm-defaults');
-    expect(card.getByRole('link', { name: 'Close-out checklist' }).getAttribute('href')).toBe('/companies/34/closeout-checklist');
+    expect(card.getByRole('link', { name: 'Payday checklist' }).getAttribute('href')).toBe('/companies/34/closeout-checklist');
     await user.click(screen.getByRole('button', { name: 'Adopt firm defaults' }));
     const dialog = screen.getByRole('dialog', { name: 'Adopt firm defaults for Example Client B?' });
     // No resolved value moves, so adopting can start today.
@@ -457,13 +457,13 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     await part('Firm defaults');
     expect(await screen.findByText('An organization admin manages the firm defaults.')).toBeTruthy();
     expect(within(document.getElementById('profile-firm-defaults')!).queryByRole('link', { name: 'Firm defaults' })).toBeNull();
-    expect(screen.getByRole('link', { name: 'Close-out checklist' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Payday checklist' })).toBeTruthy();
     cleanup();
     actor.clientConfiguration = false;
     open();
     await part('Firm defaults');
     await screen.findByText('An organization admin manages the firm defaults.');
-    expect(screen.queryByRole('link', { name: 'Close-out checklist' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Payday checklist' })).toBeNull();
   });
 
   it('offers Reset to inherited on a legacy-pinned pay setting that shows its workbook layer', async () => {

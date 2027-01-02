@@ -426,7 +426,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         item('Reports', '/reports', 'lucide-file-chart-column'),
         ...(firmOps ? [item('Payroll summaries for clients', '/tools/transmittals', 'lucide-send')] : []),
         item('Scan timecards', '/tools/timecard-ocr', 'lucide-scan-line'),
-        ...(form941x && payrollOperations ? [item('Form 941-X', '/app/form-941x', 'lucide-receipt-text')] : []),
+        ...(form941x && payrollOperations ? [item('Fix a filed 941 (941-X)', '/app/form-941x', 'lucide-receipt-text')] : []),
         ...(w2c && payrollOperations ? [item('W-2c corrections', '/app/w2c-corrections', 'lucide-file-check-corner')] : []),
       ],
     },

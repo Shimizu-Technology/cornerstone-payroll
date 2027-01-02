@@ -12,25 +12,25 @@ beforeEach(() => {
 });
 it('shows the DRT question and saves an optional TCC', async () => {
   render(<FilingSubmitterCard />);
-  expect(await screen.findByText(/Missing: transmitter control code/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Your firm’s e-file details' }));
-  fireEvent.change(screen.getByLabelText(/Transmitter control code/), { target: { value: 'ABCDE' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save submitter profile' }));
+  expect(await screen.findByText(/Still needed for final 1099 e-files/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }));
+  fireEvent.change(screen.getByLabelText(/Guam e-file code/), { target: { value: 'ABCDE' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save e-file details' }));
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith({ tcc: 'ABCDE' }));
 });
 it('keeps TCC read only for staff', async () => {
   mocks.get.mockResolvedValue({ exists: true, profile: { tcc: 'ABCDE' }, missing_fields: [], can_edit: false });
   render(<FilingSubmitterCard />);
   await screen.findByText('E-file details complete.');
-  fireEvent.click(screen.getByRole('button', { name: 'Your firm’s e-file details' }));
-  expect(screen.queryByLabelText(/Transmitter control code/)).toBeNull();
-  expect(screen.getByText(/Transmitter control code.*ABCDE\./)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }));
+  expect(screen.queryByLabelText(/Guam e-file code/)).toBeNull();
+  expect(screen.getByText(/Guam e-file code.*ABCDE\./)).toBeTruthy();
 });
 
 it('treats a whitespace-only TCC as missing', async () => {
   mocks.get.mockResolvedValue({ exists: true, profile: { tcc: '     ' }, missing_fields: [], can_edit: true });
   render(<FilingSubmitterCard />);
-  expect(await screen.findByText(/Missing: transmitter control code \(TCC\) from Guam DRT/)).toBeTruthy();
+  expect(await screen.findByText(/Still needed for final 1099 e-files: the Guam e-file code \(TCC\) from Guam DRT/)).toBeTruthy();
 });
 
 it('says where the draft 1099 e-file is while the TCC is missing', async () => {
@@ -50,7 +50,7 @@ it('tells organization admins in a contained demo company to switch to a live cl
   });
   render(<FilingSubmitterCard />);
   await screen.findByText(/Not set up yet/);
-  fireEvent.click(screen.getByRole('button', { name: 'Your firm’s e-file details' }));
+  fireEvent.click(screen.getByRole('button', { name: /^(Add|See) e-file details$/ }));
   expect(screen.getByText("Switch to a live client company to edit your payroll firm's organization-wide e-file details.")).toBeTruthy();
-  expect(screen.queryByText('An organization admin can edit this profile.')).toBeNull();
+  expect(screen.queryByText('Someone with the Admin role at your firm can change these.')).toBeNull();
 });

@@ -1,5 +1,6 @@
 import { ArrowRight, ShieldCheck } from 'lucide-react';
 import type { ReactElement } from 'react';
+import { isBlank } from '@/lib/audit-display';
 import type { AuditLogChange, AuditLogEntry } from '@/services/api';
 
 interface AuditChangeLinesProps {
@@ -56,6 +57,9 @@ function ChangeLine({ change }: { change: AuditLogChange }): ReactElement {
   if (change.before === null || change.after === null) {
     return <>{change.label}: {change.before === null ? change.after : `was ${change.before}`}</>;
   }
+  // An empty value reads as what happened, not as the word "blank" beside an arrow.
+  if (isBlank(change.before)) return <>{change.label} set to <span className="font-semibold">{change.after}</span></>;
+  if (isBlank(change.after)) return <>{change.label} cleared, was <span className="text-neutral-600">{change.before}</span></>;
   return (
     <>
       {change.label}: <span className="text-neutral-600">{change.before}</span>

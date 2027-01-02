@@ -323,17 +323,17 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/Log employer payroll notices here: IRS 941\/940\/FTD/)).toBeTruthy();
+    expect(await screen.findByText(/Payroll tax letters go here\./)).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Letters' })).toBeNull();
     expect(screen.getByTestId('summary-overdue-count').textContent).toBe('0');
     expect(screen.getByTestId('summary-open-count').textContent).toBe('1');
-    expect(screen.getByText(/\+1 demo active \(excluded from live overdue counts\)/)).toBeTruthy();
+    expect(screen.getByText(/1 open demo letter isn’t counted here\./)).toBeTruthy();
 
     // Demo badge appears once (only on demo row)
     expect(screen.getAllByText('Demo')).toHaveLength(1);
     // ET cutoff warning appears once (only on IRS row, NOT Guam DRT row)
     expect(screen.getAllByText(EASTERN_TIME_CUTOFF_MESSAGE)).toHaveLength(1);
-    expect(screen.getByText('Overdue (ChST)')).toBeTruthy();
+    expect(screen.getByText('Overdue', { selector: 'span, div' })).toBeTruthy();
   });
 
   it('links to income-tax and Guam GRT notices when the Tax workspace is available', async () => {
@@ -364,10 +364,10 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    const openBtn = await screen.findByRole('button', { name: /Log Agency Notice/i });
+    const openBtn = await screen.findByRole('button', { name: /Log a letter/i });
     fireEvent.click(openBtn);
 
-    const codeInput = await screen.findByLabelText(/Notice code/i);
+    const codeInput = await screen.findByLabelText(/Code on the letter/i);
     const titleInput = screen.getByLabelText(/Title \/ subject/i);
 
     // Guam W-1 should NOT trigger warning
@@ -380,12 +380,12 @@ describe('AgencyNotices page', () => {
     fireEvent.change(titleInput, { target: { value: '1120-S CP2000 combined notice' } });
     expect(screen.getByTestId('routing-warning-banner')).toBeTruthy();
 
-    const saveBtn = screen.getByRole('button', { name: /Save Agency Notice/i });
+    const saveBtn = screen.getByRole('button', { name: /Save letter/i });
     expect((saveBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(saveBtn);
 
     await waitFor(() => expect(apiMocks.create).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText('Agency notice logged.')).toBeTruthy();
+    expect(await screen.findByText('Letter logged.')).toBeTruthy();
   });
 
   it('displays retained proof history including unlinked documents and downloads proof when switch is off', async () => {
@@ -463,9 +463,9 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('Page 1 of 2 (75 notices)')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open notice #102 (DRT-W1 for Pacific Crest Builders)' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open notice #101 (CP161 for Coral Reef Demo Co)' })).toBeTruthy();
+    expect(await screen.findByText('Page 1 of 2 (75 letters)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open letter #102 (DRT-W1 for Pacific Crest Builders)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open letter #101 (CP161 for Coral Reef Demo Co)' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() =>
@@ -528,7 +528,7 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    const openBtn = await screen.findByRole('button', { name: 'Open notice #101 (CP161 for Coral Reef Demo Co)' });
+    const openBtn = await screen.findByRole('button', { name: 'Open letter #101 (CP161 for Coral Reef Demo Co)' });
     fireEvent.click(openBtn);
 
     // Picker error is shown visibly & upload title has a persistent label
@@ -567,7 +567,7 @@ describe('AgencyNotices page', () => {
     fireEvent.change(detailReceipt, { target: { value: 'IRS-EFX-555' } });
 
     // Upload proof document while draft edits are unsaved
-    const fileInput = within(dialog).getByLabelText('Upload notice file');
+    const fileInput = within(dialog).getByLabelText('Upload letter file');
     const proofFile = new File(['proof'], 'fax-receipt.pdf', { type: 'application/pdf' });
     fireEvent.change(fileInput, { target: { files: [proofFile] } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Upload & retain' }));
@@ -624,9 +624,9 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('Page 1 of 2 (51 notices)')).toBeTruthy();
+    expect(await screen.findByText('Page 1 of 2 (51 letters)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByText('Page 2 of 2 (51 notices)')).toBeTruthy();
+    expect(await screen.findByText('Page 2 of 2 (51 letters)')).toBeTruthy();
 
     // Refreshing on page 2 after the last item was closed returns empty data with total_pages=1 -> auto-clamps to page 1
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -695,8 +695,8 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    // 1. Filing picker in Log Agency Notice dialog
-    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    // 1. Filing picker in Log a letter dialog
+    fireEvent.click(await screen.findByRole('button', { name: /Log a letter/i }));
     const filingSelect = (await screen.findByLabelText(/Linked payroll filing/i)) as HTMLSelectElement;
     await waitFor(() => expect(filingSelect.querySelector('option[value="701"]')).toBeTruthy());
     fireEvent.change(filingSelect, { target: { value: '701' } });
@@ -710,9 +710,9 @@ describe('AgencyNotices page', () => {
     expect(filingSelect.selectedOptions[0]?.textContent).toContain('CONF-701');
 
     // Submitting sends the visibly selected ID (701)
-    fireEvent.change(within(createDialog).getByLabelText(/Notice code/i), { target: { value: 'DRT-W1' } });
+    fireEvent.change(within(createDialog).getByLabelText(/Code on the letter/i), { target: { value: 'DRT-W1' } });
     fireEvent.change(within(createDialog).getByLabelText(/Title \/ subject/i), { target: { value: 'W-1 inquiry' } });
-    fireEvent.click(within(createDialog).getByRole('button', { name: /Save Agency Notice/i }));
+    fireEvent.click(within(createDialog).getByRole('button', { name: /Save letter/i }));
     await waitFor(() =>
       expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({ linked_filing_record_id: 701 })),
     );
@@ -756,9 +756,9 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('Page 1 of 2 (51 notices)')).toBeTruthy();
+    expect(await screen.findByText('Page 1 of 2 (51 letters)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByText('No agency notices match these filters')).toBeTruthy();
+    expect(await screen.findByText('No open letters')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Previous' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -828,7 +828,7 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Log a letter/i }));
     const dialog = screen.getByRole('dialog');
     const filingSelect = (await within(dialog).findByLabelText(/Linked payroll filing/i)) as HTMLSelectElement;
     await waitFor(() => expect(filingSelect.querySelector('option[value="711"]')).toBeTruthy());
@@ -922,7 +922,7 @@ describe('AgencyNotices page', () => {
     });
 
     // 1. Editing response deadline without touching the unavailable owner omits assigned_to_id from PATCH body
-    const dueInput = within(dialog).getByLabelText(/Response due \(ChST\)/i) as HTMLInputElement;
+    const dueInput = within(dialog).getByLabelText(/Answer by \(Guam date\)/i) as HTMLInputElement;
     fireEvent.change(dueInput, { target: { value: '2026-12-22' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
 
@@ -1000,7 +1000,7 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Log a letter/i }));
     const dialog = screen.getByRole('dialog');
 
     const nextBtn = await within(dialog).findByRole('button', { name: /^Next$/i });
@@ -1131,7 +1131,7 @@ describe('AgencyNotices page', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Log a letter/i }));
     const dialog = await screen.findByRole('dialog');
 
     await waitFor(() => expect(within(dialog).getByRole('option', { name: /W-2c batch 2025-1 \(draft\)/ })).toBeTruthy());
@@ -1153,10 +1153,10 @@ describe('AgencyNotices page', () => {
     await waitFor(() => expect(within(dialog).getByRole('option', { name: /Form 941-X Q2 2026 #1/ })).toBeTruthy());
     fireEvent.change(w2cSelect, { target: { value: '301' } });
     fireEvent.change(f941xSelect, { target: { value: '401' } });
-    fireEvent.change(within(dialog).getByLabelText('Notice code *'), { target: { value: 'CP161' } });
+    fireEvent.change(within(dialog).getByLabelText('Code on the letter *'), { target: { value: 'CP161' } });
     fireEvent.change(within(dialog).getByLabelText('Title / subject *'), { target: { value: 'Form 941 Q2 discrepancy' } });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /Save Agency Notice/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Save letter/i }));
 
     await waitFor(() =>
       expect(apiMocks.create).toHaveBeenCalledWith(
@@ -1380,7 +1380,7 @@ describe('AgencyNotices page', () => {
     );
 
     const dialog = await screen.findByRole('dialog');
-    const timeline = await within(dialog).findByRole('region', { name: 'Notice activity timeline' });
+    const timeline = await within(dialog).findByRole('region', { name: 'What happened with this letter' });
     const items = within(timeline).getAllByRole('listitem');
     expect(items).toHaveLength(4);
 
@@ -1447,11 +1447,11 @@ describe('AgencyNotices page', () => {
     );
 
     const dialog = await screen.findByRole('dialog');
-    expect(screen.queryByText('Overdue (ChST)')).toBeNull();
-    expect(within(dialog).queryByText('Overdue (ChST)')).toBeNull();
+    expect(screen.queryByText('Overdue', { selector: 'span, div' })).toBeNull();
+    expect(within(dialog).queryByText('Overdue', { selector: 'span, div' })).toBeNull();
 
     const user = userEvent.setup();
-    const fileInput = within(dialog).getByLabelText('Upload notice file') as HTMLInputElement;
+    const fileInput = within(dialog).getByLabelText('Upload letter file') as HTMLInputElement;
     const pdf = new File(['%PDF-1.4'], 'response.pdf', { type: 'application/pdf' });
     await user.upload(fileInput, pdf);
     expect(fileInput.value).toBe('C:\\fakepath\\response.pdf');
@@ -1463,7 +1463,7 @@ describe('AgencyNotices page', () => {
     expect(fileInput.value).toBe('');
   });
 
-  it('renders Log Agency Notice and Refresh in the page header before the routing guidance and KPI cards', async () => {
+  it('renders Log a letter and Refresh in the page header before the routing guidance and KPI cards', async () => {
     render(
       <MemoryRouter>
         <AgencyNotices />
@@ -1472,7 +1472,7 @@ describe('AgencyNotices page', () => {
 
     await screen.findByTestId('summary-overdue-count');
     const header = screen.getByRole('banner');
-    const logButton = within(header).getByRole('button', { name: /Log Agency Notice/i });
+    const logButton = within(header).getByRole('button', { name: /Log a letter/i });
     const refreshButton = within(header).getByRole('button', { name: /Refresh/i });
     const summaryKpi = screen.getByTestId('summary-overdue-count');
 
@@ -1500,9 +1500,9 @@ describe('AgencyNotices page', () => {
     );
 
     const dialog = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dialog).getByText(/staff-only tax notice documents/i)).toBeTruthy());
-    expect(within(dialog).getByText('Upload staff-only tax notice file')).toBeTruthy();
-    expect(within(dialog).getByText(/Staff-only tax notice/)).toBeTruthy();
+    await waitFor(() => expect(within(dialog).getByText(/Only your firm sees files you upload here/i)).toBeTruthy());
+    expect(within(dialog).getByText('Upload a file only your firm sees')).toBeTruthy();
+    expect(dialog.textContent).toContain('· Only your firm');
     expect(dialog.textContent).not.toContain('tax_notice');
   });
 
@@ -1545,7 +1545,7 @@ describe('AgencyNotices page', () => {
 
     // Opening a notice from the queue writes notice=<id> alongside the current status filter
     apiMocks.show.mockResolvedValue({ data: { ...switchOffDetail, id: 102 } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open notice #102 (DRT-W1 for Pacific Crest Builders)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open letter #102 (DRT-W1 for Pacific Crest Builders)' }));
     await screen.findByRole('dialog');
     expect(screen.getByTestId('location-search').textContent).toBe('?status=overdue&notice=102');
 
@@ -1652,7 +1652,7 @@ describe('AgencyNotices when logging is turned off', () => {
     expect(await screen.findByText('Logging letters is turned off for your clients')).toBeTruthy();
     expect(screen.getByText(/Ask the person who manages access for your payroll firm/)).toBeTruthy();
     expect(accessState.moduleStatus).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: /Log Agency Notice/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Log a letter/i })).toBeNull();
     expect(screen.getByRole('link', { name: 'See Modules for Coral Reef Demo Co' }).getAttribute('href'))
       .toBe('/companies/10/operating-profile#company-modules');
   });
@@ -1702,9 +1702,9 @@ describe('AgencyNotices when logging is turned off', () => {
     apiMocks.list.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     render(<MemoryRouter><AgencyNotices /></MemoryRouter>);
 
-    expect(screen.queryByRole('button', { name: /Log Agency Notice/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Log a letter/i })).toBeNull();
     finish(sampleQueue);
-    expect(await screen.findByRole('button', { name: /Log Agency Notice/i })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Log a letter/i })).toBeTruthy();
     expect(screen.queryByText('Logging letters is turned off for your clients')).toBeNull();
   });
 });

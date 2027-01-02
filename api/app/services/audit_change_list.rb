@@ -83,6 +83,9 @@ class AuditChangeList
     "TimekeepingKioskWorkerCredential" => "Tablet PIN", "PriorProviderHistoryDraft" => "Earlier payroll history",
     "Form941xCorrection" => "Form 941-X", "W2cCorrectionBatch" => "W-2c batch", "W2cCorrectionItem" => "W-2c",
     "RemittanceSettlement" => "Tax payment", "TaxStaffAccessGrant" => "Tax access", "PayrollReviewPackage" => "Review copy",
+    "FederalDepositScheduleDetermination" => "How often this client deposits federal taxes",
+    "TimekeepingWorkCategory" => "Work type", "TimekeepingReviewGroup" => "Time review group", "TimekeepingSite" => "Work site",
+    "TimekeepingSchedule" => "Schedule", "PayrollIntakeRow" => "Payroll import row", "PayrollImportRow" => "Payroll import row",
     "PayrollLiabilityEntry" => "Tax and deduction amount owed", "PayrollLiabilityPosting" => "Tax and deduction total"
   }.freeze
   # Whose name is looked up when they started background work, and what the
@@ -281,7 +284,7 @@ class AuditChangeList
   # The plain name for an internal key: a feature, a kind of import, or where
   # hours came from.
   def known_name(field, value)
-    return module_name(value) if field.match?(/(?:\A|_)key\z/)
+    return module_name(value) || PayrollIntake::Registry.label_for(value) if field.match?(/(?:\A|_)key\z/)
     return PayrollIntake::Registry.label_for(value) unless field.match?(SOURCE_KEYS)
     return HoursSources::Configuration::LABELS["custom_time_tracking"] if value.start_with?("time_tracking:")
 
@@ -315,6 +318,7 @@ class AuditChangeList
     elsif money && value.to_s.match?(/\A-?\d+(?:\.\d+)?\z/) then dollars(value)
     elsif value.is_a?(Integer) && field.end_with?("_seconds") then duration(value)
     elsif value.is_a?(Integer) && field.match?(/(?:start|end|at)(?:_time)?_minutes\z/) then clock(value)
+    elsif value.is_a?(Integer) && field.match?(/(?:\A|_)minutes\z/) then length_of_time(value)
     elsif value.is_a?(Integer) then value.to_s
     elsif value.is_a?(Float) || value.to_s.match?(/\A-?\d+\.\d+\z/) then decimal(value)
     elsif value.to_s.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:/) then Time.zone.parse(value)&.in_time_zone("Pacific/Guam")&.strftime("%b %-d, %Y %-l:%M %p") || value.to_s
@@ -339,6 +343,13 @@ class AuditChangeList
   def duration(seconds)
     hours, rest = seconds.abs.divmod(3600)
     "#{'-' if seconds.negative?}#{hours}h #{(rest / 60).to_s.rjust(2, '0')}m"
+  end
+
+  # A limit or an allowance, kept in minutes: "40 hours", "1 hour 30 minutes".
+  def length_of_time(minutes)
+    hours, rest = minutes.abs.divmod(60)
+    said = [ ("#{hours} #{'hour'.pluralize(hours)}" if hours.positive?), ("#{rest} #{'minute'.pluralize(rest)}" if rest.positive? || hours.zero?) ].compact.join(" ")
+    minutes.negative? ? "-#{said}" : said
   end
 
   def clock(minutes)

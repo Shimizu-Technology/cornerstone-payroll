@@ -645,8 +645,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'form-941x',
-    label: 'Form 941-X',
-    description: 'Prepare Form 941-X corrected quarterly tax filings.',
+    label: 'Fix a filed 941 (941-X)',
+    formerLabel: 'Form 941-X',
+    description: 'Correct a federal quarterly return the client already filed.',
     group: 'payroll',
     scope: 'client',
     href: () => '/app/form-941x',
@@ -1504,7 +1505,8 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
     icon: UserCog,
     // "Team" found only Departments, and a helper's new phone found nothing (retest, Q3).
-    keywords: ['users', 'user management', 'staff', 'team', 'helper', 'coworker', 'permissions', 'invites', 'new phone', 'sign-in code'],
+    keywords: ['users', 'user management', 'staff', 'team', 'helper', 'coworker', 'permissions', 'invites', 'new phone', 'sign-in code',
+      'give someone access', 'give access', 'add a user', 'remove access', 'who can see', 'login'],
   },
   {
     id: 'organization-package',

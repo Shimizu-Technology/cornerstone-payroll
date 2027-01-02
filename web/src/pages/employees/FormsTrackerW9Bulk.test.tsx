@@ -83,19 +83,19 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
 
     await screen.findByText('Jordan Synthetic Contractor');
     // Nothing is selected for W-9 until the sender picks: no surprise sends.
-    expect(screen.getByTestId('w9-selected-count').textContent).toContain('0 for a W-9 invite');
-    const review = screen.getByRole('button', { name: 'Review and send W-9 invites' }) as HTMLButtonElement;
-    expect(review.disabled).toBe(true);
+    expect(screen.queryByTestId('w9-selected-count')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review and send W-9 invites' })).toBeNull();
     expect((screen.getByLabelText('Select Riley Synthetic Contractor for a W-9 invite') as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText('Add email first')).toBeTruthy();
     // A W-9 that's on file isn't nagged about.
     expect(screen.queryByText('W-9 already on file')).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: 'Select missing W-9s (2)' }));
-    expect(screen.getByTestId('w9-selected-count').textContent).toContain('2 for a W-9 invite');
+    await user.click(screen.getByRole('button', { name: 'Pick missing W-9s (2)' }));
+    expect(screen.getByTestId('w9-selected-count').textContent).toContain('2 picked for a W-9 invite');
+    const review = screen.getByRole('button', { name: 'Review and send W-9 invites' }) as HTMLButtonElement;
     expect(review.disabled).toBe(false);
     await user.click(screen.getByLabelText('Select Morgan Synthetic Contractor for a W-9 invite'));
-    expect(screen.getByTestId('w9-selected-count').textContent).toContain('1 for a W-9 invite');
+    expect(screen.getByTestId('w9-selected-count').textContent).toContain('1 picked for a W-9 invite');
   });
 
   it('needs the email confirmation, then starts the batch with the preview key after the two-step check', async () => {
@@ -115,7 +115,7 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
     renderPage();
 
     await screen.findByText('Jordan Synthetic Contractor');
-    await user.click(screen.getByRole('button', { name: 'Select missing W-9s (2)' }));
+    await user.click(screen.getByRole('button', { name: 'Pick missing W-9s (2)' }));
     await user.click(screen.getByRole('button', { name: 'Review and send W-9 invites' }));
 
     const dialog = await screen.findByRole('dialog');
@@ -157,7 +157,7 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
 
     expect(await screen.findByText(new RegExp("W-9 invites can't go out from here yet"))).toBeTruthy();
     expect(screen.getAllByText(new RegExp("Digital W-9 isn't turned on"))).toHaveLength(1);
-    expect((screen.getByRole('button', { name: 'Review and send W-9 invites' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Review and send W-9 invites' })).toBeNull();
   });
 
   it('titles a W-9 batch as W-9 invites and lets the sender cancel it', async () => {
@@ -174,7 +174,7 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
 
     expect(await screen.findByText('Sending W-9 invites')).toBeTruthy();
     expect(screen.getByText('Sending…')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Review and send W-9 invites' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Review and send W-9 invites' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Cancel batch' }));
     expect(api.cancelBatch).toHaveBeenCalledWith(5);
   });
@@ -201,7 +201,7 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
     }) });
     renderPage();
 
-    expect(await screen.findByRole('button', { name: 'Select W-9s to send (1)' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Pick W-9s to ask for (1)' })).toBeTruthy();
     const open = screen.getByLabelText('Select Morgan Synthetic Contractor for a W-9 invite') as HTMLInputElement;
     expect(open.disabled).toBe(true);
     expect(open.title).toBe('W-9 link already open');

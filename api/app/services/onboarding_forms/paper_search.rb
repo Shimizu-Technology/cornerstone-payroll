@@ -29,7 +29,7 @@ module OnboardingForms
 
       row = Tracker.new(company).row_for(employee.id, form: form_kind)
       unless row && ALLOWED_STATUSES.fetch(form_kind).include?(row.status)
-        raise Refused, "Searched, not found is for a form the records say exists somewhere but nobody has found."
+        raise Refused, "You can only say you looked for a form the records say exists somewhere but nobody has found."
       end
 
       ApplicationRecord.transaction do

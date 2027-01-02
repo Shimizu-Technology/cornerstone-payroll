@@ -6,15 +6,11 @@ module AgencyNotices
     INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{L}\p{Nd}_])(1040|1120(?:[- ]?s)?|1065|grt)(?![\p{L}\p{Nd}_])/iu
     PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{L}\p{Nd}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form ?500|swica|fica)(?![\p{L}\p{Nd}_])/iu
 
-    SCOPE_CUE = "Log employer payroll notices here: IRS 941/940/FTD, SSA W-2/CAWR, Guam DRT W-1/Form 500/W-2GU/SWICA, " \
-      "Guam DOL. Individual, business income-tax, and GRT notices stay in Cornerstone Tax under Notice Response. " \
-      "Do not double-log single-scope notices; if one agency letter covers both payroll and income tax, log the " \
-      "payroll portion here and the income-tax portion in Cornerstone Tax, cross-referencing the notice number in both."
+    SCOPE_CUE = "Payroll tax letters go here. Income tax and GRT letters go in Tax Practice. " \
+      "If one letter covers both, log it in both."
 
-    ROUTING_WARNING_MESSAGE = "This looks like an individual, business income-tax, or GRT notice. " \
-      "Single-scope income-tax and GRT notices stay in Cornerstone Tax under Notice Response. " \
-      "If one agency letter covers both payroll and income tax, you can still save the payroll portion here " \
-      "and cross-reference the notice number in Cornerstone Tax."
+    ROUTING_WARNING_MESSAGE = "This looks like an income tax or GRT letter. Those go in Tax Practice, under Letters. " \
+      "If the same letter also covers payroll tax, save it here too."
 
     EASTERN_TIME_CUTOFF_MESSAGE = "U.S. Eastern Time cutoff applies — verify ChST deadline 14–15h ahead."
 

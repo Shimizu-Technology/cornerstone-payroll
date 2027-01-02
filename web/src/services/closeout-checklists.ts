@@ -143,7 +143,7 @@ export const CATEGORY_LABELS: Record<ChecklistCategory, string> = {
 };
 
 export const SIGNAL_LABELS: Record<AutoCheckSignal, string> = {
-  none: 'No status hint',
+  none: 'Nothing',
   eftps_recorded: 'EFTPS deposit recorded',
   guam_withholding_recorded: 'Guam withholding payment recorded',
 };
@@ -153,6 +153,12 @@ export const MAX_FIRM_TEMPLATES = 50;
 export const COMPANY_ITEM_KEY_PREFIX = 'company_';
 
 export const categoryLabel = (value: string) => CATEGORY_LABELS[value as ChecklistCategory] ?? value.replaceAll('_', ' ');
+/** When a step is due, counted from payday. */
+export function dueFromPaydayLabel(days: number): string {
+  if (days === 0) return 'On payday';
+  const count = Math.abs(days);
+  return `${count} ${count === 1 ? 'day' : 'days'} ${days < 0 ? 'before' : 'after'} payday`;
+}
 export const signalLabel = (value: string | null | undefined) => SIGNAL_LABELS[(value ?? 'none') as AutoCheckSignal] ?? String(value);
 
 /**

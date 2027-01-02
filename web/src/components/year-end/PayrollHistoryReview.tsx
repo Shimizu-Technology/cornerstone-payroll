@@ -243,6 +243,16 @@ export function PayrollHistoryReview({ companyId, year, onSaved, onRefresh }: {
   const open = list?.data.filter((item) => item.status === 'open') ?? [];
   const resolved = list?.data.filter((item) => item.status === 'resolved') ?? [];
 
+  // Nothing to decide and nothing decided: one line instead of an empty card.
+  if (list && !loadError && list.data.length === 0) {
+    return (
+      <section aria-labelledby="payroll-history-review" className="rounded-2xl border border-neutral-200/80 bg-white px-4 py-3 sm:px-5">
+        <h2 ref={heading} id="payroll-history-review" className="scroll-mt-24 text-base font-display font-bold text-neutral-950">Payroll history review</h2>
+        <p className="text-sm text-neutral-600">No payroll history items need review for this year.</p>
+      </section>
+    );
+  }
+
   return (
     <section aria-labelledby="payroll-history-review">
       <Card>

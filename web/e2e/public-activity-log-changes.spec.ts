@@ -58,7 +58,8 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await mockApi(page);
     await page.goto('/settings/audit-logs?company_id=7');
-    const entry = (text: string) => (width === 390 ? page.getByRole('button', { name: text }) : page.getByRole('row', { name: text }));
+    const entry = (text: string) => page.getByRole('listitem').filter({ has: page.getByRole('button', { name: text }) });
+    const open = async (text: string) => { await entry(text).getByRole('button', { name: text }).click(); return entry(text); };
 
     const rate = entry('updated employee wage rates');
     await expect(rate).toBeVisible();
@@ -68,29 +69,32 @@ for (const width of [1280, 390]) {
       if (process.env.ACTIVITY_LOG_SHOTS_ONLY) return;
     }
 
-    // Nothing is opened: the row itself says it all.
-    await expect(rate).toContainText('Bo Tamura · Pay rate Regular');
-    await expect(rate).toContainText(/Pay rate: 15\.00.*16\.00/);
+    // Nothing is opened: the line itself says who did what, and the change.
     await expect(rate).toContainText('Marisol Owner');
+    await expect(rate).toContainText(/Pay rate: 15\.00.*16\.00/);
+    await expect(rate).not.toContainText('IP 192.0.2.10');
+    // Opened, it also says for whom, when and from where.
+    await open('updated employee wage rates');
+    await expect(rate).toContainText('Bo Tamura · Pay rate Regular');
     await expect(rate).toContainText('IP 192.0.2.10');
     await expect(rate).toContainText('Dec 31, 2026');
 
     const employee = entry('updated Ada Perez');
     await expect(employee).toContainText(/Department: Kitchen.*Front desk/);
-    await expect(employee).toContainText('and 1 more');
-    await expect(entry('deleted a file')).toContainText('Title: was Sample lease');
-    await expect(entry('processed payroll')).toContainText('Background work started by Marisol Owner · IP 192.0.2.10');
-    await expect(entry('processed payroll')).toContainText('Recalculated: 142 paychecks');
-    await expect(entry('set up a worker')).toContainText('Run by an operator, not from the app');
-
-    await expect(entry('recalculated payroll')).toContainText('Recalculated: 45 paychecks');
-    await expect(entry('recalculated payroll')).toContainText('Origin not recorded');
+    await expect(await open('deleted a file')).toContainText('Sample lease');
+    const processed = await open('processed payroll');
+    await expect(processed).toContainText('Background work started by Marisol Owner · IP 192.0.2.10');
+    await expect(processed).toContainText('Recalculated: 142 paychecks');
+    await expect(await open('set up a worker')).toContainText('Run by an operator, not from the app');
+    const recalculated = await open('recalculated payroll');
+    await expect(recalculated).toContainText('Recalculated: 45 paychecks');
+    await expect(recalculated).toContainText('Origin not recorded');
 
     // Opening one shows the rest, private values only named.
-    await employee.click();
-    const details = page.getByRole('region', { name: 'What changed' }).filter({ visible: true });
+    await open('updated Ada Perez');
+    const details = employee.getByRole('region', { name: 'What changed' });
     await expect(details).toContainText('Social Security number changed');
-    await expect(details).toContainText(/Phone: blank.*671-555-0100/);
+    await expect(details).toContainText(/Phone set to 671-555-0100/);
     if (process.env.ACTIVITY_LOG_SHOTS) await page.screenshot({ path: `${process.env.ACTIVITY_LOG_SHOTS}/${width}-entry-open.png`, fullPage: true });
 
     const { scrollWidth, innerWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));

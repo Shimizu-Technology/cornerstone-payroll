@@ -364,6 +364,59 @@ export interface YearEndDocument {
   download: { path: string; params: Record<string, string | number> };
 }
 
+const FIRM_FIELD_LABELS: Record<string, string> = {
+  ein: 'firm EIN', name: 'firm name', address_line1: 'street address',
+  city: 'city', state: 'state or territory', zip: 'ZIP code', contact_name: 'contact name',
+  contact_phone: 'contact phone', contact_email: 'contact email', bso_user_id: 'Social Security login ID (BSO)',
+};
+const TCC_LABEL = 'Guam e-file code (TCC)';
+
+/** The firm's e-file details one document still needs, in plain words. */
+export function missingFirmDetails(document: YearEndDocument): string[] {
+  const missing = (document.missing_firm_fields ?? []).map((field) => FIRM_FIELD_LABELS[field] ?? field.replaceAll('_', ' '));
+  if (document.missing_transmitter_code) missing.push(TCC_LABEL);
+  return missing;
+}
+
+/**
+ * What the firm still has to add before filing, said once for the whole step:
+ * what every file needs, then what only the W-2 or the 1099 files need.
+ */
+export function firmDetailsToAdd(documents: YearEndDocument[]): Array<{ files: string; details: string[] }> {
+  const needs = (form1099: boolean) => [...new Set(documents
+    .filter((document) => document.key.startsWith('form_10') === form1099)
+    .flatMap(missingFirmDetails))];
+  const w2 = needs(false);
+  const form1099 = needs(true);
+  const shared = w2.filter((detail) => form1099.includes(detail));
+  const only = (details: string[]) => details.filter((detail) => !shared.includes(detail));
+  return [
+    { files: 'W-2 and 1099 files', details: shared },
+    { files: 'W-2 files', details: only(w2) },
+    { files: '1099 files and Form 1096', details: only(form1099) },
+  ].filter((group) => group.details.length > 0);
+}
+
+/**
+ * The final files for the agencies' own sites: the ones that can be uploaded
+ * now, and the ones waiting only for the firm's e-file details. A file that
+ * isn't needed or isn't offered is in neither.
+ */
+export function agencyFilesToUpload(documents: YearEndDocument[]): { ready: YearEndDocument[]; waiting: YearEndDocument[] } {
+  const files = documents.filter((document) => AGENCY_FILE_KEYS.includes(document.key) && !document.draft && canBeFiled(document));
+  return {
+    ready: files.filter((document) => missingFirmDetails(document).length === 0),
+    waiting: files.filter((document) => missingFirmDetails(document).length > 0),
+  };
+}
+
+const AGENCY_FILE_KEYS = ['w2_efile', 'form_1099_pub1220'];
+
+/** The file is offered, or only the firm's e-file details hold it back. */
+export function canBeFiled(document: YearEndDocument): boolean {
+  return document.available || (!document.unavailable_reason && missingFirmDetails(document).length > 0);
+}
+
 type ActiveStepStatus = Extract<YearEndStepStatus, 'done' | 'action_needed' | 'available'>;
 
 interface StepCommon<K extends YearEndStepKey> {

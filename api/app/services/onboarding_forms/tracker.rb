@@ -47,7 +47,7 @@ module OnboardingForms
     W9_TIN_TYPES = { "SSN" => %w[ssn itin], "EIN" => %w[ein] }.freeze
     NEXT_ACTIONS = {
       "keyed_scan_missing" => "Upload the scan",
-      "on_file_elsewhere" => "Upload the paper, or mark Searched, not found",
+      "on_file_elsewhere" => "Upload the paper, or say you can’t find it",
       "w4_ready_to_review" => "Review the signed W-4",
       "missing" => "Send W-4 invite, print a code, sign in person, or upload paper",
       "missing_no_paper_found" => "Send W-4 invite, print a code, sign in person, or upload paper",

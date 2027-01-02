@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { CalendarClock, Info, Scale } from 'lucide-react';
-import { BODY_CELL, STICKY_CORNER_CELL, STICKY_HEADER_CELL, STICKY_ROW_HEADER } from '@/components/platform/layered/stickyTable';
+import { CalendarClock, Info } from 'lucide-react';
 import { settingValueLabel } from '@/components/platform/layered/settingLabels';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Table, TableBody, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -43,6 +41,19 @@ type Failure =
 const storageKey = (userId: number, organizationId: number) => `${DRAFT_PREFIX}${userId}:${organizationId}`;
 const sorted = (options: FirmDefaultOptions) => JSON.stringify(Object.keys(options).sort().map((key) => [key, options[key]]));
 const guamDate = (date: string) => `${formatDate(date)} · Guam (ChST)`;
+const clientsFollow = (count: number) => (count === 1 ? '1 client follows' : `${count} clients follow`);
+
+/** Each setting as the question it answers. Its formal name, the one a client's own page and payroll's messages use, labels the choice. */
+const QUESTIONS: Record<string, string> = {
+  'tips.default': 'Are tips on an imported payroll paid on the check?',
+  [OVERTIME_OPTION]: 'How is overtime worked out?',
+  'payday.non_business_day_rule': 'What happens when payday lands on a weekend or holiday?',
+  'payday.calendar': 'Which holidays count as bank holidays?',
+  'withholding.supplemental_method': 'How is income tax taken from bonuses and commissions?',
+  'client_portal.sensitive_documents_visible': 'Can client users see documents marked sensitive?',
+  'employee_portal.former_access_years': 'How long can former employees still sign in?',
+};
+const questionFor = (option: FirmDefaultOption) => QUESTIONS[option.key] ?? option.settings[0]?.label ?? option.key;
 
 /** A setting's current firm value, or undefined when the firm doesn't set it. */
 const firmValue = (data: FirmConfigDefaults, key: string) => data.effective?.options[key];
@@ -112,7 +123,7 @@ function saveFailure(problem: unknown): Failure {
 
 function roleExplanation(role: OrganizationPanelProps['access']['role']): string {
   return role === 'admin'
-    ? 'Firm defaults apply to every client that inherits them, so only organization admins and platform administrators can see and change them. Ask an organization admin if one needs to change. Each client’s own values, and where they come from, are on its How this client runs page.'
+    ? 'Firm defaults apply to every client that follows them, so only organization admins and platform administrators can see and change them. Ask an organization admin if one needs to change. Each client’s own values, and where they come from, are on its How this client runs page.'
     : 'Only organization admins and platform administrators can see and change firm defaults.';
 }
 
@@ -161,7 +172,7 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
 
   const profileLink = liveCompany && (
     <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={companyOperatingProfilePath(liveCompany.id)}>
-      See how {liveCompany.name} inherits them
+      See what {liveCompany.name} uses
     </Link>
   );
 
@@ -184,22 +195,24 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
   }
   if (!data) return <WorkspaceLoader label="Loading firm defaults" />;
 
-  const inheriting = data.inheriting_company_count;
+  const following = data.inheriting_company_count;
+  const canChange = access.canManageFirmDefaults && !supportSession;
   return (
     <div className="space-y-5">
       <div className="space-y-2 text-sm leading-6 text-neutral-700">
-        <p>
-          Firm defaults set a value for every client that inherits it. A client’s own override always wins, and clients kept at their
-          earlier values (Pinned to client) ignore firm defaults until someone adopts them. {inheriting === 1 ? '1 client inherits' : `${inheriting} clients inherit`} firm defaults today.
-          Dates are Guam calendar days (ChST).
-        </p>
+        {following === 0
+          ? <Alert tone="info">
+            <p className="font-semibold">No clients follow these settings right now.</p>
+            <p>Saving here changes nothing for a current client. To make one follow them, open that client’s “How this client runs” page and choose Adopt firm defaults.</p>
+          </Alert>
+          : <p><strong className="font-semibold text-neutral-950">{clientsFollow(following)} these settings.</strong> A client with its own setting keeps it, and so does one still on its earlier settings.</p>}
         <p className="flex flex-wrap gap-x-4 gap-y-1">
           {profileLink}
           <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={`?tab=${FIRM_CHECKLISTS_TAB}`}>Payday checklist</Link>
         </p>
       </div>
 
-      <CurrentDefaults data={data} />
+      <CurrentDefaults data={data} listValues={!canChange} />
 
       {saved && <Alert tone="success" role="status">{saved}</Alert>}
       {access.canManageFirmDefaults && supportSession ? <SupportSessionNote /> : access.canManageFirmDefaults
@@ -212,37 +225,33 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
   );
 }
 
-function CurrentDefaults({ data }: { data: FirmConfigDefaults }) {
-  const captionId = useId();
-  const rows = data.catalog.options.flatMap((option) => option.settings.map((setting) => ({ option, setting })));
+/** Since when, and what is coming. The values are listed here only when the form below doesn't already show them. */
+function CurrentDefaults({ data, listValues }: { data: FirmConfigDefaults; listValues: boolean }) {
+  const since = data.effective
+    ? `Used since ${guamDate(data.effective.effective_on)} (version ${data.effective.version}).`
+    : 'Your firm hasn’t changed any of these yet, so the standard settings are used.';
+  if (!listValues && data.scheduled.length === 0) return <p className="text-sm text-neutral-600">{since}</p>;
   return (
     <Card>
-      <CardHeader><CardTitle>Firm defaults now</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Used now</CardTitle></CardHeader>
       <CardContent className="space-y-3">
-        <p id={captionId} className="text-sm text-neutral-600">
-          {data.effective ? `Version ${data.effective.version}, in effect since ${guamDate(data.effective.effective_on)}.` : 'The firm hasn’t set any defaults yet, so clients use the platform defaults.'}
-        </p>
-        <Table aria-describedby={captionId} containerClassName="max-h-[26rem] rounded-xl border border-neutral-200">
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              <th scope="col" className={STICKY_CORNER_CELL}>Setting</th>
-              {['Firm default', 'Platform default', 'Affects pay'].map((label) => <th key={label} scope="col" className={STICKY_HEADER_CELL}>{label}</th>)}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map(({ option, setting }) => {
+        <p className="text-sm text-neutral-600">{since}</p>
+        {listValues && (
+          <ul aria-label="Used now" className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+            {data.catalog.options.flatMap((option) => option.settings.map((setting) => {
               const value = firmValue(data, setting.key);
               return (
-                <TableRow key={setting.key} className="bg-white">
-                  <th scope="row" className={cn(STICKY_ROW_HEADER, 'min-w-[10rem] max-w-[13rem] whitespace-normal sm:max-w-[18rem]')}>{setting.label}</th>
-                  <td className={BODY_CELL}>{value === undefined ? <span className="text-neutral-600">No firm default</span> : <strong className="font-semibold">{settingValueLabel(setting.key, value)}</strong>}</td>
-                  <td className={cn(BODY_CELL, 'whitespace-nowrap')}>{settingValueLabel(setting.key, setting.platform_default)}</td>
-                  <td className={cn(BODY_CELL, 'whitespace-nowrap')}>{option.pay_calc ? 'Yes' : 'No'}</td>
-                </TableRow>
+                <li key={setting.key} className="grid gap-x-6 gap-y-0.5 px-4 py-3 text-sm sm:grid-cols-2">
+                  <span className="text-neutral-700">{setting.label}</span>
+                  <span className="min-w-0 break-words font-semibold text-neutral-950">
+                    {settingValueLabel(setting.key, value ?? setting.platform_default)}
+                    <span className="block font-normal text-neutral-600">{value === undefined ? 'Standard setting' : 'Set by your firm'}{option.pay_calc ? ' · affects pay' : ''}</span>
+                  </span>
+                </li>
               );
-            })}
-          </TableBody>
-        </Table>
+            }))}
+          </ul>
+        )}
         {data.scheduled.length > 0 && (
           <div className="space-y-1">
             <h4 className="text-sm font-semibold text-neutral-900">Scheduled</h4>
@@ -363,7 +372,7 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
       const starts = next.saved?.effective_on ?? draft.effectiveOn;
       const count = next.inheriting_company_count;
       onSaved(next, `Firm defaults saved${starts > today ? `, scheduled to start ${guamDate(starts)}` : `, in effect today (${guamDate(starts)})`}. `
-        + `${count === 1 ? '1 client inherits' : `${count} clients inherit`} them; clients with their own values keep them.`);
+        + `${count === 0 ? 'No clients follow them yet' : `${clientsFollow(count)} them`}; clients with their own settings keep them.`);
     } catch (problem) {
       if (mounted.current) setFailure(saveFailure(problem));
     } finally {
@@ -371,7 +380,7 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
     }
   }
 
-  const describe = (settingKey: string, value: FirmDefaultValue | undefined) => (value === undefined ? 'no firm default' : settingValueLabel(settingKey, value));
+  const describe = (settingKey: string, value: FirmDefaultValue | undefined) => (value === undefined ? 'standard setting' : settingValueLabel(settingKey, value));
   const changes = options.flatMap((option) => option.settings).filter((setting) => draftOptions[setting.key] !== baseOptions[setting.key])
     .map((setting) => `${setting.label}: ${describe(setting.key, baseOptions[setting.key])} → ${describe(setting.key, draftOptions[setting.key])}`);
 
@@ -403,8 +412,8 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
                 className="block min-h-11 w-full max-w-xs rounded-lg border border-neutral-300 bg-white px-3 text-base focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10" />
               <p id={dateHelpId} className="text-sm text-neutral-600">
                 Today in Guam is {formatDate(today)}. {payCalcChanged
-                  ? 'Tip and overtime defaults change pay, so they can’t start on or before the last day of a pay period an inheriting client has already calculated, approved or committed.'
-                  : 'Portal preferences can start any day from today.'}
+                  ? 'Tip and overtime defaults change pay, so they can’t start on or before the last day of a pay period that a client following them has already calculated, approved or finished.'
+                  : 'These can start any day from today.'}
               </p>
               {movedDate && <p role="status" className="text-sm text-neutral-700">Guam’s date changed, so the effective date moved to today ({formatDate(movedDate)}).</p>}
               <p role={dateError ? 'alert' : undefined} className="min-h-5 text-sm font-medium text-danger-700">{dateError}</p>
@@ -422,9 +431,12 @@ function FirmDefaultsForm({ data, userId, organizationId, onSaved, onReload }: {
             <div aria-live="polite" className="text-sm text-neutral-700">
               {changes.length ? <ul className="list-disc space-y-1 pl-5">{changes.map((line) => <li key={line} className="break-words">{line}</li>)}</ul>
                 : cancels.length ? <p>No values change; saving cancels the scheduled change.</p>
-                  : <p>Change a default above to save.</p>}
+                  : <p>Nothing to save yet.</p>}
             </div>
 
+            {changed && <p className="text-sm font-medium text-neutral-900">{data.inheriting_company_count === 0
+              ? 'Saving changes 0 clients. It applies once a client follows these settings.'
+              : `Saving changes this for ${data.inheriting_company_count === 1 ? 'the 1 client that follows' : `up to ${data.inheriting_company_count} clients that follow`} these settings.`}</p>}
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button type="submit" loading={saving} loadingLabel="Saving…" disabled={!changed || !valid || !draft.reason.trim() || failure?.kind === 'stale'}>
                 Save firm defaults
@@ -453,62 +465,63 @@ function OptionEditor({ option, options, onToggle, onChange }: {
   const set = option.keys.every((settingKey) => options[settingKey] !== undefined);
   const pair = option.key === OVERTIME_OPTION;
   const pairBroken = pair && set && incompatibleOvertimePair(options['overtime.mode'], options['workweek.alignment']);
-  const title = pair ? 'Overtime and workweek alignment' : option.settings[0]?.label ?? option.key;
+  const standard = option.settings.map((setting) => settingValueLabel(setting.key, setting.platform_default)).join(', ');
   return (
     <section aria-labelledby={headingId} className="space-y-3 rounded-xl border border-neutral-200 p-3 sm:p-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 id={headingId} className="font-semibold text-neutral-950">{title}</h3>
+            <h3 id={headingId} className="font-semibold text-neutral-950">{questionFor(option)}</h3>
             {option.pay_calc && <Badge variant="outline">Affects pay</Badge>}
           </div>
           <p className="text-sm text-neutral-700">{option.help_text}</p>
         </div>
         <label htmlFor={toggleId} className="flex min-h-11 flex-none cursor-pointer items-center gap-2 text-sm font-medium text-neutral-900 sm:min-h-9">
           <input id={toggleId} type="checkbox" checked={set} onChange={(event) => onToggle(event.target.checked)} className="h-5 w-5 accent-primary-700" />
-          Set a firm default
+          Choose for your firm
         </label>
       </div>
-      {/* Always rendered, so checking the box never moves anything (UI-07); off shows the platform value it falls back to. */}
-      <div className={cn('grid gap-3', pair && 'sm:grid-cols-2')}>
-        {option.settings.map((setting) => (
-          <SettingInput key={setting.key} setting={setting} value={set ? options[setting.key] : setting.platform_default} disabled={!set}
-            pairedWith={pair ? options['overtime.mode'] : undefined} onChange={(value) => onChange(setting.key, value)} />
-        ))}
-      </div>
-      {/* The same line either way, so checking the box never moves what's below (UI-07). */}
-      <p className="text-sm text-neutral-600">
-        Platform default: {option.settings.map((setting) => settingValueLabel(setting.key, setting.platform_default)).join(', ')}. Without a firm default, inheriting clients use it; a client’s own value always wins.
-      </p>
-      {pair && <PairGuidance broken={pairBroken} onFix={(fix) => onChange(fix.key, fix.value)} />}
+      {/* The choices open below the box, so ticking it never moves the box itself (UI-07), and nothing greyed out is shown before that. */}
+      {set ? (
+        <>
+          <div className={cn('grid gap-3', pair && 'sm:grid-cols-2')}>
+            {option.settings.map((setting) => (
+              <SettingInput key={setting.key} setting={setting} value={options[setting.key]}
+                pairedWith={pair ? options['overtime.mode'] : undefined} onChange={(value) => onChange(setting.key, value)} />
+            ))}
+          </div>
+          <p className="text-sm text-neutral-600">Standard setting: {standard}.</p>
+          {pair && <PairGuidance broken={pairBroken} onFix={(fix) => onChange(fix.key, fix.value)} />}
+        </>
+      ) : <p className="text-sm text-neutral-900">Used now: <strong className="font-semibold">{standard}</strong> <span className="text-neutral-600">(standard setting)</span></p>}
     </section>
   );
 }
 
-function SettingInput({ setting, value, disabled, pairedWith, onChange }: {
-  setting: FirmDefaultSetting; value: FirmDefaultValue | undefined; disabled: boolean; pairedWith?: FirmDefaultValue;
+function SettingInput({ setting, value, pairedWith, onChange }: {
+  setting: FirmDefaultSetting; value: FirmDefaultValue | undefined; pairedWith?: FirmDefaultValue;
   onChange: (value: FirmDefaultValue) => void;
 }) {
   const id = useId();
   const errorId = useId();
-  const error = disabled ? null : settingError(setting, value);
-  const control = 'block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base disabled:bg-neutral-100 disabled:text-neutral-600 focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10 sm:text-sm';
+  const error = settingError(setting, value);
+  const control = 'block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10 sm:text-sm';
   return (
     <div className="min-w-0 space-y-1.5">
       <label htmlFor={id} className="text-sm font-medium text-neutral-900">{setting.label}</label>
       {setting.type === 'integer' ? (
-        <input id={id} type="number" inputMode="numeric" step={1} disabled={disabled} className={cn(control, 'max-w-[10rem] tabular-nums')}
+        <input id={id} type="number" inputMode="numeric" step={1} className={cn(control, 'max-w-[10rem] tabular-nums')}
           min={(setting.allowed as { min: number }).min} max={(setting.allowed as { max: number }).max}
           value={value === undefined ? '' : String(value)} aria-invalid={error ? true : undefined} aria-describedby={errorId}
           onWheel={(event) => event.currentTarget.blur()}
           onChange={(event) => onChange(event.target.value === '' ? '' : Number.isNaN(event.target.valueAsNumber) ? event.target.value : event.target.valueAsNumber)} />
       ) : setting.type === 'boolean' ? (
-        <select id={id} disabled={disabled} className={control} value={value ? 'true' : 'false'} onChange={(event) => onChange(event.target.value === 'true')}>
+        <select id={id} className={control} value={value ? 'true' : 'false'} onChange={(event) => onChange(event.target.value === 'true')}>
           <option value="false">{settingValueLabel(setting.key, false)}</option>
           <option value="true">{settingValueLabel(setting.key, true)}</option>
         </select>
       ) : (
-        <select id={id} disabled={disabled} className={control} value={String(value ?? '')} onChange={(event) => onChange(event.target.value)}>
+        <select id={id} className={control} value={String(value ?? '')} onChange={(event) => onChange(event.target.value)}>
           {(setting.allowed as string[]).map((allowed) => (
             <option key={allowed} value={allowed}>
               {settingValueLabel(setting.key, allowed)}
@@ -522,21 +535,17 @@ function SettingInput({ setting, value, disabled, pairedWith, onChange }: {
   );
 }
 
-/** The 29 CFR §778.104 pairing rule, always in view, and the fix when the pair breaks it. */
+/** Federal rule (29 CFR §778.104): overtime is figured one workweek at a time. Said in plain words, with the fix when the pair breaks it. */
 function PairGuidance({ broken, onFix }: { broken: boolean; onFix: (fix: { key: string; value: string }) => void }) {
   return (
     <div className="space-y-2">
-      <p className="flex gap-2 text-sm text-neutral-700">
-        <Scale aria-hidden="true" className="mt-0.5 h-4 w-4 flex-none" />
-        <span>
-          <strong className="font-semibold">29 CFR §778.104:</strong> overtime is figured one workweek at a time. <em>Warn if offset</em> lets a pay
-          period that doesn’t line up with the workweek go ahead only when overtime comes from the source reports, so it must be paired with
-          <em> Source reports</em>. Every other overtime mode needs <em>Aligned</em>.
-        </span>
+      <p className="text-sm text-neutral-700">
+        Overtime is counted one week at a time. If a pay period doesn’t line up with the week, payroll can’t count it, so <em>Warn if offset</em> only
+        works when overtime comes ready from the <em>Source reports</em>. Every other choice needs <em>Aligned</em>: pay periods and weeks that match.
       </p>
       {broken && (
         <Alert tone="error" role="alert" className="space-y-3">
-          <p>Warn if offset only works with Source reports overtime (29 CFR §778.104), so this pair can’t be saved. Choose one fix:</p>
+          <p>Warn if offset only works with Source reports overtime, so this pair can’t be saved. Choose one fix:</p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <Button type="button" variant="outline" size="sm" onClick={() => onFix({ key: 'overtime.mode', value: 'source_reports' })}>Use Source reports overtime</Button>
             <Button type="button" variant="outline" size="sm" onClick={() => onFix({ key: 'workweek.alignment', value: 'aligned' })}>Use Aligned workweeks</Button>
@@ -554,7 +563,7 @@ function OverlapGuidance({ detail, onUseDate }: { detail: PayPeriodImmutableErro
       <p className="font-semibold text-neutral-950">Nothing was saved: this would change pay {detail.blocking_company_name} already calculated.</p>
       <p className="break-words">{detail.error}</p>
       <p>
-        Blocking client: <strong>{detail.blocking_company_name}</strong>. Earliest safe effective date:{' '}
+        Client in the way: <strong>{detail.blocking_company_name}</strong>. Earliest date that works:{' '}
         <strong>{guamDate(detail.earliest_safe_effective_on)}</strong>.
       </p>
       <Button type="button" variant="outline" onClick={onUseDate}>Use {formatDate(detail.earliest_safe_effective_on)} as the effective date</Button>

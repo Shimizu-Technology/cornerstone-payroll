@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { CORE_STEP_LABELS } from '@/services/closeout-checklists';
+import { CORE_STEP_LABELS, dueFromPaydayLabel } from '@/services/closeout-checklists';
 import {
   fulfillmentStepsApi,
   type FulfillmentStepDefault,
@@ -12,20 +12,15 @@ import {
   type FulfillmentStepDefaultsResponse,
   type FulfillmentStepKey,
 } from '@/services/fulfillmentSteps';
+import { CLIENT_STEPS_SWITCH, PaydayChecklistOff } from './PaydayChecklistOff';
 
 const SOURCE_LABELS: Record<string, string> = {
   company: 'Set for this client',
-  organization: 'Firm default',
-  platform: 'Standard default',
+  organization: 'Same as your firm',
+  platform: 'Standard setting',
 };
 
 type Draft = Pick<FulfillmentStepDefault, 'enabled' | 'due_offset_days_from_payday' | 'proof_required' | 'default_assignee_id'>;
-
-function offsetLabel(days: number): string {
-  if (days === 0) return 'On payday';
-  const count = Math.abs(days);
-  return `${count} ${count === 1 ? 'day' : 'days'} ${days < 0 ? 'before' : 'after'} payday`;
-}
 
 function draftOf(step: FulfillmentStepDefault): Draft {
   return {
@@ -54,11 +49,17 @@ function isStepDefaultsResponse(value: unknown): value is FulfillmentStepDefault
 }
 
 /**
- * Company defaults for the four post-commit fulfillment steps: default owner,
+ * Company defaults for the four standard steps after payroll is finished: default owner,
  * due offset from payday, whether the step applies, and whether it needs
  * proof. Changes apply to pay runs committed afterwards.
  */
-export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId: number; canEdit: boolean }): ReactElement | null {
+export function FulfillmentStepDefaultsCard({ companyId, companyName, canEdit, firmOff = false }: {
+  companyId: number;
+  companyName: string;
+  canEdit: boolean;
+  /** The page already says the firm's checklist is off, so this card doesn't ask for a second switch. */
+  firmOff?: boolean;
+}): ReactElement | null {
   const [data, setData] = useState<FulfillmentStepDefaultsResponse | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [inherit, setInherit] = useState<Set<FulfillmentStepKey>>(new Set());
@@ -85,7 +86,7 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
           setData(null);
           return;
         }
-        setFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'Could not load fulfillment step defaults.' });
+        setFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'Could not load the standard steps.' });
       });
     return () => { active = false; };
   }, [apply, companyId]);
@@ -96,7 +97,7 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
 
   const [minOffset, maxOffset] = data.catalog.due_offset_range;
   const offsets = Array.from({ length: maxOffset - minOffset + 1 }, (_, index) => minOffset + index);
-  const editable = canEdit && data.firm_ops_enabled;
+  const editable = canEdit;
   const changes = data.steps.flatMap((step): FulfillmentStepDefaultUpdate[] => {
     if (inherit.has(step.step_key)) return [{ step_key: step.step_key, inherit: true }];
     const draft = drafts[step.step_key];
@@ -114,25 +115,48 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
     setFeedback(null);
     try {
       apply(await fulfillmentStepsApi.updateDefaults(changes, companyId));
-      setFeedback({ tone: 'success', message: 'Fulfillment step defaults saved. They apply to pay runs committed from now on.' });
+      setFeedback({ tone: 'success', message: 'Standard steps saved. They apply to payrolls you finish from now on.' });
     } catch (error) {
-      setFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'Could not save fulfillment step defaults.' });
+      setFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'Could not save the standard steps.' });
     } finally {
       setSaving(false);
     }
   };
 
+  // Off: what the steps are, one way to turn them on, and nothing greyed out to scroll past.
+  if (!data.firm_ops_enabled) {
+    return (
+      <Card className="min-w-0" data-testid="fulfillment-step-defaults">
+        <CardHeader>
+          <div className="flex items-center gap-3"><ClipboardCheck className="h-5 w-5 text-primary-700" aria-hidden="true" /><CardTitle>Standard steps</CardTitle></div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {firmOff
+            ? <p className="text-sm leading-6 text-neutral-700">These steps are off for {companyName} too. An admin turns them on in its plan & features, called “{CLIENT_STEPS_SWITCH}”.</p>
+            : <PaydayChecklistOff scope="client" companyId={companyId} companyName={companyName} />}
+          <ul aria-label="Standard steps" className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+            {data.steps.filter(step => step.enabled).map(step => (
+              <li key={step.step_key} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 px-4 py-2.5 text-sm">
+                <span className="font-medium text-neutral-950">{CORE_STEP_LABELS[step.step_key] ?? step.label}</span>
+                <span className="text-neutral-600">{dueFromPaydayLabel(step.due_offset_days_from_payday)}</span>
+              </li>
+            ))}
+          </ul>
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
     <Card className="min-w-0" data-testid="fulfillment-step-defaults">
       <CardHeader>
-        <div className="flex items-center gap-3"><ClipboardCheck className="h-5 w-5 text-primary-700" aria-hidden="true" /><CardTitle>Core steps</CardTitle></div>
+        <div className="flex items-center gap-3"><ClipboardCheck className="h-5 w-5 text-primary-700" aria-hidden="true" /><CardTitle>Standard steps</CardTitle></div>
         <CardDescription>
-          Who owns each post-commit step by default, when it is due counted from payday, and whether it needs proof. Changes apply to pay runs committed afterwards; steps already on a run keep their settings. These are firm working targets, not statutory tax deposit dates.
+          Every payroll you finish for this client gets these. If a due date lands on a weekend or Guam holiday, it moves to a business day. These are your own target dates, not tax due dates. Changes apply to payrolls you finish after saving.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {!data.firm_ops_enabled && <p className="text-sm text-neutral-700">Turn on Run deadlines & cycle reminders for this client to change these defaults.</p>}
-        <fieldset className="min-w-0 space-y-3 border-0 p-0" disabled={!editable || saving} aria-label="Fulfillment step defaults">
+        <fieldset className="min-w-0 space-y-3 border-0 p-0" disabled={!editable || saving} aria-label="Standard steps">
           {data.steps.map(step => {
             const draft = drafts[step.step_key] ?? draftOf(step);
             const inherited = inherit.has(step.step_key);
@@ -141,13 +165,13 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
               <div key={step.step_key} className="rounded-xl border border-neutral-200 p-3" data-testid={`defaults-${step.step_key}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="min-w-0 font-semibold text-neutral-950 [overflow-wrap:anywhere]">{CORE_STEP_LABELS[step.step_key] ?? step.label}</p>
-                  <span className="text-xs text-neutral-600">{inherited ? 'Will use the firm default' : SOURCE_LABELS[step.source ?? ''] ?? ''}</span>
+                  <span className="text-xs text-neutral-600">{inherited ? 'Will match your firm' : SOURCE_LABELS[step.source ?? ''] ?? ''}</span>
                 </div>
                 {inherited ? (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-sm text-neutral-700">
-                    <span>This step will revert to the firm default when you save.</span>
+                    <span>This step will match your firm again when you save.</span>
                     <Button variant="ghost" className="min-h-11 sm:min-h-11" onClick={() => setInherit(current => { const next = new Set(current); next.delete(step.step_key); return next; })}>
-                      Keep client settings
+                      Keep this client’s own
                     </Button>
                   </div>
                 ) : (
@@ -162,14 +186,14 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
                         Proof required
                       </label>
                       <label className="text-sm font-medium text-neutral-800">
-                        Due (days from payday)
+                        Due
                         <Select className="min-h-11" value={String(draft.due_offset_days_from_payday)}
                           onChange={event => setDraft(step.step_key, { due_offset_days_from_payday: Number(event.target.value) })}>
-                          {offsets.map(days => <option key={days} value={days}>{offsetLabel(days)}</option>)}
+                          {offsets.map(days => <option key={days} value={days}>{dueFromPaydayLabel(days)}</option>)}
                         </Select>
                       </label>
                       <label className="text-sm font-medium text-neutral-800">
-                        Default owner
+                        Who does it
                         <Select className="min-h-11" value={draft.default_assignee_id === null ? '' : String(draft.default_assignee_id)}
                           onChange={event => setDraft(step.step_key, { default_assignee_id: event.target.value ? Number(event.target.value) : null })}>
                           <option value="">Unassigned</option>
@@ -180,10 +204,9 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
                         </Select>
                       </label>
                     </div>
-                    <p className="mt-1 text-xs text-neutral-600">A weekend or Guam holiday moves the due date to a business day.</p>
                     {step.source === 'company' && (
                       <Button variant="ghost" className="mt-1 min-h-11 sm:min-h-11" onClick={() => setInherit(current => new Set(current).add(step.step_key))}>
-                        Use the firm default
+                        Match your firm again
                       </Button>
                     )}
                   </>
@@ -193,7 +216,7 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
           })}
         </fieldset>
         <div className="flex flex-wrap items-center gap-3">
-          <Button className="min-h-11 sm:min-h-11" disabled={!editable || saving || changes.length === 0} onClick={() => void save()}>Save step defaults</Button>
+          <Button className="min-h-11 sm:min-h-11" disabled={!editable || saving || changes.length === 0} onClick={() => void save()}>Save standard steps</Button>
           {/* Reserved status height so feedback never moves the button (UI-07). */}
           <p role="status" aria-live="polite" className={cn('min-h-6 flex-1 text-sm', feedback?.tone === 'error' ? 'text-danger-800' : 'text-success-800')}>
             {feedback?.message ?? ''}

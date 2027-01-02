@@ -74,28 +74,26 @@ for (const width of [320, 390]) {
     await expectFitsViewport(page, width);
 
     await page.goto('/pay-schedule-settings');
+    await page.getByRole('button', { name: 'Change schedule or workweek' }).click();
     await expect(page.getByRole('button', { name: 'Confirm & save schedule' })).toBeVisible();
     await expectFitsViewport(page, width);
   });
 }
 
-test('wraps a long audit activity label at 1440px', async ({ page }) => {
+test('shows all of a long audit activity label once opened, at 1440px', async ({ page }) => {
   const activity = 'Updated payroll settings and reviewed employee deductions, pay schedules, and direct deposit for the upcoming payroll run';
   await page.setViewportSize({ width: 1440, height: 900 });
   await mockStaffSettings(page, activity);
   await page.goto('/settings/audit-logs');
 
-  // "What happened" holds the activity, what changed and the affected record.
-  const cell = page.getByRole('cell').filter({ hasText: activity });
-  await expect(cell).toBeVisible();
-  await expect(cell).toHaveCSS('white-space', 'normal');
-  const label = cell.getByText(activity, { exact: true });
-  const lines = await label.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return range.getClientRects().length;
-  });
-  expect(lines).toBeGreaterThan(1);
+  // A long activity stays on one line until it is opened; then all of it can be read.
+  const line = page.getByRole('button', { name: activity });
+  await expect(line).toBeVisible();
+  expect((await line.boundingBox())!.height).toBeLessThan(56);
+  await line.click();
+  const label = line.getByText(activity);
+  expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth || getComputedStyle(element).display === 'inline')).toBe(true);
+  expect(await label.evaluate((element) => element.parentElement!.scrollWidth - element.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 test('requires correcting an invalid AIRE payday before saving', async ({ page }) => {
@@ -135,6 +133,7 @@ test('requires correcting an invalid AIRE payday before saving', async ({ page }
   });
 
   await page.goto('/pay-schedule-settings');
+  await page.getByRole('button', { name: 'Change schedule or workweek' }).click();
   const offset = page.getByRole('textbox', { name: 'Days after period end' });
   const cutoff = page.getByLabel('Calendar days before');
   const save = page.getByRole('button', { name: 'Confirm & save schedule' });

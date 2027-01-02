@@ -119,14 +119,14 @@ function PersonRow({ person, companyId, canEditInline, returnTo, onSaved }: {
             <p className="mt-1 text-sm text-neutral-700">{person.w9_on_file ? 'W-9 on file' : 'W-9 not on file'}</p>
           )}
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:shrink-0">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:shrink-0">
           {addressOnly && !editing && (
             <Button size="sm" onClick={() => setEditing(true)} aria-label={`Add address for ${person.name}`}>Add address</Button>
           )}
           <Link
             to={employeeEditPath(companyId, person.employee_id, { returnTo })}
             aria-label={`Open ${person.name}`}
-            className="inline-flex min-h-11 items-center justify-center gap-1 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-800 hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9"
+            className="inline-flex min-h-11 items-center gap-1 rounded-full text-sm font-semibold text-primary-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9"
           >
             {contractor ? 'Open contractor' : 'Open employee'}<ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
@@ -275,14 +275,21 @@ function PeopleList({ people, companyId, canEditInline, returnTo, onSaved }: {
   returnTo: string;
   onSaved: (message: string) => Promise<void>;
 }): ReactElement | null {
-  const [showAll, setShowAll] = useState(false);
+  const { hash } = useLocation();
+  const [search, setSearch] = useState('');
+  // Coming back from someone's record lands on their row, so it has to be in the list.
+  const [showAll, setShowAll] = useState(() => people.findIndex((person) => hash === `#${personAnchor(person.kind, person.employee_id)}`) >= PAGE_SIZE);
   if (people.length === 0) return null;
+  const query = search.trim().toLowerCase();
+  const matching = query
+    ? people.filter((person) => [person.name, ...(person.printed_name ?? [])].some((name) => name?.toLowerCase().includes(query)))
+    : people;
   const checked = people.filter((person) => person.details_checked !== false);
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-neutral-900">People on the forms ({people.length})</h3>
-        {people.length > PAGE_SIZE && (
+        {people.length > PAGE_SIZE && !query && (
           <Button size="sm" variant="outline" className="min-h-11 min-w-32" aria-expanded={showAll} aria-controls="year-end-people-list" onClick={() => setShowAll((value) => !value)}>
             {showAll ? `Show first ${PAGE_SIZE}` : `Show all ${people.length}`}
           </Button>
@@ -292,9 +299,15 @@ function PeopleList({ people, companyId, canEditInline, returnTo, onSaved }: {
         {checked.length > 0 && <>We checked for a valid SSN or tax ID and a full address{checked.some((person) => person.kind === 'contractor') ? ', and a W-9 for contractors' : ''}. </>}
         Compare the name, the last four digits and the address with their paperwork.
       </p>
+      {people.length > 10 && (
+        <div className="mt-3 sm:max-w-sm">
+          <Input label="Find a person" type="search" value={search} onChange={(event) => setSearch(event.target.value)} autoComplete="off" />
+        </div>
+      )}
+      {query && matching.length === 0 && <p role="status" className="py-3 text-sm text-neutral-700">No one on the forms matches “{search.trim()}”.</p>}
       <ul id="year-end-people-list" className="divide-y divide-neutral-200">
-        {(showAll ? people : people.slice(0, PAGE_SIZE)).map((person) => (
-          <PersonRow key={`${person.kind}-${person.employee_id}`} person={person} companyId={companyId} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
+        {(showAll || query ? matching : matching.slice(0, PAGE_SIZE)).map((person) => (
+          <PersonRow key={`${person.kind}-${person.employee_id}`} person={person} companyId={companyId} canEditInline={canEditInline} returnTo={`${returnTo}#${personAnchor(person.kind, person.employee_id)}`} onSaved={onSaved} />
         ))}
       </ul>
     </div>
@@ -308,7 +321,8 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
   onRefresh: () => Promise<void>;
 }): ReactElement {
   const location = useLocation();
-  const returnTo = `${location.pathname}${location.search}#step-people`;
+  const page = `${location.pathname}${location.search}`;
+  const returnTo = `${page}#step-people`;
   const { people_for_forms: peopleForForms, employees = [], contractors = [] } = step.data;
   const oneOffPayees = step.data.one_off_payees ?? [];
   const duplicates = step.data.duplicate_tins ?? [];
@@ -348,7 +362,7 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
           onSaved={onSaved}
         />
       ))}</ul>}
-      <PeopleList people={people} companyId={checklist.company.id} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
+      <PeopleList people={people} companyId={checklist.company.id} canEditInline={canEditInline} returnTo={page} onSaved={onSaved} />
       {addressChangesList}
       {w9Missing.length > 0 && (
         <div>

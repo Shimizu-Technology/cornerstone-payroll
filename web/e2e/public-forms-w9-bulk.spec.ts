@@ -99,8 +99,8 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole('checkbox', { name: 'Select Indigo Synthetic Contractor for a W-9 invite' })).toBeDisabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 
-    await page.getByRole('button', { name: 'Select missing W-9s (3)' }).click();
-    await expect(page.getByTestId('w9-selected-count')).toContainText('3 for a W-9 invite');
+    await page.getByRole('button', { name: 'Pick missing W-9s (3)' }).click();
+    await expect(page.getByTestId('w9-selected-count')).toContainText('3 picked for a W-9 invite');
     await capture(page, '01-tracker', width);
 
     const review = page.getByRole('button', { name: 'Review and send W-9 invites' });
@@ -131,7 +131,8 @@ for (const width of [390, 1280]) {
     // While it runs, the batch reads W-9 and each row says it's going out.
     await expect(page.getByText('Sending W-9 invites')).toBeVisible();
     await expect(list.getByText('Sending…').first()).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Review and send W-9 invites' })).toBeDisabled();
+    // Nobody is ticked and nobody can be while it sends, so the send bar is away.
+    await expect(page.getByRole('button', { name: 'Review and send W-9 invites' })).toHaveCount(0);
     await expect(page.getByRole('checkbox', { name: 'Select Emery Synthetic Contractor for a W-9 invite' })).toBeDisabled();
     await capture(page, '04-running', width);
   });

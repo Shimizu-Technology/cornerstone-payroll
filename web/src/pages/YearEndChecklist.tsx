@@ -3,8 +3,9 @@ import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { AlertCircle, ArrowLeft, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { useFeedback } from '@/components/ui/action-feedback';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button, ButtonLink } from '@/components/ui/button';
+import { buttonClassName } from '@/components/ui/button-styles';
+import { Card, CardContent } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { FilingEvidencePanel } from '@/components/reports/FilingEvidencePanel';
 import { Box12Classifications } from '@/components/year-end/Box12Classifications';
@@ -27,7 +28,7 @@ import { yearEndApi } from '@/services/api';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { yearEndPath } from '@/lib/routes';
-import { clientStatusLabel, isActiveStep, parseYearEndTaxYear, yearEndTaxYears, type ActiveYearEndStep, type YearEndChecklist as Checklist, type YearEndStep } from '@/lib/year-end';
+import { agencyFilesToUpload, clientStatusLabel, firmDetailsToAdd, isActiveStep, missingFirmDetails, parseYearEndTaxYear, yearEndTaxYears, type ActiveYearEndStep, type YearEndChecklist as Checklist, type YearEndDocument, type YearEndStep } from '@/lib/year-end';
 
 /**
  * 1099 filing evidence needs the 1099s marked ready on the current inputs,
@@ -81,33 +82,58 @@ function finalDocumentsReady(step: YearEndStep): boolean {
   return step.key === 'print_and_file' && step.status === 'available' && step.data.final;
 }
 
+function agencyFormName(document: YearEndDocument): string {
+  return document.key === 'w2_efile' ? 'W-2' : '1099';
+}
+
 function StatusPanel({ checklist }: { checklist: Checklist }): ReactElement {
   const next = checklist.steps.find((step) => step.key === checklist.next_step);
   const ready = checklist.status === 'ready';
   const notFiling = checklist.status === 'not_filing';
   const firmName = useFirmName();
   const firm = sentenceStart(firmName);
+  const printing = checklist.steps.find((step) => step.key === 'print_and_file');
+  // The forms can be ready while the firm's own e-file details still block every upload.
+  const documents = ready && printing && isActiveStep(printing) && printing.key === 'print_and_file' ? printing.data.documents : [];
+  const needsFirmDetails = firmDetailsToAdd(documents).length > 0;
+  const agencyFiles = agencyFilesToUpload(documents);
+  // One agency's file can be ready while the other still waits, and each has its own due date.
+  const canFileSome = agencyFiles.ready.length > 0;
+  // The first step sits open right below, so a button to it would go nowhere.
+  const nextIsInView = !ready && next === checklist.steps[0];
+  const addDetailsLink = needsFirmDetails && (
+    <ButtonLink to={`${yearEndPath(checklist.tax_year)}&efile_details=1#filing-submitter`} variant={canFileSome ? 'outline' : 'primary'}>Add e-file details</ButtonLink>
+  );
+  const canJump = ready ? checklist.steps.some(finalDocumentsReady) : next && !nextIsInView;
+  const jumpLink = canJump && (
+    <a href={ready ? '#step-print_and_file' : `#step-${next?.key}`} className={buttonClassName({ variant: needsFirmDetails && !canFileSome ? 'outline' : 'primary', size: 'md' })}>
+      {ready ? 'Print and file' : `Go to step ${next?.number}`}
+    </a>
+  );
   return (
-    <Card className={ready ? 'border-success-200 bg-success-50/50' : notFiling ? 'bg-neutral-50' : 'border-warning-200 bg-warning-50/40'}>
+    <Card className={needsFirmDetails ? 'border-warning-200 bg-warning-50/40' : ready ? 'border-success-200 bg-success-50/50' : notFiling ? 'bg-neutral-50' : 'border-warning-200 bg-warning-50/40'}>
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div className="flex items-start gap-3">
-          {ready ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-success-700" aria-hidden="true" /> : <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-warning-700" aria-hidden="true" />}
+          {ready && !needsFirmDetails ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-success-700" aria-hidden="true" /> : <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-warning-700" aria-hidden="true" />}
           <div>
-            <p className="font-display text-xl font-extrabold text-neutral-950" aria-live="polite">{clientStatusLabel(checklist, firmName)}</p>
+            <p className="font-display text-xl font-extrabold text-neutral-950" aria-live="polite">{needsFirmDetails ? 'The forms are ready' : clientStatusLabel(checklist, firmName)}</p>
             <p className="text-sm text-neutral-700">
-              {ready && `${checklist.company.name}'s ${checklist.tax_year} forms are ready to prepare.`}
+              {needsFirmDetails && !canFileSome && 'To file, add your firm’s e-file details first. You can print the copies for people now.'}
+              {needsFirmDetails && canFileSome && [
+                ...agencyFiles.ready.map((document) => `You can file the ${agencyFormName(document)}s now.`),
+                ...agencyFiles.waiting.map((document) => `The ${agencyFormName(document)} file still needs: ${missingFirmDetails(document).join(', ')}.`),
+              ].join(' ')}
+              {ready && !needsFirmDetails && `${checklist.company.name}'s ${checklist.tax_year} forms are ready to print and file.`}
               {notFiling && `${firm} files no ${checklist.tax_year} W-2s or 1099s for this client. Nothing was deleted.`}
               {!ready && !notFiling && next && `Next: step ${next.number}, ${next.title.toLowerCase()}.`}
             </p>
           </div>
         </div>
-        {((next && !ready) || (ready && checklist.steps.some(finalDocumentsReady))) && (
-          <a
-            href={ready ? '#step-print_and_file' : `#step-${next?.key}`}
-            className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
-          >
-            {ready ? 'Print and file' : `Go to step ${next?.number}`}
-          </a>
+        {(jumpLink || addDetailsLink) && (
+          // The blue one is last beside each other, and first when they stack on a phone.
+          <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            {canFileSome ? <>{addDetailsLink}{jumpLink}</> : <>{jumpLink}{addDetailsLink}</>}
+          </div>
         )}
       </div>
     </Card>
@@ -230,7 +256,7 @@ export function YearEndChecklist(): ReactElement {
                   <StepCard
                     step={step}
                     isNext={checklist.next_step === step.key}
-                    defaultOpen={hash === `#step-${step.key}` || finalDocumentsReady(step) ||
+                    defaultOpen={hash === `#step-${step.key}` || (step.key === 'people' && /^#(employee|contractor)-\d+$/.test(hash)) || finalDocumentsReady(step) ||
                       (step.key === 'form_1099_ready' && isActiveStep(step) && !!step.data.paycheck_warnings?.length)}
                     keepMounted={step.key === 'print_and_file'}
                   >
@@ -251,18 +277,19 @@ export function YearEndChecklist(): ReactElement {
             )}
 
             {(checklist.files_w2 || checklist.files_1099) && (
-              <Card>
-                <CardHeader className="flex-row items-start gap-3 space-y-0">
-                  {/* Numbered like the step cards above: filing comes after the last step. */}
+              <section id="file-and-confirm" aria-labelledby="file-and-confirm-title"
+                className="scroll-mt-6 rounded-2xl border border-neutral-200/80 bg-white shadow-[0_14px_32px_-26px_rgba(15,23,42,0.55)] lg:scroll-mt-44">
+                {/* Numbered and styled like the step cards above: filing comes after the last step. */}
+                <div className="flex items-start gap-3 p-4 sm:p-5">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-neutral-100 text-sm font-bold text-neutral-700" aria-hidden="true">
                     {checklist.steps.length + 1}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <CardTitle className="text-base"><span className="sr-only">Step {checklist.steps.length + 1}: </span>File and confirm</CardTitle>
-                    <CardDescription>After you file outside the app, keep the receipt and the agency's result here.</CardDescription>
+                    <h2 id="file-and-confirm-title" className="font-display text-base font-bold text-neutral-950 sm:text-lg"><span className="sr-only">Step {checklist.steps.length + 1}: </span>Save the receipts</h2>
+                    <p className="mt-1 text-sm leading-6 text-neutral-600">After you upload each file, keep the receipt and the agency&rsquo;s answer here.</p>
                   </div>
-                </CardHeader>
-                <CardContent className="space-y-6">
+                </div>
+                <div className="border-t border-neutral-200/70 px-4 pb-4 sm:px-5">
                   {checklist.files_w2 && ((checklist.tax_year >= 2026 ? ['ssa', 'drt'] : [undefined]).map((agency) => (
                     <FilingEvidencePanel
                       key={agency ?? 'receipt'}
@@ -286,8 +313,8 @@ export function YearEndChecklist(): ReactElement {
                       readinessMessage={form1099EvidenceMessage(checklist)}
                     />
                   )}
-                </CardContent>
-              </Card>
+                </div>
+              </section>
             )}
 
             <p className="pt-2 text-sm font-semibold text-neutral-700">Also for this year</p>

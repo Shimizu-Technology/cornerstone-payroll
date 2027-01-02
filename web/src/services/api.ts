@@ -6016,6 +6016,9 @@ export interface PayScheduleSettingsResponse {
   };
 }
 
+/** The schedule fields the Pay schedule form saves. */
+export type PayScheduleChange = Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'semimonthly_weekday' | 'semimonthly_first_ordinal' | 'semimonthly_second_ordinal' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
+
 export const payScheduleSettingsApi = {
   get: (params?: { effective_on?: string }, options?: { signal?: AbortSignal }) =>
     api.get<PayScheduleSettingsResponse>(
@@ -6029,7 +6032,7 @@ export const payScheduleSettingsApi = {
     workweek_only?: true;
     payday_non_business_day_rule?: PaydayRuleKey;
     operating_profile_lock_version?: number;
-    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'semimonthly_weekday' | 'semimonthly_first_ordinal' | 'semimonthly_second_ordinal' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
+    pay_schedule?: PayScheduleChange;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }, put: SendPost) => put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
   paydayProposal: (startDate: string, endDate: string) =>
@@ -6041,7 +6044,30 @@ export const payScheduleSettingsApi = {
   /** The next paydays from the saved schedule; the day counts preview unsaved Files due / Approve by. */
   upcomingPaydays: (params: UpcomingPaydaysParams = {}, options?: { signal?: AbortSignal }) =>
     api.get<UpcomingPaydaysResponse>('/admin/pay_schedule_settings/upcoming_paydays', params, options),
+  /** The coming paydays now and with an unsaved schedule. Saves nothing. */
+  paydayPreview: (params: PaydayPreviewParams, options?: { signal?: AbortSignal }) =>
+    api.get<PaydayPreviewResponse>('/admin/pay_schedule_settings/payday_preview', params, options),
 };
+
+/** What a save sends for the schedule, without its blanks and free text, plus the start date and holiday rule. */
+export type PaydayPreviewParams = { effective_on: string; payday_non_business_day_rule?: PaydayRuleKey }
+  & { [Field in keyof Omit<PayScheduleChange, 'notes' | 'payday_exception_reason'>]?: string | number };
+
+export type PaydayPreviewRow = {
+  start_date: string;
+  end_date: string;
+  pay_date: string;
+  /** A payroll exists for this period, so its date stays whatever the schedule says. */
+  payroll_made: boolean;
+  /** The holiday rule can't settle this date; a person chooses it. */
+  needs_decision: boolean;
+};
+
+export interface PaydayPreviewResponse {
+  current_paydays: PaydayPreviewRow[];
+  proposed_paydays: PaydayPreviewRow[];
+  reason: string | null;
+}
 
 export type UpcomingPaydaysParams = {
   count?: number;

@@ -567,7 +567,7 @@ describe('Organization switches', () => {
 
     await user.click(card().getByRole('button', { name: 'Turn off Firm Operations' }));
     const offForm = within(card().getByRole('form', { name: 'Turn off Firm Operations' }));
-    expect(offForm.getByText(/New pay runs stop getting the firm’s close-out checklist/)).toBeTruthy();
+    expect(offForm.getByText(/New pay runs stop getting the firm’s payday checklist/)).toBeTruthy();
     expect((offForm.getByRole('button', { name: 'Turn off Firm Operations' }) as HTMLButtonElement).disabled).toBe(true);
     await user.type(offForm.getByLabelText('Reason for turning off'), 'Pausing close-out');
     await user.click(offForm.getByRole('button', { name: 'Turn off Firm Operations' }));
