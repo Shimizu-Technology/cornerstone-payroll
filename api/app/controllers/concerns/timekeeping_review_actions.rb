@@ -181,7 +181,7 @@ module TimekeepingReviewActions
   end
 
   def index_filters
-    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :flag, :sort, :work_date_from, :work_date_to, :cursor)
+    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :needs_attention, :flag, :sort, :work_date_from, :work_date_to, :cursor)
   end
 
   def extract_action_key!

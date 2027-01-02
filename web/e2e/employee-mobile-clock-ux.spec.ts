@@ -142,7 +142,7 @@ for (const width of [390, 1280]) {
       await mockClock(page, '2026-12-07T12:25:00+10:00', { status: 'on_break', active_shift: active, recent_shifts: [active, yesterday] });
       await page.goto(`/clock?${tenantQuery}`);
       await expect(page.getByTestId('clock-worked-timer')).toContainText('25m on lunch');
-      await expect(page.getByRole('button', { name: 'End lunch', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Back from lunch', exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'End lunch & clock out' })).toBeVisible();
       await expect(page.getByRole('checkbox', { name: /completely off duty/ })).toBeVisible();
       await expectNoSidewaysScroll(page);
@@ -157,7 +157,7 @@ for (const width of [390, 1280]) {
       await card.getByLabel('Start time').fill('13:00');
       await card.getByLabel('End time').fill('15:30');
       await card.getByLabel('Note (optional)').fill('Discovery flight with a new student');
-      await expect(card.getByRole('combobox', { name: 'Completed work category' })).toHaveValue('202');
+      await expect(card.getByRole('combobox', { name: 'Job for completed work' })).toHaveValue('202');
       await expect(card.getByRole('button', { name: 'Send for approval' })).toBeVisible();
       await expectNoSidewaysScroll(page);
       await snap(page, 'clock-06-log-completed-work');

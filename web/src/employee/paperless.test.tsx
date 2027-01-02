@@ -396,6 +396,7 @@ describe('when the disclosure changes while agreeing', () => {
     render(<EmployeeApp />);
 
     const card = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or paperless' }));
     await userEvent.click(within(card).getByRole('checkbox'));
     await userEvent.click(within(card).getByRole('button', { name: 'Consent to electronic pay statements' }));
     await userEvent.click(within(await screen.findByTestId('dev-preview-step-up')).getByRole('button', { name: 'Confirm' }));
@@ -613,6 +614,7 @@ describe('Keep paper on the consent cards', () => {
     render(<EmployeeApp />);
 
     const card = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or paperless' }));
     await userEvent.click(within(card).getByRole('button', { name: 'Keep paper pay statements' }));
     expect(await screen.findByText("Saved. You'll keep getting paper pay statements.")).toBeTruthy();
     expect(within(card).getByText('Paper delivery (your choice)')).toBeTruthy();

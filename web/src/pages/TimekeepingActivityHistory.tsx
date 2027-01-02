@@ -202,7 +202,7 @@ function ActivityHistoryPage({
     <div>
       <h1 className="text-2xl font-semibold">Activity history</h1>
       <p className="text-sm text-neutral-600">
-        Every clock, break, correction, review and exception{audience !== 'supervisor' ? ', kiosk lock and access change' : ''} for {audience !== 'supervisor' ? 'the whole company' : 'your review groups'}, and who made it. Times are Pacific/Guam.
+        Every clock, break, correction, review and exception{audience !== 'supervisor' ? ', kiosk lock and access change' : ''} for {audience !== 'supervisor' ? 'the whole company' : 'the people whose time you approve'}, and who made it. Times are Pacific/Guam.
       </p>
     </div>
   );

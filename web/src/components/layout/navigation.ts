@@ -907,7 +907,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   // ── Time & shifts (selected client) ──────────────────────────────────
   {
     id: 'timekeeping-today',
-    label: "Today & Who's Working",
+    label: "Today & who's working",
     description: 'Actionable timekeeping attention list and live Who’s Working board.',
     group: 'time',
     scope: 'client',

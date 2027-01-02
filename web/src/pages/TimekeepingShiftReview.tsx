@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useInRouterContext, useSearchParams } from 'react-router';
-import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { BarChart3, Check, ClipboardCheck, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
@@ -170,24 +170,24 @@ const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>([
 
 // "To do" is everything still open (waiting + needs a fix); "Waiting" is only shifts nobody has decided yet.
 const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: ReviewStatusFilter; label: string; help: string }> = [
-  { value: 'all', label: 'All', help: 'Every shift on this page.' },
-  { value: 'needs_review', label: 'To do', help: 'Everything still open: waiting shifts, shifts sent back for a fix, and shifts still clocked in.' },
-  { value: 'pending', label: 'Waiting', help: 'Shifts waiting for review, including shifts that need re-approval and shifts still clocked in.' },
-  { value: 'needs_correction', label: 'Needs a fix', help: 'Shifts sent back for a fix, still to be corrected.' },
+  { value: 'needs_review', label: 'To do', help: 'Every shift nobody has finished with.' },
+  { value: 'pending', label: 'Waiting', help: 'Shifts nobody has decided yet, or that changed after they were approved.' },
+  { value: 'needs_correction', label: 'Needs a fix', help: 'Shifts sent back for a fix.' },
   { value: 'approved', label: 'Approved', help: 'Shifts approved and ready for payroll.' },
   { value: 'denied', label: 'Denied', help: 'Shifts that were denied.' },
+  { value: 'all', label: 'All', help: 'Every shift on this page.' },
 ];
 
 const FLAG_FILTER_OPTIONS: ReadonlyArray<{ value: ReviewQueueFlag; label: string }> = [
-  { value: 'all', label: 'All flags' },
-  { value: 'stuck', label: 'Stuck (open 12+ hrs)' },
+  { value: 'all', label: 'Any reason' },
+  { value: 'stuck', label: 'Open more than 12 hours' },
   { value: 'auto_closed', label: 'Closed automatically' },
-  { value: 'unscheduled', label: 'Unscheduled work' },
-  { value: 'staff_assisted', label: 'Staff-assisted punches' },
+  { value: 'unscheduled', label: 'Not on the schedule' },
+  { value: 'staff_assisted', label: 'Clocked in or out by someone else' },
   { value: 'exceptions', label: 'Has alerts' },
   { value: 'overtime', label: 'Overtime' },
   { value: 'hours_alert', label: 'Hours alert' },
-  { value: 'missing_category', label: 'Missing work category' },
+  { value: 'missing_category', label: 'No job picked' },
 ];
 
 /** Finished and still waiting, as the server counts it. A shift still clocked in can't be approved yet. */
@@ -210,6 +210,7 @@ function moveShiftInSummary(
     ...summary,
     pending_count: moved(summary.pending_count, isWaitingShift),
     ...(summary.open_count === undefined ? {} : { open_count: moved(summary.open_count, isOpenShift) }),
+    ...(summary.needs_attention_count === undefined ? {} : { needs_attention_count: moved(summary.needs_attention_count, shiftNeedsAttention) }),
     approved_count: moved(summary.approved_count, (shift) => shift.current_review_status === 'approved'),
     denied_count: moved(summary.denied_count, (shift) => shift.current_review_status === 'denied'),
     needs_correction_count: moved(summary.needs_correction_count, (shift) => shift.current_review_status === 'needs_correction'),
@@ -222,6 +223,11 @@ function shiftInStatusList(shift: TimekeepingShiftReviewItem, status: ReviewStat
   if (status === 'all') return true;
   if (status === 'needs_review') return shift.current_review_status === 'pending' || shift.current_review_status === 'needs_correction';
   return shift.current_review_status === status;
+}
+
+/** What's left to do comes first. A link that names a reason (Today's) lists every shift with it. */
+function defaultStatus(flag: string | null | undefined): ReviewStatusFilter {
+  return flag ? 'all' : 'needs_review';
 }
 
 function reviewQueryKey(
@@ -353,7 +359,7 @@ function TimekeepingShiftReviewContent({
   const [groupFilter, setGroupFilter] = useState(savedFilters?.group ?? '');
   const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>(() => {
     const requested = initialStatus || savedFilters?.status || '';
-    return VALID_STATUS_FILTERS.has(requested as ReviewStatusFilter) ? (requested as ReviewStatusFilter) : 'all';
+    return VALID_STATUS_FILTERS.has(requested as ReviewStatusFilter) ? (requested as ReviewStatusFilter) : defaultStatus(initialFlag);
   });
   const [exceptionsOnly, setExceptionsOnly] = useState(savedFilters?.exceptionsOnly === true);
   const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>(() => {
@@ -400,7 +406,7 @@ function TimekeepingShiftReviewContent({
     if (key === lastAppliedQueryRef.current) return;
     lastAppliedQueryRef.current = key;
     setStatusFilter(
-      VALID_STATUS_FILTERS.has(initialStatus as ReviewStatusFilter) ? (initialStatus as ReviewStatusFilter) : 'all',
+      VALID_STATUS_FILTERS.has(initialStatus as ReviewStatusFilter) ? (initialStatus as ReviewStatusFilter) : defaultStatus(initialFlag),
     );
     setFlagFilter(
       VALID_FLAG_FILTERS.has(initialFlag as ReviewQueueFlag) ? (initialFlag as ReviewQueueFlag) : 'all',
@@ -621,7 +627,9 @@ function TimekeepingShiftReviewContent({
       const data = await reviewsApi.getWorkspace({
         review_group_id: groupFilter || undefined,
         status: statusFilter !== 'all' ? statusFilter : undefined,
+        // needs_attention is the list; an API that doesn't know it yet still narrows by exceptions_only.
         exceptions_only: exceptionsOnly || undefined,
+        needs_attention: exceptionsOnly || undefined,
         flag: flagFilter,
         sort: sortOrder,
         ...(dateRange ? { work_date_from: dateRange.from, work_date_to: dateRange.to } : {}),
@@ -1602,7 +1610,6 @@ function TimekeepingShiftReviewContent({
     () => workspace?.shifts.filter((shift) => isShiftStillClockedIn(shift)) ?? [],
     [workspace],
   );
-  const stillClockedInShift = stillClockedInShifts[0] ?? null;
   const openFixClockOut = (row: WhosWorkingShiftRow, board: WhosWorkingBoardData): void => {
     clockOutReturnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setClockOutTarget(clockOutTargetFrom(row, board));
@@ -1622,6 +1629,11 @@ function TimekeepingShiftReviewContent({
   // the chosen chip shows a number: the cards on screen.
   const listNarrowedAfterCounts = exceptionsOnly || flagFilter === 'exceptions' || flagFilter === 'overtime' || flagFilter === 'hours_alert'
     || searchQuery.trim() !== '';
+  /** A reason's number, while tapping it would open exactly that many shifts. Once it's on, the cards on screen. */
+  const reasonChipCount = (pressed: boolean, total: number): number | null => {
+    if (pressed) return shownQueryKey === currentQueryKey ? visibleShifts.length : null;
+    return searchQuery.trim() === '' && (flagFilter === 'all' || flagFilter === 'overtime') ? total : null;
+  };
   const statusChipCount = (value: ReviewStatusFilter): number | null => {
     if (!workspace) return null;
     const { summary } = workspace;
@@ -1852,38 +1864,12 @@ function TimekeepingShiftReviewContent({
       {!drawerOpen && error && <Alert tone="error">{error}</Alert>}
       {!drawerOpen && conflictMessage && <Alert tone="warning">{conflictMessage}</Alert>}
 
-      {/* Still-clocked-in alert banner */}
-      {stillClockedInShift && (
-        <div
-          role="status"
-          className="flex flex-col gap-3 rounded-2xl border border-warning-300 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="flex min-w-0 items-start gap-2.5">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning-700" aria-hidden="true" />
-            {stillClockedInTotal <= 1 ? (
-              <p className="min-w-0 break-words">
-                <strong className="font-semibold">{workerDisplayName(stillClockedInShift)}</strong> is still clocked in from{' '}
-                {formatGuamWorkDate(stillClockedInShift.effective.clock_in_work_date)} at{' '}
-                {formatGuamClockTime(stillClockedInShift.effective.clocked_in_at)}. Confirm their clock-out before approving.
-              </p>
-            ) : (
-              <p className="min-w-0 break-words" data-testid="still-clocked-in-names">
-                <strong className="font-semibold">
-                  {stillClockedInNames(stillClockedInShifts.map(workerDisplayName), stillClockedInTotal)}
-                </strong>{' '}
-                are still clocked in. Confirm their clock-outs before approving.
-              </p>
-            )}
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            className="shrink-0"
-            onClick={() => void openShiftDrawer(stillClockedInShift.id)}
-          >
-            {stillClockedInTotal <= 1 ? 'Review shift' : `Review ${workerDisplayName(stillClockedInShift)}'s shift`}
-          </Button>
-        </div>
+      {/* Who's in now, above, offers the fix for a forgotten clock-out; this only says why some can't be approved yet. */}
+      {stillClockedInShifts.length > 0 && (
+        <p role="status" data-testid="still-clocked-in-names" className="min-w-0 break-words text-sm text-neutral-700">
+          <strong className="font-semibold">{stillClockedInNames(stillClockedInShifts.map(workerDisplayName), stillClockedInTotal)}</strong>{' '}
+          {stillClockedInTotal <= 1 ? 'is' : 'are'} still clocked in. Approve after they clock out.
+        </p>
       )}
 
       {/* Initial loading state */}
@@ -1903,61 +1889,6 @@ function TimekeepingShiftReviewContent({
               The time shown for those shifts is an estimate and can affect the totals below. Enter the actual clock-out before approving.
             </Alert>
           )}
-          {/* Summary Metric Strip */}
-          <section aria-label="Shift summary" className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-medium text-neutral-500">Waiting</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums text-primary-700">
-                  {workspace.summary.pending_count}
-                </p>
-                <p className="mt-0.5 text-xs text-neutral-500">
-                  {workspace.summary.pending_count > 0 ? 'Ready for review' : 'All caught up'}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-medium text-neutral-500">Needs attention</p>
-                <p
-                  className={`mt-1 text-2xl font-bold tabular-nums ${
-                    workspace.summary.exceptions_count > 0 ? 'text-warning-700' : 'text-success-700'
-                  }`}
-                >
-                  {workspace.summary.exceptions_count}
-                </p>
-                <p className="mt-0.5 text-xs text-neutral-500">
-                  {workspace.summary.needs_correction_count > 0
-                    ? `${workspace.summary.needs_correction_count} needs a fix`
-                    : workspace.summary.exceptions_count > 0
-                      ? 'Flagged for a closer look'
-                      : 'No flagged shifts'}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-medium text-neutral-500">Approved</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums text-success-700">
-                  {workspace.summary.approved_count}
-                </p>
-                <p className="mt-0.5 text-xs text-neutral-500">Ready for payroll</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-medium text-neutral-500">Overtime</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums text-neutral-900">
-                  {workspace.summary.overtime_flagged_count}
-                </p>
-                <p className="mt-0.5 text-xs text-neutral-500">
-                  {workspace.summary.total_shifts}{' '}
-                  {workspace.summary.total_shifts === 1 ? 'shift' : 'shifts'} on this page
-                </p>
-              </CardContent>
-            </Card>
-          </section>
-
           {/* Search & Single-Line Scrollable Filter Chips */}
           <Card className="min-w-0">
             <CardContent className="min-w-0 space-y-2.5 p-3.5">
@@ -2019,7 +1950,7 @@ function TimekeepingShiftReviewContent({
                 </div>
                 <div className="min-w-0">
                   <select
-                    aria-label="Filter by flag"
+                    aria-label="Filter by reason"
                     className={controlClassName('w-full')}
                     value={flagFilter}
                     onChange={(e) => {
@@ -2028,7 +1959,11 @@ function TimekeepingShiftReviewContent({
                     }}
                   >
                     {/* Hours alerts are demo-only (p3.02): the server sends their count only where they apply. */}
-                    {FLAG_FILTER_OPTIONS.filter((option) => option.value !== 'hours_alert' || workspace?.summary.hours_alert_count !== undefined).map((option) => (
+                    {FLAG_FILTER_OPTIONS.filter((option) => (
+                      (option.value !== 'hours_alert' || workspace?.summary.hours_alert_count !== undefined)
+                      // "Needs attention" below is the wider list; this older one shows only when a link opened it.
+                      && (option.value !== 'exceptions' || flagFilter === 'exceptions')
+                    )).map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
                       </option>
@@ -2127,39 +2062,53 @@ function TimekeepingShiftReviewContent({
 
                 <span className="h-5 w-px shrink-0 bg-neutral-200" aria-hidden="true" />
 
-                <button
-                  type="button"
-                  aria-pressed={exceptionsOnly}
-                  onClick={() => {
-                    changeQueuePage([undefined]);
-                    setExceptionsOnly((prev) => !prev);
-                  }}
-                  className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
-                    exceptionsOnly
-                      ? 'border-warning-600 bg-warning-600 text-white'
-                      : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
-                  }`}
-                >
-                  <span>Has alerts</span>
-                  <span
-                    className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                      exceptionsOnly
-                        ? 'bg-white/20 text-white'
-                        : 'bg-warning-100 text-warning-800'
-                    }`}
-                  >
-                    {workspace.summary.exceptions_count}
-                  </span>
-                </button>
+                {/* Each of these opens every shift it counts, whatever its status, so the number is the list. */}
+                {([
+                  { key: 'attention', label: 'Needs attention', pressed: exceptionsOnly, count: workspace.summary.needs_attention_count ?? workspace.summary.exceptions_count },
+                  { key: 'overtime', label: 'Shifts with overtime', pressed: flagFilter === 'overtime', count: workspace.summary.overtime_flagged_count },
+                ] as const).map((chip) => {
+                  const count = reasonChipCount(chip.pressed, chip.count);
+                  return (
+                    <button
+                      key={chip.key}
+                      type="button"
+                      aria-pressed={chip.pressed}
+                      onClick={() => {
+                        const turnOn = !chip.pressed;
+                        // Other reasons load a different page of shifts, so those start again at the first one.
+                        changeQueuePage(flagFilter === 'all' || flagFilter === 'overtime' ? pageCursors : [undefined]);
+                        setExceptionsOnly(turnOn && chip.key === 'attention');
+                        setFlagFilter(turnOn && chip.key === 'overtime' ? 'overtime' : 'all');
+                        setStatusFilter(turnOn ? 'all' : 'needs_review');
+                      }}
+                      className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
+                        chip.pressed
+                          ? 'border-warning-600 bg-warning-600 text-white'
+                          : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
+                      }`}
+                    >
+                      <span>{chip.label}</span>
+                      {count !== null && (
+                        <span className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                          chip.pressed ? 'bg-white/20 text-white' : 'bg-warning-100 text-warning-800'
+                        }`}>
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
               <p className="text-xs text-neutral-500" data-testid="review-filter-help">
                 {STATUS_FILTER_CHIPS.find((chip) => chip.value === statusFilter)?.help}
+                {(statusFilter === 'needs_review' || statusFilter === 'pending') && !listNarrowedAfterCounts && (workspace.summary.open_count ?? 0) > 0
+                  && ` ${workspace.summary.pending_count} ready to check, ${workspace.summary.open_count} still clocked in.`}
               </p>
             </CardContent>
           </Card>
 
-          {/* Bulk Review bar (p1.18c + p2.09 + p3.09; always rendered so selection never jumps layout) */}
-          {canBulkReview && (
+          {/* Bulk Review bar (p1.18c + p2.09 + p3.09; there whenever something can be approved, so selecting never moves the list) */}
+          {canBulkReview && (approvableVisibleShifts.length > 0 || selectedBulkItems.length > 0 || uncheckedAfterRefusal.size > 0) && (
             <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5">
               <div
                 aria-label="Bulk review"
@@ -2183,7 +2132,7 @@ function TimekeepingShiftReviewContent({
                       setSelectedIds(e.target.checked ? new Set(ids) : new Set());
                     }}
                   />
-                  <span className="font-medium tabular-nums">{selectedBulkItems.length} selected</span>
+                  <span className="font-medium tabular-nums">{selectedBulkItems.length > 0 ? `${selectedBulkItems.length} selected` : 'Select all'}</span>
                 </label>
                 <span className={selectedBulkItems.length > BULK_REVIEW_LIMIT ? 'text-xs font-medium text-danger-700' : 'text-xs text-neutral-600'}>
                   Up to {BULK_REVIEW_LIMIT} shifts at a time
@@ -2308,11 +2257,17 @@ function TimekeepingShiftReviewContent({
                         : `No shifts on this page match “${searchQuery.trim()}”.`
                       : workspace.pagination?.next_cursor
                         ? 'No matching shifts on this page. Check older shifts to continue.'
-                        : 'No shifts match the current filters on this page.'}
+                        : statusFilter === 'needs_review' && !listNarrowedAfterCounts
+                          ? 'Nothing left to do. Every shift here has been decided.'
+                          : 'No shifts match the current filters on this page.'}
                   </p>
-                  {searchQuery.trim() && (
+                  {searchQuery.trim() ? (
                     <Button type="button" variant="outline" onClick={() => setSearchQuery('')}>
                       Clear search
+                    </Button>
+                  ) : statusFilter !== 'all' && workspace.summary.total_shifts > 0 && (
+                    <Button type="button" variant="outline" onClick={() => { changeQueuePage(pageCursors); setStatusFilter('all'); }}>
+                      See all {workspace.summary.total_shifts} shifts
                     </Button>
                   )}
                 </CardContent>
@@ -2358,22 +2313,13 @@ function TimekeepingShiftReviewContent({
                         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                           {/* Worker + Time Summary */}
                           <div className="flex min-w-0 flex-1 items-start gap-3">
-                            {canBulkReview && (
+                            {canBulkReview && isBulkReviewEligible(shift) && (
                               <input
                                 type="checkbox"
                                 className="mt-2.5 h-4 w-4 shrink-0"
                                 aria-label={`Select ${name} on ${shift.effective.clock_in_work_date}`}
                                 checked={selectedIds.has(shift.id)}
-                                disabled={!isBulkReviewEligible(shift)}
-                                title={
-                                  shift.auto_closure && !shift.effective.corrected
-                                    ? 'Fix the automatic clock-out before approving in bulk.'
-                                    : shift.period_lock
-                                      ? 'Locked period shifts must be reviewed one at a time.'
-                                      : shift.current_review_status === 'approved'
-                                        ? 'Already approved — can only be sent back for a fix in bulk.'
-                                        : undefined
-                                }
+                                title={shift.current_review_status === 'approved' ? 'Already approved. Tick it to send it back for a fix.' : undefined}
                                 onChange={(e) => toggleShiftSelected(shift.id, e.target.checked)}
                               />
                             )}
@@ -2436,10 +2382,11 @@ function TimekeepingShiftReviewContent({
                                 <Badge variant={shiftStatusBadge(shift)}>
                                   {shiftStatusLabel(shift)}
                                 </Badge>
-                                {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
-                                {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
-                                {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
-                                {shift.hours_alert?.triggered && <Badge variant="warning">Hours alert</Badge>}
+                                {stillClockedIn && (shift.stuck
+                                  ? <Badge variant="danger">May have forgotten to clock out</Badge>
+                                  : <Badge variant="warning">Still clocked in</Badge>)}
+                                {shift.period_lock && <Badge variant="outline">In a locked period</Badge>}
+                                {shift.hours_alert?.triggered && !shift.compensable_time.overtime_flagged && <Badge variant="warning">Hours alert</Badge>}
                                 {(shift.work_category?.switches.length ?? 0) > 0 && <Badge variant="outline">Switched work</Badge>}
                                 {shift.auto_approved && <Badge variant="info">Auto-approved</Badge>}
                                 {shift.effective.corrected && <Badge variant="outline">Edited</Badge>}

@@ -617,7 +617,7 @@ describe('TimekeepingShiftReview', () => {
 
     const chipRow = screen.getByTestId('review-filter-chips');
     expect(chipRow.hasAttribute('data-scroll-row')).toBe(true);
-    expect(within(chipRow).getByRole('button', { name: /^Has alerts/ })).toBeTruthy();
+    expect(within(chipRow).getByRole('button', { name: /^Needs attention/ })).toBeTruthy();
 
     // Client-side search filters cleanly and notes current-page scope
     const search = screen.getByLabelText('Search shifts by employee');
@@ -804,28 +804,28 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     const anaRow = await screen.findByTestId('shift-row-101');
     const joRow = screen.getByTestId('shift-row-70');
-    expect(within(anaRow).getByText('Unscheduled – needs review')).toBeTruthy();
-    expect(within(joRow).getByText('No set schedule')).toBeTruthy();
-    expect(within(joRow).queryByText('Unscheduled – needs review')).toBeNull();
+    expect(within(anaRow).getByText('Not on the schedule')).toBeTruthy();
+    expect(within(joRow).queryByText('No set schedule')).toBeNull();
+    expect(within(joRow).queryByText('Not on the schedule')).toBeNull();
     // Unscheduled work needing review opens Review (blocks one-click approve); Flexible hours allows Approve.
     expect(within(anaRow).queryByRole('button', { name: "Approve Ana Cruz's shift" })).toBeNull();
     expect(within(joRow).getByRole('button', { name: "Approve Jo Reyes's shift" })).toBeTruthy();
 
     const anaDialog = await openDrawerFor('Ana Cruz', 'Review');
     const anaDetail = within(anaDialog).getByTestId('shift-attendance');
-    expect(within(anaDetail).getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(within(anaDetail).getByText('Not on the schedule')).toBeTruthy();
     expect(within(anaDetail).getByText(/Confirm this time was approved before approving the shift/)).toBeTruthy();
 
     fireEvent.click(within(anaDialog).getByRole('button', { name: 'Close shift details' }));
     const joDialog = await openDrawerFor('Jo Reyes', 'Fix');
     const joDetail = within(joDialog).getByTestId('shift-attendance');
-    expect(within(joDetail).getByText('No set schedule')).toBeTruthy();
-    expect(within(joDetail).getByText(/Flexible hours, so no schedule review is needed/)).toBeTruthy();
-    expect(within(joDetail).queryByText('Unscheduled – needs review')).toBeNull();
+    expect(within(joDetail).getByText(/don’t work to a set schedule, so there’s nothing to check here/)).toBeTruthy();
+    expect(within(joDetail).queryByText('Not on the schedule')).toBeNull();
   });
 
   it('shows hours alerts and work category segments where the server sends them (p3.02, demo only)', async () => {
     const shift = buildShift({
+      compensable_time: { ...buildShift().compensable_time, overtime_flagged: false },
       hours_alert: {
         work_date: '2026-12-05', workweek_started_on: '2026-11-29', workweek_ends_on: '2026-12-05', triggered: true,
         daily: { threshold_minutes: 480, worked_seconds: 30_600, exceeded: true, scope: 'review_group_scoped' },
@@ -872,7 +872,7 @@ describe('TimekeepingShiftReview', () => {
     const row = await screen.findByTestId('shift-row-101');
     expect(within(row).queryByText('Hours alert')).toBeNull();
     expect(within(row).queryByText('Switched work')).toBeNull();
-    const flagSelect = screen.getByLabelText('Filter by flag') as HTMLSelectElement;
+    const flagSelect = screen.getByLabelText('Filter by reason') as HTMLSelectElement;
     expect(Array.from(flagSelect.options).map((option) => option.value)).not.toContain('hours_alert');
 
     const dialog = await openDrawerFor('Ana Cruz');
@@ -888,7 +888,7 @@ describe('TimekeepingShiftReview', () => {
     expect(screen.getByRole('button', { name: 'Search and filters (1 on)' }).getAttribute('aria-expanded')).toBe('false');
 
     fireEvent.click(screen.getByRole('button', { name: 'Show them all' }));
-    expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('all');
+    expect((screen.getByLabelText('Filter by reason') as HTMLSelectElement).value).toBe('all');
     expect(screen.getByRole('button', { name: 'Search and filters' })).toBeTruthy();
     expect(screen.queryByText('Some shifts are left out.')).toBeNull();
 
@@ -3682,8 +3682,7 @@ describe('TimekeepingShiftReview', () => {
       expect(bulkBar.hasAttribute('data-scroll-row')).toBe(false);
 
       // Uncorrected auto-closed shift cannot be selected for bulk review or one-click approved
-      const benCheckbox = screen.getByLabelText('Select Ben Diaz on 2026-12-05') as HTMLInputElement;
-      expect(benCheckbox.disabled).toBe(true);
+      expect(screen.queryByLabelText('Select Ben Diaz on 2026-12-05')).toBeNull();
       expect(screen.queryByRole('button', { name: "Approve Ben Diaz's shift" })).toBeNull();
       expect(within(screen.getByTestId('shift-row-302')).getByText('Clock-out missing')).toBeTruthy();
       expect(screen.getByText(/the time shown for those shifts is an estimate/i)).toBeTruthy();
@@ -4739,7 +4738,7 @@ describe('TimekeepingShiftReview', () => {
       });
 
       render(<TimekeepingShiftReview />);
-      expect(await screen.findByText('Locked period')).toBeTruthy();
+      expect(await screen.findByText('In a locked period')).toBeTruthy();
       expect(screen.queryByRole('button', { name: "Approve Ana Cruz's shift" })).toBeNull();
 
       const dialog = await openDrawerFor('Ana Cruz', 'Review');
@@ -4795,7 +4794,7 @@ describe('TimekeepingShiftReview', () => {
       render(<TimekeepingShiftReview />);
       expect(await screen.findByRole('heading', { name: 'Locked dates' })).toBeTruthy();
 
-      fireEvent.change(screen.getByLabelText('Filter by flag'), { target: { value: 'auto_closed' } });
+      fireEvent.change(screen.getByLabelText('Filter by reason'), { target: { value: 'auto_closed' } });
       fireEvent.change(screen.getByLabelText('Sort order'), { target: { value: 'oldest' } });
       await waitFor(() =>
         expect(timekeepingReviewsApi.getWorkspace).toHaveBeenLastCalledWith(
@@ -4824,7 +4823,7 @@ describe('TimekeepingShiftReview', () => {
       expect(await screen.findByText('Ana Cruz')).toBeTruthy();
       const chipRow = screen.getByTestId('review-filter-chips');
       expect(within(chipRow).getByRole('button', { name: /^To do/ }).getAttribute('aria-pressed')).toBe('true');
-      expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('missing_category');
+      expect((screen.getByLabelText('Filter by reason') as HTMLSelectElement).value).toBe('missing_category');
       expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'needs_review', flag: 'missing_category' }),
       );
@@ -5310,7 +5309,7 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
     render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
     const chips = await screen.findByTestId('review-filter-chips');
     const counts = () => within(chips).getAllByRole('button').slice(0, 6).map((chip) => chip.textContent);
-    const expected = ['All5', 'To do3', 'Waiting2', 'Needs a fix1', 'Approved1', 'Denied1'];
+    const expected = ['To do3', 'Waiting2', 'Needs a fix1', 'Approved1', 'Denied1', 'All5'];
     await waitFor(() => expect(counts()).toEqual(expected));
     for (const [label, status] of [['To do', 'needs_review'], ['Waiting', 'pending'], ['Needs a fix', 'needs_correction'], ['Denied', 'denied'], ['All', 'all']] as const) {
       fireEvent.click(within(chips).getByRole('button', { name: new RegExp(`^${label}`) }));
@@ -5322,29 +5321,75 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
     }
   });
 
-  it('shows only the chosen tab’s number when Has alerts narrows the list after the counts', async () => {
+  it('opens on what is left to do, with a way to every shift when nothing is', async () => {
     window.sessionStorage.clear();
-    const flagged = { ...buildShift(), has_exceptions: true };
-    const workspace = { ...buildWorkspace([flagged]), summary: { ...buildWorkspace([flagged]).summary, total_shifts: 4, pending_count: 3, exceptions_count: 1 } };
+    const done = buildWorkspace([buildShift({ current_review_status: 'approved' })]);
     const reviewsApi = {
-      getWorkspace: vi.fn().mockResolvedValue(workspace),
+      getWorkspace: vi.fn(async (params?: { status?: string }) => (params?.status ? { ...done, shifts: [] } : done)),
       getShiftDetail: vi.fn(),
       createDecision: vi.fn(),
       createCorrection: vi.fn(),
       attestException: vi.fn(),
     };
-    render(
-      <MemoryRouter initialEntries={['/?status=pending']}>
-        <TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />
-      </MemoryRouter>,
-    );
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    expect(await screen.findByText('Nothing left to do. Every shift here has been decided.')).toBeTruthy();
+    expect(reviewsApi.getWorkspace).toHaveBeenCalledWith(expect.objectContaining({ status: 'needs_review' }));
+    fireEvent.click(screen.getByRole('button', { name: `See all ${done.summary.total_shifts} shifts` }));
+    expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+    expect(within(screen.getByTestId('review-filter-chips')).getByRole('button', { name: /^All/ }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('opens exactly the shifts that Needs attention and Shifts with overtime count, whatever their status', async () => {
+    window.sessionStorage.clear();
+    const named = (id: string, name: string, overrides: Partial<TimekeepingShiftReviewItem> = {}) =>
+      buildShift({ id, employee: { id: Number(id), full_name: name, status: 'active' }, needs_attention: false, ...overrides });
+    const all = [
+      named('201', 'Ben Santos'),
+      named('202', 'Riley Tan', { needs_attention: true }),
+      // Sent back: marked, and not one of the older "has alerts" shifts.
+      named('203', 'Sky Duenas', { needs_attention: true, current_review_status: 'needs_correction' }),
+      named('204', 'Tess Aguon', { current_review_status: 'approved' }),
+    ];
+    const summary = { ...buildWorkspace(all).summary, pending_count: 2, open_count: 0, approved_count: 1, denied_count: 0, needs_correction_count: 1, exceptions_count: 1, needs_attention_count: 2, overtime_flagged_count: 1 };
+    const reviewsApi = {
+      getWorkspace: vi.fn(async (params?: { status?: string; flag?: string; needs_attention?: boolean }) => ({
+        ...buildWorkspace(all),
+        summary,
+        shifts: all.filter((shift) => {
+          if (params?.needs_attention) return shift.needs_attention;
+          if (params?.flag === 'overtime') return shift.id === '204';
+          return params?.status !== 'needs_review' || shift.current_review_status !== 'approved';
+        }),
+      })),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
     const chips = await screen.findByTestId('review-filter-chips');
-    await waitFor(() => expect(within(chips).getByRole('button', { name: /^Waiting/ }).textContent).toBe('Waiting4'));
-    fireEvent.click(within(chips).getByRole('button', { name: /^Has alerts/ }));
-    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ exceptions_only: true })));
-    await waitFor(() => expect(within(chips).getByRole('button', { name: /^Waiting/ }).textContent).toBe('Waiting1'));
-    expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All');
-    expect(within(chips).getByRole('button', { name: /^To do/ }).textContent).toBe('To do');
+    const chip = (name: RegExp) => within(chips).getByRole('button', { name });
+    await waitFor(() => expect(chip(/^Needs attention/).textContent).toBe('Needs attention2'));
+    expect(chip(/^Shifts with overtime/).textContent).toBe('Shifts with overtime1');
+    // The numbers are said once: no second row of tiles to disagree with them.
+    expect(screen.queryByRole('region', { name: 'Shift summary' })).toBeNull();
+
+    fireEvent.click(chip(/^Needs attention/));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(
+      expect.objectContaining({ needs_attention: true, exceptions_only: true, status: undefined }),
+    ));
+    await waitFor(() => expect(screen.getAllByTestId(/^shift-row-\d+$/)).toHaveLength(2));
+    expect(chip(/^Needs attention/).textContent).toBe('Needs attention2');
+
+    fireEvent.click(chip(/^Shifts with overtime/));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(
+      expect.objectContaining({ flag: 'overtime', needs_attention: undefined, status: undefined }),
+    ));
+    await waitFor(() => expect(screen.getAllByTestId(/^shift-row-\d+$/)).toHaveLength(1));
+    expect(chip(/^Shifts with overtime/).textContent).toBe('Shifts with overtime1');
+
+    fireEvent.click(chip(/^Shifts with overtime/));
+    await waitFor(() => expect(chip(/^To do/).getAttribute('aria-pressed')).toBe('true'));
   });
 
   it('shows only the chosen tab’s number while Search narrows the cards', async () => {
@@ -5358,11 +5403,11 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
     };
     render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
     const chips = await screen.findByTestId('review-filter-chips');
-    await waitFor(() => expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All3'));
+    await waitFor(() => expect(within(chips).getByRole('button', { name: /^To do/ }).textContent).toBe('To do3'));
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search shifts by employee' }), { target: { value: 'Riley' } });
-    await waitFor(() => expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All1'));
+    await waitFor(() => expect(within(chips).getByRole('button', { name: /^To do/ }).textContent).toBe('To do1'));
     expect(within(chips).getByRole('button', { name: /^Waiting/ }).textContent).toBe('Waiting');
-    expect(within(chips).getByRole('button', { name: /^To do/ }).textContent).toBe('To do');
+    expect(within(chips).getByRole('button', { name: /^All/ }).textContent).toBe('All');
   });
 
   it('stays on the same page when a tab is chosen, so it shows the cards its number promised', async () => {

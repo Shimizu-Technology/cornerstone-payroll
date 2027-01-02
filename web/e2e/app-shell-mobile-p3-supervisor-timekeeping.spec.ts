@@ -141,9 +141,9 @@ for (const viewport of VIEWPORTS) {
       const chips = page.getByTestId('review-filter-chips');
       await expect(chips.getByRole('button', { name: /^To do/ })).toBeVisible();
       await expect(chips.getByRole('button', { name: /^Waiting/ })).toBeVisible();
-      await expect(page.getByTestId('review-filter-help')).toHaveText('Every shift on this page.');
+      await expect(page.getByTestId('review-filter-help')).toContainText('Every shift nobody has finished with.');
       await chips.getByRole('button', { name: /^Waiting/ }).click();
-      await expect(page.getByTestId('review-filter-help')).toHaveText('Shifts waiting for review, including shifts that need re-approval and shifts still clocked in.');
+      await expect(page.getByTestId('review-filter-help')).toContainText('Shifts nobody has decided yet, or that changed after they were approved.');
       await chips.getByRole('button', { name: /^All/ }).click();
 
       const recent = page.getByTestId('recent-approvals');

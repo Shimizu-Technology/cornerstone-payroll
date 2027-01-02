@@ -5,7 +5,7 @@ import { sentenceStart } from '@/lib/firmName';
 // - A home address change is a request the company approves.
 // - Legal name and SSN stay with the payroll firm.
 // Former employees and view-only "Sign in as" see everything read-only.
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { BadgeCheck, KeyRound, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
 import { HOME_ADDRESS_ANCHOR } from './askedFor';
@@ -172,10 +172,10 @@ function DetailRow({ label, value, badge, action }: { label: string; value: stri
   );
 }
 
-function ChangeButton({ onClick, label }: { onClick: () => void; label: string }): ReactElement {
+function ChangeButton({ onClick, label, text = 'Change' }: { onClick: () => void; label: string; text?: string }): ReactElement {
   return (
     <EmpButton variant="secondary" className="emp-btn-small" onClick={onClick} aria-label={label}>
-      <Pencil aria-hidden="true" className="size-4" />Change
+      <Pencil aria-hidden="true" className="size-4" />{text}
     </EmpButton>
   );
 }
@@ -299,7 +299,10 @@ function ContactCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
             label="Personal email"
             value={profile.email}
             badge={profile.email ? profile.emailVerified ? <Chip tone="good" icon={BadgeCheck}>Verified</Chip> : <Chip tone="warn">Needs confirming</Chip> : undefined}
-            action={editable && !editing ? <ChangeButton label="Change personal email" onClick={() => setEditing('email')} /> : undefined}
+            action={editable && !editing ? <ChangeButton
+              label={profile.email && !profile.emailVerified ? 'Confirm or change personal email' : 'Change personal email'}
+              text={profile.email && !profile.emailVerified ? 'Confirm or change' : 'Change'}
+              onClick={() => setEditing('email')} /> : undefined}
           />
         )}
         </div>
@@ -354,7 +357,7 @@ function AddressForm({ initial, requestId, onSaved, onAnswered, onClose }: {
       throw failure;
     }));
     if (saved) {
-      onSaved(saved, requestId ? 'Request updated.' : `Request sent to ${companyFor(brand, contractor)}.`);
+      onSaved(saved, requestId ? 'Request updated.' : `Sent to ${companyFor(brand, contractor)}. You'll see the answer here.`);
       onClose();
     }
   };
@@ -423,11 +426,25 @@ function AddressCard({ profile, onSaved, editable, notice, onAnswered }: Profile
   // "What you asked for" links here, to change or cancel a request that's waiting.
   const card = useRef<HTMLElement>(null);
   const { hash, key: visit } = useLocation();
-  useEffect(() => {
-    if (hash !== `#${HOME_ADDRESS_ANCHOR}`) return;
+  const showCard = useCallback(() => {
     card.current?.scrollIntoView?.({ block: 'start' });
     card.current?.focus({ preventScroll: true });
-  }, [hash, visit]);
+  }, []);
+  useEffect(() => {
+    if (hash === `#${HOME_ADDRESS_ANCHOR}`) showCard();
+  }, [hash, visit, showCard]);
+  // Sending closes a form taller than what replaces it, which left the person somewhere down the
+  // page: bring this card, with what was sent, back in front of them.
+  const sent = useRef(false);
+  const savedFromForm: ProfileProps['onSaved'] = (next, message) => {
+    sent.current = true;
+    onSaved(next, message);
+  };
+  useEffect(() => {
+    if (form || !sent.current) return;
+    sent.current = false;
+    showCard();
+  }, [form, showCard]);
 
   return (
     <Card ref={card} id={HOME_ADDRESS_ANCHOR} tabIndex={-1} title="Home address" className="scroll-mt-4" action={note ? <HideAmountsToggle /> : undefined}>
@@ -436,26 +453,24 @@ function AddressCard({ profile, onSaved, editable, notice, onAnswered }: Profile
           ? 'Used for payments, your 1099-NEC and other tax and work documents.'
           : 'Used for paychecks, W-2s and other tax and work documents.'}</p>
         {!form && <SavedNotice notice={notice} />}
-        {form === 'new' && <AddressForm initial={profile.address ? { ...profile.address } : EMPTY_ADDRESS} onSaved={onSaved} onClose={() => setForm(null)} />}
-        {form && form !== 'new' && <AddressForm initial={form.requested} requestId={form.id} onSaved={onSaved} onAnswered={onAnswered} onClose={() => setForm(null)} />}
+        {form === 'new' && <AddressForm initial={profile.address ? { ...profile.address } : EMPTY_ADDRESS} onSaved={savedFromForm} onClose={() => setForm(null)} />}
+        {form && form !== 'new' && <AddressForm initial={form.requested} requestId={form.id} onSaved={savedFromForm} onAnswered={onAnswered} onClose={() => setForm(null)} />}
         {!form && (
           pending ? (
             <div className="space-y-4">
-              <div className="emp-compare-grid">
-                <div>
-                  <p className="emp-label-quiet">Current</p>
-                  <AddressBlock address={profile.address} />
-                </div>
-                <div>
-                  <p className="emp-label-quiet">Requested</p>
-                  <AddressBlock address={pending.requested} />
-                </div>
+              {/* Said first, so nobody fills in a second request while one waits (round 2, point 9). */}
+              <p className="font-semibold text-neutral-900" data-testid="address-already-asked">
+                You already asked to change it to {addressLines(pending.requested).join(', ')}.{editable && ' Change that one?'}
+              </p>
+              <div>
+                <p className="emp-label-quiet">Address we have now</p>
+                <AddressBlock address={profile.address} />
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <RequestStatus request={pending} />
                 <span className="emp-hint">{pending.submittedAt ? `You asked for this on ${longDate(pending.submittedAt)}` : 'You asked for this'}</span>
               </div>
-              <p className="text-neutral-700">{company} will review it. You'll see the decision here.</p>
+              {!notice && <p className="text-neutral-700">{company} will review it. You'll see the answer here.</p>}
               {editable && (
                 <div className="emp-form-buttons">
                   <EmpButton variant="secondary" onClick={() => setForm(pending)}>Edit request</EmpButton>
@@ -833,6 +848,7 @@ export function KioskPinCard(): ReactElement | null {
     try {
       const result = await stepUp(() => generateKioskPin(api, session.link.id));
       setGeneratedPin(result.pin);
+      setEditing(false);
       if (result.status) update(result.status);
     } catch (failure) {
       if (failure instanceof EmployeeApiError && failure.kind === 'mfa_enrollment_required') {
@@ -904,10 +920,11 @@ export function KioskPinCard(): ReactElement | null {
         </div>
         <p className="emp-hint">
           {canChoose
-            ? (pinOnly ? `Type your PIN at the time clock, then press Continue if the time clock asks. Keep it private. You can change it here, or ${manager}.` : `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`)
+            ? (pinOnly ? `Type your PIN at the time clock, then press Continue if the time clock asks. Keep it private. You can change it here, or ${manager}` : `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`)
             : `Your company's time clock gives out PINs automatically, so you can't choose your own. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager', contractor)}`}
         </p>
-        {!editing && status.canGenerate && !generatedPin && (
+        {/* One way in: someone who can choose a PIN opens Change, and finds "Get a new PIN" there too. */}
+        {(editing || !canChoose || status.pinSelfSetPending) && status.canGenerate && !generatedPin && (
           <EmpButton variant="secondary" disabled={generating} onClick={() => { void getNewPin(); }}>
             {generating ? 'Getting a new PIN…' : 'Get a new PIN'}
           </EmpButton>
@@ -970,9 +987,7 @@ export function MyInfoTab(): ReactElement {
     <Page title="My info">
       <div className="emp-cards-grid">
         <AskedForCard profile={profile.state} />
-        <MyJobCard />
-        {/* People looked here for paperless; the answer itself is lower down, with its terms. */}
-        <PayStubDeliveryChoice card loaded={consents} />
+        {/* A new worker can't clock in at the tablet until their PIN is set, so it stays near the top. */}
         <KioskPinCard />
         {features.profileRequests ? <ProfileCards loaded={profile} /> : (
           <Card>
@@ -981,6 +996,9 @@ export function MyInfoTab(): ReactElement {
             </Placeholder>
           </Card>
         )}
+        <MyJobCard />
+        {/* People looked here for paperless; the terms are in the cards below. */}
+        <PayStubDeliveryChoice card loaded={consents} />
         {features.deliveryConsent && (
           // The server lists W-2GU for a 1099 contractor only when a consent from
           // their months as an employee remains (StatusPresenter.kinds_for).

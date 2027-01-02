@@ -146,9 +146,9 @@ describe('phone clock fixes (PR-D)', () => {
     const site = await screen.findByRole('combobox', { name: 'Site' }) as HTMLSelectElement;
     expect(screen.queryByTestId('clock-work-chips')).toBeNull();
     await waitFor(() => expect(site.value).toBe('102'));
-    const category = screen.getByRole('combobox', { name: 'Work category' }) as HTMLSelectElement;
+    const category = screen.getByRole('combobox', { name: 'Job' }) as HTMLSelectElement;
     expect(category.value).toBe('');
-    expect(screen.getByTestId('clock-partial-choice').textContent).toContain('Pick a work category too');
+    expect(screen.getByTestId('clock-partial-choice').textContent).toContain('Pick a job too');
     expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
 
     // The worker can still change the site freely.

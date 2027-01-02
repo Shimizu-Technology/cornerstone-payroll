@@ -2,7 +2,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { context, employeeBaseUrl, json, mockEmployeeApi, signIn, tenantQuery } from './employee-fixtures';
 
 // W-B2 phone clock breaks at 390px and 1280px: one Lunch button by default, a company's own
-// break types as a grid, lunch without the after-lunch question ("Clock back in"), Undo after a
+// break types as a grid, lunch without the after-lunch question ("Back from lunch"), Undo after a
 // break started by mistake, and "I worked during lunch" on a finished shift. Every call is
 // mocked with fictional data. Set E2E_SCREENSHOT_DIR to save screenshots.
 const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
@@ -137,11 +137,11 @@ for (const width of [390, 1280]) {
       await snap(page, '02-custom-breaks');
     });
 
-    test('on lunch with the question off: "Clock back in" and no relief checkbox', async ({ page }) => {
+    test('on lunch with the question off: "Back from lunch" and no relief checkbox', async ({ page }) => {
       const brk = lunch();
       await mockClock(page, '2026-12-07T12:20:00+10:00', { status: 'on_break', active_shift: shift({ status: 'on_break', active_break: brk, breaks: [brk] }) });
       await page.goto(`/clock?${tenantQuery}`);
-      await expect(page.getByRole('button', { name: 'Clock back in' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Back from lunch' })).toBeVisible();
       await expect(page.getByRole('checkbox', { name: /completely off duty/ })).toHaveCount(0);
       await expect(page.getByTestId('clock-active-break')).toContainText('Lunch');
       await expectFits(page);

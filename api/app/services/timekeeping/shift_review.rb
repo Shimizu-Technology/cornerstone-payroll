@@ -537,7 +537,10 @@ module Timekeeping
       if requested_status && !STATUS_FILTERS.include?(requested_status)
         raise ValidationError.new("invalid_status_filter", "Status filter must be all, pending, needs_review, approved, denied, or needs_correction.")
       end
-      exceptions_only = ActiveModel::Type::Boolean.new.cast(filters[:exceptions_only])
+      # needs_attention is the wider list (the cards Review shifts marks); it wins over exceptions_only,
+      # which older web builds still send.
+      attention_only = ActiveModel::Type::Boolean.new.cast(filters[:needs_attention])
+      exceptions_only = !attention_only && ActiveModel::Type::Boolean.new.cast(filters[:exceptions_only])
       flag = filters[:flag].to_s.strip.presence || "all"
       raise ValidationError.new("invalid_flag_filter", "Flag filter must be one of: #{FLAG_FILTERS.join(', ')}.") unless FLAG_FILTERS.include?(flag)
       sort = filters[:sort].to_s.strip.presence || "newest"
@@ -653,6 +656,7 @@ module Timekeeping
       elsif requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
       end
+      serialized.select! { |row| row["needs_attention"] } if attention_only
       if exceptions_only || flag == "exceptions"
         serialized.select! { |row| row["has_exceptions"] }
       end
@@ -2304,12 +2308,24 @@ module Timekeeping
         "denied_count" => rows.count { |r| r["current_review_status"] == "denied" },
         "needs_correction_count" => rows.count { |r| r["current_review_status"] == "needs_correction" },
         "exceptions_count" => rows.count { |r| r["has_exceptions"] },
+        "needs_attention_count" => rows.count { |r| r["needs_attention"] },
         "overtime_flagged_count" => rows.count { |r| r.dig("compensable_time", "overtime_flagged") },
         "auto_closed_count" => rows.count { |r| r["auto_closure"] },
         "stuck_count" => rows.count { |r| r["stuck"] },
         "period_locked_count" => rows.count { |r| r["period_lock"] },
         **(include_hours_alerts ? { "hours_alert_count" => rows.count { |r| r.dig("hours_alert", "triggered") } } : {})
       }
+    end
+
+    # One answer for the card's color, the count and the list "Needs attention" opens.
+    # Overtime and a flagged location are already in has_exceptions.
+    def needs_attention?(row)
+      settled = row["current_review_status"] == "approved"
+      return true if row["has_exceptions"] || row["stuck"] || row["current_review_status"] == "needs_correction"
+      return true if %w[working on_break].include?(row["status"])
+      return true if row["auto_closure"] && !row.dig("effective", "corrected")
+
+      !settled && row.dig("attendance", "unscheduled_review_required") == true
     end
 
     def apply_flag_filter(scope, flag, now)
@@ -4431,7 +4447,7 @@ module Timekeeping
           "timezone" => effective[:timezone],
           "revision_token" => snapshot[:revision_token]
         }
-      }
+      }.then { |row| row.merge("needs_attention" => needs_attention?(row)) }
     end
 
     # p3.03: a phone clock-in let through but flagged by the site location

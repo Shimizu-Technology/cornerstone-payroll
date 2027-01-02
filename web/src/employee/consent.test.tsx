@@ -199,7 +199,10 @@ describe('employee electronic-delivery consent screens', () => {
     expect(within(payCard).getByText('Paper delivery')).toBeTruthy();
     expect(payCard.textContent).not.toMatch(/\bpilot\b/i);
     expect(within(payCard).getByText(/^Today, choosing only saves your answer, and paper copies still come\. When paperless delivery starts, saying yes means you get yours only in this app\.$/)).toBeTruthy();
-    // Consent can't be given with the disclosure folded away.
+    // The long terms wait until someone wants to choose, and consent can't be given without them.
+    expect(within(payCard).queryByRole('checkbox')).toBeNull();
+    expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeTruthy();
+    await userEvent.click(within(payCard).getByRole('button', { name: 'Choose paper or paperless' }));
     expect(within(payCard).queryByRole('button', { name: 'Read the disclosure' })).toBeNull();
     expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeNull();
     expect(within(payCard).getByRole('checkbox')).toBeTruthy();
@@ -268,6 +271,7 @@ describe('employee electronic-delivery consent screens', () => {
     render(<EmployeeApp />);
 
     const card = await screen.findByRole('region', { name: 'Electronic Form W-2GU' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or paperless' }));
     const submitBtn = within(card).getByRole('button', { name: 'Consent to electronic Form W-2GU' });
     expect((submitBtn as HTMLButtonElement).disabled).toBe(true);
 

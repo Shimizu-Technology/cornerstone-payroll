@@ -127,7 +127,7 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     expect((await screen.findByTestId('clock-undo')).textContent).toContain('Started a break by mistake?');
   });
 
-  it('question off: a lunch shows "Clock back in", no relief question, and no fully_relieved', async () => {
+  it('question off: a lunch shows "Back from lunch", no relief question, and no fully_relieved', async () => {
     const ends: Array<Record<string, unknown> | null> = [];
     const starts: Array<Record<string, unknown> | null> = [];
     vi.stubGlobal('fetch', respond({
@@ -148,7 +148,7 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     }));
     render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Clock back in' }));
+    await user.click(await screen.findByRole('button', { name: 'Back from lunch' }));
     expect(screen.queryByRole('checkbox', { name: /completely off duty/ })).toBeNull();
     await waitFor(() => expect(ends).toHaveLength(1));
     expect(ends[0]).not.toHaveProperty('fully_relieved');
@@ -255,7 +255,7 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     expect(await screen.findByText('That break was already taken back.')).toBeTruthy();
   });
 
-  it('an ordinary Clock back in after a failed Undo ends the break with a fresh key and no undo', async () => {
+  it('an ordinary Back from lunch after a failed Undo ends the break with a fresh key and no undo', async () => {
     const ends: Array<Record<string, unknown> | null> = [];
     const started = { ...lunch, started_at: '2026-12-06T10:14:00+10:00' };
     let onBreak = false;
@@ -283,7 +283,7 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     expect(ends[0]).toMatchObject({ undo: true });
     expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
 
-    await user.click(await screen.findByRole('button', { name: 'Clock back in' }));
+    await user.click(await screen.findByRole('button', { name: 'Back from lunch' }));
     await waitFor(() => expect(ends).toHaveLength(2));
     expect(ends[1]).toMatchObject({ break_id: '61' });
     expect(ends[1]).not.toHaveProperty('undo');

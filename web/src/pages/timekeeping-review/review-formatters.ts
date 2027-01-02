@@ -372,7 +372,9 @@ export function policyAttentionReasons(shift: Pick<TimekeepingShiftReviewItem, '
   return reasons;
 }
 
+/** The server decides, so the marked cards, the count and the list it opens always agree. */
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
+  if (shift.needs_attention !== undefined) return shift.needs_attention;
   const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return (
     isShiftStillClockedIn(shift)

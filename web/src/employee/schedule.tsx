@@ -1,12 +1,11 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { ArrowLeft, Briefcase, CalendarClock, CalendarOff, Clock, History, MapPin, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Briefcase, CalendarClock, CalendarOff, Clock, History, MapPin } from 'lucide-react';
 import { Link } from 'react-router';
 import type { EmployeeApi } from './api';
 import type { WorkerScheduleState } from './schedule-contracts';
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
-import { shortDate } from './format';
-import { MyScheduleCard, UpcomingShiftsCard } from './schedule-shifts';
+import { MyScheduleCard, NextShiftLine, nextShiftAfter, UpcomingShiftsCard } from './schedule-shifts';
 import { hasScheduledShifts } from './contractor-wording';
 import { Card, Chip, EmpButton, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData } from './useEmployeeData';
@@ -61,7 +60,7 @@ export function ScheduleHomeCard(): ReactElement | null {
   if (contractor && scheduleState.status === 'error') {
     // Don't hide the schedule silently when it fails to load: say so, with Try again.
     return (
-      <Card title="Schedule & work choices" className="emp-home-schedule">
+      <Card title="My schedule" className="emp-home-schedule">
         <LoadProblem kind={scheduleState.kind} onRetry={reload} what="your schedule" />
         <p className="mt-3">
           <Link to="/schedule" className="emp-link" onClick={focusHeadingOnNextScreen}>Open schedule</Link>
@@ -71,19 +70,16 @@ export function ScheduleHomeCard(): ReactElement | null {
   }
   if (contractor && !(scheduleState.status === 'ready' && hasScheduledShifts(scheduleState.data))) return null;
   return (
-    <Card title="Schedule & work choices" className="emp-home-schedule">
+    <Card title="My schedule" className="emp-home-schedule">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-3">
           <CalendarClock aria-hidden="true" className="mt-0.5 size-6 shrink-0 text-[var(--action)]" />
           <div className="min-w-0">
-            <p className="font-semibold">View your schedule, sites, and work categories</p>
-            <p className="emp-muted text-sm">
-              {leaveOpen ? 'Check your shifts, ask for time off, and review recorded work choices.' : 'Check your shifts and review recorded work choices.'}
-            </p>
+            <p className="font-semibold">{leaveOpen ? 'See your shifts or ask for time off' : 'See your shifts'}</p>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link to="/schedule" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
+          <Link to="/schedule" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
             Open schedule
           </Link>
           {leaveOpen && (
@@ -123,9 +119,9 @@ export function ScheduleScreen(): ReactElement {
 
   if (!enabled) {
     return (
-      <Page title="Schedule & work choices">
+      <Page title="My schedule">
         <Placeholder icon={CalendarClock} title="Schedule not enabled">
-          <p>Schedules and work choices are not turned on for this employer.</p>
+          <p>Your employer hasn't turned on schedules in this app.</p>
           <p className="mt-3">
             <Link to="/" className="emp-link" onClick={focusHeadingOnNextScreen}>Back to Home</Link>
           </p>
@@ -136,29 +132,27 @@ export function ScheduleScreen(): ReactElement {
 
   const pagination = current?.recordedChoicesPagination;
 
+  const back = (
+    <Link to="/" className="emp-back" onClick={focusHeadingOnNextScreen}>
+      <ArrowLeft aria-hidden="true" className="size-5" />
+      Back to Home
+    </Link>
+  );
+
   return (
-    <Page title="Schedule & work choices">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <Link to="/" className="emp-btn emp-btn-quiet" onClick={focusHeadingOnNextScreen}>
-          <ArrowLeft aria-hidden="true" className="size-4" />
-          <span>Home</span>
-        </Link>
-        <div className="flex items-center gap-2">
-          <Link to="/clock" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
-            <Clock aria-hidden="true" className="size-4" />
-            <span>Time clock</span>
+    <Page title="My schedule" before={back}>
+      {/* No Refresh: the schedule loads fresh every time this screen opens. */}
+      <div className="mb-3 grid grid-cols-2 gap-2 sm:flex">
+        {leaveOpen && (
+          <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+            <CalendarOff aria-hidden="true" className="size-4 shrink-0" />
+            <span className="whitespace-nowrap">Time off</span>
           </Link>
-          {leaveOpen && (
-            <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
-              <CalendarOff aria-hidden="true" className="size-4" />
-              <span>Time off</span>
-            </Link>
-          )}
-          <EmpButton variant="quiet" onClick={retry}>
-            <RefreshCw aria-hidden="true" className="size-4" />
-            <span>Refresh</span>
-          </EmpButton>
-        </div>
+        )}
+        <Link to="/clock" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+          <Clock aria-hidden="true" className="size-4 shrink-0" />
+          <span className="whitespace-nowrap">Time clock</span>
+        </Link>
       </div>
 
       {dataState.status === 'error' && !current ? (
@@ -170,49 +164,49 @@ export function ScheduleScreen(): ReactElement {
         <Card title="Loading schedule"><SkeletonRows rows={4} label="Loading your schedule" /></Card>
       ) : (
         <div className="space-y-4">
-          <UpcomingShiftsCard shifts={current.upcomingShifts} />
-
-          {current.mySchedule && (
-            <MyScheduleCard
-              week={current.mySchedule}
-              onWeekChange={setWeekStart}
-              loading={dataState.status === 'loading'}
-              loadFailed={dataState.status === 'error'}
-              onRetry={retry}
-            />
+          {/* One list, week by week. The next shift is said first when this week has none left. */}
+          {current.mySchedule ? (
+            <>
+              {nextShiftAfter(current.mySchedule, current.upcomingShifts) && <NextShiftLine shift={nextShiftAfter(current.mySchedule, current.upcomingShifts)!} />}
+              <MyScheduleCard
+                week={current.mySchedule}
+                onWeekChange={setWeekStart}
+                loading={dataState.status === 'loading'}
+                loadFailed={dataState.status === 'error'}
+                onRetry={retry}
+              />
+            </>
+          ) : <UpcomingShiftsCard shifts={current.upcomingShifts} />}
+          {leaveOpen && (
+            <p className="text-neutral-700">
+              Can&apos;t work a shift? <Link to="/leave" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>Ask for time off</Link>
+            </p>
           )}
 
-          <Card title="Assigned schedule">
-            {current.schedule ? (
+          {/* Only when they have a repeating week: "none assigned yet" under a list of shifts read as a mistake (round 2). */}
+          {current.schedule && (
+            <Card title="Your usual week">
               <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-base font-semibold">{current.schedule.name}</p>
-                  <Chip tone="brand">{current.schedule.timezone}</Chip>
-                </div>
+                <p className="text-base font-semibold">{current.schedule.name}</p>
                 <p className="text-sm">{formatWorkdays(current.schedule.workdays)}</p>
                 <p className="text-sm">
                   {formatMinutes(current.schedule.startTimeMinutes)} – {formatMinutes(current.schedule.endTimeMinutes)}
-                  {current.schedule.crossesMidnight ? ' (overnight)' : ''}
+                  {current.schedule.crossesMidnight ? ' (overnight)' : ''}{current.schedule.timezone === 'Pacific/Guam' ? ', Guam time' : `, ${current.schedule.timezone}`}
                 </p>
                 <p className="emp-muted text-xs">
-                  Early clock-in buffer: {current.schedule.earlyClockInMinutes} min
-                  {current.reviewGroup ? ` · Team: ${current.reviewGroup.name}` : ''}
+                  {current.schedule.earlyClockInMinutes > 0 ? `You can clock in up to ${current.schedule.earlyClockInMinutes} minutes early.` : 'You can clock in when your shift starts.'}
+                  {current.reviewGroup ? ` Team: ${current.reviewGroup.name}.` : ''}
                 </p>
               </div>
-            ) : (
-              <p className="emp-muted text-sm">
-                No active schedule is assigned yet.
-                {current.reviewGroup ? ` Team: ${current.reviewGroup.name}.` : ''}
-              </p>
-            )}
-          </Card>
+            </Card>
+          )}
 
-          <Card title="Allowed sites & work categories">
+          <Card title="Where you can work">
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <p className="emp-label-quiet mb-1 flex items-center gap-1.5">
                   <MapPin aria-hidden="true" className="size-4" />
-                  <span>Assigned sites</span>
+                  <span>Sites</span>
                 </p>
                 {current.allowedSites.length > 0 ? (
                   <ul className="space-y-1 text-sm">
@@ -224,14 +218,14 @@ export function ScheduleScreen(): ReactElement {
                     ))}
                   </ul>
                 ) : (
-                  <p className="emp-muted text-sm">No active sites assigned.</p>
+                  <p className="emp-muted text-sm">No sites assigned yet.</p>
                 )}
               </div>
 
               <div>
                 <p className="emp-label-quiet mb-1 flex items-center gap-1.5">
                   <Briefcase aria-hidden="true" className="size-4" />
-                  <span>Assigned work categories</span>
+                  <span>Your jobs</span>
                 </p>
                 {current.allowedWorkCategories.length > 0 ? (
                   <ul className="space-y-1 text-sm">
@@ -240,21 +234,21 @@ export function ScheduleScreen(): ReactElement {
                     ))}
                   </ul>
                 ) : (
-                  <p className="emp-muted text-sm">No active work categories assigned.</p>
+                  <p className="emp-muted text-sm">No jobs assigned yet.</p>
                 )}
               </div>
             </div>
             {current.canSelectWork && (
               <p className="emp-muted mt-3 text-xs">
-                Select your site and work category when you clock in on the Time clock screen.
+                You pick the site and job when you clock in.
               </p>
             )}
           </Card>
 
-          <Card title="Recorded work choices">
+          <Card title="Where you clocked in">
             {current.recordedChoices.length > 0 ? (
               <div className="space-y-3">
-                <ul className="divide-y divide-[var(--border)]">
+                <ul className="divide-y divide-neutral-200">
                   {current.recordedChoices.map((item) => (
                     <li key={item.id} className="py-2.5 text-sm">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -262,12 +256,12 @@ export function ScheduleScreen(): ReactElement {
                           {item.siteName} · {item.workCategoryName}
                         </span>
                         <span className="emp-muted text-xs">
-                          {shortDate(item.workDate)} · {formatTimestamp(item.recordedAt, item.timezone)}
+                          {formatTimestamp(item.recordedAt, item.timezone)}
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
-                        {item.siteStatus === 'archived' && <Chip tone="neutral">Site archived</Chip>}
-                        {item.workCategoryStatus === 'archived' && <Chip tone="neutral">Category archived</Chip>}
+                        {item.siteStatus === 'archived' && <Chip tone="neutral">Site no longer used</Chip>}
+                        {item.workCategoryStatus === 'archived' && <Chip tone="neutral">Job no longer used</Chip>}
                         {item.scheduleName && <span className="emp-muted">Schedule: {item.scheduleName}</span>}
                         {item.reviewGroupName && <span className="emp-muted">Team: {item.reviewGroupName}</span>}
                       </div>
@@ -277,7 +271,7 @@ export function ScheduleScreen(): ReactElement {
                 </ul>
 
                 {pagination && (pagination.totalPages > 1 || pagination.page > 1) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 pt-3 text-xs">
                     <span className="emp-muted">
                       Page {pagination.page} of {pagination.totalPages} ({pagination.totalCount} total)
                     </span>
@@ -305,8 +299,8 @@ export function ScheduleScreen(): ReactElement {
                 )}
               </div>
             ) : (
-              <Placeholder icon={History} title="No recorded choices yet">
-                <p>Choices recorded when you clock in will stay readable here even if an option is later archived.</p>
+              <Placeholder icon={History} title="Nothing here yet">
+                <p>The site and job you pick when you clock in show here.</p>
               </Placeholder>
             )}
           </Card>

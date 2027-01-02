@@ -3430,6 +3430,20 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       end
     end
 
+    def b1_send_back!(shift_id)
+      source = b1_state(shift_id)["source_revision"]
+      travel_to(review_now) do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/decisions",
+          params: {
+            action_key: "b1-#{SecureRandom.hex(6)}", review_status: "needs_correction", reason: "Check the clock-out",
+            expected_correction_revision: source["correction_revision"], expected_decision_number: source["decision_number"],
+            expected_revision_token: source["revision_token"]
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:created), response.body
+      end
+    end
+
     def expect_approved(shift_id, at: review_now)
       state = b1_state(shift_id, at: at)
       expect(state["current_review_status"]).to eq("approved")
@@ -3566,6 +3580,44 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       end
       expect(stuck["shifts"]).to eq([])
       expect(stuck["summary"]).to include("total_shifts" => 1, "open_count" => 1, "stuck_count" => 1, "approved_count" => 0)
+    end
+
+    it "counts, marks and lists the same shifts under needs attention, whatever their status, and only for a reviewer" do
+      approved = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_approve!(approved)
+      clean = b1_shift!("2026-12-15 08:00", "2026-12-15 12:00")
+      sent_back = b1_shift!("2026-12-16 08:00", "2026-12-16 12:00")
+      b1_send_back!(sent_back)
+      open = b1_shift!("2026-12-22 08:00", nil, status: "working")
+
+      call = lambda do |filters, headers = staff_headers(manager_north)|
+        travel_to(review_now) do
+          get "/api/v1/admin/timekeeping_reviews",
+            params: { work_date_from: "2026-12-14", work_date_to: "2026-12-22" }.merge(filters), headers: headers
+          response.parsed_body
+        end
+      end
+
+      all = call.call({})
+      marked = all["shifts"].select { |row| row["needs_attention"] }.map { |row| row["id"] }
+      expect(marked).to contain_exactly(sent_back.to_s, open.to_s)
+      expect(all["shifts"].find { |row| row["id"] == clean.to_s }["needs_attention"]).to be(false)
+      expect(all["summary"]).to include("needs_attention_count" => 2, "exceptions_count" => 0)
+
+      # A web build that sends both gets the wider list; the older one alone still means what it did.
+      [ { needs_attention: "true" }, { needs_attention: "true", exceptions_only: "true" } ].each do |filters|
+        listed = call.call(filters)
+        expect(listed["shifts"].map { |row| row["id"] }).to match_array(marked), filters.inspect
+        expect(listed["summary"]).to eq(all["summary"])
+      end
+      expect(call.call({ exceptions_only: "true" })["shifts"]).to eq([])
+
+      client_viewer = create(:user, role: :client, client_access_level: "viewer", organization: organization, company: company)
+      [ cross_org_admin, client_manager, client_viewer, worker_a ].each do |outsider|
+        body = call.call({ needs_attention: "true" }, staff_headers(outsider))
+        expect(response.status).to be_in([ 401, 403, 404 ]), "#{outsider.role}: #{response.status}"
+        expect(body).not_to have_key("shifts")
+      end
     end
 
     it "says which way the 14-hour split-shift span changed (row 67)" do

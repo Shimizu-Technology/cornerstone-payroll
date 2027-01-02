@@ -466,7 +466,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
   const time = [
     ...(timekeeping && clientGrants
       ? [
-          ...(leaveRequests ? [item("Today & Who's Working", '/companies/7/timekeeping-today', 'lucide-sun')] : []),
+          ...(leaveRequests ? [item("Today & who's working", '/companies/7/timekeeping-today', 'lucide-sun')] : []),
           item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
           item('Weekly schedule', '/companies/7/timekeeping-schedule', 'lucide-calendar-plus'),
           item("Who's working", '/companies/7/timekeeping-team', 'lucide-users-round'),

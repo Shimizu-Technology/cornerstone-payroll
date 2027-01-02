@@ -116,11 +116,11 @@ describe('TimekeepingPolicySettingsCard', () => {
     expect(save.disabled).toBe(true);
 
     fireEvent.change(field(/meal break counts as long after/i), { target: { value: '120' } });
-    fireEvent.change(field(/Flag an unscheduled shift/i), { target: { value: '14' } });
+    fireEvent.change(field(/Flag a shift that isn’t on the schedule/i), { target: { value: '14' } });
     expect(screen.getByText('Must be less than the “still working” hours.', { selector: 'p.text-danger-600' })).toBeTruthy();
     expect(save.disabled).toBe(true);
 
-    fireEvent.change(field(/Flag an unscheduled shift/i), { target: { value: '13' } });
+    fireEvent.change(field(/Flag a shift that isn’t on the schedule/i), { target: { value: '13' } });
     expect(save.disabled).toBe(false);
   });
 

@@ -1022,7 +1022,7 @@ module Timekeeping
 
       {
         "category" => "statement_requests",
-        "title" => "Statement requests",
+        "title" => "Pay stub requests",
         "count" => open_count,
         "severity" => open_count.positive? ? "warning" : "info",
         "summary" => summary,

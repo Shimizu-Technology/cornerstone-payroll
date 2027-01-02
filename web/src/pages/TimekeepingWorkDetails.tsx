@@ -302,7 +302,7 @@ export default function TimekeepingWorkDetails() {
       {workspace.enabled && (
         <>
           <SettingsCard key={workspace.rules.version} workspace={workspace} onSaved={changed} onConflict={conflicted} />
-          {!workspace.reviewer_scope && <Alert tone="info">You aren&apos;t assigned to a timekeeping review group here, so there&apos;s no one&apos;s time for you to correct or approve.</Alert>}
+          {!workspace.reviewer_scope && <Alert tone="info">You don&apos;t approve anyone&apos;s time here yet, so there&apos;s nothing for you to correct or approve.</Alert>}
           <Card>
             <CardHeader><CardTitle>Unassigned</CardTitle></CardHeader>
             <CardContent className="space-y-3">

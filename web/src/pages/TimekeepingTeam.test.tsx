@@ -138,7 +138,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     // The 30-second timestamp is not a live region, so screen readers are not interrupted.
     expect(asOf.closest('[aria-live]')).toBeNull();
     expect(screen.getByText('Early')).toBeTruthy();
-    expect(screen.getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(screen.getAllByText('Not on the schedule').length).toBeGreaterThan(0);
     expect(screen.getAllByText('On break')).toHaveLength(2);
     const coraRow = screen.getAllByText('Cora Lim', { selector: '.font-medium' })[0].closest('li');
     expect(coraRow?.textContent).toMatch(/since 9:30 AM · 30m worked · On short break · 5m \(since 10:00 AM\)/);
@@ -187,7 +187,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       refused_clock_action_id: '4001',
     });
     expect(payload.action_key).toMatch(/^staff-/);
-    expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz\. It goes to shift review\. It is flagged as unscheduled work for review\./)).toBeTruthy();
+    expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz\. It goes to shift review\. It wasn't on the schedule, so it needs a check\./)).toBeTruthy();
     // Initial load + single post-save refresh (never a duplicate reload from its own live broadcast).
     expect(getActivity).toHaveBeenCalledTimes(2);
   });
@@ -332,7 +332,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, working: viewOnly, scheduled_not_clocked_in: [], whole_team: true, review_groups_assigned: false });
     const getActivity = vi.spyOn(timekeepingScheduleApi, 'getActivity').mockRejectedValue(new ApiError('No group', 403, undefined, { code: 'reviewer_scope_required' }));
     render(<MemoryRouter><TimekeepingTeam /></MemoryRouter>);
-    expect(await screen.findByText("You can see who's working. To approve hours, you need to be added as a reviewer.")).toBeTruthy();
+    expect(await screen.findByText(/To approve hours here, ask another owner or admin at your firm to add you/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'See where reviewers are added' }).getAttribute('href')).toBe('/companies/7/timekeeping-assignments#review-groups');
     expect(screen.getAllByText('Ana Cruz').length).toBeGreaterThan(0);
     expect(screen.queryByRole('alert')).toBeNull();

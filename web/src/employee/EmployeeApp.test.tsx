@@ -632,7 +632,7 @@ describe('employee app shell', () => {
     render(<EmployeeApp />);
 
     const emailCard = await screen.findByRole('region', { name: 'Contact details' });
-    await userEvent.click(within(emailCard).getByRole('button', { name: 'Change personal email' }));
+    await userEvent.click(within(emailCard).getByRole('button', { name: 'Confirm or change personal email' }));
     const address = within(emailCard).getByRole('textbox');
     await userEvent.clear(address);
     await userEvent.type(address, 'new@example.test');

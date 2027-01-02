@@ -22,7 +22,7 @@ export function TaxWhosIn({ board, stale }: { board: WhosWorkingBoardData; stale
           ))}
         </ul>
       )}
-      {board.whole_team !== true && <p className="mt-2 text-xs text-neutral-600">People in your review groups.</p>}
+      {board.whole_team !== true && <p className="mt-2 text-xs text-neutral-600">Only people whose time you approve.</p>}
       {stale && <p className="mt-2 text-xs text-neutral-700">This may be out of date. We’ll keep trying.</p>}
     </section>
   );

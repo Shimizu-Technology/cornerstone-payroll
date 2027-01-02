@@ -694,7 +694,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
                     />
                     <span className="min-w-0">
                       <span className="block font-medium">Flexible hours</span>
-                      <span className="block text-neutral-600">Time worked outside a scheduled shift skips the unscheduled-work review.</span>
+                      <span className="block text-neutral-600">They don&apos;t work to a set schedule, so a shift that isn&apos;t on it needs no extra check.</span>
                     </span>
                   </label>
                   {catalog.workCategories.length > 0 && (

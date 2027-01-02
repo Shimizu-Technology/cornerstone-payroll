@@ -133,7 +133,7 @@ function ConsentCard({
 
   const isConsented = item.status === 'consented' && item.activeConsent !== null;
   const needsReconsent = isConsented && item.activeConsent && !item.activeConsent.matchesCurrentDisclosure;
-  const showConsentForm = canConsent && disclosure !== null && (!isConsented || Boolean(needsReconsent));
+  const canAnswer = canConsent && disclosure !== null && (!isConsented || Boolean(needsReconsent));
 
   const openTestPdf = async (): Promise<void> => {
     setLoadingPdf(true);
@@ -251,21 +251,27 @@ function ConsentCard({
     }
   };
 
-  const canSubmit = acknowledged && (!item.requiresAccessProof || (challenge !== null && proofCode.trim().length >= 6));
-  // Consent is given only with the disclosure in view; it folds away after.
-  const showDisclosure = showConsentForm || disclosureOpen || isPrintTarget;
-  const disclosureId = `emp-disclosure-${item.kind}`;
-
   // Pay and Tax forms link here to change how pay stubs come.
   const anchor = item.kind === 'pay_statements' ? PAY_STUB_DELIVERY_ANCHOR : undefined;
   const cardRef = useRef<HTMLElement>(null);
   // The visit too: the same link followed again brings focus back here.
   const { hash, key: visit } = useLocation();
+  const linkedHere = anchor !== undefined && hash === `#${anchor}`;
+  // The terms are long, so they open when someone wants to choose, not on every look at the page.
+  const [choosing, setChoosing] = useState(false);
+  const consentForm = useRef<HTMLDivElement>(null);
+  const showConsentForm = canAnswer && (choosing || linkedHere || Boolean(needsReconsent));
+
+  const canSubmit = acknowledged && (!item.requiresAccessProof || (challenge !== null && proofCode.trim().length >= 6));
+  // Consent is given only with the disclosure in view; it folds away after.
+  const showDisclosure = showConsentForm || disclosureOpen || isPrintTarget;
+  const disclosureId = `emp-disclosure-${item.kind}`;
+
   useEffect(() => {
-    if (!anchor || hash !== `#${anchor}`) return;
+    if (!linkedHere) return;
     cardRef.current?.scrollIntoView?.({ block: 'start' });
     cardRef.current?.focus({ preventScroll: true });
-  }, [anchor, hash, visit]);
+  }, [linkedHere, visit]);
 
   return (
     <Card
@@ -317,8 +323,17 @@ function ConsentCard({
           <WithdrawalConfirmationNote confirmation={item.withdrawalConfirmation} />
         )}
 
+        {canAnswer && !showConsentForm && (
+          <EmpButton variant="secondary" className="emp-narrow-button emp-no-print" block onClick={() => {
+            setChoosing(true);
+            window.requestAnimationFrame(() => consentForm.current?.focus());
+          }}>
+            {item.answer === 'not_answered' ? 'Choose paper or paperless' : 'Change to paperless'}
+          </EmpButton>
+        )}
+
         {disclosure ? (
-          <div className="space-y-3">
+          <div ref={consentForm} tabIndex={-1} className="space-y-3">
             <div className="emp-no-print flex flex-wrap items-center justify-between gap-2">
               {showConsentForm ? <span /> : (
                 <button

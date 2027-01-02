@@ -156,13 +156,13 @@ for (const width of [390, 1280]) {
       await mockClock(page, '2026-12-07T07:55:00+10:00', { status: 'clocked_out', active_shift: null });
       await page.goto(`/clock?${tenantQuery}`);
       await expect(page.getByRole('combobox', { name: 'Site' })).toHaveValue('102');
-      await expect(page.getByRole('combobox', { name: 'Work category' })).toHaveValue('');
+      await expect(page.getByRole('combobox', { name: 'Job' })).toHaveValue('');
       await expect(page.getByTestId('clock-work-chips')).toHaveCount(0);
-      await expect(page.getByTestId('clock-partial-choice')).toContainText('Pick a work category too');
+      await expect(page.getByTestId('clock-partial-choice')).toContainText('Pick a job too');
       await expectTapTargets(page, 'select.emp-input');
       await expectNoSidewaysScroll(page);
       await snap(page, 'pr-d-01-primary-site-default');
-      await page.getByRole('combobox', { name: 'Work category' }).selectOption('202');
+      await page.getByRole('combobox', { name: 'Job' }).selectOption('202');
       await expect(page.getByRole('button', { name: 'Clock in' })).toBeEnabled();
     });
 
