@@ -148,6 +148,18 @@ RSpec.describe "Books accounts and choices" do
       expect("custom_deductions:1:#{"a" * 980}".then { |key| described_class.bounded_key(key) == key }).to be(true)
     end
 
+    it "shows an untaxed field's label as typed" do
+      start = "untaxed_earning:payroll_field:1:phone:"
+      [ "Phone allowance", "Allowance: Phone", "mileage", "401" ].each do |label|
+        expect(described_class.treatments_for(start + label)).to eq(%w[reimbursement_claim new_expense])
+        expect(Books::EntryReview.choice_label(start + label)).to eq(label)
+        expect(Books::EntryReview.choice_label("contractor:#{start}#{label}")).to eq(label)
+      end
+      [ "untaxed_earning:12", described_class.bounded_key("#{start}#{"a" * 1000}") ].each do |key|
+        expect(Books::EntryReview.choice_label(key)).to eq("Reimbursement or untaxed pay")
+      end
+    end
+
     # Every line Part A can make either has a category to match or a question
     # this module knows how to answer.
     it "covers every line of a payroll with every kind of earning and deduction" do

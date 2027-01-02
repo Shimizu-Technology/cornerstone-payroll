@@ -433,6 +433,19 @@ RSpec.describe Books::PayrollJournal, type: :request do
       expect(keys.flatten).to match_array(rows.map { |row| "untaxed_earning:#{row.id}" })
     end
 
+    it "asks about a correction that takes an allowance back under the same key" do
+      original_period = run_for
+      original = paycheck(original_period, net_pay: 140)
+      add_field(original, phone, 40)
+      first = questions(original_period)
+      corrected = run_for(14, cycle: "supplemental", run_purpose: "correction", corrects_pay_period: original_period)
+      item = paycheck(corrected, employee: original.employee, correction_for_payroll_item: original, correction_reason: "Practice correction",
+        calculation_context_snapshot: { "corrective_paycheck" => { "component_ledger_version" => 1 } }, earnings: {}, gross_pay: 0, net_pay: -15)
+      add_field(item, phone, -15)
+
+      expect(questions(corrected)).to match_array(first + [ "negative_net_pay" ])
+    end
+
     # Built by hand: payroll saves one row per label and never mixes sources.
     it "asks each time when one amount covers a field and something typed" do
       period = run_for

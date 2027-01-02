@@ -136,7 +136,7 @@ module Books
       # books while this one is a new expense.
       def untaxed_earning_key(row)
         fields = @fields.select { |field| field.non_taxable_addition? && field.amount.nonzero? && field.label == row.label }
-        field = fields.first if fields.one? && fields.first.amount == row.amount
+        field = fields.first if row.category == "non_taxable" && fields.one? && fields.first.amount == row.amount
         return "untaxed_earning:#{row.id}" unless field&.payroll_field_definition_id
 
         "untaxed_earning:payroll_field:#{field.payroll_field_definition_id}:#{field.category}:#{row.label}"
