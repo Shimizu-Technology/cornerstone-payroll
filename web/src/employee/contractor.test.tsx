@@ -264,7 +264,7 @@ describe('a contractor in the employee app', () => {
       '/employee/delivery_consents': () => Response.json({ paper_delivery_continues: true, consents }),
     }));
     render(<EmployeeApp />);
-    await screen.findByRole('region', { name: 'Electronic pay statements' });
+    await screen.findByRole('region', { name: 'How you get pay stubs' });
   }
 
   it('shows a leftover W-2GU consent with Withdraw, but no consent form', async () => {
@@ -274,7 +274,7 @@ describe('a contractor in the employee app', () => {
     expect(within(card).queryByRole('button', { name: 'Consent to electronic Form W-2GU' })).toBeNull();
     expect(within(card).queryByRole('button', { name: /Keep paper/ })).toBeNull();
     // Pay statements still offer the form, as for anyone.
-    const pay = within(screen.getByRole('region', { name: 'Electronic pay statements' }));
+    const pay = within(screen.getByRole('region', { name: 'How you get pay stubs' }));
     await userEvent.click(pay.getByRole('button', { name: 'Choose paper or paperless' }));
     expect(pay.getByRole('button', { name: /Keep paper/ })).toBeTruthy();
   });

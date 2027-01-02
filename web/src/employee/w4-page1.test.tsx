@@ -40,7 +40,15 @@ it('page 1 says why the Social Security number is asked, and explains nonresiden
   // What is coming, in the form's own order, before the first page.
   const before = screen.getByTestId('w4-before');
   expect(before.textContent).toContain('It takes about 10 minutes.');
-  expect(before.querySelectorAll('li')).toHaveLength(7);
+  const coming = Array.from(before.querySelectorAll('li'), (row) => row.textContent);
+  expect(coming).toHaveLength(7);
+  // Page 1 asks about being a nonresident alien too, and no tax choice is nudged either way.
+  expect(coming[0]).toBe('Your name, mailing address and Social Security number, and whether you’re a nonresident alien for tax purposes');
+  expect(coming[5]).toBe('Whether you claim exemption from withholding. The page gives the form’s conditions.');
+  expect(before.textContent).not.toMatch(/most people|skip/i);
+  // Page 1 has no official instructions under it; pages 2 to 6 do.
+  expect(before.textContent).toContain('Pages 2 to 6 have the official instructions under the questions.');
+  expect(screen.queryByText('The official instructions for this step are below.')).toBeNull();
   expect(before.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // The question itself is the IRS's, unchanged.
   expect(screen.getByText('Are you a nonresident alien for tax purposes?')).toBeTruthy();

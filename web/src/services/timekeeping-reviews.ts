@@ -441,6 +441,8 @@ export interface TimekeepingReviewWorkspace {
     /** Shifts still clocked in or on a break. */
     open_count?: number;
     approved_count: number;
+    /** Approved shifts whose overtime still waits for a yes or no. They are in "To do" as well as Approved. */
+    overtime_waiting_count?: number;
     denied_count: number;
     needs_correction_count: number;
     exceptions_count: number;

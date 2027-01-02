@@ -3,9 +3,9 @@
 module Timekeeping
   # Completed shifts in a pay period that still need an approver (p3.06,
   # #879), counted by review group. A shift needs approval when it has no
-  # decision yet, its latest decision asks for a correction or leaves overtime
-  # pending, or a correction was saved after that decision. Counts only: no
-  # hours, pay or worker names leave this class.
+  # decision yet, its latest decision asks for a correction or approves the
+  # hours and leaves overtime pending, or a correction was saved after that
+  # decision. Counts only: no hours, pay or worker names leave this class.
   module CutoffPendingApprovals
     UNASSIGNED = :unassigned
 
@@ -170,11 +170,23 @@ module Timekeeping
 
     def needs_approval?(decision, latest_revision)
       return true unless decision
-      # A batch undo (p3.09) puts a shift back to waiting with a "pending" decision.
-      return true if decision.review_status.in?(%w[needs_correction pending])
-      return true if decision.overtime_authorization_status == "pending"
+      return true if to_do?(review_status: decision.review_status, overtime_status: decision.overtime_authorization_status)
 
       latest_revision.to_i > decision.target_source_revision
+    end
+
+    # "To do", the one answer Review shifts, Today and the cutoff share. Only
+    # needs_approval? also asks whether the decision is out of date; the other
+    # two are given a status that already says so. A batch undo (p3.09) puts a
+    # shift back to waiting with a "pending" decision. A denied shift is settled
+    # as unpaid (Timekeeping::NativeDayProjection), so its overtime is not a
+    # question anyone has to answer.
+    def to_do?(review_status:, overtime_status:)
+      review_status.in?(%w[pending needs_correction]) || overtime_waiting?(review_status: review_status, overtime_status: overtime_status)
+    end
+
+    def overtime_waiting?(review_status:, overtime_status:)
+      review_status == "approved" && overtime_status == "pending"
     end
 
     # Pending count a viewer may see: every group for complete-scope staff,

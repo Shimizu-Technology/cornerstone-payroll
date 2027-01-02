@@ -489,23 +489,23 @@ describe('the list and the line, by day', () => {
 describe('paperless in My info', () => {
   const consents = (item: Json) => () => Response.json({ consents: [item] });
 
-  it('links to the same choice, says paper still comes, and reads the answers once', async () => {
+  it('has one way in, says paper still comes, and reads the answers once', async () => {
     const { count } = app('/my-info', { features: { delivery_consent: true }, table: { '/employee/delivery_consents': consents(CONSENT_ITEM) } });
     const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
     expect(card.textContent).toContain('paper copies still come');
-    expect(within(card).getByRole('link', { name: 'Choose paper or paperless' }).getAttribute('href')).toBe('/go-paperless');
+    expect(screen.getAllByRole('region', { name: 'How you get pay stubs' })).toHaveLength(1);
+    expect(screen.getAllByText(/^Choose paper or paperless/)).toHaveLength(1);
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or paperless' }));
+    expect(within(card).getByRole('checkbox')).toBeTruthy();
     expect(count('/employee/delivery_consents')).toBe(1);
   });
 
-  it('sends someone who already answered to the card that changes it, each time they tap', async () => {
+  it('lets someone who already answered change it in the same card', async () => {
     app('/my-info', { features: { delivery_consent: true }, table: { '/employee/delivery_consents': consents({ ...CONSENT_ITEM, answer: 'keep_paper' }) } });
     const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
-    expect(card.textContent).toContain('You chose paper.');
-    const link = within(card).getByRole('link', { name: 'Change how you get pay stubs' });
-    for (let tap = 0; tap < 2; tap += 1) {
-      await userEvent.click(link);
-      await waitFor(() => expect(document.activeElement?.id).toBe('delivery-pay_statements'));
-    }
+    expect(card.textContent).toContain('Paper delivery (your choice)');
+    await userEvent.click(within(card).getByRole('button', { name: 'Change to paperless' }));
+    expect(within(card).getByRole('checkbox')).toBeTruthy();
   });
 
   it('shows nothing when the company hasn\'t turned it on', async () => {

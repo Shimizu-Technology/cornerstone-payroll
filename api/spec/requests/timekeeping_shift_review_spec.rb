@@ -3611,6 +3611,13 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         expect(listed["summary"]).to eq(all["summary"])
       end
       expect(call.call({ exceptions_only: "true" })["shifts"]).to eq([])
+      # Only true and false are answers; "no" isn't a yes.
+      %w[false 0].push("").each { |off| expect(call.call({ needs_attention: off })["shifts"].length).to eq(4), off.inspect }
+      %w[no off banana].each do |word|
+        refused = call.call({ needs_attention: word })
+        expect(response).to have_http_status(:unprocessable_entity), word
+        expect(refused["code"]).to eq("invalid_needs_attention")
+      end
 
       client_viewer = create(:user, role: :client, client_access_level: "viewer", organization: organization, company: company, email: "viewer.rev@demo-clock.example", clerk_id: "user_rev_viewer")
       [ cross_org_admin, client_manager, client_viewer, worker_a ].each do |outsider|

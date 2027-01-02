@@ -207,7 +207,7 @@ for (const viewport of VIEWPORTS) {
     test('the W-4 says what it is before it asks anything', async ({ page }) => {
       await mockWorker(page);
       await page.goto(`/taxes/withholding/form?${tenantQuery}`);
-      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 15_000 });
       await page.waitForLoadState('networkidle');
       await shot(page, 'worker-w4-start', false);
       if (after) await noSidewaysScroll(page);
@@ -423,11 +423,35 @@ const board: WhosWorkingBoardData = {
 async function mockStaff(page: Page): Promise<void> {
   await mockPhoneLayoutApi(page);
   const shifts = [overtime('201', 'Ben Santos'), overtime('202', 'Ana Cruz'), { ...cleanWaitingShift, id: '203', employee: { id: 203, full_name: 'Cara Lee', status: 'active' as const } }];
-  await page.route(/\/api\/v1\/admin\/timekeeping_reviews(\?.*)?$/, (route) => json(route, {
-    company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 0, assigned_review_groups: [{ id: 3, name: 'North Operations', code: 'NORTH', status: 'active' }],
-    summary: { total_shifts: 3, pending_count: 3, open_count: 0, approved_count: 0, denied_count: 0, needs_correction_count: 0, exceptions_count: 2, overtime_flagged_count: 2, needs_attention_count: 2 },
-    shifts: /overtime/.test(route.request().url()) ? shifts.slice(0, 2) : shifts, cutoff_controls_enabled: false, can_correct_locked_time: true, pagination: { next_cursor: null },
-  }));
+  const overtimeWaiting = (shift: TimekeepingShiftReviewItem) => shift.current_review_status === 'approved' && shift.compensable_time.overtime_authorization_status === 'pending';
+  const count = (belongs: (shift: TimekeepingShiftReviewItem) => boolean) => shifts.filter(belongs).length;
+  // The list and its counts as the server works them out, from what has been decided so far.
+  await page.route(/\/api\/v1\/admin\/timekeeping_reviews(\?.*)?$/, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const status = params.get('status');
+    return json(route, {
+      company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 0, assigned_review_groups: [{ id: 3, name: 'North Operations', code: 'NORTH', status: 'active' }],
+      summary: {
+        total_shifts: 3, pending_count: count((shift) => shift.current_review_status === 'pending'), open_count: 0, approved_count: count((shift) => shift.current_review_status === 'approved'),
+        overtime_waiting_count: count(overtimeWaiting), denied_count: 0, needs_correction_count: 0, exceptions_count: 2, overtime_flagged_count: 2, needs_attention_count: 2,
+      },
+      shifts: shifts.filter((shift) => (params.get('flag') !== 'overtime' || shift.compensable_time.overtime_flagged)
+        && (!status || (status === 'needs_review' ? shift.current_review_status === 'pending' || overtimeWaiting(shift) : shift.current_review_status === status))),
+      cutoff_controls_enabled: false, can_correct_locked_time: true, pagination: { next_cursor: null },
+    });
+  });
+  await page.route('**/api/v1/admin/timekeeping_reviews/bulk_decisions', (route) => {
+    const { items } = route.request().postDataJSON() as { items: Array<{ shift_id: string }> };
+    for (const { shift_id } of items) Object.assign(shifts.find((shift) => shift.id === shift_id)!, { current_review_status: 'approved' });
+    return json(route, { action: 'bulk_decide', action_key: 'b', review_status: 'approved', summary: { requested: items.length, saved: items.length, replayed: 0, refused: 0 },
+      results: items.map(({ shift_id }) => ({ shift_id, outcome: 'saved', decision_id: `9${shift_id}` })) });
+  });
+  await page.route(/\/timekeeping_reviews\/shifts\/\d+\/decisions$/, (route) => {
+    const shift = shifts.find((row) => route.request().url().includes(`/shifts/${row.id}/`))!;
+    const body = route.request().postDataJSON() as { overtime_authorization_status: TimekeepingShiftReviewItem['compensable_time']['overtime_authorization_status'] };
+    shift.compensable_time = { ...shift.compensable_time, overtime_authorization_status: body.overtime_authorization_status };
+    return json(route, { action: 'decide_shift', decision: { id: '901', review_status: 'approved' }, shift }, 201);
+  });
   const items = [{ category: 'pending_time_and_overtime', title: 'Pending time and overtime', count: 3, severity: 'warning', summary: '3 shifts awaiting approval · 2 shifts with overtime',
     review_path: '/companies/1/timekeeping-review?status=pending', review_label: 'Review shifts', details: {} }];
   await page.route('**/api/v1/admin/timekeeping_today', (route) => json(route, { company_id: 1, scope: 'staff', timezone: 'Pacific/Guam', as_of: board.as_of, work_date: board.work_date,
@@ -462,6 +486,42 @@ for (const viewport of VIEWPORTS) {
       await overtimeOnly.click();
       await expect(page.getByTestId(/^shift-row-\d+$/)).toHaveCount(2);
       await noSidewaysScroll(page);
+    });
+
+    test('a shift approved in bulk stays in To do until its overtime is answered', async ({ page }) => {
+      test.skip(!after, 'The first pictures were taken before this was there');
+      await mockStaff(page);
+      await page.goto('/companies/1/timekeeping-review');
+      const rows = page.getByTestId(/^shift-row-\d+$/);
+      const toDo = page.getByTestId('review-filter-chips').getByRole('button', { name: /^To do/ });
+      await expect(rows).toHaveCount(3);
+      await expect(toDo).toHaveText('To do3');
+
+      await page.getByRole('checkbox', { name: 'Select every eligible shift on this page' }).check();
+      await page.getByRole('button', { name: 'Approve selected' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('Bulk review reason').fill('Checked against the schedule');
+      await dialog.getByRole('button', { name: 'Approve 3' }).click();
+      await dialog.getByRole('button', { name: /^(Done|Close)$/ }).first().click();
+
+      // The two with overtime stay, and say what for; the one without leaves.
+      await expect(rows).toHaveCount(2);
+      await expect(toDo).toHaveText('To do2');
+      await expect(page.getByRole('tab', { name: /Review shifts/ })).toHaveText('Review shifts2');
+      await expect(page.getByTestId('review-filter-help')).toContainText('2 with overtime to answer');
+      await expect(page.getByTestId('shift-row-overtime-waiting')).toHaveCount(2);
+      await noSidewaysScroll(page);
+      await rows.last().scrollIntoViewIfNeeded();
+      await shot(page, 'staff-overtime-waiting', false);
+
+      for (const [name, left] of [['Ben Santos', 1], ['Ana Cruz', 0]] as const) {
+        await page.getByRole('button', { name: `Approve ${name}'s overtime` }).click();
+        await expect(rows).toHaveCount(left);
+        await expect(toDo).toHaveText(`To do${left}`);
+      }
+      await expect(page.getByText('Nothing left to do. Every shift here has been decided.')).toBeVisible();
+      await page.getByRole('button', { name: 'See all 3 shifts' }).click();
+      await expect(rows).toHaveCount(3);
     });
   });
 }

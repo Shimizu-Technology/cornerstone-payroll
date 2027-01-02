@@ -3,16 +3,20 @@
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
 import type { DeliveryConsentKind } from './contracts';
 
-export const KIND_COPY: Record<DeliveryConsentKind, { heading: string; shortLabel: string; agreeLabel: string }> = {
+export const KIND_COPY: Record<DeliveryConsentKind, { heading: string; shortLabel: string; agreeLabel: string; chooseLabel: string }> = {
   pay_statements: {
-    heading: 'Electronic pay statements',
+    // The same words Pay and Tax forms use for the way in to this card.
+    heading: 'How you get pay stubs',
     shortLabel: 'pay statements',
     agreeLabel: 'I have read this disclosure and agree to electronic delivery of my pay statements.',
+    chooseLabel: 'Choose paper or paperless',
   },
   w2gu: {
     heading: 'Electronic Form W-2GU',
     shortLabel: 'Form W-2GU',
     agreeLabel: 'I have read this disclosure and agree to electronic delivery of my Form W-2GU.',
+    // Beside the pay stub card, so its button says which one it is.
+    chooseLabel: 'Choose paper or electronic W-2GU',
   },
 };
 

@@ -2040,7 +2040,9 @@ function ClockActionControls({
           {/* What this tap will record, above the button. Its line stays, so changing the job never moves the button. */}
           {data.status === 'clocked_out' && openedWithJob && (
             <p className="text-neutral-800" id="clock-in-as" data-testid="clock-in-as">
-              {pickedSite && pickedJob ? <><span className="font-semibold">{pickedJob.name}</span> at {pickedSite.name}</> : 'Pick where and which job below.'}
+              {pickedSite && pickedJob
+                ? <><span className="font-semibold">{pickedJob.name}</span> at {pickedSite.name}</>
+                : partialChoice ? 'Pick both where and which job below.' : 'No site or job picked. You can still clock in.'}
             </p>
           )}
           {data.status === 'clocked_out' && (

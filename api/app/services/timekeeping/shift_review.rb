@@ -539,7 +539,7 @@ module Timekeeping
       end
       # needs_attention is the wider list (the cards Review shifts marks); it wins over exceptions_only,
       # which older web builds still send.
-      attention_only = ActiveModel::Type::Boolean.new.cast(filters[:needs_attention])
+      attention_only = parse_optional_flag(filters[:needs_attention], code: "invalid_needs_attention", message: "needs_attention must be true or false.")
       exceptions_only = !attention_only && ActiveModel::Type::Boolean.new.cast(filters[:exceptions_only])
       flag = filters[:flag].to_s.strip.presence || "all"
       raise ValidationError.new("invalid_flag_filter", "Flag filter must be one of: #{FLAG_FILTERS.join(', ')}.") unless FLAG_FILTERS.include?(flag)
@@ -652,7 +652,7 @@ module Timekeeping
       summary = workspace_summary(serialized, include_hours_alerts: clock_rules_view)
 
       if requested_status == "needs_review"
-        serialized.select! { |row| %w[pending needs_correction].include?(row["current_review_status"]) }
+        serialized.select! { |row| to_do?(row) }
       elsif requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
       end
@@ -2305,6 +2305,8 @@ module Timekeeping
         "pending_count" => rows.count { |r| r["status"] == "completed" && r["current_review_status"] == "pending" },
         "open_count" => rows.count { |r| %w[working on_break].include?(r["status"]) },
         "approved_count" => rows.count { |r| r["current_review_status"] == "approved" },
+        # Approved, with the overtime still waiting for a yes or no. These are in "To do" too.
+        "overtime_waiting_count" => rows.count { |r| overtime_waiting?(r) },
         "denied_count" => rows.count { |r| r["current_review_status"] == "denied" },
         "needs_correction_count" => rows.count { |r| r["current_review_status"] == "needs_correction" },
         "exceptions_count" => rows.count { |r| r["has_exceptions"] },
@@ -2315,6 +2317,18 @@ module Timekeeping
         "period_locked_count" => rows.count { |r| r["period_lock"] },
         **(include_hours_alerts ? { "hours_alert_count" => rows.count { |r| r.dig("hours_alert", "triggered") } } : {})
       }
+    end
+
+    def to_do?(row)
+      CutoffPendingApprovals.to_do?(**row_statuses(row))
+    end
+
+    def overtime_waiting?(row)
+      CutoffPendingApprovals.overtime_waiting?(**row_statuses(row))
+    end
+
+    def row_statuses(row)
+      { review_status: row["current_review_status"], overtime_status: row.dig("compensable_time", "overtime_authorization_status") }
     end
 
     # One answer for the card's color, the count and the list "Needs attention" opens.
@@ -5879,6 +5893,15 @@ module Timekeeping
       Time.iso8601(raw.strip).utc.floor(6)
     rescue ArgumentError
       raise ValidationError.new(code, message)
+    end
+
+    # Only the words: Rails' own cast reads "no" and "off" as true or false by its own list.
+    def parse_optional_flag(raw, code:, message:)
+      case raw.to_s.strip.downcase
+      when "", "false", "0" then false
+      when "true", "1" then true
+      else raise ValidationError.new(code, message)
+      end
     end
 
     def parse_optional_date(raw, code:, message:)

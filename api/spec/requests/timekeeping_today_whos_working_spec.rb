@@ -464,7 +464,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(by_cat["cutoff_problems"]["severity"]).to eq("critical")
       expect(by_cat["cutoff_problems"]["details"]).to include("stage" => "4h", "unacknowledged_notice" => true)
       expect(by_cat["cutoff_problems"]["details"]["pending_approval_count"]).to be >= 1
-      expect(by_cat["cutoff_problems"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=pending")
+      expect(by_cat["cutoff_problems"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=needs_review")
 
       # Leave (p3.05): Ana + Ben + Sam
       expect(by_cat["leave"]["count"]).to eq(3)
@@ -1279,7 +1279,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["shifts"].map { |row| row["id"].to_i }).to eq([ @ana_10h.id ])
 
-      # Approve Elena's shift, and approve Ana's shift leaving OT authorization pending -> routes to ?flag=overtime!
+      # Approve Elena's shift, and approve Ana's shift leaving OT authorization pending -> only Ana's is left, in the to-do list
       decide_shift!(@elena_exempt_10h, actor: org_admin, review_status: "approved", reason: "Approved exempt shift")
       decide_shift!(@ana_10h, actor: org_admin, review_status: "approved", overtime_authorization_status: "pending", reason: "Hours ok, OT pending")
 
@@ -1288,7 +1288,9 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
       expect(pending_cat["count"]).to eq(1)
       expect(pending_cat["details"]).to include("pending_approval_count" => 0, "overtime_pending_count" => 1)
-      expect(pending_cat["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?flag=overtime")
+      expect(pending_cat["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=needs_review")
+      get "/api/v1/admin/timekeeping_reviews?status=needs_review", headers: staff_headers(org_admin)
+      expect(response.parsed_body["shifts"].map { |row| row["id"].to_i }).to eq([ @ana_10h.id ])
     end
 
     it "SF3: scopes by authorized review groups and candidate status in SQL before applying SHIFT_SCAN_LIMIT" do
@@ -1845,6 +1847,59 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
           create_completed_shift(employee: employee, clocked_in_at: guam.local(2026, 12, 14, 8), clocked_out_at: guam.local(2026, 12, 14, 12))
         end
       end
+    end
+
+    def listed(filters, user: org_admin, prefix: "admin")
+      get "/api/v1/#{prefix}/timekeeping_reviews", params: filters, headers: staff_headers(user)
+      expect(response).to have_http_status(:ok), response.body
+      response.parsed_body["shifts"].map { |row| row["id"].to_i }
+    end
+
+    it "keeps an approved shift to do, here, on Today and in the cutoff, until its overtime is answered" do
+      long_day = TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: 8.0)
+        # The week before the other two: overtime marks every shift of its week.
+        create_completed_shift(employee: ana, clocked_in_at: guam.local(2026, 12, 12, 8), clocked_out_at: guam.local(2026, 12, 12, 18), with_category: false)
+      end
+      items = (@shifts + [ long_day ]).map do |shift|
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}", headers: staff_headers(org_admin)
+        revision = response.parsed_body.dig("shift", "source_revision")
+        { shift_id: shift.id, expected_correction_revision: revision["correction_revision"],
+          expected_decision_number: revision["decision_number"], expected_revision_token: revision["revision_token"] }
+      end
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "overtime-bulk", review_status: "approved", reason: "Checked", items: items }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:success), response.body
+
+      expect(waiting_counts).to eq(today: 1, cutoff: 1, review: 0)
+      expect(@review_summary).to include("overtime_waiting_count" => 1, "approved_count" => 3)
+      expect(listed({ status: "needs_review" })).to eq([ long_day.id ])
+      expect(listed({ status: "needs_review" }, user: supervisor, prefix: "supervisor")).to eq([ long_day.id ])
+      # Waiting still means nobody has decided, and Approved still lists every approved shift.
+      expect(listed({ status: "pending" })).to eq([])
+      expect(listed({ status: "approved" })).to match_array([ *@shifts.map(&:id), long_day.id ])
+
+      # Every link Today gives lists exactly what it counted.
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      items = response.parsed_body["attention_items"].index_by { |row| row["category"] }
+      %w[pending_time_and_overtime missing_work_categories cutoff_problems].each do |category|
+        item = items.fetch(category)
+        query = Rack::Utils.parse_query(URI.parse(item["review_path"]).query)
+        expect(listed(query)).to eq([ long_day.id ]), "#{category}: #{item['review_path']}"
+      end
+
+      decide_shift!(long_day, actor: org_admin, review_status: "approved", overtime_authorization_status: "approved", reason: nil)
+      expect(waiting_counts).to eq(today: 0, cutoff: 0, review: 0)
+      expect(@review_summary["overtime_waiting_count"]).to eq(0)
+      expect(listed({ status: "needs_review" })).to eq([])
+    end
+
+    it "leaves a denied shift out of all three, whatever its overtime says" do
+      TenantScope.with_company(company.id) { CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: 3.0) }
+      decide_shift!(@shifts.first, actor: org_admin, review_status: "denied", overtime_authorization_status: "pending", reason: "Not worked")
+      decide_shift!(@shifts.last, actor: org_admin, review_status: "approved", overtime_authorization_status: "denied_unauthorized", reason: "Not asked for")
+      expect(waiting_counts).to eq(today: 0, cutoff: 0, review: 0)
+      expect(listed({ status: "needs_review" })).to eq([])
     end
 
     it "counts shifts again after Undo batch returns them to pending" do

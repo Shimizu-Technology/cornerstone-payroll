@@ -172,7 +172,7 @@ for (const viewport of [
     await expect(w2Card).not.toContainText(/\bpilot\b/i);
     // The terms open when someone wants to choose, and stay in full view while consent can be given.
     await expect(w2Card.getByRole('button', { name: 'Consent to electronic Form W-2GU' })).toHaveCount(0);
-    await w2Card.getByRole('button', { name: /^(Choose paper or paperless|Change to paperless)$/ }).click();
+    await w2Card.getByRole('button', { name: /^(Choose paper or electronic W-2GU|Change to paperless)$/ }).click();
     await expect(w2Card.getByRole('button', { name: 'Read the disclosure' })).toHaveCount(0);
     await expect(w2Card.getByText('Paper Form W-2GU continues unless you consent.')).toBeVisible();
     await expectNoHorizontalScroll(page);
@@ -200,7 +200,7 @@ for (const viewport of [
 
     // My info shows both pay statements and W-2GU consent cards cleanly
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'My info' }).click();
-    await expect(page.getByRole('region', { name: 'Electronic pay statements' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'How you get pay stubs' })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Electronic Form W-2GU' })).toBeVisible();
     await expectNoHorizontalScroll(page);
   });

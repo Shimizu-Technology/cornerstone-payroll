@@ -181,15 +181,15 @@ function W4Before(): ReactElement {
     <div className="space-y-3" data-testid="w4-before">
       <p>It takes about 10 minutes. Each page is saved when you continue, so you can stop and come back. In order, you’ll need:</p>
       <ol className="list-decimal space-y-1 pl-6">
-        <li>Your name, mailing address and Social Security number</li>
+        <li>Your name, mailing address and Social Security number, and whether you’re a nonresident alien for tax purposes</li>
         <li>Your filing status, like single or married</li>
         <li>Whether you have another job, or your spouse works</li>
         <li>Your children and other people you support, if any</li>
         <li>Other income, deductions, or extra tax you want taken out, if any</li>
-        <li>Whether you can claim exempt. Most people skip this.</li>
+        <li>Whether you claim exemption from withholding. The page gives the form’s conditions.</li>
         <li>A last look, then a code to confirm it’s you, and your signature</li>
       </ol>
-      <p>Not sure about a page? The official instructions are under it.</p>
+      <p>Pages 2 to 6 have the official instructions under the questions.</p>
     </div>
   </Card>;
 }

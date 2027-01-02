@@ -79,6 +79,7 @@ import {
 } from './timekeeping-review/ShiftFixDrawer';
 import {
   breakMinutesToSeconds,
+  canApproveOvertime,
   canOneClickApprove,
   decisionReasonRequired,
   endsAtWorkerEnteredStop,
@@ -96,7 +97,9 @@ import {
   isBreakInputChanged,
   isBulkReviewEligible,
   isClockInputChanged,
+  isOvertimeWaiting,
   isShiftStillClockedIn,
+  isShiftToDo,
   OT_STATUS_LABEL,
   parseValidBreakMinutes,
   needsReapproval,
@@ -168,15 +171,19 @@ const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>([
   'missing_category',
 ]);
 
-// "To do" is everything still open (waiting + needs a fix); "Waiting" is only shifts nobody has decided yet.
+// "To do" is everything still open (waiting, needs a fix, or approved with the overtime unanswered), the same
+// shifts Today and the cutoff count; "Waiting" is only shifts nobody has decided yet.
 const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: ReviewStatusFilter; label: string; help: string }> = [
   { value: 'needs_review', label: 'To do', help: 'Every shift nobody has finished with.' },
   { value: 'pending', label: 'Waiting', help: 'Shifts nobody has decided yet, or that changed after they were approved.' },
   { value: 'needs_correction', label: 'Needs a fix', help: 'Shifts sent back for a fix.' },
-  { value: 'approved', label: 'Approved', help: 'Shifts approved and ready for payroll.' },
+  { value: 'approved', label: 'Approved', help: 'Shifts with approved hours. Any with overtime still waiting are in To do too.' },
   { value: 'denied', label: 'Denied', help: 'Shifts that were denied.' },
   { value: 'all', label: 'All', help: 'Every shift on this page.' },
 ];
+
+// The server takes its counts before it narrows by these, and after it narrows by every other reason.
+const FLAGS_APPLIED_AFTER_COUNTS: ReadonlySet<ReviewQueueFlag> = new Set(['exceptions', 'overtime', 'hours_alert']);
 
 const FLAG_FILTER_OPTIONS: ReadonlyArray<{ value: ReviewQueueFlag; label: string }> = [
   { value: 'all', label: 'Any reason' },
@@ -211,17 +218,17 @@ function moveShiftInSummary(
     pending_count: moved(summary.pending_count, isWaitingShift),
     ...(summary.open_count === undefined ? {} : { open_count: moved(summary.open_count, isOpenShift) }),
     ...(summary.needs_attention_count === undefined ? {} : { needs_attention_count: moved(summary.needs_attention_count, shiftNeedsAttention) }),
+    ...(summary.overtime_waiting_count === undefined ? {} : { overtime_waiting_count: moved(summary.overtime_waiting_count, isOvertimeWaiting) }),
     approved_count: moved(summary.approved_count, (shift) => shift.current_review_status === 'approved'),
     denied_count: moved(summary.denied_count, (shift) => shift.current_review_status === 'denied'),
     needs_correction_count: moved(summary.needs_correction_count, (shift) => shift.current_review_status === 'needs_correction'),
   };
 }
 
-/** Which list a reload asks for: the filters, dates, sort and page. */
 /** Whether a shift belongs in a Review shifts status list, as the server picks them. */
 function shiftInStatusList(shift: TimekeepingShiftReviewItem, status: ReviewStatusFilter): boolean {
   if (status === 'all') return true;
-  if (status === 'needs_review') return shift.current_review_status === 'pending' || shift.current_review_status === 'needs_correction';
+  if (status === 'needs_review') return isShiftToDo(shift);
   return shift.current_review_status === status;
 }
 
@@ -230,6 +237,7 @@ function defaultStatus(flag: string | null | undefined): ReviewStatusFilter {
   return flag ? 'all' : 'needs_review';
 }
 
+/** Which list a reload asks for: the filters, dates, sort and page. */
 function reviewQueryKey(
   group: string, status: string, exceptionsOnly: boolean, flag: string, sort: string, cursor: string | undefined, dates = '',
 ): string {
@@ -445,11 +453,11 @@ function TimekeepingShiftReviewContent({
   // The last single approval saved as an undoable 1-shift batch (AP-5), with who and which day.
   const [singleUndo, setSingleUndo] = useState<{ batch: TimekeepingReviewBatchItem; label: string } | null>(null);
   // Returns whether the notice is shown; it confirms the save itself.
-  const offerSingleUndo = (batch: TimekeepingReviewBatchItem | undefined, shift: TimekeepingShiftReviewItem): boolean => {
+  const offerSingleUndo = (batch: TimekeepingReviewBatchItem | undefined, shift: TimekeepingShiftReviewItem, what = 'shift'): boolean => {
     const offered = Boolean(batch?.reversible && batch.review_status === 'approved' && typeof reviewsApi.undoBatch === 'function'
       && batch.undo_expires_at && Date.parse(batch.undo_expires_at) > Date.now());
     if (!batch || !offered) return false;
-    setSingleUndo({ batch, label: `${workerDisplayName(shift)}'s shift (${formatGuamWorkDate(shift.effective.clock_in_work_date)})` });
+    setSingleUndo({ batch, label: `${workerDisplayName(shift)}'s ${what} (${formatGuamWorkDate(shift.effective.clock_in_work_date)})` });
     return true;
   };
   // The toast floats over the undo notice, so only one of them is ever on screen.
@@ -944,8 +952,10 @@ function TimekeepingShiftReviewContent({
     });
   };
 
+  /** Approve from the list: the hours, or for a shift whose hours are approved already, its overtime. */
   const handleQuickApprove = async (shift: TimekeepingShiftReviewItem) => {
-    if (approvingIdsRef.current.has(shift.id) || !canOneClickApprove(shift)) {
+    const overtime = canApproveOvertime(shift);
+    if (approvingIdsRef.current.has(shift.id) || !(overtime || canOneClickApprove(shift))) {
       return;
     }
 
@@ -958,7 +968,7 @@ function TimekeepingShiftReviewContent({
       const res = await reviewsApi.createDecision(shift.id, {
         action_key: generateReviewActionKey(`approve-${shift.id}`),
         review_status: 'approved',
-        overtime_authorization_status: 'not_applicable',
+        overtime_authorization_status: overtime ? 'approved' : 'not_applicable',
         reason: null,
         expected_correction_revision: shift.source_revision.correction_revision,
         expected_decision_number: shift.source_revision.decision_number,
@@ -967,8 +977,10 @@ function TimekeepingShiftReviewContent({
       refreshPanels();
       updateShiftInWorkspace(res.shift);
       const name = workerDisplayName(res.shift);
-      if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
-      else showSavedFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
+      if (offerSingleUndo(res.review_batch, res.shift, overtime ? 'shift and overtime' : 'shift')) setFeedback('');
+      else showSavedFeedback(overtime
+        ? `Approved ${name}'s overtime.`
+        : `Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
       await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
@@ -980,7 +992,7 @@ function TimekeepingShiftReviewContent({
         );
         await loadWorkspaceRef.current({ preserveSelection: true });
       } else {
-        setError(err instanceof Error ? err.message : `Could not approve ${workerDisplayName(shift)}'s shift.`);
+        setError(err instanceof Error ? err.message : `Could not approve ${workerDisplayName(shift)}'s ${overtime ? 'overtime' : 'shift'}.`);
       }
     } finally {
       approvingIdsRef.current.delete(shift.id);
@@ -1551,9 +1563,15 @@ function TimekeepingShiftReviewContent({
     [visibleShifts],
   );
 
+  // Bulk actions touch only shifts that are ticked and on screen. Search can hide a ticked one; it stays
+  // ticked for when it's back, and the bar says how many are left out.
+  const hiddenSelectedCount = (Array.isArray(workspace?.shifts) ? workspace.shifts : [])
+    .filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift) && !visibleShifts.includes(shift)).length;
+  const hiddenTicks = (ticked: ReadonlySet<string>): string[] =>
+    Array.from(ticked).filter((id) => !visibleShifts.some((shift) => shift.id === id));
+
   const selectedBulkItems = useMemo(() => {
-    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
-    return shifts
+    return visibleShifts
       .filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift))
       .map((shift) => ({
         shift_id: shift.id,
@@ -1562,11 +1580,10 @@ function TimekeepingShiftReviewContent({
         expected_revision_token: shift.source_revision.revision_token,
         label: `${workerDisplayName(shift)} (${formatGuamWorkDate(shift.effective.clock_in_work_date)})`,
       }));
-  }, [selectedIds, workspace]);
+  }, [selectedIds, visibleShifts]);
 
   const selectedBulkApproveItems = useMemo(() => {
-    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
-    return shifts
+    return visibleShifts
       .filter((shift) => selectedIds.has(shift.id) && isBulkApproveEligible(shift))
       .map((shift) => ({
         shift_id: shift.id,
@@ -1575,14 +1592,13 @@ function TimekeepingShiftReviewContent({
         expected_revision_token: shift.source_revision.revision_token,
         label: `${workerDisplayName(shift)} (${formatGuamWorkDate(shift.effective.clock_in_work_date)})`,
       }));
-  }, [selectedIds, workspace]);
+  }, [selectedIds, visibleShifts]);
 
   // Checked shifts that Approve leaves out: not waiting (approved, sent back or denied), or waiting
   // with a long break nobody has settled.
   const selectedNotApprovable = useMemo(() => {
-    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
-    return shifts.filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift) && !isBulkApproveEligible(shift));
-  }, [selectedIds, workspace]);
+    return visibleShifts.filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift) && !isBulkApproveEligible(shift));
+  }, [selectedIds, visibleShifts]);
   const selectedLongBreak = selectedNotApprovable.filter((shift) => shift.current_review_status === 'pending' && hasUnsettledLongBreak(shift));
   const selectedNotWaiting = selectedNotApprovable.filter((shift) => shift.current_review_status !== 'pending');
   const approveSkipNote = [
@@ -1627,8 +1643,7 @@ function TimekeepingShiftReviewContent({
   // Alerts, overtime and hours alerts narrow the list after the counts are taken, and Search narrows
   // the cards in the browser, so under any of them the counts would not match the cards. Then only
   // the chosen chip shows a number: the cards on screen.
-  const listNarrowedAfterCounts = exceptionsOnly || flagFilter === 'exceptions' || flagFilter === 'overtime' || flagFilter === 'hours_alert'
-    || searchQuery.trim() !== '';
+  const listNarrowedAfterCounts = exceptionsOnly || FLAGS_APPLIED_AFTER_COUNTS.has(flagFilter) || searchQuery.trim() !== '';
   /** A reason's number, while tapping it would open exactly that many shifts. Once it's on, the cards on screen. */
   const reasonChipCount = (pressed: boolean, total: number): number | null => {
     if (pressed) return shownQueryKey === currentQueryKey ? visibleShifts.length : null;
@@ -1642,14 +1657,14 @@ function TimekeepingShiftReviewContent({
       return visibleShifts.filter((shift) => shiftInStatusList(shift, value)).length;
     }
     // Every shift has one review status, so each list is the whole page less the statuses it leaves
-    // out. Waiting and To do list shifts still clocked in too: their review status stays Waiting
+    // out. To do adds back approved shifts whose overtime nobody has answered. Waiting and To do list shifts still clocked in too: their review status stays Waiting
     // until someone decides, so they count once, here, and never twice.
     const settled = summary.approved_count + summary.denied_count;
     switch (value) {
       case 'all':
         return summary.total_shifts;
       case 'needs_review':
-        return Math.max(0, summary.total_shifts - settled);
+        return Math.max(0, summary.total_shifts - settled + (summary.overtime_waiting_count ?? 0));
       case 'pending':
         return Math.max(0, summary.total_shifts - settled - summary.needs_correction_count);
       case 'needs_correction':
@@ -1659,6 +1674,28 @@ function TimekeepingShiftReviewContent({
       case 'denied':
         return summary.denied_count;
     }
+  };
+
+  // What the To do and Waiting numbers are made of, when it's more than shifts ready to check.
+  const waitingBreakdown = (() => {
+    if (!workspace || listNarrowedAfterCounts || (statusFilter !== 'needs_review' && statusFilter !== 'pending')) return '';
+    const { summary } = workspace;
+    const overtimeWaiting = statusFilter === 'needs_review' ? summary.overtime_waiting_count ?? 0 : 0;
+    const stillIn = summary.open_count ?? 0;
+    if (overtimeWaiting === 0 && stillIn === 0) return '';
+    return ` ${[
+      `${summary.pending_count} ready to check`,
+      overtimeWaiting > 0 ? `${overtimeWaiting} with overtime to answer` : '',
+      stillIn > 0 ? `${stillIn} still clocked in` : '',
+    ].filter(Boolean).join(', ')}.`;
+  })();
+
+  /** Every shift the counts cover. Reasons the server applies after counting come off too, or the list stays shorter. */
+  const seeAllCounted = () => {
+    changeQueuePage(pageCursors);
+    setStatusFilter('all');
+    setExceptionsOnly(false);
+    if (FLAGS_APPLIED_AFTER_COUNTS.has(flagFilter)) setFlagFilter('all');
   };
 
   if (activeTab === 'review' && switchedOff) {
@@ -1777,10 +1814,11 @@ function TimekeepingShiftReviewContent({
         >
           {WORKSPACE_TABS.map((item) => {
             const selected = activeTab === item.id;
-            const pendingBadge =
-              item.id === 'review' && workspace && workspace.summary.pending_count > 0
-                ? workspace.summary.pending_count
-                : null;
+            // Finished shifts still to do, as Today counts them.
+            const toDoCount = workspace
+              ? workspace.summary.pending_count + workspace.summary.needs_correction_count + (workspace.summary.overtime_waiting_count ?? 0)
+              : 0;
+            const pendingBadge = item.id === 'review' && toDoCount > 0 ? toDoCount : null;
             return (
               <button
                 key={item.id}
@@ -2102,14 +2140,13 @@ function TimekeepingShiftReviewContent({
               </div>
               <p className="text-xs text-neutral-500" data-testid="review-filter-help">
                 {STATUS_FILTER_CHIPS.find((chip) => chip.value === statusFilter)?.help}
-                {(statusFilter === 'needs_review' || statusFilter === 'pending') && !listNarrowedAfterCounts && (workspace.summary.open_count ?? 0) > 0
-                  && ` ${workspace.summary.pending_count} ready to check, ${workspace.summary.open_count} still clocked in.`}
+                {waitingBreakdown}
               </p>
             </CardContent>
           </Card>
 
           {/* Bulk Review bar (p1.18c + p2.09 + p3.09; there whenever something can be approved, so selecting never moves the list) */}
-          {canBulkReview && (approvableVisibleShifts.length > 0 || selectedBulkItems.length > 0 || uncheckedAfterRefusal.size > 0) && (
+          {canBulkReview && (approvableVisibleShifts.length > 0 || selectedBulkItems.length > 0 || hiddenSelectedCount > 0 || uncheckedAfterRefusal.size > 0) && (
             <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5">
               <div
                 aria-label="Bulk review"
@@ -2130,7 +2167,7 @@ function TimekeepingShiftReviewContent({
                     onChange={(e) => {
                       const ids = approvableVisibleShifts.map((shift) => shift.id);
                       if (e.target.checked) forgetUnchecked(ids);
-                      setSelectedIds(e.target.checked ? new Set(ids) : new Set());
+                      setSelectedIds((current) => new Set([...hiddenTicks(current), ...(e.target.checked ? ids : [])]));
                     }}
                   />
                   <span className="font-medium tabular-nums">{selectedBulkItems.length > 0 ? `${selectedBulkItems.length} selected` : 'Select all'}</span>
@@ -2161,7 +2198,7 @@ function TimekeepingShiftReviewContent({
                 >
                   Send back for a fix
                 </Button>
-                {selectedBulkItems.length > 0 && (
+                {(selectedBulkItems.length > 0 || hiddenSelectedCount > 0) && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -2173,6 +2210,13 @@ function TimekeepingShiftReviewContent({
               </div>
               {workspace.review_batches_available === true && (
                 <p className="mt-1 text-xs text-neutral-600">If a shift can’t be saved, none in the group will be saved.</p>
+              )}
+              {hiddenSelectedCount > 0 && (
+                <p className="mt-1.5 text-xs text-neutral-600" role="status" data-testid="bulk-hidden-note">
+                  {hiddenSelectedCount === 1
+                    ? "1 ticked shift is hidden by your search, so it won't be included."
+                    : `${hiddenSelectedCount} ticked shifts are hidden by your search, so they won't be included.`}
+                </p>
               )}
               {approveSkipNote && (
                 <p className="mt-1.5 text-xs text-neutral-600" role="status" data-testid="bulk-approve-skip-note">
@@ -2266,8 +2310,8 @@ function TimekeepingShiftReviewContent({
                     <Button type="button" variant="outline" onClick={() => setSearchQuery('')}>
                       Clear search
                     </Button>
-                  ) : statusFilter !== 'all' && workspace.summary.total_shifts > 0 && (
-                    <Button type="button" variant="outline" onClick={() => { changeQueuePage(pageCursors); setStatusFilter('all'); }}>
+                  ) : (statusFilter !== 'all' || listNarrowedAfterCounts) && workspace.summary.total_shifts > 0 && (
+                    <Button type="button" variant="outline" onClick={seeAllCounted}>
                       See all {workspace.summary.total_shifts} shifts
                     </Button>
                   )}
@@ -2281,10 +2325,13 @@ function TimekeepingShiftReviewContent({
                   const missingClockOut = Boolean(shift.auto_closure && !shift.effective.corrected);
                   const needsAttn = shiftNeedsAttention(shift);
                   const enteredStop = workerEnteredStop(shift);
+                  const overtimeWaiting = isOvertimeWaiting(shift);
                   const canQuickApprove = canOneClickApprove(shift);
+                  const canQuickApproveOvertime = canApproveOvertime(shift);
                   const isApproving = approvingShiftIds.has(shift.id);
-                  const drawerActionLabel =
-                    shift.current_review_status === 'approved' || shift.current_review_status === 'denied'
+                  const drawerActionLabel = overtimeWaiting
+                    ? 'Review'
+                    : shift.current_review_status === 'approved' || shift.current_review_status === 'denied'
                       ? 'Details'
                       : shift.current_review_status === 'pending' && !canQuickApprove
                         ? 'Review'
@@ -2410,6 +2457,13 @@ function TimekeepingShiftReviewContent({
                                 ))}
                                 <AttendanceBadge attendance={shift.attendance} />
                               </div>
+                              {overtimeWaiting && (
+                                <p className="text-xs text-warning-800" data-testid="shift-row-overtime-waiting">
+                                  {canQuickApproveOvertime
+                                    ? 'The hours are approved. The overtime still needs a yes or no: approve it here, or open Review to say no.'
+                                    : 'The hours are approved. The overtime still needs a yes or no.'}
+                                </p>
+                              )}
                               {policyReasons.length > 0 && (
                                 <p className="text-xs text-warning-800" data-testid="shift-row-policy-reasons">
                                   {policyReasons.map((reason) => reason.detail).join(' · ')}
@@ -2451,24 +2505,24 @@ function TimekeepingShiftReviewContent({
                             </div>
 
                             {/* Two equal halves on every row: Approve on the left, the drawer action always on the right. */}
-                            <div data-testid="shift-row-actions" className="grid grid-cols-2 gap-2 lg:w-64">
-                              {canQuickApprove && (
+                            <div data-testid="shift-row-actions" className="grid grid-cols-2 gap-2 lg:w-80">
+                              {(canQuickApprove || canQuickApproveOvertime) && (
                                 <Button
                                   type="button"
                                   variant="success"
                                   loading={isApproving}
                                   loadingLabel="Approving…"
                                   disabled={isApproving}
-                                  aria-label={`Approve ${name}'s shift`}
+                                  aria-label={`Approve ${name}'s ${canQuickApproveOvertime ? 'overtime' : 'shift'}`}
                                   onClick={() => void handleQuickApprove(shift)}
                                 >
-                                  <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                                  Approve
+                                  {!canQuickApproveOvertime && <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />}
+                                  {canQuickApproveOvertime ? 'Approve overtime' : 'Approve'}
                                 </Button>
                               )}
                               <Button
                                 type="button"
-                                variant={needsAttn && !canQuickApprove ? 'warning' : 'outline'}
+                                variant={needsAttn && !canQuickApprove && !canQuickApproveOvertime ? 'warning' : 'outline'}
                                 aria-label={drawerActionAriaLabel}
                                 className="col-start-2"
                                 onClick={() => void openShiftDrawer(shift.id)}
@@ -2690,7 +2744,7 @@ function TimekeepingShiftReviewContent({
           onClose={(changed) => {
             setBulkStatus(null);
             if (changed) {
-              setSelectedIds(new Set());
+              setSelectedIds((current) => new Set(hiddenTicks(current)));
               setUncheckedAfterRefusal(new Map());
               refreshPanels();
               setBatchesRefreshToken((token) => token + 1);

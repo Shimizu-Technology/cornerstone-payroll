@@ -17,7 +17,6 @@ import { usePayrollFirmName, useBrand, useEmployeeAuth, useIsContractor, useRead
 import { DeliveryConsentSection } from './consent';
 import { useDeliveryConsents } from './deliveryConsents';
 import { MyJobCard } from './job';
-import { PayStubDeliveryChoice } from './paperless';
 import { formatPhone } from '@/lib/display-phone';
 import { addressLines, longDate } from './format';
 import { useSignOut } from './hooks';
@@ -998,8 +997,6 @@ export function MyInfoTab(): ReactElement {
           </Card>
         )}
         <MyJobCard />
-        {/* People looked here for paperless; the terms are in the cards below. */}
-        <PayStubDeliveryChoice card loaded={consents} />
         {features.deliveryConsent && (
           // The server lists W-2GU for a 1099 contractor only when a consent from
           // their months as an employee remains (StatusPresenter.kinds_for).

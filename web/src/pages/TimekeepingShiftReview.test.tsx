@@ -2120,7 +2120,7 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     expect(await screen.findByText('42 hours this week, 2 overtime')).toBeTruthy();
 
-    const dialog = await openDrawerFor('Ana Cruz', 'Details');
+    const dialog = await openDrawerFor('Ana Cruz', 'Review');
     openHistoryIn(dialog);
     expect(within(dialog).getByText('rev 0')).toBeTruthy();
     expect(within(dialog).getByText(/By Marco Manager on Dec 5, 2026/)).toBeTruthy();
@@ -4360,7 +4360,7 @@ describe('TimekeepingShiftReview', () => {
       const row = await screen.findByTestId('shift-row-109');
       expect(within(row).getByText('Auto-approved')).toBeTruthy();
 
-      const dialog = await openDrawerFor('Ana Cruz', 'Details');
+      const dialog = await openDrawerFor('Ana Cruz', 'Review');
       const callout = within(dialog).getByTestId('shift-auto-approved-callout');
       expect(callout.textContent).toContain('Approved automatically as an ordinary shift');
       expect(callout.textContent).toContain('within the 8h limit');
@@ -5096,6 +5096,152 @@ describe('still clocked in banner (row 19)', () => {
     const names = await screen.findByTestId('still-clocked-in-names');
     expect(names.textContent).toContain('Ana Cruz, Ben Santos and Cal Reyes');
     expect(names.textContent).toContain('are still clocked in');
+  });
+});
+
+describe('To do, overtime and bulk ticks', () => {
+  afterEach(() => cleanup());
+  beforeEach(() => window.sessionStorage.clear());
+
+  const named = (id: string, name: string, overrides: Partial<TimekeepingShiftReviewItem> = {}) =>
+    buildCleanWaitingShift({
+      id, employee: { id: Number(id), full_name: name, status: 'active' },
+      source_revision: { ...buildShift().source_revision, revision_token: `s${id}` }, ...overrides,
+    });
+  const withOvertime = (status: 'pending' | 'approved' | 'denied_unauthorized') => ({
+    has_exceptions: true,
+    compensable_time: { ...buildCleanWaitingShift().compensable_time, overtime_flagged: true, overtime_authorization_status: status },
+  });
+
+  /** The server's own rules for the list and its counts, over shifts the test changes. */
+  function server(all: TimekeepingShiftReviewItem[]) {
+    const overtimeWaiting = (s: TimekeepingShiftReviewItem) =>
+      s.current_review_status === 'approved' && s.compensable_time.overtime_authorization_status === 'pending';
+    const set = (id: string, change: Partial<TimekeepingShiftReviewItem>) => {
+      const index = all.findIndex((s) => s.id === id);
+      all[index] = { ...all[index], ...change };
+      return all[index];
+    };
+    const reviewsApi = {
+      getWorkspace: vi.fn(async (params?: { status?: string; flag?: string; needs_attention?: boolean }) => {
+        const base = buildWorkspace(all);
+        return {
+          ...base,
+          summary: { ...base.summary, open_count: 0, overtime_waiting_count: all.filter(overtimeWaiting).length, needs_attention_count: all.filter((s) => s.needs_attention).length },
+          shifts: all.filter((s) => {
+            if (params?.needs_attention && !s.needs_attention) return false;
+            if (params?.flag === 'overtime' && !s.compensable_time.overtime_flagged) return false;
+            if (!params?.status) return true;
+            if (params.status === 'needs_review') return ['pending', 'needs_correction'].includes(s.current_review_status) || overtimeWaiting(s);
+            return s.current_review_status === params.status;
+          }),
+        };
+      }),
+      getShiftDetail: vi.fn(async (id: string | number) => ({ shift: all.find((s) => s.id === String(id)) as TimekeepingShiftReviewItem })),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+      bulkDecide: vi.fn(),
+    };
+    return { reviewsApi, set };
+  }
+  const chipText = (name: RegExp) => within(screen.getByTestId('review-filter-chips')).getByRole('button', { name }).textContent;
+  const rows = () => screen.queryAllByTestId(/^shift-row-\d+$/).map((row) => row.getAttribute('data-testid'));
+
+  it('keeps an approved shift in To do until its overtime is answered, and answers it from its row', async () => {
+    const all = [named('501', 'Ana Cruz', { ...withOvertime('pending'), current_review_status: 'approved' }), named('502', 'Ben Santos', { current_review_status: 'approved' })];
+    const { reviewsApi, set } = server(all);
+    let finishReload = () => {};
+    reviewsApi.createDecision.mockImplementation(async () => {
+      const shift = set('501', withOvertime('approved'));
+      // Hold the reload, so what shows first is the page's own count.
+      const answer = reviewsApi.getWorkspace.getMockImplementation() as typeof reviewsApi.getWorkspace;
+      reviewsApi.getWorkspace.mockImplementationOnce((params) => new Promise((resolve) => { finishReload = () => resolve(answer(params)); }));
+      return { action: 'decide_shift', decision: { review_status: 'approved' }, shift };
+    });
+    render(<FeedbackProvider><TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} /></FeedbackProvider>);
+
+    const row = await screen.findByTestId('shift-row-501');
+    expect(rows()).toEqual(['shift-row-501']);
+    expect(chipText(/^To do/)).toBe('To do1');
+    expect(chipText(/^Waiting/)).toBe('Waiting0');
+    expect(chipText(/^Approved/)).toBe('Approved2');
+    expect(screen.getByTestId('review-filter-help').textContent).toContain('0 ready to check, 1 with overtime to answer.');
+    expect(within(row).getByTestId('shift-row-overtime-waiting').textContent).toContain('The overtime still needs a yes or no');
+    expect(within(row).getByRole('button', { name: "Review Ana Cruz's shift" })).toBeTruthy();
+
+    fireEvent.click(within(row).getByRole('button', { name: "Approve Ana Cruz's overtime" }));
+    await waitFor(() => expect(reviewsApi.createDecision).toHaveBeenCalledWith('501', expect.objectContaining({
+      review_status: 'approved', overtime_authorization_status: 'approved', expected_revision_token: 's501',
+    })));
+    // In the page before the reload, then from the server.
+    await waitFor(() => expect(chipText(/^To do/)).toBe('To do0'));
+    await act(async () => finishReload());
+    expect(await screen.findByText('Nothing left to do. Every shift here has been decided.')).toBeTruthy();
+    expect(chipText(/^To do/)).toBe('To do0');
+    expect(chipText(/^Approved/)).toBe('Approved2');
+  });
+
+  it('counts the same shifts on the tab as Today: waiting, sent back and overtime unanswered', async () => {
+    const { reviewsApi } = server([
+      named('501', 'Ana Cruz', { ...withOvertime('pending'), current_review_status: 'approved' }),
+      named('502', 'Ben Santos'),
+      named('503', 'Cara Lee', { current_review_status: 'needs_correction' }),
+      named('504', 'Dee Flores', { ...withOvertime('pending'), current_review_status: 'denied' }),
+      named('505', 'Eli Perez', { ...withOvertime('denied_unauthorized'), current_review_status: 'approved' }),
+    ]);
+    render(<TimekeepingShiftReview reviewsApi={reviewsApi} />);
+    await screen.findByTestId('shift-row-501');
+    expect(rows()).toEqual(['shift-row-501', 'shift-row-502', 'shift-row-503']);
+    expect(chipText(/^To do/)).toBe('To do3');
+    expect(screen.getByRole('tab', { name: /Review shifts/ }).textContent).toBe('Review shifts3');
+  });
+
+  it('asks for the panel, not one tap, when the overtime is on their own shift or in locked time', async () => {
+    const { reviewsApi } = server([
+      named('501', 'Ana Cruz', { ...withOvertime('pending'), current_review_status: 'approved', self_review_blocked: true }),
+    ]);
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} />);
+    const row = await screen.findByTestId('shift-row-501');
+    expect(within(row).queryByRole('button', { name: /^Approve/ })).toBeNull();
+    expect(within(row).getByTestId('shift-row-overtime-waiting').textContent).toBe('The hours are approved. The overtime still needs a yes or no.');
+  });
+
+  it('See all N shifts opens N shifts, whichever reasons were on', async () => {
+    const { reviewsApi } = server([named('501', 'Ana Cruz', { current_review_status: 'approved' }), named('502', 'Ben Santos', { current_review_status: 'approved' })]);
+    render(<MemoryRouter initialEntries={['/?status=needs_review&flag=overtime']}><TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'See all 2 shifts' }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(reviewsApi.getWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ status: undefined, flag: 'all', needs_attention: undefined }));
+
+    // Needs attention lists every status already, so only the reason itself is in the way.
+    fireEvent.click(within(screen.getByTestId('review-filter-chips')).getByRole('button', { name: /^Needs attention/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'See all 2 shifts' }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+  });
+
+  it('approves only ticked shifts that are showing, and says how many the search hides', async () => {
+    const { reviewsApi } = server([named('501', 'Ana Cruz'), named('502', 'Ben Santos')]);
+    reviewsApi.bulkDecide.mockResolvedValue({
+      action: 'bulk_decide', action_key: 'b', review_status: 'approved', summary: { requested: 1, saved: 1, replayed: 0, refused: 0 },
+      results: [{ shift_id: '502', outcome: 'saved', decision_id: '902' }],
+    });
+    render(<FeedbackProvider><TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select every eligible shift on this page' }));
+    expect(screen.getByText('2 selected')).toBeTruthy();
+    expect(screen.queryByTestId('bulk-hidden-note')).toBeNull();
+
+    const search = screen.getByRole('searchbox', { name: 'Search shifts by employee' });
+    fireEvent.change(search, { target: { value: 'Ben' } });
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    expect(screen.getByTestId('bulk-hidden-note').textContent).toBe("1 ticked shift is hidden by your search, so it won't be included.");
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve selected' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Checked' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Approve/ }));
+    await waitFor(() => expect(reviewsApi.bulkDecide).toHaveBeenCalledTimes(1));
+    expect(reviewsApi.bulkDecide.mock.calls[0][0].items.map((item: { shift_id: string }) => item.shift_id)).toEqual(['502']);
   });
 });
 

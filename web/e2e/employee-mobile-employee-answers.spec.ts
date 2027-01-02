@@ -179,8 +179,9 @@ for (const width of [390, 1280]) {
         const card = page.getByRole('region', { name: 'How you get pay stubs' });
         await expect(card).toBeVisible();
         await expect(card).toContainText('paper copies still come');
-        await card.getByRole('link', { name: 'Choose paper or paperless' }).click();
-        await expect(page.getByRole('heading', { level: 1, name: 'Go paperless?' })).toBeVisible();
+        await expect(page.getByText(/^Choose paper or paperless/)).toHaveCount(1);
+        await card.getByRole('button', { name: 'Choose paper or paperless' }).click();
+        await expect(card.getByRole('checkbox')).toBeVisible();
       });
     });
 

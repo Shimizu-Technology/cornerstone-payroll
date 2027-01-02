@@ -691,7 +691,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(sent.first[:subject]).to include("Cutoff Demo Kitchen", "Thursday, Dec 17 at 5:00 PM", "1 shift")
       expect(sent.first[:html]).to include("before the time cutoff on")
       # /supervisor opens on Today; the email goes straight to the shifts waiting.
-      expect(sent.first[:html]).to include(%(href="https://payroll.example.test/supervisor/shifts?status=pending"))
+      expect(sent.first[:html]).to include(%(href="https://payroll.example.test/supervisor/shifts?status=needs_review"))
       expect(sent.first[:html]).not_to include("locks")
       expect(sent.first.to_s).not_to match(/\$|rate|wage|gross|hours/i)
       expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) })
@@ -758,6 +758,8 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       approved = Struct.new(:review_status, :overtime_authorization_status, :target_source_revision)
       expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("approved", "not_applicable", 0), nil)).to be(false)
       expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("approved", "pending", 0), nil)).to be(true)
+      # Denied is settled as unpaid, so there is no overtime left to answer.
+      expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("denied", "pending", 0), nil)).to be(false)
       expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("approved", "approved", 0), 1)).to be(true)
       expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("needs_correction", "not_applicable", 0), nil)).to be(true)
       # A batch undo (p3.09) returns a shift to waiting with a "pending" decision.

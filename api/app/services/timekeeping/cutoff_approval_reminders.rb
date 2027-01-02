@@ -335,7 +335,7 @@ module Timekeeping
 
     def review_link(user)
       base = ENV.fetch("FRONTEND_URL") { ENV.fetch("ALLOWED_ORIGINS", "http://localhost:5173").split(",").first.strip }.chomp("/")
-      user.time_supervisor? ? "#{base}/supervisor/shifts?status=pending" : "#{base}/companies/#{@company.id}/timekeeping-review"
+      user.time_supervisor? ? "#{base}/supervisor/shifts?status=needs_review" : "#{base}/companies/#{@company.id}/timekeeping-review"
     end
 
     def html(delivery, user)

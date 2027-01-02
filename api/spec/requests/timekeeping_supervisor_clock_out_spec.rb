@@ -707,6 +707,6 @@ RSpec.describe "Time supervisor clocks out a forgotten shift", type: :request do
     get "/api/v1/supervisor/roles_access", headers: headers_for(supervisor)
     expect(response).to have_http_status(:ok)
     role = response.parsed_body["roles"].find { |row| row["key"] == "time_supervisor" }
-    expect(role["can"].join(" ")).to include("Clock out a team member in those review groups who forgot")
+    expect(role["can"].join(" ")).to include("Clock out someone whose time they approve, if they forgot, at the time they stopped and with a reason")
   end
 end
