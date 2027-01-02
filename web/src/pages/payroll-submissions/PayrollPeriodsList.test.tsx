@@ -64,13 +64,13 @@ it('tells clients when they sent files and who set the periods up, and staff the
   vi.mocked(adminPayrollSubmissionsApi.list).mockResolvedValue(rows);
   render(<MemoryRouter><PayrollPeriodsList audience="client" /></MemoryRouter>);
   const row = await screen.findByRole('link', { name: /Payroll Nov 2 – 15, 2026/ });
-  expect(row.textContent).toContain('Pay date set by Tasa Bookkeeping · Sent Nov 17, 12:00 PM ChST');
+  expect(row.textContent).toContain('Pay date set by Tasa Bookkeeping · Sent Nov 17, 12:00 PM Guam time');
   expect(row.textContent).not.toMatch(/Revision|Cornerstone/);
   expect(screen.getByText(/Periods are the pay periods Tasa Bookkeeping has set up\./)).toBeTruthy();
   cleanup();
   render(<MemoryRouter><PayrollPeriodsList audience="staff" /></MemoryRouter>);
   const staffRow = await screen.findByRole('link', { name: /Payroll Nov 2 – 15, 2026/ });
-  expect(staffRow.textContent).toContain('Pay date set by Cornerstone · Sent Nov 17, 12:00 PM ChST');
+  expect(staffRow.textContent).toContain('Pay date set by Cornerstone · Sent Nov 17, 12:00 PM Guam time');
 });
 
 it('says plainly when the firm has put no send-by or approve-by days here, and offers a way to ask', async () => {

@@ -19,7 +19,7 @@ it('opens a finished stub and reports a download failure with retry', async () =
 it('shows an empty state without download controls', async () => {
   mocks.history.mockResolvedValue({ pay_stubs: [], quickbooks_paychecks: [] });
   render(<ClientPayStubHistory employeeId={8} />);
-  expect(await screen.findByText(/No finished payroll/)).toBeTruthy();
+  expect(await screen.findByText(/No pay stubs yet/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Download pay stub' })).toBeNull();
 });
 

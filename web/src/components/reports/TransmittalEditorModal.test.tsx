@@ -30,7 +30,7 @@ it('keeps standalone cover enclosures editable and shows when the saved cover wa
   });
   render(<TransmittalEditorModal open onClose={vi.fn()} onGenerate={vi.fn()} targetLabel="Transmittal Log" payPeriodId={2} onOpenForm500={vi.fn()} />);
   await screen.findByDisplayValue('Saved preparer');
-  expect(screen.getByText('Last generated: Nov 21, 2026, 12:38 AM ChST')).toBeTruthy();
+  expect(screen.getByText('Last generated: Nov 21, 2026, 12:38 AM Guam time')).toBeTruthy();
   const report = await screen.findByRole('textbox', { name: 'Included report 1' });
   expect((report as HTMLInputElement).value).toBe('Custom standalone enclosure');
   expect((report as HTMLInputElement).readOnly).toBe(false);

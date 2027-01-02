@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { CalendarDays, FileBarChart2, FolderOpen, Users } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ListRowsSkeleton, LoadingRegion, Skeleton } from '@/components/ui/skeleton';
@@ -369,6 +369,11 @@ export function ClientDashboard(): ReactElement {
           <Card>
             <CardHeader>
               <CardTitle>Recent payrolls</CardTitle>
+              <CardDescription>
+                {stats.recent_payrolls.some((payroll) => payroll.total_payroll_cost != null)
+                  && 'Total cost is pay before taxes plus the taxes and benefits your business pays. '}
+                Take-home pay is what your staff get after taxes and deductions.
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {stats.recent_payrolls.map((payroll) => {
@@ -389,7 +394,16 @@ export function ClientDashboard(): ReactElement {
                       {formatDate(payroll.pay_date)} · {payroll.employee_count} {payroll.employee_count === 1 ? 'employee' : 'employees'} · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
                     </p>
                   </div>
-                  <p className="font-semibold text-success-600">{formatCurrency(payroll.total_net)}</p>
+                  <dl className="flex shrink-0 gap-6 tabular-nums sm:text-right">
+                    {payroll.total_payroll_cost != null && <div>
+                      <dt className="text-xs text-neutral-600">Total cost</dt>
+                      <dd className="font-semibold text-neutral-950">{formatCurrency(Number(payroll.total_payroll_cost))}</dd>
+                    </div>}
+                    <div>
+                      <dt className="text-xs text-neutral-600">Take-home pay</dt>
+                      <dd className="font-semibold text-neutral-700">{formatCurrency(payroll.total_net)}</dd>
+                    </div>
+                  </dl>
                 </button>
                 );
               })}

@@ -363,6 +363,9 @@ function TimekeepingShiftReviewContent({
   const [sortOrder, setSortOrder] = useState<ReviewQueueSort>(
     savedFilters?.sort === 'oldest' ? 'oldest' : 'newest',
   );
+  const narrowingCount = [searchQuery.trim() !== '', groupFilter !== '', flagFilter !== 'all'].filter(Boolean).length;
+  // Phones only. Opens by itself when the page starts with one on, so nobody misses why shifts are left out.
+  const [filtersOpen, setFiltersOpen] = useState(narrowingCount > 0);
   const [dateFilter, setDateFilter] = useState<ReviewDateFilter>(savedFilters?.dates ?? 'all');
   const guamToday = useGuamToday();
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
@@ -402,6 +405,7 @@ function TimekeepingShiftReviewContent({
     setFlagFilter(
       VALID_FLAG_FILTERS.has(initialFlag as ReviewQueueFlag) ? (initialFlag as ReviewQueueFlag) : 'all',
     );
+    if (initialFlag) setFiltersOpen(true);
     setPageCursors([undefined]);
   }, [initialStatus, initialFlag]);
 
@@ -1682,6 +1686,7 @@ function TimekeepingShiftReviewContent({
               audience="staff"
               cutoffApi={cutoffApi}
               showLocks
+              canFixShifts={false}
               refreshToken={panelRefreshToken}
               onLocksChanged={refreshPanels}
               onDialogOpenChange={setPeriodLockDialogOpen}
@@ -1957,7 +1962,35 @@ function TimekeepingShiftReviewContent({
           {/* Search & Single-Line Scrollable Filter Chips */}
           <Card className="min-w-0">
             <CardContent className="min-w-0 space-y-2.5 p-3.5">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {/* On a phone the shifts come first: search and the three pickers wait behind one button. */}
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full sm:hidden"
+                aria-expanded={filtersOpen}
+                aria-controls="review-more-filters"
+                onClick={() => setFiltersOpen((open) => !open)}
+              >
+                {filtersOpen ? 'Hide search and filters' : `Search and filters${narrowingCount > 0 ? ` (${narrowingCount} on)` : ''}`}
+              </Button>
+              {!filtersOpen && narrowingCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm text-neutral-700 sm:hidden">
+                  <p>Some shifts are left out.</p>
+                  <button
+                    type="button"
+                    className="min-h-11 font-semibold text-primary-700 underline underline-offset-4"
+                    onClick={() => {
+                      changeQueuePage([undefined]);
+                      setSearchQuery('');
+                      setGroupFilter('');
+                      setFlagFilter('all');
+                    }}
+                  >
+                    Show them all
+                  </button>
+                </div>
+              )}
+              <div id="review-more-filters" className={`${filtersOpen ? 'grid' : 'hidden'} grid-cols-1 gap-2 sm:grid sm:grid-cols-2 lg:grid-cols-4`}>
                 <div className="min-w-0 sm:col-span-2 lg:col-span-1">
                   <Input
                     type="search"
@@ -2019,7 +2052,7 @@ function TimekeepingShiftReviewContent({
                 </div>
               </div>
 
-              <div role="group" aria-label="Dates" data-testid="review-date-chips" className="flex flex-wrap items-center gap-2">
+              <div role="group" aria-label="Dates" data-testid="review-date-chips" data-scroll-row className="flex flex-nowrap items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {([
                   { value: 'all', label: 'All dates' },
                   { value: 'this_week', label: `This week · ${formatDateRange(weekRange.from, weekRange.to)}` },

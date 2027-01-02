@@ -16,11 +16,13 @@ import { WhoToCall } from './WhoToCall';
  * Everyone else (a practice copy, no messages on the plan, staff signed in as the client)
  * gets the firm's phone and email instead.
  */
-export function AskFirm({ question, subject, body, className = '' }: {
+export function AskFirm({ question, subject, body, label, className = '' }: {
   /** Shown before the firm's phone and email when this person can't message. */
   question: string;
   subject: string;
   body: string;
+  /** What the button says, when "Ask {firm}" wouldn't tell two of them apart. */
+  label?: string;
   className?: string;
 }): ReactElement | null {
   const firm = useFirmName();
@@ -37,7 +39,7 @@ export function AskFirm({ question, subject, body, className = '' }: {
         // The question only becomes a draft once Messages opens: a page with unsaved changes may ask, and the person may stay.
         onClick={() => navigate('/messages?compose=1', { state: offerDraft(`${messageDraftScope(auth?.user?.id, activeCompanyId)}:new`, { subject, body }) })}>
         <MessageSquare className="mr-2 h-4 w-4" aria-hidden="true" />
-        Ask {firm}
+        {label ?? `Ask ${firm}`}
       </Button>
     </div>
   );

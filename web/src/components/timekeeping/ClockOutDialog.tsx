@@ -41,7 +41,8 @@ function errorMessage(err: unknown): string {
  * under the reviewer's name with the reason, and the worker sees both in their time history.
  */
 export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusRef }: ClockOutDialogProps): ReactElement {
-  const [time, setTime] = useState('');
+  const [day, setDay] = useState('');
+  const [clock, setClock] = useState('');
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -51,15 +52,20 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
 
   const targetKey = target?.shiftId ?? null;
   const forgotten = target?.forgotten === true;
+  const clockedInAt = target?.clockedInAt ?? null;
   useEffect(() => {
-    if (targetKey === null) return;
+    if (targetKey === null || clockedInAt === null) return;
     actionKeyRef.current = newActionKey();
-    setTime(forgotten ? '' : isoToGuamLocal(new Date().toISOString()));
+    // Someone who forgot most likely stopped the day they started. Only the time is left to ask for.
+    const [startDay, startClock] = isoToGuamLocal(forgotten ? clockedInAt : new Date().toISOString()).split('T');
+    setDay(startDay);
+    setClock(forgotten ? '' : startClock);
     setReason('');
     setError('');
-  }, [forgotten, targetKey]);
+  }, [clockedInAt, forgotten, targetKey]);
 
-  const ready = time !== '' && reason.trim() !== '';
+  const time = `${day}T${clock}`;
+  const ready = day !== '' && clock !== '' && reason.trim() !== '';
   const breakNote = target ? openBreakNote(target, guamLocalToIso(time)) : null;
 
   async function submit(): Promise<void> {
@@ -70,7 +76,7 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
       return;
     }
     if (Date.parse(at) <= Date.parse(target.clockedInAt)) {
-      setError(`Enter a time after they clocked in at ${formatGuamInstant(target.clockedInAt)}.`);
+      setError(`Enter a time after they clocked in at ${formatGuamInstant(target.clockedInAt)}. If they worked past midnight, change the day.`);
       return;
     }
     submittingRef.current = true;
@@ -111,10 +117,13 @@ export function ClockOutDialog({ target, clockOut, onClose, onDone, returnFocusR
           }}
         >
           {error && <Alert tone="error">{error}</Alert>}
-          <label className="block text-sm">
-            <span className="mb-1 block font-medium">Stopped working (Guam time)</span>
-            <Input type="datetime-local" value={time} onChange={(event) => setTime(event.target.value)} required />
-          </label>
+          <fieldset className="text-sm">
+            <legend className="mb-1 font-medium">When they stopped working (Guam time)</legend>
+            <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2">
+              <Input label="Time" type="time" value={clock} onChange={(event) => setClock(event.target.value)} required />
+              <Input label="Day" type="date" value={day} onChange={(event) => setDay(event.target.value)} required />
+            </div>
+          </fieldset>
           <label className="block text-sm">
             <span className="mb-1 block font-medium">Reason</span>
             <Input

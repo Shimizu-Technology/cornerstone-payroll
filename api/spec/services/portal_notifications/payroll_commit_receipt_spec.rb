@@ -63,7 +63,7 @@ RSpec.describe "Staff-only payroll_commit_receipt notifications", :portal_notifi
 
         payload = captured_portal_emails.first
         expect(payload[:subject]).to include(receipt.receipt_number, "Harbor Logistics")
-        expect(payload[:text]).to include("$1,000.00", "$800.00", "ChST", "/companies/#{company.id}/pay-runs/#{receipt.pay_period_id}/work#commit-receipt")
+        expect(payload[:text]).to include("$1,000.00", "$800.00", "Guam time", "/companies/#{company.id}/pay-runs/#{receipt.pay_period_id}/work#commit-receipt")
         expect(payload[:text]).not_to include("PrivateWorker", "900-44-1234")
       end
     end

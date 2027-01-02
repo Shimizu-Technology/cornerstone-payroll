@@ -13,7 +13,7 @@ vi.hoisted(() => {
 
 import EmployeeApp from '../EmployeeApp';
 import { parseContext } from './contracts';
-import { W9_CLASSIFICATIONS, w9Line3bApplies, w9TinTypesFor, type W9Answers } from './w9-contracts';
+import { W9_CLASSIFICATIONS, w9Line3bApplies, w9NameDiffers, w9TinTypesFor, type W9Answers } from './w9-contracts';
 
 const terms = {
   version: '2026-12-11.terms-v2.privacy-static', title: 'Employee App Terms',
@@ -29,6 +29,8 @@ interface ApiOptions {
   checkTin?: (body: Record<string, unknown>) => Response;
   preview?: () => Response | Promise<Response>;
   sign?: () => Response | Promise<Response>;
+  /** The name on the worker's record; absent from an older server. */
+  nameOnRecord?: string;
   /** Context reads after the first; a never-settling promise holds them. */
   laterContext?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
 }
@@ -56,6 +58,7 @@ function api(context: Record<string, unknown>, options: ApiOptions = {}) {
       return Response.json({ data: {
         company_name: 'Coral Kitchen', can_sign: true, form_label: 'Form W-9 (Rev. March 2024)', official_form_url: 'https://www.irs.gov/pub/irs-pdf/fw9.pdf',
         ceremony: { id: 7, certification_text: CERTIFICATION, program_notice: NOTICE, digest: 'a'.repeat(64), status: 'approved' }, submissions: [],
+        ...(options.nameOnRecord ? { name_on_record: options.nameOnRecord } : {}),
       } });
     }
     if (request === 'POST /employee/w9/check_tin') return options.checkTin?.(record(record(body)?.w9)) ?? Response.json({ data: { ok: true } });
@@ -253,7 +256,7 @@ describe('signing the W-9 in the app', { timeout: 20_000 }, () => {
     render(<EmployeeApp />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' })).toBeTruthy();
     expect(screen.getByTestId('w9-disregarded-help').textContent).toContain('a business with one owner, such as a one-owner LLC, that isn\'t a corporation');
-    expect(screen.getByText(/Most people leave it blank\.$/, { selector: '#w9-line2-hint' })).toBeTruthy();
+    expect(screen.getByText(/Leave it blank if you don't have one\.$/, { selector: '#w9-line2-hint' })).toBeTruthy();
     expect(screen.getByTestId('w9-fatca-help').textContent).toContain('If this form isn\'t for an account outside the United States, you can leave it blank.');
     expect(screen.getByText("Choose one. This app can't tell you which one is yours.", { exact: false })).toBeTruthy();
     for (const option of W9_CLASSIFICATIONS) expect((screen.getByRole('radio', { name: option.label }) as HTMLInputElement).checked).toBe(false);
@@ -576,6 +579,75 @@ describe('signing the W-9 in the app', { timeout: 20_000 }, () => {
     await user.selectOptions(screen.getByLabelText('LLC tax classification'), 'P');
     expect(screen.getByRole('checkbox', { name: `Line 3b · My LLC (taxed as a partnership) ${tail}` })).toBeTruthy();
     expect(screen.queryByText(/I own part of, and it has foreign/)).toBeNull();
+  });
+
+  it('says the number looks like an ITIN and switches with one tap, keeping what was typed', async () => {
+    const itin = '900-70-1234';
+    const calls = api(openOnline, { checkTin: (body) => (body.tin_type === 'ssn'
+      ? Response.json({ error: 'This looks like an ITIN. A Social Security number never starts with 9.', code: 'w9_ssn_area_nine', details: { tin: ['This looks like an ITIN. A Social Security number never starts with 9.'] } }, { status: 422 })
+      : Response.json({ data: { ok: true } })) });
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' });
+    await fillToNumberStep(user);
+    expect(screen.getByText(/the number the IRS gives people who can't get a Social Security number/)).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'Social Security number (SSN)' }));
+    await user.type(screen.getByLabelText('Social Security number'), itin);
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText(/This looks like an ITIN\. A Social Security number never starts with 9\./)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: "It's an ITIN. Keep my number." }));
+    expect((screen.getByRole('radio', { name: /ITIN/ }) as HTMLInputElement).checked).toBe(true);
+    const number = document.getElementById('w9-tin') as HTMLInputElement;
+    expect(number.value).toBe(itin);
+    expect(document.activeElement).toBe(number);
+    expect(screen.queryByText(/This looks like an ITIN/)).toBeNull();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The statements you sign' })).toBeTruthy();
+    // As an SSN it was refused; it went on only as an ITIN.
+    expect(calls.filter((call) => call.request === 'POST /employee/w9/check_tin').map((call) => record(record(call.body).w9).tin_type)).toEqual(['ssn', 'itin']);
+  });
+
+  it('offers no switch for a Social Security number refused for another reason', async () => {
+    api(openOnline, { checkTin: () => Response.json({ error: 'Check the 4th and 5th digits.', code: 'w9_ssn_group_zero', details: { tin: ['Check the 4th and 5th digits.'] } }, { status: 422 }) });
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    await screen.findByRole('heading', { level: 1, name: 'Your name and tax classification' });
+    await fillToNumberStep(user);
+    await user.click(screen.getByRole('radio', { name: 'Social Security number (SSN)' }));
+    await user.type(screen.getByLabelText('Social Security number'), '899-00-1010');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('Check the 4th and 5th digits.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /It's an ITIN/ })).toBeNull();
+  });
+
+  it('starts line 1 with the name on their record, and asks once about a very different one without stopping them', async () => {
+    api(openOnline, { nameOnRecord: 'Elliot Fictional' });
+    const user = userEvent.setup();
+    window.history.pushState({}, '', '/taxes/w9');
+    render(<EmployeeApp />);
+    const name = await screen.findByRole('textbox', { name: /Line 1 · Name/ }) as HTMLInputElement;
+    expect(name.value).toBe('Elliot Fictional');
+    await user.clear(name);
+    await user.type(name, 'Ell');
+    await user.click(screen.getByRole('radio', { name: /^Individual/ }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(screen.getByTestId('w9-name-question').textContent).toContain('Is this your full legal name?Coral Kitchen has you as Elliot Fictional.');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your address' })).toBeTruthy();
+    // Asked once: going back and on again doesn't ask again.
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your address' })).toBeTruthy();
+  });
+
+  it.each([
+    ['Elliot Fictional', 'Elliot Fictional', false], ['FICTIONAL, Elliot R.', 'Elliot Fictional', false], ['Eliot Fictionál Jr', 'Eliot Fictional', false],
+    ['Elliot', 'Elliot Fictional', true], ['Coral Design', 'Elliot Fictional', true], ['Anything', null, false], ['', 'Elliot Fictional', false],
+  ])('treats "%s" against "%s" on record as different: %s', (typed, onRecord, differs) => {
+    expect(w9NameDiffers(typed, onRecord)).toBe(differs);
   });
 
   it('uses the March 2024 wording in its hints', async () => {

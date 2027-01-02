@@ -1,6 +1,6 @@
 # Document Backups and Error Alerts Runbook
 
-**Related docs:** [Technical Recovery Drill (M3)](RECOVERY_DRILL.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · [Payroll write maintenance](WRITE_MAINTENANCE.md)
+**Related docs:** [Nightly database backup](DATABASE_BACKUP.md) · [Technical Recovery Drill (M3)](RECOVERY_DRILL.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · [Payroll write maintenance](WRITE_MAINTENANCE.md)
 
 Backups and error alerts are configured in Oregon. Both are off by default in a new environment until the Render variables below are set.
 

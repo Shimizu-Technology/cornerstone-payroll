@@ -131,16 +131,21 @@ export function telHref(phone: string): string {
   return `tel:${digits}`;
 }
 
-export function smsHref(phone: string): string {
-  return `sms:${phone.replace(/[^\d+]/g, '')}`;
+/** With a body, "?&body=": iPhones read the "&", Android phones the "?". */
+export function smsHref(phone: string, body?: string): string {
+  return `sms:${phone.replace(/[^\d+]/g, '')}${body ? `?&body=${encodeURIComponent(body)}` : ''}`;
 }
 
 /**
  * A mailto: link to exactly one address. Each side of the @ is percent-encoded,
  * so a stray "?", "&", "," or "#" in an old or odd value can't add a
- * recipient, subject or body.
+ * recipient, subject or body. Our own subject and body go in `message`.
  */
-export function mailtoHref(email: string): string {
+export function mailtoHref(email: string, message?: { subject: string; body: string }): string {
+  return `${mailtoAddress(email)}${message ? `?subject=${encodeURIComponent(message.subject)}&body=${encodeURIComponent(message.body)}` : ''}`;
+}
+
+function mailtoAddress(email: string): string {
   // Split at the first @: in "a@b.example?bcc=x@c.example" everything after it
   // is one (undeliverable) domain, never a second address.
   const at = email.indexOf('@');

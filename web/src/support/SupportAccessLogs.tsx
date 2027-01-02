@@ -62,7 +62,7 @@ function SupportEvents({ companyId, firm }: { companyId: number; firm: string })
           {events.map((event) => (
             <li key={event.id} className="break-words px-4 py-3">
               <p className="font-medium">{event.description}</p>
-              <time dateTime={event.viewed_at} className="text-sm text-neutral-600">{date.format(new Date(event.viewed_at))} ChST</time>
+              <time dateTime={event.viewed_at} className="text-sm text-neutral-600">{date.format(new Date(event.viewed_at))} Guam time</time>
             </li>
           ))}
         </ul>}

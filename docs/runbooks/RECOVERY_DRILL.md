@@ -2,7 +2,7 @@
 
 **Target execution window:** January 5–9, 2027 (Guam time, ChST)  
 **Follow-on tabletop (backup runs without Leon):** February 2–6, 2027  
-**Related docs:** [Document backups and error alerts](BACKUPS_AND_ALERTS.md) · [Payroll write maintenance](WRITE_MAINTENANCE.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · [Local recovery certification](../LOCAL_RECOVERY_CERTIFICATION.md) · [Operator and recovery acceptance](../OPERATOR_AND_RECOVERY_ACCEPTANCE.md)
+**Related docs:** [Nightly database backup](DATABASE_BACKUP.md) · [Document backups and error alerts](BACKUPS_AND_ALERTS.md) · [Payroll write maintenance](WRITE_MAINTENANCE.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · [Local recovery certification](../LOCAL_RECOVERY_CERTIFICATION.md) · [Operator and recovery acceptance](../OPERATOR_AND_RECOVERY_ACCEPTANCE.md)
 
 This runbook defines the isolated production-shaped recovery drill required by Milestone 3. Every recovery step runs against **isolated infrastructure** (a temporary Neon branch, a scratch R2 bucket or isolated prefix, and a non-production or local Rails instance with outbound containment enabled). **Never run destructive tests, synthetic queue replays, or restore writes against the live production Neon branch or production R2 prefixes.**
 
@@ -42,6 +42,7 @@ Dafne (Payroll owner / Qualified Individual) and Leon (Engineering lead) confirm
 
 Do **not** start the Jan 5–9 drill until every prerequisite below is verified and checked off:
 
+- [ ] **Nightly database copy opens:** The newest `db-nightly/` copy is from last night, and the offline key opens it and restores it into the drill's own database (see [Nightly database backup](DATABASE_BACKUP.md#open-a-copy)).
 - [ ] **R2 backup copy exists:** A separate private backup bucket (AWS S3 `cornerstone-payroll-backups-usw2` in `us-west-2` with versioning, Object Lock in governance mode with 30-day default retention, and SSE-S3) receives automated copies of the production `cornerstone-payroll-wnam` bucket via `StorageBackupJob` (see [Document backups and error alerts](BACKUPS_AND_ALERTS.md)), and at least one fresh backup snapshot exists (`bundle exec rails operations:storage_backup:status`). (Cloudflare R2 does not offer native S3 object versioning.)
 - [ ] **Neon PITR window confirmed:** Neon plan and PITR restore window (target ≥ 7 days) are confirmed in the Neon Console.
 - [ ] **Offline encryption/signing key backup verified:** `RAILS_MASTER_KEY` (decrypts `api/config/credentials.yml.enc` → Active Record encryption keys) and `SECRET_KEY_BASE` (preserves persisted HMAC digests such as `TaxIdDigest` and `FilingFileDigest`) are confirmed stored in the restricted recovery binder outside Render.

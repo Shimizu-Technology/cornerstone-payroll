@@ -202,7 +202,7 @@ export function WebsiteDomains({ scope, readOnly, publishingOn, siteExists, addr
                       {domain.serving && <Badge variant="success">Showing your site</Badge>}
                     </div>
                     {domain.dns_status === 'pending' && domain.claim_expires_at && (
-                      <p className="mt-1 text-sm text-neutral-600">Check DNS before {formatGuamDateTime(domain.claim_expires_at, { second: undefined })} (Guam time), or the domain is released.</p>
+                      <p className="mt-1 text-sm text-neutral-600">Check DNS before {formatGuamDateTime(domain.claim_expires_at, { second: undefined })}, or the domain is released.</p>
                     )}
                   </div>
                   {!readOnly && (

@@ -56,7 +56,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     expect(await screen.findByText('Time cutoff')).toBeTruthy();
     expect(screen.getByText(/Dec 1–15 cutoff is/)).toBeTruthy();
     expect(screen.getByText('Thu, Dec 17, 5:00 PM')).toBeTruthy();
-    expect(screen.getByText(/Dec 1–15 cutoff is/).textContent).toBe('Dec 1–15 cutoff is Thu, Dec 17, 5:00 PM Guam time (ChST)');
+    expect(screen.getByText(/Dec 1–15 cutoff is/).textContent).toBe('Dec 1–15 cutoff is Thu, Dec 17, 5:00 PM Guam time');
     expect(screen.getByTestId('cutoff-pending').textContent).toBe('3 shifts in your review scope still need approval.');
     expect(screen.getByText('Cutoff is coming up — less than a day left')).toBeTruthy();
 
@@ -91,7 +91,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Move cutoff' }));
     const form = screen.getByRole('form', { name: 'Move cutoff' });
-    fireEvent.change(within(form).getByLabelText('New cutoff · Guam time (ChST)'), { target: { value: '2026-12-18T09:00' } });
+    fireEvent.change(within(form).getByLabelText('New cutoff · Guam time'), { target: { value: '2026-12-18T09:00' } });
     fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Holiday week' } });
     fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
 
@@ -146,7 +146,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     render(<TimekeepingCutoffPanel cutoffApi={api} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Move cutoff' }));
     const form = screen.getByRole('form', { name: 'Move cutoff' });
-    fireEvent.change(within(form).getByLabelText('New cutoff · Guam time (ChST)'), { target: { value: '2026-12-18T09:00' } });
+    fireEvent.change(within(form).getByLabelText('New cutoff · Guam time'), { target: { value: '2026-12-18T09:00' } });
     fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Holiday week' } });
     return form;
   }
@@ -338,7 +338,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     const view = render(<TimekeepingCutoffPanel cutoffApi={api2} enabled />);
     fireEvent.click(await screen.findByRole('button', { name: 'Move cutoff' }));
     const form = screen.getByRole('form', { name: 'Move cutoff' });
-    fireEvent.change(within(form).getByLabelText('New cutoff · Guam time (ChST)'), { target: { value: '2026-12-18T09:00' } });
+    fireEvent.change(within(form).getByLabelText('New cutoff · Guam time'), { target: { value: '2026-12-18T09:00' } });
     fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Holiday week' } });
     fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
     view.rerender(<TimekeepingCutoffPanel cutoffApi={api2} enabled={false} />);

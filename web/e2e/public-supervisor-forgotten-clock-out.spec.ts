@@ -184,7 +184,8 @@ for (const viewport of VIEWPORTS) {
       await boardRegion.getByRole('button', { name: 'Employee 01: clock out' }).click();
       const dialog = page.getByRole('dialog', { name: 'Clock out Employee 01' });
       await expect(dialog.getByText(/Clocked in at Dec 16, 1:00 PM/)).toBeVisible();
-      await dialog.getByLabel('Stopped working (Guam time)').fill('2026-12-16T17:00');
+      await dialog.getByLabel('Day').fill('2026-12-16');
+      await dialog.getByLabel('Time').fill('17:00');
       await dialog.getByLabel('Reason').fill('Forgot to clock out; left at 5 PM');
       await capture(page, 'clock-out-dialog', viewport.width);
       await dialog.getByRole('button', { name: 'Clock out' }).click();
@@ -202,11 +203,13 @@ for (const viewport of VIEWPORTS) {
       await page.getByTestId('whos-working-board').getByRole('button', { name: 'Employee 03: clock out' }).click();
       const dialog = page.getByRole('dialog', { name: 'Clock out Employee 03' });
       const note = dialog.getByTestId('clock-out-break-note');
-      await dialog.getByLabel('Stopped working (Guam time)').fill('2026-12-17T10:00');
+      await dialog.getByLabel('Day').fill('2026-12-17');
+      await dialog.getByLabel('Time').fill('10:00');
       await dialog.getByLabel('Reason').fill('Left from lunch; forgot to clock out');
       await expect(note).toHaveText('Their lunch wasn’t ended. It ends at the same time and isn’t paid.');
       await capture(page, 'clock-out-lunch-unpaid', viewport.width);
-      await dialog.getByLabel('Stopped working (Guam time)').fill('2026-12-17T11:00');
+      await dialog.getByLabel('Day').fill('2026-12-17');
+      await dialog.getByLabel('Time').fill('11:00');
       await expect(note).toHaveText(
         'Their lunch wasn’t ended. It ends at the same time. At 2\u00a0h it’s over the company’s 1\u00a0h 30\u00a0min limit, so it stays paid until a reviewer checks it in Review shifts.',
       );

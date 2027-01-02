@@ -13,7 +13,7 @@ import { ContractorOnboardingSection } from '@/components/employees/ContractorOn
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
-import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
+import { ArrowLeft, FileText, Pencil, Receipt, UserRound } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
@@ -44,6 +44,7 @@ import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDate
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
 const LAST_DAY_SEARCH_MAX_PAGES = 5;
+const inlineLink = 'inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900';
 
 // View-only profiles omit the manager’s waiting request but can read the
 // same pending leaving in Change requests. Match the ID even for namesakes.
@@ -98,6 +99,7 @@ export function ClientEmployeeOverview() {
   const [contactVersion, setContactVersion] = useState(0);
   const clientManaged = activeCompany?.id === companyId && activeCompany?.employee_lifecycle_mode === 'client_managed';
   const documentsSelected = tab === 'documents';
+  const payStubsSelected = tab === 'pay-stubs';
   const handleDocumentReadinessChange = useCallback((readiness: EmployeeDocumentReadinessResponse['readiness'] | undefined) => {
     if (readiness && employeeId) setEmployee((current) => withDocumentReadiness(current, employeeId, readiness));
   }, [employeeId]);
@@ -127,7 +129,7 @@ export function ClientEmployeeOverview() {
 
   if (!companyId || !employeeId) return <p role="alert" className="p-6">This employee link is invalid.</p>;
   const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
-  if (tab !== 'overview' && !documentsSelected) {
+  if (tab !== 'overview' && !documentsSelected && !payStubsSelected) {
     return <Navigate to={`${employeePath(companyId, employeeId, 'overview', { returnTo })}${location.hash}`} replace />;
   }
   if (activeCompanyId !== companyId || loading) return <WorkspaceLoader label="Loading employee" />;
@@ -137,6 +139,7 @@ export function ClientEmployeeOverview() {
   const canEditContact = !viewOnly && canWriteClientEmployeeProfile(activeCompany);
   const currentPath = currentAppPath(location.pathname, location.search);
   const documentsHref = employeeDocumentsPath(companyId, employeeId, { returnTo });
+  const payStubsHref = employeePath(companyId, employeeId, 'pay-stubs', { returnTo });
   const canWriteDocuments = !viewOnly && canWriteClientEmployeeProfile(activeCompany);
   // Only where Edit employee opens as a form (EmployeeForm's own check), so the link never lands on its read-only screen.
   const canEnterPaperW4 = !viewOnly && activeCompany?.w4_digital_enabled === true
@@ -188,18 +191,27 @@ export function ClientEmployeeOverview() {
       />
       <WorkspaceTabs label="Employee profile" tabs={[
         { id: 'overview', label: 'Overview', href: employeePath(companyId, employeeId, 'overview', { returnTo }), icon: UserRound },
+        { id: 'pay-stubs', label: 'Pay stubs', href: payStubsHref, icon: Receipt },
         { id: 'documents', label: 'Documents', href: documentsHref, icon: FileText },
       ]} />
       <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
-        {documentsSelected ? (
-          <EmployeeDocumentsPanel employeeId={employeeId} isClient canWrite={canWriteDocuments}
-            onReadinessChange={handleDocumentReadinessChange} />
+        {payStubsSelected ? (
+          <ClientPayStubHistory key={employeeId} employeeId={employeeId} />
+        ) : documentsSelected ? (
+          <>
+            <p className="text-sm text-neutral-700">
+              Looking for pay stubs? <Link to={payStubsHref} className={inlineLink}>See {employee.first_name}’s pay stubs</Link>
+            </p>
+            <EmployeeDocumentsPanel employeeId={employeeId} isClient canWrite={canWriteDocuments}
+              onReadinessChange={handleDocumentReadinessChange} />
+          </>
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={status.variant}>{status.label}</Badge>
               <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
               {lastPaidText(employee) && <span className="text-sm text-neutral-700">{lastPaidText(employee)}</span>}
+              <Link to={payStubsHref} className={`${inlineLink} text-sm`}>See pay stubs</Link>
             </div>
             <EmploymentEndedDates employee={employee} />
             {lastDay && (!peopleRequests?.available || peopleRequests.own_record) &&
@@ -346,7 +358,6 @@ export function ClientEmployeeOverview() {
                 readOnly={viewOnly}
               />
             )}
-            <ClientPayStubHistory key={employeeId} employeeId={employeeId} />
           </>
         )}
       </div>

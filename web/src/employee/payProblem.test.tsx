@@ -42,8 +42,8 @@ describe('Something looks wrong? on a pay stub', () => {
     const call = within(section).getByRole('link', { name: /^Call Ana Example/ });
     const copy = within(section).getByRole('button', { name: 'Copy number for Ana Example' });
     expect(call.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(section).getByRole('link', { name: /^Text Ana Example/ }).getAttribute('href')).toBe('sms:6715550123');
-    expect(within(section).getByRole('link', { name: /^Email Ana Example/ }).getAttribute('href')).toBe('mailto:office@harborfinch.example');
+    expect(within(section).getByRole('link', { name: /^Text Ana Example/ }).getAttribute('href')).toMatch(/^sms:6715550123\?&body=/);
+    expect(within(section).getByRole('link', { name: /^Email Ana Example/ }).getAttribute('href')).toMatch(/^mailto:office@harborfinch\.example\?/);
   });
 
   it('says what to have ready: the payday and what looks wrong', () => {
@@ -82,6 +82,20 @@ describe('Something looks wrong? on a pay stub', () => {
     expect(section.textContent).toContain('Ask your manager.');
     expect(section.textContent).not.toMatch(/Cornerstone/);
     expect(within(section).queryAllByRole('link')).toHaveLength(0);
+  });
+
+  it.each([[true, 'payment'], [false, 'pay']])('starts the text and the email with which payment it is (contractor: %s)', (isContractor, word) => {
+    contractor.value = isContractor;
+    show([ANA]);
+    const section = screen.getByTestId('stub-something-wrong');
+    const hrefOf = (name: RegExp): string => within(section).getByRole('link', { name }).getAttribute('href') ?? '';
+    const words = `Hi, something looks wrong with my ${word} dated Dec 31, 2026 from Harbor Finch Kitchen. What looks wrong: `;
+    expect(decodeURIComponent(hrefOf(/^Text Ana/).split('body=')[1])).toBe(words);
+    const email = new URL(hrefOf(/^Email Ana/));
+    expect(email.searchParams.get('subject')).toBe(`Question about my Dec 31, 2026 ${isContractor ? 'payment' : 'pay stub'}`);
+    expect(email.searchParams.get('body')).toBe(words);
+    // A shared inbox may get this: no amounts.
+    expect(decodeURIComponent(hrefOf(/^Email Ana/))).not.toContain('$');
   });
 
   it('a contractor reads about their invoice, not hours or a manager', () => {

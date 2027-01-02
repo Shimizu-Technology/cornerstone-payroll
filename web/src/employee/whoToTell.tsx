@@ -14,7 +14,10 @@ import { mailtoHref, smsHref, telHref } from './format';
 import { EmpButton, LoadProblem, Placeholder, SkeletonRows } from './ui';
 import { useHelpContacts } from './helpContacts';
 
-export function ContactRow({ contact, allowCopy = false }: { contact: HelpContact; allowCopy?: boolean }): ReactElement {
+/** What an email or text starts with. Nothing is sent until the person presses Send in their own app. */
+export interface ReadyMessage { subject: string; body: string }
+
+export function ContactRow({ contact, allowCopy = false, message }: { contact: HelpContact; allowCopy?: boolean; message?: ReadyMessage }): ReactElement {
   const [copyStatus, setCopyStatus] = useState('');
   const phone = contact.phone ? formatPhone(contact.phone) : null;
   async function copyPhone(): Promise<void> {
@@ -47,12 +50,12 @@ export function ContactRow({ contact, allowCopy = false }: { contact: HelpContac
           </EmpButton>
         )}
         {contact.phone && contact.textOk && (
-          <a className="emp-btn emp-btn-secondary emp-btn-small" href={smsHref(contact.phone)} aria-label={`Text ${contact.name}, ${phone}`}>
+          <a className="emp-btn emp-btn-secondary emp-btn-small" href={smsHref(contact.phone, message?.body)} aria-label={`Text ${contact.name}, ${phone}`}>
             <MessageSquare aria-hidden="true" className="size-5" />Text
           </a>
         )}
         {contact.email && (
-          <a className="emp-btn emp-btn-secondary emp-btn-small" href={mailtoHref(contact.email)} aria-label={`Email ${contact.name}, ${contact.email}`}>
+          <a className="emp-btn emp-btn-secondary emp-btn-small" href={mailtoHref(contact.email, message)} aria-label={`Email ${contact.name}, ${contact.email}`}>
             <Mail aria-hidden="true" className="size-5" />Email
           </a>
         )}
@@ -104,13 +107,13 @@ export function CallWho({ contacts: { state } }: { contacts: ReturnType<typeof u
  * With `fallbackTitle`, the fallback is Help's own card; without it, one line.
  * `hint` shows only when there is a button to press.
  */
-export function ContactsOrFallback(props: { lead: string; fallbackTitle?: string; hint?: string; allowCopy?: boolean }): ReactElement {
+export function ContactsOrFallback(props: { lead: string; fallbackTitle?: string; hint?: string; allowCopy?: boolean; message?: ReadyMessage }): ReactElement {
   return <ContactsCard {...props} contacts={useHelpContacts()} />;
 }
 
 /** The same card for a page that already loaded the contacts, so they're asked for once. */
-export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle, hint, allowCopy }: {
-  contacts: ReturnType<typeof useHelpContacts>; lead: string; fallbackTitle?: string; hint?: string; allowCopy?: boolean;
+export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle, hint, allowCopy, message }: {
+  contacts: ReturnType<typeof useHelpContacts>; lead: string; fallbackTitle?: string; hint?: string; allowCopy?: boolean; message?: ReadyMessage;
 }): ReactElement {
   const brand = useBrand();
   const contractor = useIsContractor();
@@ -119,7 +122,7 @@ export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle,
     return (
       <div className="space-y-4">
         <p className="text-neutral-700">{lead}</p>
-        <ul className="space-y-2">{state.data.map((contact, index) => <ContactRow key={`${index}-${contact.name}`} contact={contact} allowCopy={allowCopy} />)}</ul>
+        <ul className="space-y-2">{state.data.map((contact, index) => <ContactRow key={`${index}-${contact.name}`} contact={contact} allowCopy={allowCopy} message={message} />)}</ul>
         {hint && <p className="emp-hint">{hint}</p>}
       </div>
     );

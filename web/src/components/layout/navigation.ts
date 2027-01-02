@@ -388,7 +388,10 @@ const hasPhase3TimePages = (ctx: NavigationContext): boolean =>
 export const companyUsesTimekeeping = (company: NavigationContext['activeCompany']): boolean =>
   company?.demo === true ? company.timekeeping_used !== false : company?.timekeeping_used === true;
 
-const usesTimekeeping = (ctx: NavigationContext) =>
+/** What people type when hours are locked and they need to change one. */
+export const LOCKED_HOURS_WORDS: readonly string[] = ['hours', 'time', 'unlock hours', 'locked hours', 'reopen hours', 'open locked hours'];
+
+export const usesTimekeeping = (ctx: NavigationContext) =>
   permitsTimekeeping(ctx) && Boolean(ctx.activeCompanyId) && !ctx.isClient && companyUsesTimekeeping(ctx.activeCompany);
 
 /**
@@ -949,7 +952,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       usesTimekeeping(ctx) && ctx.activeCompany?.id === ctx.activeCompanyId && ctx.activeCompany?.can_lock_time === true &&
       !ctx.canManageClientConfiguration,
     icon: LockKeyhole,
-    keywords: ['timekeeping', 'time lock', 'lock dates', 'unlock', 'cutoff', 'locked period'],
+    keywords: ['timekeeping', 'time lock', 'lock dates', 'unlock', 'cutoff', 'locked period', ...LOCKED_HOURS_WORDS],
   },
   {
     id: 'timekeeping-schedule',

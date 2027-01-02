@@ -12,7 +12,7 @@ import type { FirmScheduleDates } from '@/services/api';
 function firmScheduleNote(firm: string): string {
   return `${sentenceStart(firm)}’s working deadlines for this payroll, separate from IRS and Guam statutory tax deposit due dates.`;
 }
-export const FIRM_SCHEDULE_TIME_ZONE_NOTE = 'Dates are Guam time (ChST).';
+export const FIRM_SCHEDULE_TIME_ZONE_NOTE = 'Dates are Guam time.';
 
 /** C-01 Files due, Approve by and Pay date for one pay cycle (payroll.firm_ops). */
 export function FirmScheduleDatesList({ dates, compact = false, payDateExpected = false }: { dates: FirmScheduleDates; compact?: boolean; payDateExpected?: boolean }): ReactElement {

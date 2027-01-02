@@ -146,7 +146,7 @@ export function WebsitePublishingSwitch({ scope, publishingOn, canManage, domain
           <p className="mt-1 text-sm leading-6 text-neutral-600">
             While publishing is on you can put the site online, roll back to an earlier version, and connect your own domain.
           </p>
-          {view?.on && view.turnedOnAt && <p className="mt-1 text-xs text-neutral-600">Turned on {formatGuamDateTime(view.turnedOnAt, { second: undefined })} (Guam time).</p>}
+          {view?.on && view.turnedOnAt && <p className="mt-1 text-xs text-neutral-600">Turned on {formatGuamDateTime(view.turnedOnAt, { second: undefined })}.</p>}
         </div>
         {canManage && view && !supportSession && (view.on
           ? !turningOff && <Button type="button" variant="outline" onClick={() => { setFailure(undefined); setTurningOff(true); }}>Turn off</Button>

@@ -136,6 +136,7 @@ function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], mov
     case 'letter_pickup':
       return first(billOf(taxReturn).balance_cents > 0 ? [pay, ...bill, ...go('Close it, they’ll pay later', to.done)] : go('They picked up, close it', to.done, Check));
     case 'letter_close':
+    case 'close':
       return first(go('Close it', to.done, Check), billOf(taxReturn).balance_cents > 0 ? collect : []);
     case 'finished':
       return first(billOf(taxReturn).balance_cents > 0 ? collect : []);

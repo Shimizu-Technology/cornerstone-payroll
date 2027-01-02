@@ -132,24 +132,24 @@ it('renders Salary and /yr for salaried rows and includes Other deductions so ro
 
   const salaryRow = screen.getByRole('row', { name: /Morgan Salary/ });
   const salaryCells = within(salaryRow).getAllByRole('cell').map(cell => cell.textContent?.trim());
-  expect(salaryCells[1]).toBe('Salary');
-  expect(salaryCells[2]).toBe('$68,000/yr');
-  expect(salaryCells[8]).toBe('$0.00');
-  expect(salaryCells[9]).toBe('$645.07');
+  expect(salaryCells[2]).toBe('Salary');
+  expect(salaryCells[3]).toBe('$68,000/yr');
+  expect(salaryCells[9]).toBe('$0.00');
+  expect(salaryCells[10]).toBe('$645.07');
 
   const serverRow = screen.getByRole('row', { name: /Casey Server/ });
   const serverCells = within(serverRow).getAllByRole('cell').map(cell => cell.textContent?.trim());
-  expect(serverCells[1]).toBe('80');
-  expect(serverCells[2]).toBe('$16.00/hr');
-  expect(serverCells[8]).toBe('$15.00');
-  expect(serverCells[9]).toBe('$315.00');
+  expect(serverCells[2]).toBe('80');
+  expect(serverCells[3]).toBe('$16.00/hr');
+  expect(serverCells[9]).toBe('$15.00');
+  expect(serverCells[10]).toBe('$315.00');
 
   const parseDollars = (text: string | undefined) => Number((text ?? '0').replace(/[^0-9.-]/g, ''));
-  const serverSum = serverCells.slice(4, 9).reduce((acc, cell) => acc + parseDollars(cell), 0);
-  expect(Math.round(serverSum * 100) / 100).toBe(parseDollars(serverCells[9]));
+  const serverSum = serverCells.slice(5, 10).reduce((acc, cell) => acc + parseDollars(cell), 0);
+  expect(Math.round(serverSum * 100) / 100).toBe(parseDollars(serverCells[10]));
 
-  const salarySum = salaryCells.slice(4, 9).reduce((acc, cell) => acc + parseDollars(cell), 0);
-  expect(Math.round(salarySum * 100) / 100).toBe(parseDollars(salaryCells[9]));
+  const salarySum = salaryCells.slice(5, 10).reduce((acc, cell) => acc + parseDollars(cell), 0);
+  expect(Math.round(salarySum * 100) / 100).toBe(parseDollars(salaryCells[10]));
 });
 
 it('preserves negative Other deductions in fallback, omits unknown rate units, and shows other untaxed pay on desktop and mobile', async () => {
@@ -239,20 +239,20 @@ it('preserves negative Other deductions in fallback, omits unknown rate units, a
   const refundRow = await screen.findByRole('row', { name: /Riley Refund/ });
   const refundCells = within(refundRow).getAllByRole('cell').map(cell => cell.textContent?.trim());
   expect(screen.queryByRole('columnheader', { name: 'Loans' })).toBeNull();
-  expect(refundCells[8]).toBe('-$10.00');
-  expect(refundCells[9]).toBe('$46.79');
+  expect(refundCells[9]).toBe('-$10.00');
+  expect(refundCells[10]).toBe('$46.79');
 
   const legacyRow = screen.getByRole('row', { name: /Pat Historical/ });
   const legacyCells = within(legacyRow).getAllByRole('cell').map(cell => cell.textContent?.trim());
-  expect(legacyCells[2]).toBe('$68,000.00');
+  expect(legacyCells[3]).toBe('$68,000.00');
 
   const reimbRow = screen.getByRole('row', { name: /Taylor Reimbursed/ });
   const reimbCells = within(reimbRow).getAllByRole('cell').map(cell => cell.textContent?.trim());
-  expect(reimbCells[2]).toBe('$900.00');
   expect(reimbCells[3]).toBe('$900.00');
-  expect(reimbCells[4]).toBe('$50.00');
-  expect(reimbCells[9]).toBe('$223.15');
-  expect(reimbCells[10]).toBe('$726.85');
+  expect(reimbCells[4]).toBe('$900.00');
+  expect(reimbCells[5]).toBe('$50.00');
+  expect(reimbCells[10]).toBe('$223.15');
+  expect(reimbCells[1]).toBe('$726.85');
 
   const mobileList = screen.getByLabelText('Employee payroll details');
   expect(within(mobileList).getAllByText('Other pay, not taxed').length).toBe(3);
@@ -328,7 +328,7 @@ it('hides all five optional columns when every row in the period is zero and sho
 
   expect(await screen.findByRole('columnheader', { name: 'Take-home pay' })).toBeTruthy();
   expect(screen.getAllByRole('columnheader').map((th) => th.textContent?.trim())).toEqual([
-    'Employee', 'Hours', 'Rate', 'Pay before taxes', 'Taxes', 'Total deductions', 'Take-home pay',
+    'Employee', 'Take-home pay', 'Hours', 'Rate', 'Pay before taxes', 'Taxes', 'Total deductions',
   ]);
 });
 
@@ -422,14 +422,14 @@ it('shows how each person is paid and their tips, sorts by name or pay, and open
   const row = await screen.findByRole('row', { name: /Ben Deposit/ });
   expect(within(row).getByText('Salary · Bank deposit')).toBeTruthy();
   expect(screen.getAllByRole('columnheader').map(th => th.textContent?.trim())).toEqual([
-    'Employee', 'Hours', 'Rate', 'Pay before taxes', 'Tips', 'Taxes', 'Tips paid in cash', 'Other deductions', 'Total deductions', 'Take-home pay',
+    'Employee', 'Take-home pay', 'Hours', 'Rate', 'Pay before taxes', 'Tips', 'Taxes', 'Tips paid in cash', 'Other deductions', 'Total deductions',
   ]);
   const cells = within(row).getAllByRole('cell').map(cell => cell.textContent?.trim());
-  expect(cells[4]).toBe('$410.00');
-  expect(cells[5]).toBe('$337.40');
-  expect(cells[6]).toBe('$410.00');
-  expect(cells[7]).toBe('$0.00');
-  expect(cells[8]).toBe('$747.40');
+  expect(cells[5]).toBe('$410.00');
+  expect(cells[6]).toBe('$337.40');
+  expect(cells[7]).toBe('$410.00');
+  expect(cells[8]).toBe('$0.00');
+  expect(cells[9]).toBe('$747.40');
 
   const names = () => within(screen.getByRole('table')).getAllByRole('row').slice(1).map(r => within(r).getAllByRole('cell')[0].querySelector('p')?.textContent);
   expect(names()).toEqual(['Ana Check', 'Ben Deposit', 'Cy Leave']);
@@ -511,4 +511,17 @@ it('waits for the payday\'s conversation before "Tell" drafts the message, so it
   expect(tell.disabled).toBe(false);
   fireEvent.click(tell);
   expect((await screen.findByTestId('messages')).textContent).toBe('/messages?thread_id=44');
+});
+
+// Round 3 testers: "Ken says he was paid 10 hours short" on a past payday.
+it.each([[true, 'committed'], [false, 'approved']])('asks "Something wrong with this payday?" on a finished payroll only (finished: %s)', async (finished, status) => {
+  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: {
+    id: 9, company_id: 2, start_date: '2026-08-01', end_date: '2026-08-14', pay_date: '2026-08-19', status, can_download_payroll: finished,
+    payroll_items: [{ id: 101, employee_name: 'Ken Sample', net_pay: 180 }],
+  } });
+  renderDetail();
+  await screen.findByRole('heading', { name: 'Aug 19, 2026 payday' });
+  expect(screen.queryAllByRole('button', { name: 'Something wrong with this payday?' })).toHaveLength(finished ? 1 : 0);
+  // The person's row on a computer, and their card on a phone.
+  expect(screen.queryAllByRole('button', { name: "Something wrong with Ken Sample's pay?" })).toHaveLength(finished ? 2 : 0);
 });

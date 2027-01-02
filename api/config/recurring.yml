@@ -33,6 +33,13 @@ production:
     queue: default
     schedule: "30 3 * * * Pacific/Guam"
 
+  # Alerts when last night's database copy (ops/database-backup, a Render cron
+  # job at 3 AM Guam) is missing, old or too small.
+  check_database_backup:
+    class: DatabaseBackupFreshnessJob
+    queue: default
+    schedule: "0 6 * * * Pacific/Guam"
+
   # Daily copy of clean Tax Documents Vault files to the dedicated write-only
   # Tax S3 backup bucket. No-op until TAX_BACKUP_S3_* and TAX_DOCUMENTS_BUCKET
   # env vars are set.
