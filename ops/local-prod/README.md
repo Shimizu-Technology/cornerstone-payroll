@@ -278,6 +278,7 @@ The first real `up.sh` or `audit.sh start` refuses any user the instance already
   - `RLS_DATABASE_URL` as the non-bypass `payroll_app`;
   - every protected table enforced, with the kill switch off.
 - **The kiosk lookup key is derived here.** `Timekeeping::KioskLookupKey` derives it from the mirror's own `SECRET_KEY_BASE` only when `DEPLOYMENT_ENV=local` passes `LocalDeployment.validate!`. Hosted production and staging still need the `TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V*` credential (`ProductionReadiness` checks it).
+- **The W-9 taxpayer ID fingerprint key is derived here too.** `W9TinFingerprint` derives it the same way, under the same `LocalDeployment.validate!` check. Tax ID history rows and W-9 fingerprints written here use that derived key, not the production `W9_TIN_FINGERPRINT_KEY_V*` credential. They are only for local testing: they never match production fingerprints, and nothing copies them to or compares them with another environment. Hosted production and staging still need the credential and refuse contractor taxpayer ID changes without it.
 
 ## Timekeeping journeys (real Clerk mode)
 
