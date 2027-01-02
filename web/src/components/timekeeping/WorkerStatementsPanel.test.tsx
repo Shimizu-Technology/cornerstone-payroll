@@ -59,7 +59,7 @@ describe('WorkerStatementsPanel (#880)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Send Kai Reyes a pay stub' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Paid Nov 27, 2026')).toBeTruthy();
+    expect(await within(dialog).findByText('Paid Nov 27, 2026')).toBeTruthy();
     const sendButton = within(dialog).getByRole('button', { name: 'Send the Nov 27, 2026 pay stub' });
     fireEvent.click(sendButton);
 
