@@ -1291,14 +1291,14 @@ export function Users() {
                 {shownUsers.map((user) => (
                   <TableBody key={user.id} aria-label={user.name} className="divide-y-0 border-b border-neutral-200 last:border-b-0">
                     <TableRow id={`user-row-${user.id}`} tabIndex={-1} className={`border-b-0 ${personInView === user.id ? 'bg-primary-50 outline-none ring-2 ring-inset ring-primary-500' : 'outline-none'}`}>
-                      <TableCell className="min-w-[11rem] whitespace-normal align-top">
+                      <TableCell className="min-w-[11rem] whitespace-normal! align-top">
                         <span className="flex flex-wrap items-center gap-2 font-medium text-neutral-900">
                           {user.name}
                           {user.platform_owner && <OwnerBadge />}
                         </span>
                         <span className="mt-0.5 block text-xs text-neutral-600 [overflow-wrap:anywhere]"><EmailText email={user.email} /></span>
                       </TableCell>
-                      <TableCell className="min-w-[10rem] whitespace-normal align-top">
+                      <TableCell className="min-w-[10rem] whitespace-normal! align-top">
                         <div>
                           <span className="inline-flex items-center gap-1.5">
                             {userRoleLabel(user)}
@@ -1306,7 +1306,7 @@ export function Users() {
                           {renderAssignedCompanies(user)}
                         </div>
                       </TableCell>
-                      <TableCell className="whitespace-normal align-top">
+                      <TableCell className="whitespace-normal! align-top">
                         <StatusBadges user={user} />
                         <span className="mt-1 block text-xs text-neutral-600">
                           {user.last_active_at ? <>Last here <time dateTime={user.last_active_at} title={formatGuamDateTime(user.last_active_at)}>
@@ -1314,7 +1314,7 @@ export function Users() {
                           </time></> : 'Not signed in yet'}
                         </span>
                       </TableCell>
-                      <TableCell className="w-[17rem] whitespace-normal align-top">
+                      <TableCell className="w-[17rem] whitespace-normal! align-top">
                         <div role="group" aria-label={`Actions for ${user.name}`} className="flex flex-wrap items-start justify-end gap-2">{userActions(user)}</div>
                       </TableCell>
                     </TableRow>

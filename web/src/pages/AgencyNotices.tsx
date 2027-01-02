@@ -444,10 +444,10 @@ function AgencyNoticesView() {
           </>
         }
         actions={
-          <>
+          <div className="flex w-full items-center gap-2 sm:w-auto sm:gap-3">
             {/* Only once the queue says some client can log one, so it never shows while loading. */}
             {eligibleCompanies.length > 0 && (
-              <Button onClick={() => setCreateOpen(true)}>
+              <Button className="flex-1 sm:flex-none" onClick={() => setCreateOpen(true)}>
                 <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
                 Log a letter
               </Button>
@@ -455,7 +455,7 @@ function AgencyNoticesView() {
             <Button variant="outline" className="min-h-11 min-w-11 px-0" onClick={refreshQueue} disabled={loading} aria-label="Refresh">
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
             </Button>
-          </>
+          </div>
         }
       />
 

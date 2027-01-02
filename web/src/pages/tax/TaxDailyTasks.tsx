@@ -536,9 +536,9 @@ export function TaxDailyTasks(): ReactElement {
                 <Table containerClassName="print:overflow-visible" className="[&_td]:px-3 [&_th]:px-3" aria-label="Daily tasks">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="min-w-56 bg-neutral-50">Task</TableHead>
+                      <TableHead stickyLeft className="min-w-56 bg-neutral-50 print:static">Task</TableHead>
                       <TableHead className="min-w-40 bg-neutral-50 print:min-w-0">Status</TableHead>
-                      <TableHead className="whitespace-nowrap bg-neutral-50">Due</TableHead>
+                      <TableHead className="whitespace-nowrap bg-neutral-50">Due and priority</TableHead>
                       <TableHead className="bg-neutral-50">Client</TableHead>
                       <TableHead className="bg-neutral-50">Staff</TableHead>
                       <TableHead className="bg-neutral-50 text-right print:hidden"><span className="sr-only">Actions</span></TableHead>
@@ -547,7 +547,7 @@ export function TaxDailyTasks(): ReactElement {
                   <TableBody className="bg-white">
                     {tasks.map((task, index) => (
                       <TableRow key={task.id} className="bg-white">
-                        <TableCell className="whitespace-normal bg-white py-2">
+                        <TableCell stickyLeft className="whitespace-normal! bg-white py-2 print:static">
                           <span className="flex items-start gap-1">
                             {selectBox(task)}
                             <span className="min-w-0 max-w-[22rem] pt-1.5 sm:pt-2 print:pt-0">
@@ -571,8 +571,8 @@ export function TaxDailyTasks(): ReactElement {
                             <Badge variant={PRIORITY_VARIANT[task.priority]}>{DAILY_PRIORITY_LABELS[task.priority]}</Badge>
                           </span>
                         </TableCell>
-                        <TableCell className="whitespace-normal py-2">{(task.tax_client_id || task.tax_return_id) ? <TaskLinks task={task} /> : <span className="text-neutral-600">—</span>}</TableCell>
-                        <TableCell className="whitespace-normal py-2 text-neutral-700">
+                        <TableCell className="whitespace-normal! py-2">{(task.tax_client_id || task.tax_return_id) ? <TaskLinks task={task} /> : <span className="text-neutral-600">—</span>}</TableCell>
+                        <TableCell className="whitespace-normal! py-2 text-neutral-700">
                           <span className="block">{task.assigned_to_name ?? 'Unassigned'}</span>
                           {task.reviewed_by_name && <span className="block text-xs text-neutral-600">Reviewed by {task.reviewed_by_name}</span>}
                         </TableCell>

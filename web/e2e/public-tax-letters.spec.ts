@@ -346,7 +346,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Log a letter' }).click();
       await page.getByRole('radio', { name: 'Payroll' }).click();
       await page.getByRole('link', { name: 'Open payroll letter form' }).click();
-      await expect(page.getByRole('dialog', { name: 'Log Agency Notice' })).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Log a letter' })).toBeVisible();
     });
   });
 }

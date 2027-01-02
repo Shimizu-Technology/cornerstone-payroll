@@ -106,7 +106,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await page.setViewportSize(viewport);
       await page.clock.setFixedTime(NOW);
       await mockPhoneLayoutApi(page);
-      const bodies: Bodies = { '/companies': { companies: [CLIENT], current_company_id: 1, can_switch_company: false, can_manage_clients: true }, ...screen.bodies };
+      const bodies: Bodies = { '/companies': { companies: [CLIENT], current_company_id: 1, can_switch_company: false, can_manage_clients: true, billing_company_ids: [1] }, ...screen.bodies };
       await page.route('**/api/v1/**', (route: Route) => {
         const path = new URL(route.request().url()).pathname.replace(/^.*\/api\/v1/, '');
         return path in bodies ? route.fulfill({ json: bodies[path] }) : route.fallback();

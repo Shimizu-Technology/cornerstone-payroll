@@ -114,7 +114,7 @@ describe('Daily Task Board', () => {
     // The reviewer sits under the preparer so Status never leaves the screen.
     expect(within(table).getAllByText(/^Reviewed by/).length).toBeGreaterThan(0);
     expect(within(table).getByRole('columnheader', { name: 'Status' })).toBeTruthy();
-    expect(within(table).getByRole('columnheader', { name: 'Due' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Due and priority' })).toBeTruthy();
     expect(within(table).getByText('Sample Preparer')).toBeTruthy();
     expect(within(table).getAllByText(/Sample Checker/)).toHaveLength(2);
     expect(within(table).getByText('Ask for the second employer copy')).toBeTruthy();
