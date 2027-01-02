@@ -314,6 +314,7 @@ build_web_bundles() {
   log "building staff and employee web bundles using pinned ${NODE_BUILD_IMAGE}"
   # shellcheck disable=SC2016
   "$ENGINE" run --rm \
+    -e "NODE_OPTIONS=--max-old-space-size=4096" \
     -e "PUBLISHABLE_KEY=${publishable}" \
     -e "STAFF_API_URL=${API_ORIGIN}/api/v1" \
     -e "EMPLOYEE_API_URL=${EMPLOYEE_API_ORIGIN}/api/v1" \

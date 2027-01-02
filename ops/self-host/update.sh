@@ -93,6 +93,7 @@ chmod 755 "$stage_web" "$stage_web/staff" "$stage_web/employee"
 npm_cache_vol="$(volume_name npm_cache)"
 # shellcheck disable=SC2016
 "$ENGINE" run --rm \
+  -e "NODE_OPTIONS=--max-old-space-size=4096" \
   -e "PUBLISHABLE_KEY=${publishable}" \
   -e "STAFF_API_URL=${API_ORIGIN}/api/v1" \
   -e "EMPLOYEE_API_URL=${EMPLOYEE_API_ORIGIN}/api/v1" \
