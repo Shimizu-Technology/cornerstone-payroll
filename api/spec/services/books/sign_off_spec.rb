@@ -12,7 +12,8 @@ RSpec.describe Books::SignOff do
   let!(:accounts) { match_simple_accounts! }
 
   def withdraw(copy, reason: "Wrong account")
-    described_class.withdraw!(user: actor, company: company, id: copy.id, reason: reason)
+    token = Books::Exports.summary_for(company, [ copy.id ]).fetch(copy.id).fetch(:seen_token)
+    described_class.withdraw!(user: actor, company: company, id: copy.id, reason: reason, seen_token: token)
   end
 
   it "keeps a full copy that later renames, retirements and answers don't touch" do

@@ -9,16 +9,18 @@ module Books
 
     module_function
 
-    def summary(entry, names)
+    def summary(entry, names, exports: {})
       reason = entry.missing.find { |item| item[:key].nil? }&.fetch(:message)
       status = if entry.status == "not_ready"
         reason ? "refused" : "needs_accounts"
       else
         entry.status
       end
+      export_info = entry.signed ? exports[entry.signed.id] : nil
       {
         kind: entry.kind, source_id: entry.source_id, date: entry.date, status: status, reason: reason, person: voided_person(entry.kind, entry_lines(entry), names),
-        debit_cents: entry.debit_cents, signed_by: entry.signed&.signed_by_name, signed_at: entry.signed&.created_at&.iso8601
+        debit_cents: entry.debit_cents, signed_by: entry.signed&.signed_by_name, signed_at: entry.signed&.created_at&.iso8601,
+        **(export_info ? export_info.slice(:journal_number, :export_status) : {})
       }
     end
 
@@ -93,16 +95,18 @@ module Books
       { people: people.size, person: (names[people.first] if people.one?), cents: lines.sum { |line| line["amount_cents"] } }
     end
 
-    def display_entry(entry, names)
+    def display_entry(entry, names, exports: {})
       lines = display_lines(entry[:lines])
-      entry.merge(lines: lines, accounts: by_account(lines, names), signed: display_copy(entry[:signed], names))
+      entry.merge(lines: lines, accounts: by_account(lines, names), signed: display_copy(entry[:signed], names, exports: exports))
     end
 
-    def display_copy(copy, names)
+    def display_copy(copy, names, exports: {})
       return unless copy
 
       lines = display_lines(copy[:lines])
-      copy.merge(lines: lines, accounts: by_account(lines, names), person: voided_person(copy[:kind], lines, names))
+      export_info = exports[copy[:id]]
+      copy.merge(lines: lines, accounts: by_account(lines, names), person: voided_person(copy[:kind], lines, names),
+        **(export_info || {}))
     end
 
     # One row for each account, both sides shown and never netted, with the lines

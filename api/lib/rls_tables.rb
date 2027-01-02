@@ -9,7 +9,8 @@ module RlsTables
     aire_history_operations aire_history_reviews aire_payroll_calendar_periods
     aire_payroll_cutoff_overrides aire_payroll_entry_acknowledgements
     aire_verified_history_rollout_receipts audit_logs
-    books_account_choices books_accounts books_signed_entries books_signed_entry_events
+    books_account_choices books_accounts books_export_batch_entries books_export_batches books_export_settings
+    books_journal_numbers books_signed_entries books_signed_entry_events
     certified_payroll_certifying_officials certified_payroll_classifications
     certified_payroll_portal_mappings certified_payroll_project_regimes certified_payroll_projects certified_payroll_reports
     certified_payroll_signatures certified_payroll_time_entries

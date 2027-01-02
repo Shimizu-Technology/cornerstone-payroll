@@ -8,6 +8,33 @@ export type Side = 'debit' | 'credit';
 export type Treatment = 'use_account' | 'company_advance' | 'owed_to_lender' | 'reimbursement_claim' | 'new_expense' | 'employer_contribution';
 export type Treatments = Partial<Record<Treatment, AccountType[] | null>>;
 export type EntryKind = 'payday' | 'payroll_void' | 'paycheck_reversal';
+export type QuickBooksEdition = 'quickbooks_online' | 'quickbooks_desktop';
+export type ExportStatus = 'not_exported' | 'downloaded' | 'imported' | 'refused' | 'never_arrived';
+export type ImportOutcome = 'downloaded' | 'imported' | 'refused' | 'never_arrived' | 'not_sent';
+export type StaffImportOutcome = 'downloaded' | 'imported' | 'refused';
+
+export interface LatestExport {
+  batch_id: number;
+  edition: QuickBooksEdition;
+  by: string;
+  at: string;
+  import_status: ImportOutcome;
+  import_note: string | null;
+  import_status_updated_by: string | null;
+  import_status_updated_at: string | null;
+  re_export: boolean;
+}
+
+export interface PriorRevisionExport {
+  signed_entry_id: number;
+  journal_number: string;
+  import_status: ImportOutcome;
+  all_refused?: boolean;
+  by: string;
+  marked_by?: string | null;
+  marked_at?: string | null;
+  at: string;
+}
 
 export interface Payday {
   id: number;
@@ -42,6 +69,8 @@ export interface EntrySummary extends EntryIdentity {
   debit_cents: number | null;
   signed_by: string | null;
   signed_at: string | null;
+  journal_number?: string | null;
+  export_status?: ExportStatus;
 }
 export interface PaydayStatus {
   entries: EntrySummary[];
@@ -70,6 +99,11 @@ export interface BookedCopy extends EntryIdentity {
   debit_cents: number;
   credit_cents: number;
   event: { type: 'withdrawn' | 'exported'; by: string; at: string; reason: string } | null;
+  journal_number?: string | null;
+  export_status?: ExportStatus;
+  export_count?: number;
+  latest_export?: LatestExport | null;
+  seen_token?: string | null;
 }
 export interface BooksEntry extends EntryIdentity {
   date: string;
@@ -128,6 +162,105 @@ export interface AccountChoiceInput {
   new_account?: NewBooksAccount;
   new_expense_account?: NewBooksAccount;
 }
+export interface ExportableEntry extends EntryIdentity {
+  id: number;
+  pay_period_id: number;
+  pay_date: string;
+  start_date: string | null;
+  end_date: string | null;
+  run_type: 'correction' | 'bonus' | null;
+  date: string;
+  debit_cents: number;
+  credit_cents: number;
+  signed_by: string;
+  signed_at: string;
+  person: string | null;
+  journal_number: string | null;
+  export_status: ExportStatus;
+  export_count: number;
+  latest_export: LatestExport | null;
+  seen_token?: string | null;
+  payroll_changed?: boolean;
+  prior_revision_exports?: PriorRevisionExport[];
+  quickbooks_names?: string[];
+  missing_name_warnings?: string[];
+  online_blockers?: string[];
+  desktop_blockers?: string[];
+}
+export interface ExportBatchEntry {
+  id: number;
+  signed_entry_id: number;
+  pay_period_id: number | null;
+  pay_date: string | null;
+  run_type: 'correction' | 'bonus' | null;
+  kind: EntryKind | null;
+  source_id: number | null;
+  date: string | null;
+  person: string | null;
+  withdrawn: boolean;
+  journal_number: string;
+  part_index: number;
+  row_count: number;
+  debit_cents: number;
+  credit_cents: number;
+  re_export: boolean;
+  re_export_reason: string | null;
+  import_status: ImportOutcome;
+  import_note: string | null;
+  import_status_updated_by: string | null;
+  import_status_updated_at: string | null;
+  seen_token?: string | null;
+  can_retry: boolean;
+}
+export interface ExportBatch {
+  id: number;
+  edition: QuickBooksEdition;
+  filename: string;
+  file_count: number;
+  row_count: number;
+  entry_count: number;
+  debit_cents: number;
+  credit_cents: number;
+  file_fingerprint: string;
+  file_fingerprints: { filename: string; sha256: string; rows: number; journal_numbers: string[] }[];
+  downloaded_by: string;
+  downloaded_at: string;
+  entries: ExportBatchEntry[];
+}
+export interface BooksExportsResponse {
+  edition: QuickBooksEdition;
+  can_export: boolean;
+  max_entries_per_export?: number;
+  signed_entries: ExportableEntry[];
+  has_more_entries?: boolean;
+  batches: ExportBatch[];
+  has_more_batches?: boolean;
+}
+export interface ExportEntryRequest {
+  signed_entry_id: number;
+  seen_token: string;
+  confirmed?: boolean;
+}
+export interface ExportDownloadRequest {
+  edition: QuickBooksEdition;
+  entries: ExportEntryRequest[];
+  retry_batch_id?: number;
+}
+export interface WithdrawOptions {
+  seenToken?: string | null;
+  acknowledgeImported?: boolean;
+  acknowledgeExported?: boolean;
+}
+export interface ImportStatusUpdateItem {
+  signed_entry_id: number;
+  status: StaffImportOutcome;
+  note?: string;
+}
+export interface ImportStatusUpdateOptions {
+  markWaitingImported?: boolean;
+  markNeverArrived?: boolean;
+  changeRefused?: boolean;
+}
 
 const base = '/admin/books';
 
@@ -153,8 +286,40 @@ export function booksApi(companyId: number) {
       api.patch<{ account: BooksAccount }>(`${base}/accounts/${account.id}`, { ...input, lock_version: account.lock_version }, { companyId }),
     sign: (id: number, { kind, source_id, fingerprint }: BooksEntry) =>
       api.post<{ status: 'signed' | 'payroll_changed'; message: string | null }>(`${base}/entries/${id}/sign`, { kind, source_id, fingerprint }, { companyId }),
-    withdraw: (id: number, reason: string) =>
-      api.post(`${base}/signed_entries/${id}/withdraw`, { reason }, { companyId }),
+    withdraw: (id: number, reason: string, options: WithdrawOptions = {}) =>
+      api.post(`${base}/signed_entries/${id}/withdraw`, {
+        reason,
+        ...(options.seenToken ? { seen_token: options.seenToken } : {}),
+        ...(options.acknowledgeImported ? { acknowledge_imported: true } : {}),
+        ...(options.acknowledgeExported ? { acknowledge_exported: true } : {}),
+      }, { companyId }),
+    exports: (signal: AbortSignal, cursor?: { beforeBatchId?: number; beforeEntryId?: number }) =>
+      api.get<BooksExportsResponse>(
+        `${base}/exports`,
+        cursor?.beforeBatchId
+          ? { before_batch_id: cursor.beforeBatchId }
+          : cursor?.beforeEntryId
+            ? { before_entry_id: cursor.beforeEntryId }
+            : undefined,
+        { companyId, signal },
+      ),
+    saveEdition: (edition: QuickBooksEdition) =>
+      api.patch<{ edition: QuickBooksEdition }>(`${base}/exports/settings`, { edition }, { companyId }),
+    downloadExport: (input: ExportDownloadRequest) =>
+      api.postBlob(`${base}/exports`, input as unknown as Record<string, unknown>, { companyId }),
+    updateImportStatus: (batchId: number, entries: ImportStatusUpdateItem[], options: ImportStatusUpdateOptions = {}) =>
+      api.post<{ batch: ExportBatch }>(
+        `${base}/exports/${batchId}/import_status`,
+        {
+          ...(options.markNeverArrived
+            ? { mark_never_arrived: true }
+            : options.markWaitingImported
+              ? { mark_waiting_imported: true }
+              : { entries }),
+          ...(options.changeRefused ? { change_refused: true } : {}),
+        },
+        { companyId },
+      ),
   };
 }
 
