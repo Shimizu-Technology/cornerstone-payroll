@@ -35,6 +35,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+load_installed_settings optional
 validate_common_settings
 require_cmd openssl awk grep tr wc mktemp
 detect_engine
@@ -88,15 +89,10 @@ cleanup() {
   rm -rf "$work_dir"
   release_fallback_lock
 }
-on_signal() {
-  local sig="$1"
-  log "ERROR: backup interrupted by SIG${sig}"
-  exit $((128 + $(kill -l "$sig" 2>/dev/null || echo 15)))
-}
 trap cleanup EXIT
-trap 'on_signal INT' INT
-trap 'on_signal TERM' TERM
-trap 'on_signal HUP' HUP
+trap 'self_host_handle_signal backup INT' INT
+trap 'self_host_handle_signal backup TERM' TERM
+trap 'self_host_handle_signal backup HUP' HUP
 
 started="$SECONDS"
 pg_c="$(service_container postgres)"

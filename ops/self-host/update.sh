@@ -47,6 +47,12 @@ load_secrets
 [[ -f "$SELF_HOST_STATE_DIR/installed-commit" ]] ||
   die "no existing install found in $(sh_quote "$SELF_HOST_STATE_DIR") (run install.sh first)"
 
+rb_state_file="$SELF_HOST_STATE_DIR/rollback-in-progress"
+if [[ -f "$rb_state_file" ]]; then
+  print_rollback_marker_guidance "$rb_state_file"
+  die "an unfinished rollback marker exists; finish it with the command printed above"
+fi
+
 in_progress_file="$SELF_HOST_STATE_DIR/update-in-progress"
 if [[ -f "$in_progress_file" ]]; then
   print_update_marker_guidance "$in_progress_file"
@@ -77,7 +83,6 @@ active_backup_dir=""
 active_backup_time=""
 
 LIVE_PHASE="init"
-INTERRUPTED_SIGNAL=""
 stopped_app_containers=()
 
 make_pre_live_next_cmd() {
@@ -120,22 +125,10 @@ run_backup_child() {
   "$SCRIPT_DIR/backup.sh" --cert "$CERT_PATH"
 }
 
-on_signal() {
-  local sig="$1" sig_num=15
-  INTERRUPTED_SIGNAL="$sig"
-  case "$sig" in
-    HUP) sig_num=1 ;;
-    INT) sig_num=2 ;;
-    TERM) sig_num=15 ;;
-  esac
-  log "ERROR: update interrupted by SIG${sig} during phase '${LIVE_PHASE}'"
-  exit $((128 + sig_num))
-}
-
 cleanup() {
   local status=$?
   set +e
-  if ((status == 0)) && [[ "$LIVE_PHASE" != "done" || -n "$INTERRUPTED_SIGNAL" ]]; then
+  if ((status == 0)) && [[ "$LIVE_PHASE" != "done" || -n "${SELF_HOST_INTERRUPTED_SIGNAL:-}" ]]; then
     status=1
   fi
 
@@ -175,9 +168,9 @@ cleanup() {
   release_fallback_lock || true
 }
 trap cleanup EXIT
-trap 'on_signal INT' INT
-trap 'on_signal TERM' TERM
-trap 'on_signal HUP' HUP
+trap 'self_host_handle_signal update INT "$LIVE_PHASE"' INT
+trap 'self_host_handle_signal update TERM "$LIVE_PHASE"' TERM
+trap 'self_host_handle_signal update HUP "$LIVE_PHASE"' HUP
 
 started="$SECONDS"
 
@@ -290,12 +283,22 @@ log "step 4/4: snapshotting previous release, stopping app services, and taking 
 # mutating live state. A failure here (e.g., full disk or bad tag) leaves the
 # old release running and clears the marker.
 set_phase "snapshotting" "$(make_pre_live_next_cmd)"
-"$ENGINE" tag "$SELF_HOST_API_IMAGE" "$previous_image"
+prev_image_id="$("$ENGINE" image inspect -f '{{.Id}}' "$SELF_HOST_API_IMAGE" 9>&-)"
+[[ -n "$prev_image_id" ]] || die "could not inspect image ID of $SELF_HOST_API_IMAGE"
+"$ENGINE" tag "$SELF_HOST_API_IMAGE" "$previous_image" 9>&-
 for surface in staff employee; do
   target="$SELF_HOST_STATE_DIR/web/$surface"
   rm -rf "${target}.prev"
   cp -a "$target" "${target}.prev"
+  printf '%s\n' "$prev_commit" >"${target}.prev/.snapshot-commit"
 done
+prev_meta_tmp="$(mktemp "$SELF_HOST_STATE_DIR/previous-release.env.XXXXXX")"
+{
+  printf "PREV_SNAPSHOT_COMMIT=%q\n" "$prev_commit"
+  printf "PREV_SNAPSHOT_IMAGE_ID=%q\n" "$prev_image_id"
+} >"$prev_meta_tmp"
+chmod 600 "$prev_meta_tmp"
+mv -f "$prev_meta_tmp" "$SELF_HOST_STATE_DIR/previous-release.env"
 
 set_phase "stopping_apps" "$(make_pre_live_next_cmd)"
 for svc in worker employee-api staff-api; do
@@ -364,19 +367,27 @@ wait_until "worker heartbeat (/health/dependencies)" 180 bash -c '
     | grep -q "\"status\":\"ok\""
 ' _ "$SELF_HOST_STATE_DIR" "$SELF_HOST_ROOT_DOMAIN" "$SELF_HOST_HTTPS_PORT"
 
-LIVE_PHASE="done"
-# Record last-update metadata so rollback.sh can also roll back a finished update.
+# Stay in the live phase until last-update.env and installed-commit are saved
+# and the update-in-progress marker is removed, so any failure here still prints
+# rollback guidance.
+last_upd_tmp="$(mktemp "$SELF_HOST_STATE_DIR/last-update.env.XXXXXX")"
 {
   printf "PREV_COMMIT=%q\n" "$prev_commit"
   printf "TARGET_COMMIT=%q\n" "$new_commit"
   printf "BACKUP_DIR=%q\n" "$active_backup_dir"
   printf "BACKUP_CREATED_AT=%q\n" "$active_backup_time"
   printf "COMPLETED_AT=%q\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-} >"$SELF_HOST_STATE_DIR/last-update.env"
-chmod 600 "$SELF_HOST_STATE_DIR/last-update.env"
-printf '%s\n' "$new_commit" >"$SELF_HOST_STATE_DIR/installed-commit"
-chmod 600 "$SELF_HOST_STATE_DIR/installed-commit"
+} >"$last_upd_tmp"
+chmod 600 "$last_upd_tmp"
+mv -f "$last_upd_tmp" "$SELF_HOST_STATE_DIR/last-update.env"
+
+commit_tmp="$(mktemp "$SELF_HOST_STATE_DIR/installed-commit.XXXXXX")"
+printf '%s\n' "$new_commit" >"$commit_tmp"
+chmod 600 "$commit_tmp"
+mv -f "$commit_tmp" "$SELF_HOST_STATE_DIR/installed-commit"
 rm -f "$in_progress_file"
+
+LIVE_PHASE="done"
 
 elapsed=$((SECONDS - started))
 printf '[self-host] update complete in %ss (%s -> %s)\n' "$elapsed" "$prev_commit" "$new_commit"

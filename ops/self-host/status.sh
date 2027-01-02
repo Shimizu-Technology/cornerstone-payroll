@@ -20,16 +20,8 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   exit 0
 fi
 
-# Reuse installed settings if present so status.sh works from a fresh shell.
-if [[ -f "$SELF_HOST_STATE_DIR/install.env" ]]; then
-  # shellcheck disable=SC1090,SC1091
-  source "$SELF_HOST_STATE_DIR/install.env"
-  SELF_HOST_ROOT_DOMAIN="${INSTALLED_ROOT_DOMAIN:-$SELF_HOST_ROOT_DOMAIN}"
-  SELF_HOST_HTTPS_PORT="${INSTALLED_HTTPS_PORT:-$SELF_HOST_HTTPS_PORT}"
-  SELF_HOST_CLERK_MODE="${INSTALLED_CLERK_MODE:-$SELF_HOST_CLERK_MODE}"
-  SELF_HOST_OFFLINE="${INSTALLED_OFFLINE:-$SELF_HOST_OFFLINE}"
-  refresh_origins
-fi
+# Reuse installed settings (and reject mismatched project/settings) if present.
+load_installed_settings optional
 
 validate_common_settings
 require_cmd curl awk grep
@@ -101,6 +93,7 @@ if [[ -f "$SELF_HOST_STATE_DIR/update-in-progress" ]]; then
 fi
 if [[ -f "$SELF_HOST_STATE_DIR/rollback-in-progress" ]]; then
   printf 'WARNING:                       interrupted rollback marker present (%s)\n' "$(sh_quote "$SELF_HOST_STATE_DIR/rollback-in-progress")"
+  print_rollback_marker_guidance "$SELF_HOST_STATE_DIR/rollback-in-progress"
 fi
 
 printf '\n=== Container Memory ===\n'

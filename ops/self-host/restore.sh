@@ -47,6 +47,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+load_installed_settings optional
 validate_common_settings
 require_cmd openssl awk grep tr sed python3 mktemp
 detect_engine

@@ -196,7 +196,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 30 \
   -keyout "$TMP_ROOT/certs/good.key" -out "$TMP_ROOT/certs/good.pem" >/dev/null 2>&1
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 30 \
   -subj "/CN=payroll.cornerstone.localhost" \
-  -addext "subjectAltName=DNS:cornerstone.localhost,DNS:payroll.cornerstone.localhost,DNS:api.cornerstone.localhost,DNS:employee-api.cornerstone.localhost,DNS:harborfinch.cornerstone.localhost" \
+  -addext "subjectAltName=DNS:cornerstone.localhost,DNS:payroll.cornerstone.localhost,DNS:api.cornerstone.localhost,DNS:employee-api.cornerstone.localhost,DNS:harborfinch.cornerstone.localhost,DNS:wildcard-probe-tenant.cornerstone.localhost" \
   -keyout "$TMP_ROOT/certs/nowildcard.key" -out "$TMP_ROOT/certs/nowildcard.pem" >/dev/null 2>&1
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 30 \
   -subj "/CN=*.other.localhost" \
@@ -690,10 +690,13 @@ else
   assert_contains "backup.sh fails on container inspect error" "$err" "failed to inspect running state"
 fi
 
-# 12g. install.sh refuses to generate secrets.env when Postgres volume exists, and refuses checkout commit mismatch.
+# 12g. install.sh refuses to generate secrets.env when Postgres volume exists OR volume query errors, and refuses checkout commit mismatch.
 cat >"$TMP_ROOT/bin/mock-vol-exists" <<'EOF'
 #!/usr/bin/env bash
-if [[ "$1" == "volume" && "$2" == "inspect" ]]; then exit 0; fi
+if [[ "$1" == "volume" && "$2" == "ls" ]]; then
+  echo "practice-install_postgres_data"
+  exit 0
+fi
 exit 0
 EOF
 chmod +x "$TMP_ROOT/bin/mock-vol-exists"
@@ -708,6 +711,29 @@ else
     pass "install.sh did not create secrets.env over existing volume"
   else
     fail "install.sh created secrets.env despite refusal"
+  fi
+fi
+
+cat >"$TMP_ROOT/bin/mock-vol-error" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "volume" && "$2" == "ls" ]]; then
+  echo "engine socket failure" >&2
+  exit 125
+fi
+exit 0
+EOF
+chmod +x "$TMP_ROOT/bin/mock-vol-error"
+mkdir -p "$TMP_ROOT/state/missing-secrets-err"
+if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/mock-vol-error" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+  SELF_HOST_STATE_DIR="$TMP_ROOT/state/missing-secrets-err" SELF_HOST_CLERK_MODE=stub \
+  "$SELF_HOST_DIR/install.sh" --skip-build 2>&1)"; then
+  fail "install.sh should stop when volume ls fails"
+else
+  assert_contains "install.sh fails on engine volume error instead of assuming no volume" "$err" "failed to query container volumes"
+  if [[ ! -f "$TMP_ROOT/state/missing-secrets-err/secrets.env" ]]; then
+    pass "install.sh did not create secrets.env on volume query error"
+  else
+    fail "install.sh created secrets.env despite volume query error"
   fi
 fi
 
@@ -754,11 +780,31 @@ fi
 
 echo "abc123" >"$TMP_ROOT/state/backup-test/installed-commit"
 cat >"$TMP_ROOT/state/backup-test/install.env" <<'EOF'
+INSTALLED_PROJECT_NAME=practice-install
 INSTALLED_ROOT_DOMAIN=cornerstone.localhost
 INSTALLED_HTTPS_PORT=60000
 INSTALLED_CLERK_MODE=stub
 INSTALLED_OFFLINE=false
 EOF
+
+# Every script refuses mismatched COMPOSE_PROJECT_NAME against install.env.
+for script_args in \
+  "install.sh --skip-build" \
+  "backup.sh --cert $TMP_ROOT/state/backup-test/certs/backup-recipient.pem" \
+  "restore.sh --backup $TMP_ROOT/bad-backup --key $TMP_ROOT/offline-keys/backup-private-key.pem" \
+  "update.sh --cert $TMP_ROOT/state/backup-test/certs/backup-recipient.pem" \
+  "rollback.sh --key $TMP_ROOT/offline-keys/backup-private-key.pem" \
+  "status.sh"; do
+  # shellcheck disable=SC2086
+  if err="$(COMPOSE_PROJECT_NAME=other-proj SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/backup-test" \
+    "$SELF_HOST_DIR"/$script_args 2>&1)"; then
+    fail "${script_args%% *} should refuse mismatched COMPOSE_PROJECT_NAME"
+  else
+    assert_contains "${script_args%% *} refuses mismatched COMPOSE_PROJECT_NAME" "$err" "differs from installed project (practice-install)"
+  fi
+done
 
 if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
   SELF_HOST_STATE_DIR="$TMP_ROOT/state/backup-test" SELF_HOST_HTTPS_PORT=58400 \
@@ -790,7 +836,7 @@ else
   assert_contains "install.sh prints marker next_command" "$err" "rollback.sh --key /path/to/key.pem --yes-lose-changes-since 20270103T000000Z"
 fi
 
-# 14. rollback.sh confirmation gate & wrong-key refusal (without modifying anything).
+# 14. rollback.sh pre-live refusal, leftover rollback mismatch, snapshot verification, confirmation gate, wrong-key refusal.
 if [[ "$openssl_ver" =~ ^OpenSSL\ [3-9]\. ]]; then
   mkdir -p "$TMP_ROOT/state/rb-test/web/staff.prev" "$TMP_ROOT/state/rb-test/web/employee.prev"
   cp "$TMP_ROOT/state/backup-test/secrets.env" "$TMP_ROOT/state/rb-test/secrets.env"
@@ -804,12 +850,67 @@ if [[ "$openssl_ver" =~ ^OpenSSL\ [3-9]\. ]]; then
 }
 EOF
   head_sha="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  printf '%s\n' "$head_sha" >"$TMP_ROOT/state/rb-test/web/staff.prev/.snapshot-commit"
+  printf '%s\n' "$head_sha" >"$TMP_ROOT/state/rb-test/web/employee.prev/.snapshot-commit"
+  cat >"$TMP_ROOT/state/rb-test/previous-release.env" <<EOF
+PREV_SNAPSHOT_COMMIT=${head_sha}
+PREV_SNAPSHOT_IMAGE_ID=sha256:previmgid123
+EOF
   cat >"$TMP_ROOT/state/rb-test/last-update.env" <<EOF
 PREV_COMMIT=${head_sha}
 TARGET_COMMIT=${head_sha}
 BACKUP_DIR=$(sh_quote "$TMP_ROOT/valid-cms-backup")
 BACKUP_CREATED_AT=20270103T010203Z
 EOF
+
+  # Pre-live update-in-progress phase refused by rollback.sh with marker's own command.
+  write_update_marker "$TMP_ROOT/state/rb-test/update-in-progress" \
+    "building" "2027-01-03T00:00:00Z" "$head_sha" "$head_sha" "$TMP_ROOT/valid-cms-backup" "20270103T010203Z" \
+    "git checkout $head_sha && rm -f marker && ops/self-host/install.sh --skip-build"
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" \
+    "$SELF_HOST_DIR/rollback.sh" --key "$TMP_ROOT/offline-keys/backup-private-key.pem" \
+    --yes-lose-changes-since 20270103T010203Z 2>&1)"; then
+    fail "rollback.sh should refuse pre-live update phase"
+  else
+    assert_contains "rollback.sh refuses pre-live update phase" "$err" "stopped in pre-live phase 'building'"
+    assert_contains "rollback.sh prints pre-live marker next_command" "$err" "ops/self-host/install.sh --skip-build"
+  fi
+  rm -f "$TMP_ROOT/state/rb-test/update-in-progress"
+
+  # Leftover rollback-in-progress for backup A refuses rollback to backup B (and blocks install.sh/update.sh).
+  cat >"$TMP_ROOT/state/rb-test/rollback-in-progress" <<EOF
+KEPT_DB=cornerstone_payroll_before_rollback_20270101000000
+KEPT_STORAGE_VOL=practice-install_storage_before_rollback_20270101000000
+KEPT_STORAGE_COPIED=true
+PREV_COMMIT=${head_sha}
+BACKUP_DIR=/nonexistent/backup-A
+BACKUP_CREATED_AT=20270101T000000Z
+EOF
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" \
+    "$SELF_HOST_DIR/rollback.sh" --key "$TMP_ROOT/offline-keys/backup-private-key.pem" \
+    --yes-lose-changes-since 20270103T010203Z 2>&1)"; then
+    fail "rollback.sh should refuse mismatched leftover rollback-in-progress"
+  else
+    assert_contains "rollback.sh refuses mismatched leftover rollback-in-progress" "$err" "unfinished rollback for /nonexistent/backup-A"
+  fi
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" SELF_HOST_CLERK_MODE=stub \
+    "$SELF_HOST_DIR/install.sh" --skip-build 2>&1)"; then
+    fail "install.sh should refuse while rollback-in-progress exists"
+  else
+    assert_contains "install.sh refuses while rollback-in-progress exists" "$err" "unfinished rollback marker exists"
+  fi
+  echo "$head_sha" >"$TMP_ROOT/state/rb-test/installed-commit"
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" \
+    "$SELF_HOST_DIR/update.sh" --cert "$TMP_ROOT/state/backup-test/certs/backup-recipient.pem" 2>&1)"; then
+    fail "update.sh should refuse while rollback-in-progress exists"
+  else
+    assert_contains "update.sh refuses while rollback-in-progress exists" "$err" "unfinished rollback marker exists"
+  fi
+  rm -f "$TMP_ROOT/state/rb-test/rollback-in-progress"
 
   # Refuses without --yes-lose-changes-since.
   if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/fake-engine" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
@@ -821,19 +922,42 @@ EOF
     assert_contains "rollback.sh prints required confirmation flag" "$err" "--yes-lose-changes-since 20270103T010203Z"
   fi
 
+  # Refuses mismatched :previous image ID before decrypting or mutating anything.
+  cat >"$TMP_ROOT/bin/mock-rb-badimg" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  image)
+    if [[ "$2" == "inspect" ]]; then echo "sha256:WRONG_ID"; fi
+    exit 0
+    ;;
+  stop|exec|volume) echo "UNEXPECTED_MUTATION:$*" >&2; exit 99 ;;
+esac
+EOF
+  chmod +x "$TMP_ROOT/bin/mock-rb-badimg"
+  if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/mock-rb-badimg" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
+    SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" \
+    "$SELF_HOST_DIR/rollback.sh" --key "$TMP_ROOT/offline-keys/backup-private-key.pem" \
+    --yes-lose-changes-since 20270103T010203Z 2>&1)"; then
+    fail "rollback.sh should refuse mismatched :previous image ID"
+  else
+    assert_contains "rollback.sh refuses mismatched :previous image ID" "$err" "does not match recorded snapshot ID"
+    assert_not_contains "rollback.sh did not mutate on bad image ID" "$err" "UNEXPECTED_MUTATION"
+  fi
+
   # Refuses wrong private key before stopping containers or modifying DB.
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=wrong-key" \
     -keyout "$TMP_ROOT/wrong-private.pem" -out "$TMP_ROOT/wrong-pub.pem" >/dev/null 2>&1
   cat >"$TMP_ROOT/bin/mock-rb-keycheck" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  image) exit 0 ;;
+  image)
+    if [[ "$2" == "inspect" ]]; then echo "sha256:previmgid123"; fi
+    exit 0
+    ;;
   stop|exec|volume) echo "UNEXPECTED_MUTATION:$*" >&2; exit 99 ;;
 esac
 EOF
   chmod +x "$TMP_ROOT/bin/mock-rb-keycheck"
-  # Use a clean git dir via a worktree? Wait: in a dirty repo rollback.sh checks git status before key decrypt;
-  # verify either wrong key or clean-tree refusal never mutates containers/DB.
   if err="$(SELF_HOST_ENGINE="$TMP_ROOT/bin/mock-rb-keycheck" SELF_HOST_COMPOSE="$TMP_ROOT/bin/fake-engine" \
     SELF_HOST_STATE_DIR="$TMP_ROOT/state/rb-test" \
     "$SELF_HOST_DIR/rollback.sh" --key "$TMP_ROOT/wrong-private.pem" \
@@ -849,30 +973,40 @@ fi
 update_src="$(cat "$SELF_HOST_DIR/update.sh")"
 assert_contains "update.sh delegates rollback to rollback.sh" "$update_src" 'ops/self-host/rollback.sh'
 assert_contains "update.sh takes post-stop final backup" "$update_src" 'set_phase "final_backup"'
-assert_contains "update.sh traps INT, TERM, and HUP" "$update_src" "trap 'on_signal TERM' TERM"
+assert_contains "update.sh traps INT, TERM, and HUP with shared handler" "$update_src" 'self_host_handle_signal update TERM'
 # shellcheck disable=SC2016
 assert_contains "update.sh records container before stopping" "$update_src" 'stopped_app_containers+=("$cid")'
+done_line="$(grep -n '^LIVE_PHASE="done"$' "$SELF_HOST_DIR/update.sh" | head -n 1 | cut -d: -f1)"
+# shellcheck disable=SC2016
+rm_marker_line="$(grep -n 'rm -f "\$in_progress_file"' "$SELF_HOST_DIR/update.sh" | tail -n 1 | cut -d: -f1)"
+if [[ -n "$done_line" && -n "$rm_marker_line" ]] && (( done_line > rm_marker_line )); then
+  pass "update.sh stays in live phase until facts are saved and marker is removed"
+else
+  fail "update.sh marked LIVE_PHASE=done before saving facts and removing marker"
+fi
 
-# 16. Signal handler turns TERM and HUP into non-zero exit status (works on bash 3.2 and Linux bash).
+# 16. Real self_host_handle_signal from common.sh turns TERM and HUP into non-zero exit status.
 for sig in TERM HUP; do
-  if python3 -I - "$sig" <<'PY' >"$TMP_ROOT/sig-$sig.out" 2>&1
+  if python3 -I - "$sig" "$SELF_HOST_DIR/common.sh" <<'PY' >"$TMP_ROOT/sig-$sig.out" 2>&1
 import os, signal, sys
-sig = sys.argv[1]
+sig, common_path = sys.argv[1], sys.argv[2]
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
 script = (
     'set -euo pipefail; '
-    'on_sig() { local s="$1" n=15; [[ "$s" == "HUP" ]] && n=1; exit $((128 + n)); }; '
-    'trap "on_sig TERM" TERM; trap "on_sig HUP" HUP; '
+    'source "$1"; '
+    'trap "self_host_handle_signal test-update TERM building" TERM; '
+    'trap "self_host_handle_signal test-update HUP building" HUP; '
     'trap \'st=$?; echo EXIT_STATUS=$st\' EXIT; '
     f'kill -s {sig} $$'
 )
-os.execvp("bash", ["bash", "-c", script])
+os.execvp("bash", ["bash", "-c", script, "_", common_path])
 PY
   then
-    fail "signal $sig should exit non-zero"
+    fail "real signal handler for $sig should exit non-zero"
   else
-    assert_not_contains "EXIT trap after SIG$sig never gets status 0" "$(cat "$TMP_ROOT/sig-$sig.out")" "EXIT_STATUS=0"
+    assert_not_contains "EXIT trap after real SIG$sig handler never gets status 0" "$(cat "$TMP_ROOT/sig-$sig.out")" "EXIT_STATUS=0"
+    assert_contains "real SIG$sig handler logs interrupted phase" "$(cat "$TMP_ROOT/sig-$sig.out")" "interrupted by SIG$sig during phase 'building'"
   fi
 done
 

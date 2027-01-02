@@ -12,7 +12,12 @@ API_DIR="$REPO_ROOT/api"
 WEB_DIR="$REPO_ROOT/web"
 
 # Capture explicit caller overrides before applying defaults so install.sh,
-# update.sh, rollback.sh, and status.sh can reuse install.env accurately.
+# update.sh, rollback.sh, backup.sh, restore.sh, and status.sh can reuse
+# install.env accurately and reject mismatched project names.
+# shellcheck disable=SC2034
+CALLER_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-}"
+# shellcheck disable=SC2034
+CALLER_API_IMAGE="${SELF_HOST_API_IMAGE:-}"
 # shellcheck disable=SC2034
 CALLER_ROOT_DOMAIN="${SELF_HOST_ROOT_DOMAIN:-}"
 # shellcheck disable=SC2034
@@ -118,24 +123,22 @@ validate_common_settings() {
   refresh_origins
 }
 
-# Validate a PEM X.509 certificate for remaining validity (>=24h), SAN coverage
-# of the root, staff, API, employee-API, demo tenant, and wildcard tenant hosts,
-# and optional matching private key.
+# Validate a PEM X.509 certificate for remaining validity (>=24h), direct SAN
+# entries for both <root_domain> and *.<root_domain>, and optional matching key.
 validate_tls_cert() {
   local cert_file="$1" root_domain="$2" key_file="${3:-}"
   [[ -f "$cert_file" ]] || return 1
   openssl x509 -in "$cert_file" -noout -checkend 86400 >/dev/null 2>&1 || return 1
-  local host out
-  for host in \
-    "$root_domain" \
-    "payroll.${root_domain}" \
-    "api.${root_domain}" \
-    "employee-api.${root_domain}" \
-    "harborfinch.${root_domain}" \
-    "wildcard-probe-tenant.${root_domain}"; do
-    out="$(openssl x509 -in "$cert_file" -noout -checkhost "$host" 2>/dev/null)" || return 1
-    grep -Fq "Hostname ${host} does match certificate" <<<"$out" || return 1
-  done
+  local san_text
+  san_text="$(openssl x509 -in "$cert_file" -noout -ext subjectAltName 2>/dev/null)" || return 1
+  python3 -I - "$root_domain" "$san_text" <<'PY' || return 1
+import re, sys
+root = sys.argv[1].lower()
+san = sys.argv[2]
+dns_names = {m.group(1).lower() for m in re.finditer(r'\bDNS:([^,\s]+)', san)}
+if root not in dns_names or f"*.{root}" not in dns_names:
+    sys.exit(1)
+PY
   if [[ -n "$key_file" ]]; then
     [[ -f "$key_file" ]] || return 1
     local cert_pub key_pub
@@ -248,20 +251,43 @@ release_fallback_lock() {
   fi
 }
 
+# Shared INT/TERM/HUP handler turning signals into a non-zero exit status on
+# both bash 3.2 and Linux bash so EXIT traps never see status 0 after a signal.
+# shellcheck disable=SC2034
+SELF_HOST_INTERRUPTED_SIGNAL=""
+self_host_handle_signal() {
+  local label="$1" sig="$2" phase="${3:-}" sig_num=15
+  # shellcheck disable=SC2034
+  SELF_HOST_INTERRUPTED_SIGNAL="$sig"
+  case "$sig" in
+    HUP) sig_num=1 ;;
+    INT) sig_num=2 ;;
+    TERM) sig_num=15 ;;
+  esac
+  if [[ -n "$phase" ]]; then
+    log "ERROR: ${label} interrupted by SIG${sig} during phase '${phase}'"
+  else
+    log "ERROR: ${label} interrupted by SIG${sig}"
+  fi
+  exit $((128 + sig_num))
+}
+
 # Load persisted settings from install.env (falling back to env/common.env and
 # clerk-mode). Mode "strict" (update/rollback) refuses any conflicting caller
 # override. Mode "install" reuses saved settings when unset and allows an
-# explicit SELF_HOST_OFFLINE change on rerun.
+# explicit SELF_HOST_OFFLINE change on rerun. Mode "optional" (backup/restore/
+# status) enforces installed project/settings whenever install.env exists.
 load_installed_settings() {
   local mode="${1:-strict}"
   local install_env="$SELF_HOST_STATE_DIR/install.env"
   local common_env="$SELF_HOST_STATE_DIR/env/common.env"
-  local inst_domain="" inst_port="" inst_mode="" inst_offline="false"
+  local inst_project="" inst_domain="" inst_port="" inst_mode="" inst_offline="false"
   local inst_mfa_id="" inst_mfa_ref=""
 
   if [[ -f "$install_env" ]]; then
     # shellcheck disable=SC1090,SC1091
     source "$install_env"
+    inst_project="${INSTALLED_PROJECT_NAME:-}"
     inst_domain="${INSTALLED_ROOT_DOMAIN:-}"
     inst_port="${INSTALLED_HTTPS_PORT:-}"
     inst_mode="${INSTALLED_CLERK_MODE:-}"
@@ -285,6 +311,19 @@ load_installed_settings() {
     inst_mfa_ref="$(awk -F= '$1=="CLERK_MFA_EVIDENCE_REF"{print $2; exit}' "$common_env")"
   fi
 
+  if [[ -n "$inst_project" ]]; then
+    if [[ -n "$CALLER_PROJECT_NAME" && "$CALLER_PROJECT_NAME" != "$inst_project" ]]; then
+      die "COMPOSE_PROJECT_NAME ($CALLER_PROJECT_NAME) differs from installed project ($inst_project) in $(sh_quote "$SELF_HOST_STATE_DIR")"
+    fi
+    COMPOSE_PROJECT_NAME="$inst_project"
+    if [[ -z "$CALLER_API_IMAGE" ]]; then
+      SELF_HOST_API_IMAGE="${COMPOSE_PROJECT_NAME}-api:current"
+    fi
+  fi
+
+  if [[ "$mode" == "optional" && -z "$inst_domain" && -z "$inst_port" && -z "$inst_mode" ]]; then
+    return 0
+  fi
   if [[ "$mode" == "install" && -z "$inst_domain" && -z "$inst_port" && -z "$inst_mode" ]]; then
     return 0
   fi
@@ -369,6 +408,31 @@ print_update_marker_guidance() {
 EOF
 }
 
+print_rollback_marker_guidance() {
+  local rb_file="$1"
+  local KEPT_DB="" KEPT_STORAGE_VOL="" PREV_COMMIT="" BACKUP_DIR="" BACKUP_CREATED_AT=""
+  # shellcheck disable=SC1090,SC1091
+  source "$rb_file" 2>/dev/null || true
+  local cmd
+  cmd="$(printf 'COMPOSE_PROJECT_NAME=%s SELF_HOST_STATE_DIR=%s ops/self-host/rollback.sh --key /path/to/backup-private-key.pem --yes-lose-changes-since %s' \
+    "$(sh_quote "$COMPOSE_PROJECT_NAME")" \
+    "$(sh_quote "$SELF_HOST_STATE_DIR")" \
+    "$(sh_quote "${BACKUP_CREATED_AT:-<backup_time>}")")"
+  if [[ -n "$BACKUP_DIR" ]]; then
+    cmd+=" --backup $(sh_quote "$BACKUP_DIR")"
+  fi
+  cat >&2 <<EOF
+[self-host] Unfinished rollback marker found: $(sh_quote "$rb_file")
+  previous_commit:     ${PREV_COMMIT:-unknown}
+  backup_dir:          ${BACKUP_DIR:-unknown}
+  backup_time:         ${BACKUP_CREATED_AT:-unknown}
+  kept_database:       ${KEPT_DB:-not yet renamed}
+  kept_storage_volume: ${KEPT_STORAGE_VOL:-not yet copied}
+  finish_command:
+    ${cmd}
+EOF
+}
+
 compose() {
   local files=(-f "$SELF_HOST_DIR/compose.yml")
   if [[ "$SELF_HOST_OFFLINE" == "true" ]]; then
@@ -424,6 +488,17 @@ container_running() {
 volume_name() {
   local logical="$1"
   printf '%s_%s\n' "$COMPOSE_PROJECT_NAME" "$logical"
+}
+
+# Strict volume existence check: distinguishes "volume does not exist" (returns 1)
+# from "container engine error" (dies immediately so install.sh/rollback.sh never
+# treat an engine error as "no volume").
+volume_exists_strict() {
+  local target_vol="$1" vols
+  if ! vols="$("$ENGINE" volume ls --format '{{.Name}}' 9>&-)"; then
+    die "failed to query container volumes from $ENGINE while checking '$target_vol'"
+  fi
+  grep -qxF "$target_vol" <<<"$vols"
 }
 
 load_secrets() {

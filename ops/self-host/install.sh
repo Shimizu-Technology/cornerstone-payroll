@@ -54,6 +54,11 @@ validate_common_settings
 require_cmd openssl curl awk grep sed tr head wc python3
 detect_engine
 
+if [[ -f "$SELF_HOST_STATE_DIR/rollback-in-progress" ]]; then
+  print_rollback_marker_guidance "$SELF_HOST_STATE_DIR/rollback-in-progress"
+  die "refusing to run install.sh while an unfinished rollback marker exists; finish it with the command printed above"
+fi
+
 if [[ -f "$SELF_HOST_STATE_DIR/update-in-progress" ]]; then
   print_update_marker_guidance "$SELF_HOST_STATE_DIR/update-in-progress"
   die "refusing to run install.sh while an interrupted update marker exists; follow the next_command printed above"
@@ -149,9 +154,9 @@ ensure_secrets() {
     local pg_vol st_vol existing_reason=""
     pg_vol="$(volume_name postgres_data)"
     st_vol="$(volume_name storage_data)"
-    if "$ENGINE" volume inspect "$pg_vol" >/dev/null 2>&1; then
+    if volume_exists_strict "$pg_vol"; then
       existing_reason="existing Postgres volume '$pg_vol'"
-    elif "$ENGINE" volume inspect "$st_vol" >/dev/null 2>&1; then
+    elif volume_exists_strict "$st_vol"; then
       existing_reason="existing storage volume '$st_vol'"
     elif [[ -f "$SELF_HOST_STATE_DIR/installed-commit" || -f "$SELF_HOST_STATE_DIR/bootstrapped" ]]; then
       existing_reason="existing install markers in $(sh_quote "$SELF_HOST_STATE_DIR")"
@@ -357,6 +362,7 @@ write_env_files() {
   # rollback.sh, and status.sh reuse the exact domain, port, mode, offline,
   # and MFA settings across shells.
   {
+    printf "INSTALLED_PROJECT_NAME=%q\n" "$COMPOSE_PROJECT_NAME"
     printf "INSTALLED_ROOT_DOMAIN=%q\n" "$SELF_HOST_ROOT_DOMAIN"
     printf "INSTALLED_HTTPS_PORT=%q\n" "$SELF_HOST_HTTPS_PORT"
     printf "INSTALLED_CLERK_MODE=%q\n" "$SELF_HOST_CLERK_MODE"

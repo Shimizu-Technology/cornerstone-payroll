@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Roll back a failed, interrupted, or completed self-host update cleanly:
-#   1. Reads rollback metadata from update-in-progress or last-update.env.
+# Roll back an interrupted live update or a completed self-host update:
+#   1. Reads rollback metadata from update-in-progress (live phases only) or
+#      last-update.env; refuses pre-live phases and refuses mismatched leftover
+#      rollback-in-progress markers without modifying anything.
 #   2. Explains in plain words what will be lost and requires exact
-#      --yes-lose-changes-since <backup_time> confirmation before changing anything.
-#   3. Proves the operator's private key opens BOTH encrypted backup archives
-#      and SHA-256 digests match manifest.json BEFORE stopping any container or
-#      changing any database/volume.
-#   4. Stops the 3 app containers (keeping nginx/postgres/redis up), preserves
-#      the current database by renaming it (<db>_before_rollback_<time>) and
-#      copies current stored files to a kept volume (never deleting either).
-#   5. Checks out the previous commit, restores the backup into the empty DB and
-#      storage volume (verifying counts and EncryptedDataReadiness), restores
-#      the previous API image and web bundles, starts apps, and checks health.
+#      --yes-lose-changes-since <backup_time> confirmation.
+#   3. Proves the previous image/web snapshot matches the commit being restored,
+#      SHA-256 digests match, and the private key opens BOTH encrypted archives
+#      BEFORE changing anything.
+#   4. Starts nginx, postgres, and redis (recovering even after a power cut),
+#      stops the 3 app containers, writes kept names before renaming/copying,
+#      verifies BOTH kept copies exist right before any drop or clear, checks
+#      out the previous commit, restores + verifies counts & encryption,
+#      restores image/web, checks health, and only then removes markers and
+#      last-update.env.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,7 +57,9 @@ validate_common_settings
 in_progress_file="$SELF_HOST_STATE_DIR/update-in-progress"
 last_update_file="$SELF_HOST_STATE_DIR/last-update.env"
 rb_state_file="$SELF_HOST_STATE_DIR/rollback-in-progress"
+prev_release_file="$SELF_HOST_STATE_DIR/previous-release.env"
 
+PHASE=""
 PREV_COMMIT=""
 TARGET_COMMIT=""
 BACKUP_DIR=""
@@ -64,6 +68,13 @@ BACKUP_CREATED_AT=""
 if [[ -f "$in_progress_file" ]]; then
   # shellcheck disable=SC1090,SC1091
   source "$in_progress_file"
+  case "${PHASE:-}" in
+    migrating_live|swapped_web|starting_apps) ;;
+    *)
+      print_update_marker_guidance "$in_progress_file"
+      die "update stopped in pre-live phase '${PHASE:-unknown}' before live migrations ran; do not use rollback.sh — run the marker's own next_command printed above"
+      ;;
+  esac
 elif [[ -f "$last_update_file" ]]; then
   # shellcheck disable=SC1090,SC1091
   source "$last_update_file"
@@ -80,6 +91,9 @@ fi
 [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]] ||
   die "cannot roll back: backup directory not found: $(sh_quote "${BACKUP_DIR:-<empty>}")"
 
+canonical_backup_dir="$(cd "$BACKUP_DIR" && pwd -P)"
+BACKUP_DIR="$canonical_backup_dir"
+
 manifest="$BACKUP_DIR/manifest.json"
 db_cms="$BACKUP_DIR/database.dump.cms"
 files_cms="$BACKUP_DIR/storage.tar.gz.cms"
@@ -89,7 +103,44 @@ files_cms="$BACKUP_DIR/storage.tar.gz.cms"
 backup_time="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at"])' "$manifest")"
 [[ -n "$backup_time" ]] || die "backup manifest $(sh_quote "$manifest") has no created_at timestamp"
 
-# 1. Explicit data-loss confirmation BEFORE touching anything.
+# 1. Check any leftover rollback-in-progress file BEFORE touching anything.
+# Only take kept copy names from it when its backup folder, timestamp, AND commit
+# match this run exactly; otherwise refuse and show which rollback was left unfinished.
+KEPT_DB=""
+KEPT_STORAGE_VOL=""
+KEPT_STORAGE_COPIED="false"
+
+load_rb_state_check() {
+  local file="$1"
+  local KEPT_DB="" KEPT_STORAGE_VOL="" KEPT_STORAGE_COPIED="false"
+  local PREV_COMMIT="" BACKUP_DIR="" BACKUP_CREATED_AT=""
+  # shellcheck disable=SC1090,SC1091
+  source "$file"
+  rb_check_kept_db="$KEPT_DB"
+  rb_check_kept_vol="$KEPT_STORAGE_VOL"
+  rb_check_copied="$KEPT_STORAGE_COPIED"
+  rb_check_commit="$PREV_COMMIT"
+  rb_check_dir="$BACKUP_DIR"
+  rb_check_time="$BACKUP_CREATED_AT"
+}
+
+if [[ -f "$rb_state_file" ]]; then
+  rb_check_kept_db="" rb_check_kept_vol="" rb_check_copied="false"
+  rb_check_commit="" rb_check_dir="" rb_check_time=""
+  load_rb_state_check "$rb_state_file"
+  if [[ -d "$rb_check_dir" ]]; then
+    rb_check_dir="$(cd "$rb_check_dir" && pwd -P)"
+  fi
+  if [[ "$rb_check_dir" != "$BACKUP_DIR" || "$rb_check_time" != "$backup_time" || "$rb_check_commit" != "$PREV_COMMIT" ]]; then
+    print_rollback_marker_guidance "$rb_state_file"
+    die "refusing to roll back to $(sh_quote "$BACKUP_DIR") (${backup_time}, commit ${PREV_COMMIT}) while an unfinished rollback for $(sh_quote "$rb_check_dir") (${rb_check_time}, commit ${rb_check_commit}) is recorded in $(sh_quote "$rb_state_file")"
+  fi
+  KEPT_DB="$rb_check_kept_db"
+  KEPT_STORAGE_VOL="$rb_check_kept_vol"
+  KEPT_STORAGE_COPIED="$rb_check_copied"
+fi
+
+# 2. Explicit data-loss confirmation BEFORE touching anything.
 if [[ "$CONFIRM_SINCE" != "$backup_time" ]]; then
   cat >&2 <<EOF
 [self-host] Refusing to roll back without explicit confirmation.
@@ -106,13 +157,34 @@ fi
 [[ -n "$KEY_PATH" && -f "$KEY_PATH" ]] ||
   die "missing or unreadable --key private key file: $(sh_quote "${KEY_PATH:-<empty>}")"
 
+# 3. Verify :previous image ID and web/*.prev snapshots match PREV_COMMIT BEFORE touching anything.
 previous_image="${COMPOSE_PROJECT_NAME}-api:previous"
 "$ENGINE" image exists "$previous_image" >/dev/null 2>&1 ||
   die "previous API image '$previous_image' not found; cannot roll back image"
 [[ -d "$SELF_HOST_STATE_DIR/web/staff.prev" && -d "$SELF_HOST_STATE_DIR/web/employee.prev" ]] ||
   die "previous web bundle snapshots (web/staff.prev and web/employee.prev) not found in $(sh_quote "$SELF_HOST_STATE_DIR")"
+[[ -f "$prev_release_file" ]] ||
+  die "missing $(sh_quote "$prev_release_file"); cannot verify that '$previous_image' and web/*.prev belong to commit ${PREV_COMMIT}"
 
-# 2. Prove SHA-256 checksums match AND the private key opens BOTH archives BEFORE changing anything.
+PREV_SNAPSHOT_COMMIT=""
+PREV_SNAPSHOT_IMAGE_ID=""
+# shellcheck disable=SC1090,SC1091
+source "$prev_release_file"
+[[ "$PREV_SNAPSHOT_COMMIT" == "$PREV_COMMIT" ]] ||
+  die "saved snapshot commit (${PREV_SNAPSHOT_COMMIT:-empty}) in $(sh_quote "$prev_release_file") does not match target rollback commit (${PREV_COMMIT}); refusing"
+actual_prev_image_id="$("$ENGINE" image inspect -f '{{.Id}}' "$previous_image" 9>&-)"
+[[ -n "$PREV_SNAPSHOT_IMAGE_ID" && "$actual_prev_image_id" == "$PREV_SNAPSHOT_IMAGE_ID" ]] ||
+  die "image '$previous_image' ID (${actual_prev_image_id:-unknown}) does not match recorded snapshot ID (${PREV_SNAPSHOT_IMAGE_ID:-empty}) for commit ${PREV_COMMIT}; refusing"
+for surface in staff employee; do
+  snap_file="$SELF_HOST_STATE_DIR/web/${surface}.prev/.snapshot-commit"
+  [[ -f "$snap_file" ]] ||
+    die "missing $(sh_quote "$snap_file"); cannot verify web/${surface}.prev matches commit ${PREV_COMMIT}"
+  snap_commit="$(tr -d '[:space:]' <"$snap_file")"
+  [[ "$snap_commit" == "$PREV_COMMIT" ]] ||
+    die "web/${surface}.prev belongs to commit ${snap_commit}, not target rollback commit ${PREV_COMMIT}; refusing"
+done
+
+# 4. Prove SHA-256 checksums match AND the private key opens BOTH archives BEFORE changing anything.
 log "pre-flight: verifying backup checksums and proving private key opens both archives"
 expected_db_sha="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["database_archive"]["sha256"])' "$manifest")"
 actual_db_sha="$(openssl dgst -sha256 -r "$db_cms" | awk '{print $1}')"
@@ -130,7 +202,7 @@ fi
 if ! openssl cms -decrypt -binary -inform DER -in "$files_cms" -inkey "$KEY_PATH" >/dev/null 2>&1; then
   die "private key $(sh_quote "$KEY_PATH") cannot decrypt $(sh_quote "$files_cms"); nothing was modified"
 fi
-log "pre-flight passed: key decrypts both archives and checksums match"
+log "pre-flight passed: snapshots, checksums, and private key verified"
 
 # Check git commit availability and clean tree BEFORE modifying anything.
 git -C "$REPO_ROOT" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null ||
@@ -139,17 +211,9 @@ if [[ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]]; then
   die "git working tree $(sh_quote "$REPO_ROOT") has uncommitted changes; commit or stash them before rolling back"
 fi
 
-# Load any kept-copy names recorded by a previous interrupted rollback attempt.
-KEPT_DB=""
-KEPT_STORAGE_VOL=""
-if [[ -f "$rb_state_file" ]]; then
-  # shellcheck disable=SC1090,SC1091
-  source "$rb_state_file"
-fi
-
 rb_stamp="$(date -u +%Y%m%d%H%M%S)"
-pg_c="$(service_container postgres)"
 storage_vol="$(volume_name storage_data)"
+pg_c=""
 RB_DONE=false
 
 save_rb_state() {
@@ -158,12 +222,27 @@ save_rb_state() {
   {
     printf "KEPT_DB=%q\n" "$KEPT_DB"
     printf "KEPT_STORAGE_VOL=%q\n" "$KEPT_STORAGE_VOL"
+    printf "KEPT_STORAGE_COPIED=%q\n" "$KEPT_STORAGE_COPIED"
     printf "PREV_COMMIT=%q\n" "$PREV_COMMIT"
     printf "BACKUP_DIR=%q\n" "$BACKUP_DIR"
     printf "BACKUP_CREATED_AT=%q\n" "$backup_time"
   } >"$tmp"
   chmod 600 "$tmp"
   mv -f "$tmp" "$rb_state_file"
+}
+
+# Single mandatory safety gate called right before ANY drop of $DB_NAME or clear of $storage_vol.
+require_kept_copies_exist() {
+  [[ -n "$KEPT_DB" ]] || die "refusing to modify active data: kept database name is unset"
+  [[ -n "$KEPT_STORAGE_VOL" ]] || die "refusing to modify active data: kept storage volume name is unset"
+  local kept_db_ok
+  kept_db_ok="$(pg_exec_super -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$KEPT_DB'" | tr -d '[:space:]')"
+  [[ "$kept_db_ok" == "1" ]] ||
+    die "refusing to drop/clear active data: kept database '$KEPT_DB' does not exist"
+  volume_exists_strict "$KEPT_STORAGE_VOL" ||
+    die "refusing to drop/clear active data: kept storage volume '$KEPT_STORAGE_VOL' does not exist"
+  [[ "$KEPT_STORAGE_COPIED" == "true" ]] ||
+    die "refusing to drop/clear active data: kept storage volume '$KEPT_STORAGE_VOL' copy is not marked complete"
 }
 
 print_kept_copies() {
@@ -189,6 +268,9 @@ EOF
 on_exit() {
   local status=$?
   set +e
+  if ((status == 0)) && [[ "$RB_DONE" != true || -n "${SELF_HOST_INTERRUPTED_SIGNAL:-}" ]]; then
+    status=1
+  fi
   if ((status != 0)) && [[ "$RB_DONE" != true ]]; then
     cat >&2 <<EOF
 [self-host] ERROR: rollback did not complete. Your kept copies remain intact:
@@ -200,22 +282,23 @@ EOF
   fi
   release_fallback_lock || true
 }
-on_signal() {
-  local sig="$1" sig_num=15
-  case "$sig" in
-    HUP) sig_num=1 ;;
-    INT) sig_num=2 ;;
-    TERM) sig_num=15 ;;
-  esac
-  log "ERROR: rollback interrupted by SIG${sig}"
-  exit $((128 + sig_num))
-}
 trap on_exit EXIT
-trap 'on_signal INT' INT
-trap 'on_signal TERM' TERM
-trap 'on_signal HUP' HUP
+trap 'self_host_handle_signal rollback INT' INT
+trap 'self_host_handle_signal rollback TERM' TERM
+trap 'self_host_handle_signal rollback HUP' HUP
 
-# 3. Stop the 3 app containers (leaving nginx, postgres, and redis running).
+# 5. Ensure infrastructure containers (nginx, postgres, redis) are running first
+# so rollback works cleanly even after a full host reboot / power cut.
+log "ensuring nginx, postgres, and redis are running"
+compose up -d nginx postgres redis
+nginx_c="$(service_container nginx)"
+pg_c="$(service_container postgres)"
+redis_c="$(service_container redis)"
+wait_until "nginx" 30 "$ENGINE" exec "$nginx_c" wget --quiet --tries=1 --spider http://127.0.0.1:58401/nginx-health
+wait_until "postgres" 60 "$ENGINE" exec "$pg_c" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres
+wait_until "redis" 30 "$ENGINE" exec "$redis_c" redis-cli -h 127.0.0.1 -p 6379 ping
+
+# 6. Stop the 3 app containers (leaving nginx, postgres, and redis running).
 log "stopping worker, employee-api, and staff-api (keeping nginx, postgres, redis running)"
 for svc in worker employee-api staff-api; do
   cid="$(find_service_container_strict "$svc")"
@@ -224,47 +307,66 @@ for svc in worker employee-api staff-api; do
   fi
 done
 
-# 4. Preserve current DB by renaming it and current storage volume by copying it.
-db_exists="$(pg_exec_super -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'" | tr -d '[:space:]')"
-if [[ "$db_exists" == "1" ]]; then
-  if [[ -z "$KEPT_DB" ]]; then
-    KEPT_DB="${DB_NAME}_before_rollback_${rb_stamp}"
-    log "preserving current database '$DB_NAME' as '$KEPT_DB'"
-    pg_exec_super -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB_NAME}' AND pid <> pg_backend_pid();" >/dev/null
-    pg_exec_super -d postgres -c "ALTER DATABASE ${DB_NAME} RENAME TO ${KEPT_DB};" >/dev/null
-    save_rb_state
-  else
-    log "dropping partial '$DB_NAME' from previous interrupted rollback attempt (kept copy '$KEPT_DB' is intact)"
-    pg_exec_super -d postgres -c "DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE);" >/dev/null
-  fi
+# 7. Write kept names BEFORE renaming/copying, and verify on rerun whether
+# rename/copy already happened. Never drop or clear active targets until BOTH
+# kept copies are verified to exist.
+if [[ -z "$KEPT_DB" ]]; then
+  KEPT_DB="${DB_NAME}_before_rollback_${rb_stamp}"
 fi
-
 if [[ -z "$KEPT_STORAGE_VOL" ]]; then
   KEPT_STORAGE_VOL="${COMPOSE_PROJECT_NAME}_storage_before_rollback_${rb_stamp}"
+fi
+save_rb_state
+
+kept_db_exists="$(pg_exec_super -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$KEPT_DB'" | tr -d '[:space:]')"
+db_exists="$(pg_exec_super -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'" | tr -d '[:space:]')"
+if [[ "$kept_db_exists" != "1" ]]; then
+  [[ "$db_exists" == "1" ]] ||
+    die "neither active database '$DB_NAME' nor kept database '$KEPT_DB' exists"
+  log "preserving current database '$DB_NAME' as '$KEPT_DB'"
+  pg_exec_super -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB_NAME}' AND pid <> pg_backend_pid();" >/dev/null
+  pg_exec_super -d postgres -c "ALTER DATABASE ${DB_NAME} RENAME TO ${KEPT_DB};" >/dev/null
+else
+  log "kept database '$KEPT_DB' already exists from previous rollback attempt"
+fi
+
+if [[ "$KEPT_STORAGE_COPIED" != "true" ]] || ! volume_exists_strict "$KEPT_STORAGE_VOL"; then
   log "copying current storage volume '$storage_vol' to kept volume '$KEPT_STORAGE_VOL'"
-  "$ENGINE" volume create "$KEPT_STORAGE_VOL" >/dev/null
+  if ! volume_exists_strict "$KEPT_STORAGE_VOL"; then
+    "$ENGINE" volume create "$KEPT_STORAGE_VOL" >/dev/null 9>&-
+  fi
   "$ENGINE" run --rm --network none \
     -v "${storage_vol}:/src:ro" \
     -v "${KEPT_STORAGE_VOL}:/dst" \
     "$POSTGRES_IMAGE" \
-    sh -eu -c 'cp -a /src/. /dst/'
+    sh -eu -c 'find /dst -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && cp -a /src/. /dst/' 9>&-
+  KEPT_STORAGE_COPIED="true"
   save_rb_state
 else
-  log "reusing kept storage volume '$KEPT_STORAGE_VOL' from previous interrupted rollback attempt"
+  log "kept storage volume '$KEPT_STORAGE_VOL' already copied from previous rollback attempt"
 fi
 
-log "clearing active storage volume '$storage_vol' for clean restore"
+# Mandatory verification right before dropping any partial active DB or clearing active storage.
+require_kept_copies_exist
+db_exists_after="$(pg_exec_super -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'" | tr -d '[:space:]')"
+if [[ "$db_exists_after" == "1" ]]; then
+  log "dropping partial '$DB_NAME' from previous interrupted rollback attempt (kept copy '$KEPT_DB' verified)"
+  pg_exec_super -d postgres -c "DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE);" >/dev/null
+fi
+
+require_kept_copies_exist
+log "clearing active storage volume '$storage_vol' for clean restore (kept copy '$KEPT_STORAGE_VOL' verified)"
 "$ENGINE" run --rm --network none \
   -v "${storage_vol}:/target" \
   "$POSTGRES_IMAGE" \
-  sh -eu -c 'find /target -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && chown 1000:1000 /target'
+  sh -eu -c 'find /target -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && chown 1000:1000 /target' 9>&-
 
-# 5. Check out previous commit BEFORE restore.sh so api/db/rls_runtime_role.sql
+# 8. Check out previous commit BEFORE restore.sh so api/db/rls_runtime_role.sql
 # matches the restored backup schema.
 log "checking out previous commit ${PREV_COMMIT}"
 git -C "$REPO_ROOT" checkout "$PREV_COMMIT"
 
-# 6. Restore backup into empty DB and empty storage volume (verifies counts + EncryptedDataReadiness).
+# 9. Restore backup into empty DB and empty storage volume (verifies counts + EncryptedDataReadiness).
 log "restoring backup $(sh_quote "$BACKUP_DIR") into '$DB_NAME' and '$storage_vol'"
 COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
 SELF_HOST_STATE_DIR="$SELF_HOST_STATE_DIR" \
@@ -279,13 +381,14 @@ SELF_HOST_API_IMAGE="$previous_image" \
     --database "$DB_NAME" \
     --create-database
 
-# 7. Restore previous API image and web bundles, reload Nginx, recreate app containers, verify health.
+# 10. Restore previous API image and web bundles, reload Nginx, recreate app containers, verify health.
 log "restoring previous API image ($previous_image -> $SELF_HOST_API_IMAGE) and web bundles"
-"$ENGINE" tag "$previous_image" "$SELF_HOST_API_IMAGE"
+"$ENGINE" tag "$previous_image" "$SELF_HOST_API_IMAGE" 9>&-
 for surface in staff employee; do
   target="$SELF_HOST_STATE_DIR/web/$surface"
   find "$target" -mindepth 1 -delete
   cp -a "${target}.prev/." "$target/"
+  rm -f "$target/.snapshot-commit"
 done
 
 render_nginx_conf \
@@ -305,13 +408,9 @@ nginx_c="$(service_container nginx)"
 for svc in worker employee-api staff-api; do
   cid="$(find_service_container_strict "$svc")"
   if [[ -n "$cid" ]]; then
-    "$ENGINE" rm -f "$cid" >/dev/null
+    "$ENGINE" rm -f "$cid" >/dev/null 9>&-
   fi
 done
-
-printf '%s\n' "$PREV_COMMIT" >"$SELF_HOST_STATE_DIR/installed-commit"
-chmod 600 "$SELF_HOST_STATE_DIR/installed-commit"
-rm -f "$in_progress_file" "$rb_state_file"
 
 log "starting restored app services and verifying RLS and health"
 maint_env="$SELF_HOST_STATE_DIR/env/maint.env"
@@ -330,6 +429,12 @@ wait_until "worker heartbeat (/health/dependencies)" 180 bash -c '
     "https://employee-api.$2:$3/health/dependencies" \
     | grep -q "\"status\":\"ok\""
 ' _ "$SELF_HOST_STATE_DIR" "$SELF_HOST_ROOT_DOMAIN" "$SELF_HOST_HTTPS_PORT"
+
+# Only after all health checks pass: update installed-commit and clear markers
+# (including last-update.env so the same rollback cannot be re-run weeks later).
+printf '%s\n' "$PREV_COMMIT" >"$SELF_HOST_STATE_DIR/installed-commit"
+chmod 600 "$SELF_HOST_STATE_DIR/installed-commit"
+rm -f "$in_progress_file" "$rb_state_file" "$last_update_file"
 
 RB_DONE=true
 trap - EXIT INT TERM HUP
