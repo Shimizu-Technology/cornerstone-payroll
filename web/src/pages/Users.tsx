@@ -67,7 +67,8 @@ function peopleGroup(user: User): PeopleFilter {
 }
 
 /** An email that wraps after the @, never in the middle of a word it could keep whole. */
-function EmailText({ email }: { email: string }) {
+function EmailText({ email }: { email?: string | null }) {
+  if (!email) return null;
   const at = email.lastIndexOf('@');
   return at < 1 ? <>{email}</> : <>{email.slice(0, at + 1)}<wbr />{email.slice(at + 1)}</>;
 }
