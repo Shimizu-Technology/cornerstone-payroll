@@ -422,9 +422,16 @@ module EmployeeLinks
   end
 
   def self.openable?(user, link, azp:, origin: nil)
-    !link.activation_locked? && link.portal_enabled? && phone_login_allowed_at?(user, link.company) && origin_allows_company?(azp, link.company_id) &&
+    practiced_link?(link) && !link.activation_locked? && link.portal_enabled? && phone_login_allowed_at?(user, link.company) && origin_allows_company?(azp, link.company_id) &&
       demo_boundary_allows?(user, link.company) && demo_request_allowed?(link.company, azp) &&
       demo_origin_allowed?(link.company, origin) && demo_address_listed?(user, link.company)
+  end
+
+  # A practice pass opens its own person's link and no other, though one login
+  # can hold several, even at one company (PracticeSession).
+  def self.practiced_link?(link)
+    session = Current.practice_session
+    session.nil? || (link.company_id == session.company_id && link.employee_id == session.target_employee_id)
   end
 
   # A demo's own client and employee-app logins also need their address on

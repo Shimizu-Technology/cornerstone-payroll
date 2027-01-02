@@ -17,8 +17,9 @@ describe('lostCheckState', () => {
   });
 
   it('says a check with a number but no print package was never printed', () => {
-    expect(lostCheckState({ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared' })).toEqual({ kind: 'no_print_record' });
-    expect(offersLostCheck({ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared' })).toBe(true);
+    expect(lostCheckState({ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared' })).toEqual({ kind: 'not_printed' });
+    // Nothing to lose yet, so its next step is to print it.
+    expect(offersLostCheck({ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared' })).toBe(false);
   });
 
   it('does not replace a cleared check, but still offers to explain', () => {
@@ -40,7 +41,8 @@ describe('payHistoryOffersLostCheck', () => {
 
   it('links a paper paycheck written in Payroll', () => {
     expect(payHistoryOffersLostCheck(record)).toBe(true);
-    expect(payHistoryOffersLostCheck({ ...record, payment_evidence: { status: 'unissued' } })).toBe(true);
+    expect(payHistoryOffersLostCheck({ ...record, payment_evidence: { status: 'printed' } })).toBe(true);
+    expect(payHistoryOffersLostCheck({ ...record, payment_evidence: { status: 'unissued' } })).toBe(false);
   });
 
   it('never links imported history, direct deposits or voided checks', () => {

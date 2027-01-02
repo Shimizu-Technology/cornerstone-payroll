@@ -466,7 +466,7 @@ describe('ClientEmployeeOverview', () => {
     expect(await screen.findByRole('heading', { name: 'How this employee is paid' })).toBeTruthy();
     expect(await screen.findByText(/employee app isn't turned on/)).toBeTruthy();
     expect(screen.getAllByText('Direct deposit').length).toBeGreaterThan(0);
-    expect(screen.getByText(/bank transfer is handled and confirmed outside the app/)).toBeTruthy();
+    expect(screen.getByText(/bank transfer is sent and confirmed outside the app/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Edit employee' }).getAttribute('href')).toContain('/employees/2/edit');
   });
 

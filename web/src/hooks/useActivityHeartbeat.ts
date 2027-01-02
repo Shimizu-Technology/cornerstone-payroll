@@ -5,6 +5,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { resolveActivityArea } from '@/lib/activity-area';
 import { activityApi } from '@/services/activity';
 import { supportToken } from '@/support/grant';
+import { practicePass } from '@/support/practice';
 
 const HEARTBEAT_INTERVAL_MS = 120_000; // 2 minutes while tab is visible
 const SAME_CONTEXT_COALESCE_MS = HEARTBEAT_INTERVAL_MS - 5_000;
@@ -53,7 +54,7 @@ function writeSharedHeartbeat(record: SharedHeartbeatRecord): void {
  * across open browser tabs via BroadcastChannel + localStorage so multiple
  * tabs do not race the server throttle. Never sends query strings, form
  * contents, SSNs, or amounts; pauses completely when hidden or during
- * view-as support sessions.
+ * view-as support sessions and while practicing.
  */
 export function useActivityHeartbeat(): void {
   const { user, isAuthenticated } = useAuth();
@@ -67,7 +68,7 @@ export function useActivityHeartbeat(): void {
     user.role !== 'employee' &&
     user.role !== 'portal_employee' &&
     user.role !== 'tax_only' &&
-    !supportToken
+    !supportToken && !practicePass
   );
 
   const userId = String(user?.id ?? 'none');

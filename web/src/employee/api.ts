@@ -14,6 +14,7 @@ import {
 import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, type W4Entries, type W4History,
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
+import { practiceOver } from '@/support/practice';
 import {
   parseTimeOnlyEntryResult, parseTimeOnlyState, parseWorkspaces,
   type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
@@ -51,7 +52,7 @@ export type EmployeeApiErrorKind =
   | 'not_found' | 'resource_not_found' | 'unauthorized' | 'rate_limited' | 'offline' | 'network' | 'server' | 'invalid' | 'conflict'
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'statement_email_unconfirmed'
-  | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
+  | 'practice_sign_in_change' | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
   | 'email_mismatch' | 'code_retired' | 'phone_sign_in_off' | 'phone_code_only' | 'phone_number_unsupported'
   | 'password_required' | 'password_rejected' | 'phone_sign_in_failed'
@@ -210,6 +211,7 @@ export function errorForStatus(
   body: unknown = null,
 ): EmployeeApiError {
   if (status === 401) return new EmployeeApiError('unauthorized', status);
+  if (status === 403 && code === 'practice_sign_in_change') return new EmployeeApiError(code, status);
   if (status === 403 && code === 'mfa_enrollment_required') return new EmployeeApiError('mfa_enrollment_required', status);
   if (status === 403 && code === 'mfa_required') return new EmployeeApiError('mfa_required', status);
   if (status === 403 && code === 'employee_app_unavailable') return new EmployeeApiError('employee_app_unavailable', status);
@@ -501,6 +503,8 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     }
 
     if (!response.ok) {
+      // Every employee screen is the practice person's own, so a refused pass is over.
+      if (response.status === 401 && !anonymous) practiceOver(true);
       let code: unknown = null;
       let errorBody: unknown = null;
       let formProblem: Error | undefined;

@@ -173,13 +173,16 @@ module Timekeeping
     # the period start (a workweek that began in the prior period), days in
     # the period (in_period: true), and trailing days after it. Cents are
     # conserved across a period boundary by cumulative rounding:
-    # round(before + in) - round(before).
+    # round(before + in) - round(before). Entries marked old_clock: true (paid
+    # by the clock Payroll replaced) count toward the week's hours and its
+    # regular rate but carry no cents: that payroll rounded its own pay.
     #
     # Returns the preview's `workweek_rate_calculations` row ("calculation")
     # and the BigDecimal amounts it adds to the period totals.
     def price_workweek(workweek_started_on:, entries:, period_start_date:, mixed:, contractor: false)
       ww_start = workweek_started_on
       before_entries = entries.select { |e| e[:work_date] < period_start_date }
+      carried_entries = before_entries.reject { |e| e[:old_clock] }
       in_entries = entries.select { |e| e[:in_period] }
 
       ww_worked_sec = entries.sum { |e| e[:worked_seconds] }
@@ -191,17 +194,18 @@ module Timekeeping
       period_ww_reg_sec = in_entries.sum { |e| e[:regular_seconds] }
       period_ww_ot_sec = in_entries.sum { |e| e[:overtime_seconds] }
 
-      before_straight_r = straight_time(before_entries)
+      before_straight_r = straight_time(carried_entries)
       in_straight_r = straight_time(in_entries)
       period_ww_straight_d = conserved_cents(before_straight_r, in_straight_r)
 
       before_ot_sec = before_entries.sum { |e| e[:overtime_seconds] }
+      carried_ot_sec = carried_entries.sum { |e| e[:overtime_seconds] }
       prior_period_ot_hours = nil
       prior_period_partial_rate = nil
       prior_period_ot_true_up = nil
 
       if mixed
-        before_ot_prem_r = overtime_premium(ww_effective_rate_r, before_ot_sec)
+        before_ot_prem_r = overtime_premium(ww_effective_rate_r, carried_ot_sec)
         in_ot_prem_r = overtime_premium(ww_effective_rate_r, period_ww_ot_sec)
         period_ww_ot_premium_d = conserved_cents(before_ot_prem_r, in_ot_prem_r)
         period_ww_gross_d = (period_ww_straight_d + period_ww_ot_premium_d).round(2)
@@ -209,29 +213,29 @@ module Timekeeping
         # Regular pay is each regular hour at its own rate, and overtime pay
         # the rest (each overtime hour at its own rate plus the premium), as
         # Payroll time prices the paycheck's rate buckets.
-        before_reg_pay_r = before_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
+        before_reg_pay_r = carried_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
         in_reg_pay_r = in_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
         period_ww_reg_pay_d = conserved_cents(before_reg_pay_r, in_reg_pay_r)
         period_ww_ot_pay_d = (period_ww_gross_d - period_ww_reg_pay_d).round(2)
 
         if ww_start < period_start_date && before_ot_sec.positive?
           before_worked_sec = before_entries.sum { |e| e[:worked_seconds] }
-          before_partial_rate_r = before_worked_sec.positive? ? (before_straight_r / Rational(before_worked_sec, 3600)) : nil
+          before_partial_rate_r = before_worked_sec.positive? ? (straight_time(before_entries) / Rational(before_worked_sec, 3600)) : nil
           if before_partial_rate_r && before_partial_rate_r != ww_effective_rate_r
             before_partial_ot_prem_d = cents(overtime_premium(before_partial_rate_r, before_ot_sec))
-            before_final_ot_prem_d = cents(before_ot_prem_r)
+            before_final_ot_prem_d = cents(overtime_premium(ww_effective_rate_r, before_ot_sec))
             prior_period_ot_hours = seconds_to_hours(before_ot_sec)
             prior_period_partial_rate = before_partial_rate_r.to_d(12).round(4).to_f
             prior_period_ot_true_up = (before_final_ot_prem_d - before_partial_ot_prem_d).round(2).to_f
           end
         end
       else
-        before_reg_sec = before_entries.sum { |e| e[:regular_seconds] }
+        before_reg_sec = carried_entries.sum { |e| e[:regular_seconds] }
         before_reg_pay_r = Rational(before_reg_sec, 3600) * ww_effective_rate_r
         in_reg_pay_r = Rational(period_ww_reg_sec, 3600) * ww_effective_rate_r
         period_ww_reg_pay_d = conserved_cents(before_reg_pay_r, in_reg_pay_r)
 
-        before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
+        before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(carried_ot_sec, 3600)
         in_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
         period_ww_ot_pay_d = conserved_cents(before_ot_pay_r, in_ot_pay_r)
 
@@ -317,10 +321,10 @@ module Timekeeping
       segments = []
       resolved_by_ww.keys.sort.each do |ww_start|
         grouped = resolved_by_ww[ww_start].select { |entry| entry[:worked_seconds].positive? }
-          .group_by { |entry| [ entry[:rate], entry[:label], entry[:employee_wage_rate_id] ] }
+          .group_by { |entry| [ entry[:rate], entry[:label], entry[:employee_wage_rate_id], entry[:old_clock] == true ] }
 
-        grouped.keys.sort_by { |rate, label, id| [ rate, label.to_s, id.to_i ] }.each do |key|
-          rate, label, wage_rate_id = key
+        grouped.keys.sort_by { |rate, label, id, old_clock| [ rate, label.to_s, id.to_i, old_clock ? 1 : 0 ] }.each do |key|
+          rate, label, wage_rate_id, old_clock = key
           entries = grouped.fetch(key)
           ww_seconds = entries.sum { |e| e[:worked_seconds] }
           period_seconds = entries.sum { |e| e[:in_period] ? e[:worked_seconds] : 0 }
@@ -340,6 +344,7 @@ module Timekeeping
             "period_straight_time_pay" => cents(Rational(period_seconds, 3600) * rate.to_r).to_f,
             "dates" => entries.map { |e| e[:work_date].iso8601 }.sort
           }
+          segments.last["old_clock"] = true if old_clock
         end
       end
       segments

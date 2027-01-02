@@ -127,6 +127,67 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
     BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(demo_company)
   end
 
+  describe "Flexible hours for a new worker" do
+    def workers_path(employee) = "/api/v1/admin/timekeeping_assignments/workers/#{employee.id}"
+
+    def save_worker!(employee, **params)
+      put workers_path(employee), params: { review_group_id: @group_id }.merge(params), as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      response.parsed_body.dig("assignment", "flexible_hours")
+    end
+
+    def default_offered
+      get "/api/v1/admin/timekeeping_assignments", headers: staff_headers(manager)
+      response.parsed_body.fetch("flexible_hours_default")
+    end
+
+    def schedule_shift!(work_date)
+      TenantScope.with_company(demo_company.id) do
+        Timekeeping::ScheduleBoard.new.create_shifts!(company: demo_company, params: { employee_ids: [ employee_b.id ],
+          work_dates: [ work_date.iso8601 ], start_time_minutes: 540, end_time_minutes: 1020 }, authorize: ->(_locked) { manager })
+      end
+    end
+
+    before do
+      post "/api/v1/admin/timekeeping_assignments/review_groups", params: { name: "Field Crew" }, as: :json, headers: staff_headers(manager)
+      @group_id = response.parsed_body.dig("review_group", "id")
+    end
+
+    it "is on where the company runs without schedules, and can be turned off for a person" do
+      expect(default_offered).to be(true)
+      expect(save_worker!(employee_a)).to be(true)
+      expect(save_worker!(employee_b, flexible_hours: false)).to be(false)
+    end
+
+    it "never changes a worker who is already set up" do
+      expect(save_worker!(employee_a, flexible_hours: false)).to be(false)
+      expect(save_worker!(employee_a)).to be(false)
+    end
+
+    it "stays off where a scheduled shift is required" do
+      TenantScope.with_company(demo_company.id) { TimekeepingClockRule.create!(company: demo_company, schedule_required: true, updated_by_user: org_admin) }
+      expect(default_offered).to be(false)
+      expect(save_worker!(employee_a)).to be(false)
+    end
+
+    it "stays off where the company has a work schedule, whether or not the worker is on it" do
+      post "/api/v1/admin/timekeeping_assignments/schedules", params: { name: "Weekdays", workdays: [ 1, 2, 3, 4, 5 ],
+        start_time_minutes: 480, end_time_minutes: 1020, early_clock_in_minutes: 5 }, as: :json, headers: staff_headers(manager)
+      schedule_id = response.parsed_body.dig("schedule", "id")
+      expect(default_offered).to be(false)
+      expect(save_worker!(employee_a)).to be(false)
+      expect(save_worker!(employee_b, schedule_id: schedule_id)).to be(false)
+    end
+
+    it "stays off where shifts are on the schedule board, but not for a board left alone for over four weeks" do
+      schedule_shift!(PayrollBusinessClock.today - 29)
+      expect(default_offered).to be(true)
+      schedule_shift!(PayrollBusinessClock.today + 2)
+      expect(default_offered).to be(false)
+      expect(save_worker!(employee_a)).to be(false)
+    end
+  end
+
   it "integrates work choices into real clock-in, binds immutable shift/punch evidence, handles replays and open shift clock-out, and rejects invalid/archived/stale choices" do
     # 1. Operator creates representative catalog entries.
     post "/api/v1/admin/timekeeping_assignments/sites",

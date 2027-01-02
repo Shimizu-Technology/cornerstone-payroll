@@ -9,6 +9,7 @@ import { NO_DESTINATIONS, type WorkspaceDestinations } from './time-only-contrac
 import { SECURITY_PATH, securityLinkState, TIME_ONLY_PATH } from './routing';
 import { useOnline } from './useOnline';
 import { BrandMark, DemoPill } from './ui';
+import { practicePass } from '@/support/practice';
 import { ViewOnlyBanner, type ViewOnlyGrant } from './ViewOnlyBanner';
 
 const TABS: ReadonlyArray<{ to: string; label: string; icon: LucideIcon }> = [
@@ -51,7 +52,9 @@ function useWorkspaceDestinations(): WorkspaceDestinations {
     return () => controller.abort();
   }, [api, ready, isViewOnly]);
 
-  return isViewOnly ? NO_DESTINATIONS : destinations;
+  if (isViewOnly) return NO_DESTINATIONS;
+  // The staff site would open signed in as whoever uses this browser.
+  return practicePass ? { ...destinations, staffConsoleUrl: null } : destinations;
 }
 
 function SwitchLinks({ destinations, className, onNavigate }: { destinations: WorkspaceDestinations; className: string; onNavigate?: () => void }): ReactElement {
@@ -110,7 +113,7 @@ function PhoneAccountMenu({ destinations }: { destinations: WorkspaceDestination
   const canSwitchEmployer = Boolean(ready && ready.links.length > 1);
   const showSecurityLink = Boolean(ready && !isViewOnly);
   const contractor = ready?.info.workerType === '1099';
-  const supervisorWorkspaceUrl = isViewOnly ? undefined : ready?.info.supervisorWorkspaceUrl;
+  const supervisorWorkspaceUrl = isViewOnly || practicePass ? undefined : ready?.info.supervisorWorkspaceUrl;
 
   return (
     <div
@@ -205,7 +208,7 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const signOut = useSignOut();
   const destinations = useWorkspaceDestinations();
   const hasSwitch = destinations.timeOnlyGrants.length > 0 || Boolean(destinations.staffConsoleUrl);
-  const supervisorWorkspaceUrl = !isViewOnly && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
+  const supervisorWorkspaceUrl = !isViewOnly && !practicePass && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
   // The header names a 1099 contractor's app as theirs, never "Employee pay" (review 1, point 5).
   const contractor = useIsContractor();
   const shell = useRef<HTMLDivElement>(null);
@@ -243,7 +246,7 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   }, [showNav]);
 
   return (
-    <div ref={shell} className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'} data-switch={hasSwitch ? 'true' : undefined}>
+    <div ref={shell} className="emp-shell" data-banner={viewAs || practicePass ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'} data-switch={hasSwitch ? 'true' : undefined}>
       <div ref={top} className="emp-top">
         {viewAs && <ViewOnlyBanner {...viewAs} />}
         <header className="emp-header">

@@ -128,10 +128,10 @@ for (const width of [390, 1280]) {
     test('the overview dates its totals and pay setup names the hourly unit', async ({ page }) => {
       await mockStaff(page);
       await page.goto(employeePath);
-      await expect(page.getByText('Recorded gross')).toBeVisible();
-      await page.getByText('Recorded gross').evaluate((label) => label.scrollIntoView({ block: 'center' }));
+      await expect(page.getByText('Paid since Dec 17, 2026')).toBeVisible();
+      await page.getByText('Paid since Dec 17, 2026').evaluate((label) => label.scrollIntoView({ block: 'center' }));
       await shot(page, 'staff-person');
-      if (!before) await expect(page.getByText('Paid Dec 17, 2026 – Dec 31, 2026', { exact: true })).toHaveCount(2);
+      if (!before) await expect(page.getByText('Before taxes and deductions, through Dec 31, 2026', { exact: true })).toHaveCount(1);
       await page.getByRole('link', { name: 'Pay setup', exact: true }).click();
       const setup = page.getByText('Payroll setup', { exact: true });
       await setup.evaluate((label) => label.scrollIntoView({ block: 'center' }));
@@ -187,7 +187,7 @@ for (const width of [390, 1280]) {
       await section.getByRole('button', { name: 'Stop', exact: true }).press('Enter');
       await expect(section.getByText('Stopped. Saved.')).toBeVisible();
       expect(writes).toEqual([{ kind: 'pay-item', payload: null }]);
-      await page.getByRole('button', { name: 'Update Employee' }).click();
+      await page.getByRole('button', { name: 'Save employee' }).click();
       expect(writes[1]).toMatchObject({ kind: 'employee', payload: { employee: { pay_rate: 18, compensation_effective_on: '2027-01-04' } } });
     });
 
@@ -244,7 +244,8 @@ for (const width of [390, 1280]) {
       const writes = await mockStaff(page);
       await page.goto(`/companies/${companyId}/employees/new`);
       const rate = page.getByLabel('Hourly Rate', { exact: false }).first();
-      await rate.scrollIntoViewIfNeeded();
+      // The row is drawn again once the new person's defaults are in.
+      await expect(async () => { await rate.scrollIntoViewIfNeeded({ timeout: 1000 }); }).toPass();
       await shot(page, 'staff-new-rate');
       const w4 = page.getByText('W-4 Tax Withholding', { exact: true });
       await w4.evaluate((label) => label.scrollIntoView({ block: 'center' }));
@@ -281,6 +282,6 @@ test('an employee edit link stays read-only for a view-only client', async ({ pa
   const writes = await mockStaff(page, true);
   await page.goto(`${employeePath}/edit`);
   await expect(page.getByRole('heading', { name: 'Employee details are read-only' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Show Social Security number|Update Employee/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Show Social Security number|Save employee/ })).toHaveCount(0);
   expect(writes).toEqual([]);
 });

@@ -56,7 +56,7 @@ module RlsTables
     payroll_submission_drafts payroll_submission_imports payroll_submission_periods
     payroll_submission_status_events payroll_submissions payroll_time_allocations policy_acknowledgments portal_file_requests
     portal_message_attachments portal_notification_deliveries portal_notification_events
-    portal_notification_recipients portal_upload_cleanups prior_provider_history_drafts
+    portal_notification_recipients portal_upload_cleanups practice_sessions prior_provider_history_drafts
     prior_provider_history_onboardings punch_entries quarterly_compliance_packets
     release_note_reads release_note_screenshot_cleanups release_note_screenshots release_notes
     remittance_settlement_applications remittance_settlements tax_staff_access_grants

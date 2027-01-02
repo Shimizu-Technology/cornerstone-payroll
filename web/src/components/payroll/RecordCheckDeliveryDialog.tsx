@@ -138,7 +138,7 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
         <DialogFooter className="gap-2 sm:gap-0">
           <Button className="max-sm:min-h-[44px]" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button className="max-sm:min-h-[44px]" onClick={() => void submit()} disabled={readOnly || saving || !reviewed || !deliveredOn || !attested || (Boolean(yearMessage) && !yearConfirmed)}>{saving ? 'Recording…' : 'Record Issued'}</Button>
+          <Button className="max-sm:min-h-[44px]" onClick={() => void submit()} disabled={readOnly || saving || !reviewed || !deliveredOn || !attested || (Boolean(yearMessage) && !yearConfirmed)}>{saving ? 'Recording…' : 'Record issued'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

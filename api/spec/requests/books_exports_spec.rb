@@ -133,7 +133,7 @@ RSpec.describe "Books QuickBooks exports", type: :request do
     expect do
       api_call(:post, "exports", edition: "quickbooks_online", signed_entry_ids: [ copy.id ])
     end.not_to change(BooksExportBatch, :count)
-    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body).to include(
       "code" => "payroll_changed",
       "error" => "Payroll changed after this was signed. Withdraw it and sign the new one."

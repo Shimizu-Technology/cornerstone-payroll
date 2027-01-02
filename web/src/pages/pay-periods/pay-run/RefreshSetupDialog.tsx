@@ -33,7 +33,7 @@ export function RefreshSetupDialog({
               <div className="space-y-3">
                 <label className="flex min-h-11 items-center gap-3">
                   <input type="checkbox" checked={refreshRecurring} onChange={event => setRefreshRecurring(event.target.checked)} disabled={processing} />
-                  Include recurring employee setup
+                  Include everyone’s usual deductions and extras
                 </label>
                 <p className="text-xs text-neutral-600">
                   Includes configured deductions and recurring additions. For only one saved loan,
@@ -41,7 +41,7 @@ export function RefreshSetupDialog({
                 </p>
                 <label className="flex min-h-11 items-center gap-3">
                   <input type="checkbox" checked={refreshBaseSalary} onChange={event => setRefreshBaseSalary(event.target.checked)} disabled={processing} />
-                  Include ordinary base salary
+                  Pay regular salaries
                 </label>
                 {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
               </div>

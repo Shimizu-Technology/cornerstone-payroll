@@ -32,7 +32,7 @@ module EmployeePortalRequestContext
     token = request.headers["Authorization"].to_s[/\ABearer (\S+)\z/, 1]
     return unless token
 
-    @clerk_token_payload = ClerkTokenVerifier.new.verify(token)
+    @clerk_token_payload = verify_employee_portal_token(token)
     Current.clerk_sign_in_as = ClerkSignInAs.from_verified_token(@clerk_token_payload)
     if @clerk_token_payload && TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload["azp"])
       @tax_portal_origin_forbidden = true
@@ -74,6 +74,10 @@ module EmployeePortalRequestContext
     @verified_assisted_fence_generation = assisted_fence_generation
     @verified_employee_session = session_check
     user
+  end
+
+  def verify_employee_portal_token(token)
+    ClerkTokenVerifier.new.verify(token)
   end
 
   def verified_employee_session

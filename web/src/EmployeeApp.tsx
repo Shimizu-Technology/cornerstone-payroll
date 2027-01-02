@@ -30,6 +30,8 @@ import type { ViewOnlyGrant } from './employee/ViewOnlyBanner';
 import { parseLinks } from './employee/api';
 import { PostHogPageView } from './providers/PostHogProvider';
 import { supportToken } from './support/grant';
+import { practicePass } from './support/practice';
+import { PracticeAuthProvider } from './employee/PracticeAuth';
 import { useSupportView } from './support/useSupportView';
 import './employee/employee.css';
 
@@ -215,7 +217,7 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
 
   const path = location.pathname.replace(/\/+$/, '') || '/';
   if (supportToken) return isSignedIn ? <EmployeeSupportView token={supportToken} /> : <SupportSignIn />;
-  if (path === '/kiosk' && !viewAs) return <KioskEntry />;
+  if (path === '/kiosk' && !viewAs && !practicePass) return <KioskEntry />;
   // An emailed pay stub link opens without signing in (#880); the token is the credential.
   if (path === STATEMENT_LINK_PATH && !viewAs) return <StatementLinkScreen />;
   // A published Terms or Privacy Notice version, readable signed in or not.
@@ -241,8 +243,8 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
   }
   if (path === '/sign-in') return <Navigate to={signInReturn(location.state)} replace />;
   arrivedAt(path);
-  // A view-only "Sign in as" never signs anyone up or adds access to a login.
-  if (viewAs && SIGN_UP_PATHS.has(path)) return <Navigate to="/" replace />;
+  // A view-only "Sign in as" or a practice tab never signs anyone up or adds access to a login.
+  if ((viewAs || practicePass) && SIGN_UP_PATHS.has(path)) return <Navigate to="/" replace />;
   // Before the employee session, which the API refuses until two-step sign-in
   // is set up once REQUIRE_MFA is on. Never in a view-only support view: those
   // would be the staff member's own account settings.
@@ -302,6 +304,7 @@ function EmployeeSupportView({ token }: { token: string }): ReactElement {
 }
 
 function AuthProvider({ brand, children }: { brand: EmployeeBrand; children: ReactNode }): ReactElement {
+  if (practicePass) return <PracticeAuthProvider>{children}</PracticeAuthProvider>;
   if (CLERK_PUBLISHABLE_KEY) return <ClerkAuthProvider publishableKey={CLERK_PUBLISHABLE_KEY} brand={brand}>{children}</ClerkAuthProvider>;
   if (import.meta.env.DEV) return <DevPreviewAuthProvider>{children}</DevPreviewAuthProvider>;
   return <UnavailableScreen />;
@@ -315,7 +318,7 @@ const PREVIEW_VIEW_AS = import.meta.env.DEV && typeof window !== 'undefined'
 export default function EmployeeApp({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement {
   const { branding, retry } = useTenantBranding();
   const brand = useMemo(() => brandFrom(branding?.status === 'enabled' ? branding.branding : null), [branding]);
-  useEmployeeInstallMetadata(brand, !supportToken && (!TENANT_HOST || branding?.status === 'enabled'), TENANT_SLUG);
+  useEmployeeInstallMetadata(brand, !supportToken && !practicePass && (!TENANT_HOST || branding?.status === 'enabled'), TENANT_SLUG);
   const grant = viewAs ?? (PREVIEW_VIEW_AS ? { name: PREVIEW_VIEW_AS, minutesLeft: 27, onEnd: () => window.location.assign('/') } : null);
   // The neutral brand still supplies --action, so the retry buttons on the
   // startup error screens don't render white on white.

@@ -45,8 +45,9 @@ function renderPanel(checks: CheckItem[], props: Partial<Parameters<typeof Check
 }
 
 // The table (wide screens) and the cards (phones) both render in jsdom.
-async function lostButtons(name = /Lost check #8101 for Avery Example/) {
-  return screen.findAllByRole('button', { name });
+async function openLost() {
+  fireEvent.click((await screen.findAllByRole('button', { name: 'More for check #8101 for Avery Example' }))[0]);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Lost check #8101 for Avery Example' }));
 }
 
 beforeEach(() => {
@@ -96,17 +97,14 @@ describe('Lost check on the pay period check list', () => {
   ])('requires a stop-payment answer for a check %s, and keeps the amount', async (_label, change) => {
     renderPanel([{ ...base, ...change }]);
 
-    const buttons = await lostButtons();
-    expect(buttons).toHaveLength(2);
+    await openLost();
     expect(screen.queryByRole('button', { name: 'Reissue' })).toBeNull();
-    fireEvent.click(buttons[0]);
 
     const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
     const yes = within(dialog).getByRole('radio', { name: 'Yes' }) as HTMLInputElement;
     const no = within(dialog).getByRole('radio', { name: /^No, because/ }) as HTMLInputElement;
     expect([yes.checked, no.checked]).toEqual([false, false]);
     expect((within(dialog).getByRole('button', { name: 'Make the new check' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(within(dialog).queryByText(/no record of this check being printed/)).toBeNull();
     expect(within(dialog).getByText(/ask the bank to stop payment on it/)).toBeTruthy();
     expect(within(dialog).getByText(/Payroll can only update its own records/)).toBeTruthy();
     expect(within(dialog).getByText('Payroll wages, taxes, deductions, and net pay stay exactly the same.')).toBeTruthy();
@@ -122,34 +120,36 @@ describe('Lost check on the pay period check list', () => {
 
   it('says a check in a package may already be on paper', async () => {
     renderPanel([base]);
-    fireEvent.click((await lostButtons())[0]);
+    await openLost();
     expect(screen.getByText(/may already be on paper/)).toBeTruthy();
   });
 
-  it('asks about an outside print and offers Print checks for a check with no print record', async () => {
-    const onPrintChecks = vi.fn();
-    renderPanel([{ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared', check_prepared_at: null }], { onPrintChecks });
+  it('offers Print checks, not Lost check or Reissue, for a check never printed', async () => {
+    renderPanel([{ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared', check_prepared_at: null }]);
 
-    fireEvent.click((await lostButtons())[0]);
-
-    const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
-    expect(within(dialog).getByText(/Was it printed outside Payroll/)).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Print checks' }));
-    expect(onPrintChecks).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('dialog', { name: 'Lost, stolen or damaged check #8101' })).toBeNull();
-    expect(apiMocks.reprint).not.toHaveBeenCalled();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'More for check #8101 for Avery Example' }))[0]);
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Print stub', 'Void check']);
+    expect(screen.queryByRole('button', { name: 'Reissue' })).toBeNull();
+    expect(screen.getAllByText('Not printed yet')).toHaveLength(2);
   });
 
-  it('holds the window, Print checks and Escape while the new check is being made', async () => {
+  it('says so when a Lost check link lands on a check never printed', async () => {
+    const onLinkedLostOpened = vi.fn();
+    renderPanel([{ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared', check_prepared_at: null }], { linkedCheckId: 42, openLost: true, onLinkedLostOpened });
+    expect(await screen.findByText(/Check #8101 hasn’t been printed yet, so there is nothing to replace/)).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onLinkedLostOpened).toHaveBeenCalledOnce();
+  });
+
+  it('holds the window and Escape while the new check is being made', async () => {
     let fail: (reason: Error) => void = () => undefined;
     apiMocks.reprint.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
-    renderPanel([{ ...base, check_status: 'unprinted', reconciliation_status: 'unprepared', check_prepared_at: null }], { onPrintChecks: vi.fn() });
-    fireEvent.click((await lostButtons())[0]);
+    renderPanel([base]);
+    await openLost();
     const dialog = screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' });
     fireEvent.click(within(dialog).getByRole('radio', { name: 'Yes' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make the new check' }));
 
-    expect((within(dialog).getByRole('button', { name: 'Print checks' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByRole('dialog', { name: 'Lost, stolen or damaged check #8101' })).toBeTruthy();
     fail(new Error('This check was already replaced by #8150.'));
@@ -158,7 +158,7 @@ describe('Lost check on the pay period check list', () => {
 
   it('offers no new check while payment is on hold, and says what can be done now', async () => {
     renderPanel([{ ...base, check_status: 'printed', source_payment_blocker: 'Time changed after this payroll was committed.', source_payment_hold_code: 'payroll_source_changed' }]);
-    fireEvent.click((await lostButtons())[0]);
+    await openLost();
 
     const dialog = screen.getByRole('dialog', { name: 'Check #8101 can’t be replaced yet' });
     expect(within(dialog).getByText(/Payment for this payroll is on hold. Time changed after this payroll was committed./)).toBeTruthy();
@@ -168,7 +168,7 @@ describe('Lost check on the pay period check list', () => {
 
   it('explains a cleared check and points to the register, without reissuing', async () => {
     renderPanel([{ ...base, check_status: 'delivered', reconciliation_status: 'cleared' }]);
-    fireEvent.click((await lostButtons())[0]);
+    await openLost();
 
     const dialog = screen.getByRole('dialog', { name: 'Check #8101 is recorded as cleared' });
     expect(within(dialog).getByRole('link', { name: 'Check register' }).getAttribute('href')).toBe('/checks-payments?tab=register');
@@ -217,6 +217,60 @@ describe('A link to one check', () => {
     await screen.findAllByText('Avery Example');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(onLinkedLostOpened).not.toHaveBeenCalled();
+  });
+});
+
+describe('A payday that has passed', () => {
+  const never = { ...base, check_status: 'unprinted' as const, reconciliation_status: 'unprepared' as const, check_prepared_at: null };
+  const run = (pay_date: string) => ({ payPeriod: { id: 8, company_id: 7, status: 'committed', pay_date } as PayPeriod });
+
+  it('asks whether people were already paid, and opens Print checks', async () => {
+    const onPrintChecks = vi.fn();
+    renderPanel([never, { ...base, id: 43, check_number: '8102' }], { ...run('2026-01-15'), onPrintChecks });
+    const warning = await screen.findByRole('region', { name: 'Checks not printed yet' });
+    expect(warning.textContent).toContain('Payday was Jan 15, 2026, and 1 check isn’t printed yet.');
+    expect(warning.textContent).toContain('Record all as issued');
+    fireEvent.click(within(warning).getByRole('button', { name: 'Open Print checks' }));
+    expect(onPrintChecks).toHaveBeenCalledOnce();
+  });
+
+  it('stays quiet before payday, and offers view-only people nothing to press', async () => {
+    renderPanel([never], run('2999-01-15'));
+    await screen.findAllByText('Avery Example');
+    expect(screen.queryByRole('region', { name: 'Checks not printed yet' })).toBeNull();
+    cleanup();
+
+    companyContext.activeCompany = { id: 7, workspace_can_write: false } as CompanyListItem;
+    renderPanel([never], { ...run('2026-01-15'), onPrintChecks: vi.fn() });
+    const warning = await screen.findByRole('region', { name: 'Checks not printed yet' });
+    expect(within(warning).queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Edit check number/ })).toBeNull();
+  });
+});
+
+describe('Check numbers', () => {
+  it('read as text until Edit is chosen, and close again when nothing changed', async () => {
+    renderPanel([base]);
+    const edit = (await screen.findAllByRole('button', { name: 'Edit check number 8101 for Avery Example' }))[0];
+    expect(screen.queryByRole('textbox', { name: 'Check number for Avery Example' })).toBeNull();
+    fireEvent.click(edit);
+    const field = screen.getAllByRole('textbox', { name: 'Check number for Avery Example' })[0];
+    fireEvent.blur(field);
+    expect(screen.queryByRole('textbox', { name: 'Check number for Avery Example' })).toBeNull();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit check number 8101 for Avery Example' })[0]);
+    fireEvent.change(screen.getAllByRole('textbox', { name: 'Check number for Avery Example' })[0], { target: { value: '8109' } });
+    fireEvent.blur(screen.getAllByRole('textbox', { name: 'Check number for Avery Example' })[0]);
+    // An unsaved number stays open, with Save in sight.
+    expect(screen.getAllByRole('textbox', { name: 'Check number for Avery Example' })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Save check numbers' })).toBeTruthy();
+  });
+
+  it('lists checks in number order', async () => {
+    renderPanel([{ ...base, check_number: '8103', employee_name: 'Cedar Example' }, { ...base, id: 43, check_number: '8101' }]);
+    await screen.findAllByText('Cedar Example');
+    expect(screen.getAllByRole('button', { name: /^Edit check number/ }).slice(0, 2).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Edit check number 8101 for Avery Example', 'Edit check number 8103 for Cedar Example']);
   });
 });
 

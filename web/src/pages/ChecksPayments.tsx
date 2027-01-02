@@ -40,6 +40,7 @@ import { CatchUpMenu } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { PaychecksPointer } from '@/components/checks/PaychecksPointer';
 import { isTestWorkspaceCompany, canWriteCompany } from '@/lib/company-write-access';
+import { amountQuestion, paydayList, taxPaymentOwed } from '@/components/checks/taxPaymentOwed';
 import { LOST_CHECK_LABEL } from '@/components/checks/lostCheck';
 import { StopPaymentQuestion } from '@/components/checks/StopPaymentQuestion';
 import type { BankStopPaymentAnswer } from '@/types';
@@ -1107,13 +1108,6 @@ export function ChecksPayments() {
     }
   };
 
-  const toggleCreateForm = () => {
-    if (showForm) {
-      setShowForm(false);
-      setQuestion(null);
-    } else openForm(initialFormState());
-  };
-
   const toggleExpanded = (id: number) => {
     setExpandedIds(prev => {
       const next = new Set(prev);
@@ -1296,6 +1290,10 @@ export function ChecksPayments() {
     );
   };
 
+  // What Payroll says is owed for the tax payment being written.
+  const owedNow = showForm ? taxPaymentOwed(liabilityCenter, activeCompanyId, form) : null;
+  const owedWarning = owedNow && amountQuestion(owedNow, form.amount);
+
   // A tax is paid for a period, so its fields show with the rest; for anything
   // else they wait under More details unless one is already set.
   const periodUpFront = TAX_TYPES.includes(form.check_type) || form.payment_period_type !== 'none';
@@ -1380,9 +1378,8 @@ export function ChecksPayments() {
               </Link>
             )}
             {canWrite && tab === 'payments' && <CatchUpMenu />}
-            {canWrite && tab === 'payments' && <Button variant={showForm ? 'outline' : 'primary'} onClick={toggleCreateForm}>
-              {showForm ? 'Cancel' : 'New payment'}
-            </Button>}
+            {/* While the form is open its own Cancel closes it. */}
+            {canWrite && tab === 'payments' && !showForm && <Button onClick={() => openForm(initialFormState())}>New payment</Button>}
           </>
         }
       />
@@ -1425,12 +1422,12 @@ export function ChecksPayments() {
             <p className="mb-4 mt-1 text-sm text-neutral-600">Fields marked <span className="text-danger-700">*</span> are required.</p>
             {form.liability_entry_ids.length > 0 && (
               <div className="mb-4 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-6 text-primary-950">
-                <p className="font-semibold">Pays the taxes owed for {form.line_items.length} payday{form.line_items.length === 1 ? '' : 's'}</p>
+                <p className="font-semibold">Pays the taxes owed for {form.line_items.length} payday{form.line_items.length === 1 ? '' : 's'}{owedNow ? `: ${paydayList(owedNow.paydays)}` : ''}</p>
                 {paidRoute
                   ? <ol className="mt-1 list-inside list-decimal">
                       {paidSteps(paidRoute, form.payment_method).map((step) => <li key={step}>{step}</li>)}
                     </ol>
-                  : <p className="mt-1">It counts as paid only after you choose Mark Paid on the saved payment.</p>}
+                  : <p className="mt-1">Nothing is paid yet. It counts as paid only after you choose Mark Paid on the saved payment.</p>}
                 {caughtUp && form.confirmation_number.trim() && (
                   <div role="status" className="mt-3 border-t border-primary-200 pt-3">
                     <p>A paper check is saved without a confirmation number, so “{form.confirmation_number.trim()}” won’t be kept.</p>
@@ -1493,7 +1490,7 @@ export function ChecksPayments() {
                   id={REQUIRED_IDS.amount}
                   aria-required="true"
                   aria-invalid={showMissing && !form.amount}
-                  aria-describedby={showMissing && !form.amount ? `${REQUIRED_IDS.amount}-error` : undefined}
+                  aria-describedby={[showMissing && !form.amount && `${REQUIRED_IDS.amount}-error`, owedNow && 'new-payment-owed'].filter(Boolean).join(' ') || undefined}
                   placeholder="e.g., 256.78"
                   min={0.01}
                   fixedDecimalsOnBlur={2}
@@ -1501,10 +1498,11 @@ export function ChecksPayments() {
                   onValueChange={value => editForm(p => ({ ...p, amount: value == null ? '' : String(value) }))}
                 />
                 {showMissing && !form.amount && <p id={`${REQUIRED_IDS.amount}-error`} className="text-sm text-danger-600">Enter the amount.</p>}
+                {owedNow && <p id="new-payment-owed" className="text-sm text-neutral-700">Owed: <span className="font-semibold tabular-nums text-neutral-950">{formatCurrency(owedNow.owed + owedNow.prepared)}</span>{owedNow.prepared > 0 && `, with ${formatCurrency(owedNow.prepared)} already in a payment`}</p>}
               </div>
               <Input
                 label="Payment date"
-                helperText={paidRoute ? 'The day it was paid.' : 'Planned issue date. Confirming paid is a separate step.'}
+                helperText={paidRoute ? 'The day it was paid.' : form.payment_method === 'check' ? 'The date on the check.' : 'The day you plan to pay.'}
                 max={paidRoute ? guamBusinessDate() : undefined}
                 type="date"
                 value={form.payment_date}
@@ -1541,6 +1539,22 @@ export function ChecksPayments() {
                   onChange={value => { markNumberEdited(); editForm(p => ({ ...p, check_number: value })); }}
                 />}
               {periodUpFront && periodFields}
+            </div>
+            <div role="status">
+              {owedNow && !owedNow.linked && (
+                <div className="mt-4 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-6 text-primary-950">
+                  {owedNow.paydays.length > 0
+                    && <p>Payroll shows {formatCurrency(owedNow.owed)} owed to {owedNow.office}{owedNow.prepared > 0 && ' that isn’t in a payment yet,'} for {owedNow.paydays.length === 1 ? 'the payday ' : ''}{paydayList(owedNow.paydays)}.</p>}
+                  {owedNow.prepared > 0
+                    && <p className={owedNow.paydays.length > 0 ? 'mt-1' : undefined}>{owedNow.paydays.length > 0 ? 'Another ' : ''}{formatCurrency(owedNow.prepared)} owed to {owedNow.paydays.length > 0 ? 'them' : owedNow.office} is already in a payment that isn’t marked paid. Mark it paid on Payments once the money has gone out.</p>}
+                  {owedNow.paydays.length === 0 && owedNow.prepared === 0 && <p>Payroll shows nothing owed to {owedNow.office} right now.</p>}
+                  {owedNow.paydays.length > 0 && <>
+                    <p className="mt-1">A payment typed here doesn’t mark those taxes paid. Start from Taxes owed so it does.</p>
+                    <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => setTab('taxes-owed')}>Choose from taxes owed</Button>
+                  </>}
+                </div>
+              )}
+              {owedWarning && <p className="mt-4 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm font-medium text-warning-900">{owedWarning}</p>}
             </div>
             {form.check_type === 'grt' && (
               <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -1607,8 +1621,8 @@ export function ChecksPayments() {
               </div>
             </details>
             {form.payment_method === 'check' && !caughtUp && <div className="mt-4 rounded-xl border border-primary-100 bg-primary-50 p-4 text-sm text-primary-900">
-              Payments &amp; check register uses the same stock type and X/Y alignment as payroll checks.
-              Before printing on live check stock, test on plain paper or a photocopy of the real check first.
+              This prints on the same check paper, with the same printer setup, as paychecks.
+              Test on plain paper before you print on a real check.
               {canUsePrinterProfiles && (
                 <Link to="/check-settings" className="ml-1 font-medium text-blue-700 underline underline-offset-2">
                   Open Check printing setup
@@ -1721,7 +1735,7 @@ export function ChecksPayments() {
               : loading ? 'Loading payments…' : '0 payments'}
           </div>
           {loading && checks.length === 0 ? (
-            <div className="p-6 text-sm text-neutral-500">Loading checks...</div>
+            <div className="p-6 text-sm text-neutral-500">Loading payments…</div>
           ) : checks.length === 0 ? (listFailed ? null :
             <div className="space-y-2 p-6 text-sm text-neutral-500"><p>{filtering ? 'No payments match these filters.' : 'No tax or other payments yet.'}</p><PaychecksPointer companyId={activeCompanyId} /></div>
           ) : (

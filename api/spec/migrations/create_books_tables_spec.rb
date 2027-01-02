@@ -34,7 +34,7 @@ RSpec.describe "Books migrations" do
     SQL
   end
 
-  it "rolls back and reapplies the switch key and all four tables" do
+  it "rolls back and reapplies the switch key and all eight tables" do
     before = shape
     expect(before.map(&:first).uniq).to match_array(tables)
     migrations.reverse_each { |migration| run(migration, :down) }

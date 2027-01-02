@@ -53,11 +53,12 @@ function renderCenter() {
 it('keeps last year\u2019s unpaid taxes and narrows only the paid history by date', () => {
   renderCenter();
 
-  // This year's paid history by default: the 2027 payroll, not November 2026.
+  // From the start of last quarter, so a tax paid in the fall never looks missed in January.
   const history = screen.getByRole('region', { name: 'Paid history' });
-  expect((screen.getByLabelText('Paid history from') as HTMLInputElement).value).toBe('2027-01-01');
+  expect((screen.getByLabelText('Paid history from') as HTMLInputElement).value).toBe('2026-10-01');
   expect(within(history).getByText(/Payday Jan 10, 2027/)).toBeTruthy();
-  expect(within(history).queryByText(/Payday Nov 20, 2026/)).toBeNull();
+  expect(within(history).getByText(/Payday Nov 20, 2026/)).toBeTruthy();
+  expect(within(history).queryByRole('button', { name: 'Show all paid taxes' })).toBeNull();
   // December 2026 is unpaid and still shown on January 12.
   expect(screen.getByText('Guam Department of Revenue and Taxation · unpaid')).toBeTruthy();
   expect(screen.getByText('Not started')).toBeTruthy();
@@ -65,8 +66,11 @@ it('keeps last year\u2019s unpaid taxes and narrows only the paid history by dat
   // A range that leaves out every 2026 payroll still shows December's unpaid taxes.
   fireEvent.change(screen.getByLabelText('Paid history from'), { target: { value: '2027-01-05' } });
   expect(screen.getByText('Guam Department of Revenue and Taxation · unpaid')).toBeTruthy();
-  // Widening it brings November's paid payroll and its linked check into the history.
-  fireEvent.change(screen.getByLabelText('Paid history from'), { target: { value: '2026-11-01' } });
+  // It says what the dates leave out, and one press brings back November's paid payroll and its linked check.
+  expect(within(history).queryByText(/Payday Nov 20, 2026/)).toBeNull();
+  expect(within(history).getByText('1 paid tax is outside these dates.')).toBeTruthy();
+  fireEvent.click(within(history).getByRole('button', { name: 'Show all paid taxes' }));
+  expect(within(history).queryByText(/outside these dates/)).toBeNull();
   expect(within(history).getByText(/Payday Nov 20, 2026/)).toBeTruthy();
   expect(within(history).getByRole('link', { name: /Check #3400/ }).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=81');
 });
@@ -75,7 +79,7 @@ it('gives Record payment every payroll and the proof-less paid check, whatever t
   renderCenter();
   fireEvent.change(screen.getByLabelText('Paid history from'), { target: { value: '2027-01-05' } });
   fireEvent.change(screen.getByLabelText('Paid history through'), { target: { value: '2027-01-06' } });
-  expect(within(screen.getByRole('region', { name: 'Paid history' })).getByText('No fully paid payrolls in these dates.')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Paid history' })).getByText('Nothing paid in these dates.')).toBeTruthy();
 
   const latest = recordingCenters[recordingCenters.length - 1];
   expect(latest.obligations.map((row) => row.pay_period_id)).toEqual([30, 29, 31]);
@@ -85,7 +89,7 @@ it('gives Record payment every payroll and the proof-less paid check, whatever t
 it('says what each total includes', () => {
   renderCenter();
   expect(screen.getByText('All unpaid paydays')).toBeTruthy();
-  expect(screen.getByText('Fully paid payrolls listed below')).toBeTruthy();
+  expect(screen.getByText('Listed in Paid history below')).toBeTruthy();
   expect(screen.getByText(/gets the Guam income tax withheld/)).toBeTruthy();
   expect(screen.getByText(/gets Social Security and Medicare/)).toBeTruthy();
 });
@@ -162,7 +166,7 @@ const renderTwo = (props: Partial<Parameters<typeof PayrollLiabilityCenter>[0]> 
 it('says who enters due dates, with the setup link, once for the agency', () => {
   renderTwo();
   expect(screen.getAllByText(/Your payroll firm staff set it on each payday below/)).toHaveLength(1);
-  expect(screen.getAllByRole('link', { name: 'Set up Remittance estimates in Modules' })).toHaveLength(1);
+  expect(screen.getAllByRole('link', { name: 'Turn on estimated due dates' })).toHaveLength(1);
 });
 
 it('calls only a payday past its entered due date late', () => {
@@ -190,6 +194,49 @@ it('shows the paydays and amounts a combined payment covers before it prepares a
   fireEvent.click(screen.getByRole('button', { name: 'Prepare combined $150,000.00 payment' }));
   fireEvent.click(screen.getByRole('button', { name: 'Continue to the payment' }));
   expect(onPrepare).toHaveBeenCalledExactlyOnceWith(twoPaydays.obligations);
+});
+
+describe('paydays in more than one month', () => {
+  const inMonths = { ...center, obligations: [
+    obligation({ pay_period_id: 1, pay_date: '2026-09-24' }),
+    obligation({ pay_period_id: 2, pay_date: '2026-10-08', outstanding_amount: 300, unreserved_amount: 300 }),
+    obligation({ pay_period_id: 3, pay_date: '2026-10-22' }),
+    obligation({ pay_period_id: 4, pay_date: '2026-12-31', outstanding_amount: 50, unreserved_amount: 50 }),
+  ] } as PayrollLiabilityCenterData;
+  const open = () => {
+    const onPrepare = vi.fn();
+    render(<MemoryRouter><PayrollLiabilityCenter center={inMonths} selectedCompanyId={7} loading={false} error={null} onPrepare={onPrepare} onUpdated={vi.fn()} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare a month or quarter' }));
+    return onPrepare;
+  };
+  const paydays = () => within(screen.getByRole('list', { name: 'Paydays covered' })).getAllByRole('listitem').map((item) => item.textContent?.match(/Payday (\w+ \d+, \d+)/)?.[1]);
+
+  it('opens on the oldest month, and offers each month, quarter and everything with its amount', () => {
+    open();
+    expect(screen.getByRole('dialog', { name: 'One payment for 1 payday' })).toBeTruthy();
+    expect(within(screen.getByLabelText('Pay for')).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'September 2026 · 1 payday · $200.00', 'October 2026 · 2 paydays · $500.00', 'December 2026 · 1 payday · $50.00',
+      'Oct to Dec 2026 (quarter 4) · 3 paydays · $550.00', 'All unpaid · 4 paydays · $750.00',
+    ]);
+    expect(paydays()).toEqual(['Sep 24, 2026']);
+  });
+
+  it('prepares only the chosen month or quarter', () => {
+    const onPrepare = open();
+    fireEvent.change(screen.getByLabelText('Pay for'), { target: { value: '2026-10' } });
+    expect(paydays()).toEqual(['Oct 22, 2026', 'Oct 8, 2026']);
+    fireEvent.change(screen.getByLabelText('Pay for'), { target: { value: '2026-Q4' } });
+    expect(paydays()).toEqual(['Dec 31, 2026', 'Oct 22, 2026', 'Oct 8, 2026']);
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to the payment' }));
+    expect(onPrepare.mock.calls[0][0].map((row: PayrollLiabilityCenterObligation) => row.pay_period_id)).toEqual([4, 3, 2]);
+  });
+
+  it('says what mixing quarters means before it is done', () => {
+    open();
+    expect(screen.queryByText(/more than one quarter/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Pay for'), { target: { value: 'all' } });
+    expect(screen.getByText(/more than one quarter/)).toBeTruthy();
+  });
 });
 
 describe('a combined payment window left open', () => {

@@ -11,6 +11,7 @@ interface InlineCheckNumberFieldProps {
   dirty?: boolean;
   error?: string | null;
   onReset?: () => void;
+  autoFocus?: boolean;
 }
 
 export function InlineCheckNumberField({
@@ -24,6 +25,7 @@ export function InlineCheckNumberField({
   dirty = false,
   error = null,
   onReset,
+  autoFocus = false,
 }: InlineCheckNumberFieldProps) {
   const helpId = useId();
   return (
@@ -36,6 +38,8 @@ export function InlineCheckNumberField({
           aria-invalid={Boolean(error)}
           aria-describedby={helpId}
           value={value}
+          // Only after someone chose Edit, where the field takes the button's place.
+          autoFocus={autoFocus}
           placeholder={placeholder}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}

@@ -354,6 +354,7 @@ RSpec.describe Timekeeping::Cutover::LastLegacyCloseVerifier do
     model = Class.new
     model.define_singleton_method(:find_by) { |company_id:| fence if company_id == tenant_id }
     stub_const("TimekeepingPeriodOwnershipFence", model)
+    allow(Timekeeping::PeriodOwnershipFence).to receive(:fence_for).and_return(nil)
     expect(verify[:passed]).to be(true)
     fence.native_effective_on = boundary + 1
     expect(verify[:blockers]).to include("ownership_fence_mismatch")

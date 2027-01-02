@@ -207,6 +207,63 @@ RSpec.describe Timekeeping::HandoffRehearsal do
         expect(eval_cleared.blocking_count).to eq(0)
       end
     end
+
+    # A paper check counts once it was recorded as issued under the number it has now.
+    describe "a paper check" do
+      def paper_check!(**attrs)
+        create(:payroll_item, pay_period: legacy_period, employee: employee, company: company, payment_delivery_method: "paper_check",
+          net_pay: BigDecimal("800.00"), voided: false, check_number: "5001", **attrs)
+      end
+
+      def issued!(item, number)
+        CheckEvent.insert_all!([ { payroll_item_id: item.id, company_id: company.id, event_type: "delivered", check_number: number,
+          effective_on: Date.new(2026, 12, 10) } ])
+      end
+
+      def undelivered(item)
+        described_class::ReadinessEvaluator.evaluate(company: company, native_effective_on: effective_on).items
+          .find { |row| row[:item_key] == "payroll_item_undelivered:#{item.id}" }
+      end
+
+      it "passes when it was prepared here and recorded as issued, without ever being printed here" do
+        with_tenant do
+          item = paper_check!(check_printed_at: nil)
+          issued!(item, "5001")
+          expect(undelivered(item)).to be_nil
+          expect(described_class::ReadinessEvaluator.evaluate(company: company, native_effective_on: effective_on).cleared?).to be(true)
+        end
+      end
+
+      it "blocks when it was only printed" do
+        with_tenant do
+          item = paper_check!(check_printed_at: Time.current)
+          expect(undelivered(item)).to include(blocking: true)
+          expect(undelivered(item)[:details]).to include("check_status" => "printed", "has_check_printed_at" => true)
+        end
+      end
+
+      it "blocks when it was issued under an old number and then renumbered" do
+        with_tenant do
+          item = paper_check!(check_printed_at: Time.current)
+          issued!(item, "5001")
+          item.update_columns(check_number: "5002")
+          expect(undelivered(item)).to include(blocking: true)
+          issued!(item, "5002")
+          expect(undelivered(item)).to be_nil
+        end
+      end
+
+      it "leaves direct deposit as it was: only a confirmed deposit counts" do
+        with_tenant do
+          item = create(:payroll_item, pay_period: legacy_period, employee: employee, company: company,
+            payment_delivery_method: "direct_deposit", net_pay: BigDecimal("950.00"), voided: false)
+          expect(undelivered(item)).to include(blocking: true)
+          DirectDepositPaymentConfirmation.create!(payroll_item: item, user: admin, bank_reference: "ACH-20261210-02",
+            settled_on: Date.new(2026, 12, 10))
+          expect(undelivered(item)).to be_nil
+        end
+      end
+    end
   end
 
   describe "3. delayed legacy receipt blocks until accounted and keeps pre-boundary completion open" do

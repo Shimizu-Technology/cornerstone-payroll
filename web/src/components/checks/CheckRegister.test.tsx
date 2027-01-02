@@ -75,11 +75,11 @@ describe('CheckRegister', () => {
     expect(await screen.findByText('Mo Shimizu')).toBeTruthy();
     // A paycheck is Issued; the word is the page's one status vocabulary.
     expect(screen.getAllByText('Issued')).toHaveLength(1);
-    expect(screen.getByText('$1,425.75 · Register date Aug 20, 2026')).toBeTruthy();
+    expect(screen.getByText('$1,425.75 · Dated Aug 20, 2026')).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'Mark Cleared' }));
+    await user.click(screen.getByRole('button', { name: 'Mark cleared' }));
     fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'August statement line 15' } });
-    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    const saveButton = screen.getByRole('button', { name: 'Save' });
     await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
     await user.click(saveButton);
 
@@ -134,7 +134,7 @@ describe('CheckRegister', () => {
       return { check_register: register };
     });
     render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
-    await screen.findByText('$1,425.75 · Register date Aug 20, 2026');
+    await screen.findByText('$1,425.75 · Dated Aug 20, 2026');
 
     const search = screen.getByRole('searchbox', { name: 'Search the register' });
     await user.type(search, '314');
@@ -163,9 +163,9 @@ describe('CheckRegister', () => {
     await user.click(await screen.findByRole('button', { name: /Older/ }));
     await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
 
-    await user.click(await screen.findByRole('button', { name: 'Mark Cleared' }));
+    await user.click(await screen.findByRole('button', { name: 'Mark cleared' }));
     fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'December statement line 4' } });
-    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    const saveButton = screen.getByRole('button', { name: 'Save' });
     await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
     await user.click(saveButton);
 
@@ -268,7 +268,7 @@ describe('CheckRegister', () => {
     expect(await screen.findByText('No number')).toBeTruthy();
     expect(screen.getByText('Paid')).toBeTruthy();
     expect(screen.getAllByText('No check number to match to the bank').some((element) => element.tagName === 'SPAN')).toBe(true);
-    expect(screen.queryByRole('button', { name: 'Mark Cleared' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark cleared' })).toBeNull();
   });
 
   it('files a printed check that isn\u2019t issued yet under "Saved or printed, not issued"', async () => {
@@ -287,7 +287,7 @@ describe('CheckRegister', () => {
     await user.selectOptions(filter, screen.getByRole('option', { name: 'Saved or printed, not issued' }));
     await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'prepared' })));
     expect(await screen.findByText('Harbor Supply Demo')).toBeTruthy();
-    await user.selectOptions(filter, screen.getByRole('option', { name: 'Draft, not saved for printing' }));
+    await user.selectOptions(filter, screen.getByRole('option', { name: 'Not printed yet' }));
     await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'unprepared' })));
     await waitFor(() => expect(screen.queryByText('Harbor Supply Demo')).toBeNull());
   });
@@ -299,7 +299,7 @@ describe('CheckRegister', () => {
     const line = await screen.findByText(/3 checks from/);
     expect(line.textContent).toContain('$1,425.75 total');
     expect(line.textContent).toContain('not counting 1 voided');
-    expect(line.textContent).toContain('Includes checks not issued yet and checks needing replacement');
+    expect(line.textContent).toContain('This counts every check in the list, printed or not');
     expect(line.textContent).not.toContain('$2,851.50');
   });
 
@@ -336,9 +336,9 @@ describe('CheckRegister', () => {
     await user.click(await screen.findByRole('button', { name: /Older/ }));
     await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
 
-    await user.click(await screen.findByRole('button', { name: 'Mark Cleared' }));
+    await user.click(await screen.findByRole('button', { name: 'Mark cleared' }));
     fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'December statement line 4' } });
-    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    const saveButton = screen.getByRole('button', { name: 'Save' });
     await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
     await user.click(saveButton);
 
@@ -361,13 +361,13 @@ describe('CheckRegister', () => {
     apiMocks.recordEvent.mockRejectedValueOnce(new Error('Temporary failure')).mockResolvedValueOnce({ event: {} });
     render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
     await screen.findByText('Mo Shimizu');
-    await user.click(screen.getByRole('button', { name: 'Mark Cleared' }));
+    await user.click(screen.getByRole('button', { name: 'Mark cleared' }));
     fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'Statement reference' } });
-    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    const saveButton = screen.getByRole('button', { name: 'Save' });
     await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
     await user.click(saveButton);
     await screen.findByText('Temporary failure');
-    await user.click(screen.getByRole('button', { name: 'Save Evidence' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(apiMocks.recordEvent).toHaveBeenCalledTimes(2));
     expect(apiMocks.recordEvent.mock.calls.map(([payload]) => payload.idempotency_key)).toEqual(['event-key-1', 'event-key-1']);
   });
@@ -429,7 +429,7 @@ describe('CheckRegister', () => {
         { from: '1900-01-01', to: '9999-12-31', status: 'issued', q: undefined, source: undefined, page: 1, per_page: 25 }));
       expect(button.getAttribute('aria-pressed')).toBe('true');
       expect((await screen.findByRole('region', { name: 'Check totals' })).textContent).toContain('Checks on any date');
-      expect(screen.getByText(/checks? on any date/, { selector: 'p' }).textContent).not.toContain('Includes checks not issued yet');
+      expect(screen.getByText(/checks? on any date/, { selector: 'p' }).textContent).not.toContain('This counts every check');
       // A check printed but never marked issued isn't among them, so the page says where it is.
       await user.click(screen.getByRole('button', { name: 'Show checks not marked issued' }));
       await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ from: '1900-01-01', status: 'prepared' })));
@@ -456,7 +456,7 @@ describe('CheckRegister', () => {
     apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [register.rows[0], cleared] } });
     render(<MemoryRouter><CheckRegister companyId={7} readOnly /></MemoryRouter>);
     expect(await screen.findByText('Ana Demo')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Mark Cleared|Needs Replacement|Correct Clearing|Lost check/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Mark cleared|Needs replacement|Correct clearing|Lost check/ })).toBeNull();
     expect(screen.getByRole('button', { name: /Export CSV/ })).toBeTruthy();
   });
 });

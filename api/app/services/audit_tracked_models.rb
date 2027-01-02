@@ -42,6 +42,8 @@ class AuditTrackedModels
     ].freeze,
     # Not its name: an account can be named after a person.
     "BooksAccount" => %w[number account_type retired_at].freeze,
+    "BooksExportBatchEntry" => %w[journal_number import_status import_status_updated_at].freeze,
+    "BooksExportSetting" => %w[edition].freeze,
     "CheckCatchUp" => %w[original_date assumed_date reversed_at].freeze,
     "CheckNonClearingProof" => %w[
       operation_kind original_amount_cents proof_kind pending_presentment_disposition confirmed_on
@@ -518,7 +520,7 @@ class AuditTrackedModels
     ],
     "Each row is the kept history of a change made elsewhere, with who, when and why, and is never edited." => %w[
       AdminOverride AgencyNoticeEvent AireHistoryOperation AireHistoryReview AirePayrollCutoffOverride
-      BooksAccountChoice BooksSignedEntry BooksSignedEntryEvent CheckEvent
+      BooksAccountChoice BooksExportBatch BooksJournalNumber BooksSignedEntry BooksSignedEntryEvent CheckEvent
       CheckReconciliationEvent DemoShapeConversion EmployeeConfigurationReviewResolution
       EmployeeDocumentRequirementEvent EmployeeHrTaskEvent EmployeeTaxIdHistory HistoricalPaycheckAdjustmentEvent
       InvoiceEvent NonEmployeeCheckEdit PayPeriodCorrectionEvent PayPeriodFulfillmentStepEvent PayrollFilingEvent
@@ -571,6 +573,7 @@ class AuditTrackedModels
     ],
     "A practice run or a support view, with its own entry when it starts and ends. No payroll record changes." => %w[
       TimekeepingFinalPayRehearsal TimekeepingHandoffRehearsal TimekeepingHandoffRehearsalItem ViewAsGrant
+      PracticeSession
     ]
   }.freeze
 

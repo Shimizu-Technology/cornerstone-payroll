@@ -64,14 +64,14 @@ it('lets an accountant mark a worker inactive but not terminate them', async () 
 it('offers managers both Mark inactive and Terminate', async () => {
   await view('active');
   expect(screen.getByRole('button', { name: 'Mark inactive' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Terminate Employee' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Terminate employee' })).toBeTruthy();
 });
 it('goes to Mark inactive and Terminate when opened from the "Not paid in 60 days" list', async () => {
   await view('active', '#employee-status');
   const group = screen.getByRole('group', { name: 'Employment status' });
   await waitFor(() => expect(document.activeElement).toBe(group));
   expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts).toContain(group);
-  expect(group.contains(screen.getByRole('button', { name: 'Terminate Employee' }))).toBe(true);
+  expect(group.contains(screen.getByRole('button', { name: 'Terminate employee' }))).toBe(true);
 });
 it('explains when the operator has no access to change status', async () => {
   mocks.capabilities = [];

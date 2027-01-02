@@ -107,11 +107,11 @@ describe('ChecksPanel status changes', () => {
 
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} onChecksChanged={onChecksChanged} />);
 
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Record issued' }))[0]);
     const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
     await within(dialog).findByRole('list', { name: 'Checks to record' });
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record issued' }));
 
     await waitFor(() => expect(onChecksChanged).toHaveBeenCalledOnce());
     expect(apiMocks.list).toHaveBeenCalledTimes(2);
@@ -140,7 +140,7 @@ describe('ChecksPanel status changes', () => {
 
     render(<FeedbackProvider><MemoryRouter><ChecksPanel payPeriod={{ id: 8, company_id: 1, status: 'committed' } as PayPeriod}
       onChecksChanged={onChecksChanged} /></MemoryRouter></FeedbackProvider>);
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Release check number' }))[0]);
+    await chooseFrom('More for check #8101 for Avery Example', 'Release check number');
     const dialog = screen.getByRole('dialog', { name: 'Release check number #8101?' });
     fireEvent.click(within(dialog).getByRole('radio', { name: 'Never printed or handed out' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release number' }));
@@ -206,7 +206,7 @@ describe('ChecksPanel with a W-F payment hold', () => {
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
 
     expect(await screen.findByText("Not included: #9998 Quill Moonfield (Waiting on this payroll's time review. See the note at the top.).")).toBeTruthy();
-    const issued = screen.getAllByText('Record Issued', { selector: 'button' }).filter((button) => (button as HTMLButtonElement).disabled);
+    const issued = screen.getAllByText('Record issued', { selector: 'button' }).filter((button) => (button as HTMLButtonElement).disabled);
     expect(issued.length).toBeGreaterThan(0);
     expect(issued.every((button) => button.getAttribute('title') === "Waiting on this payroll's time review. See the note at the top.")).toBe(true);
   });
@@ -301,11 +301,11 @@ describe('ChecksPanel when a batch is refused because a check changed', () => {
     apiMocks.markDelivered.mockRejectedValueOnce(Object.assign(new Error(message), { data: { error: message, code: 'check_changed' } }));
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
 
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Record issued' }))[0]);
     const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
     await within(dialog).findByRole('list', { name: 'Checks to record' });
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record issued' }));
 
     expect(await within(dialog).findByText('Check #8101 (Avery Example): its number is now #8102.')).toBeTruthy();
     expect(within(dialog).getByText(/^Check #8102 for Avery Example\./)).toBeTruthy();
@@ -316,7 +316,7 @@ describe('ChecksPanel when a batch is refused because a check changed', () => {
   });
 
   it.each([
-    ['Record Issued', 'Record check issued', 'Record Issued'],
+    ['Record issued', 'Record check issued', 'Record issued'],
     ['Record all as issued (1)', 'Record 1 check as issued', 'Record 1 as issued'],
   ])('asks for the year confirmation again after a refusal, even when the reloaded check is the same (%s)', async (open, title, save) => {
     vi.clearAllMocks();
@@ -385,13 +385,22 @@ function renderStatements(statements = [paperStatement, depositStatement, statem
   return render(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} {...extraProps} /></FeedbackProvider>);
 }
 
+/** The phone cards and the wide table both render in jsdom, so a check's own menu is there twice. */
 async function chooseFrom(menu: string, name: string | RegExp): Promise<void> {
-  const trigger = await screen.findByRole('button', { name: menu });
+  const [trigger] = await screen.findAllByRole('button', { name: menu });
   await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole('menuitem', { name }));
 }
 const STUBS_MENU = 'More pay stub actions';
+
+/** A check's number field, opened with Edit when it still reads as text. */
+async function numberField(name: string): Promise<HTMLInputElement> {
+  await screen.findAllByText(name);
+  const open = () => screen.queryAllByRole<HTMLInputElement>('textbox', { name: `Check number for ${name}` })[0];
+  if (!open()) fireEvent.click(screen.getAllByRole('button', { name: new RegExp(`^Edit check number \\d+ for ${name}$`) })[0]);
+  return open();
+}
 
 it('offers no pay stub actions when there are no pay stubs, and never says everyone is paid by check', async () => {
   apiMocks.list.mockResolvedValue({ checks: [], direct_deposit_items: [], earnings_statement_items: [], meta: { total: 0 } });
@@ -421,8 +430,12 @@ describe('ChecksPanel pay stubs', () => {
     apiMocks.checkPdf.mockResolvedValue(new Blob(['%PDF']));
     renderStatements();
     await screen.findByRole('listitem', { name: 'Pay stub for Avery Example' });
-    expect(screen.queryByRole('button', { name: /Record Issued|Reissue|Void|Confirm bank payment|Change payment method/ })).toBeNull();
-    expect(screen.getAllByRole('textbox', { name: 'Check number for Avery Example' }).every(input => (input as HTMLInputElement).disabled)).toBe(true);
+    expect(screen.queryByRole('button', { name: /Record issued|Reissue|Void|Confirm bank payment|Change payment method/ })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Check number for Avery Example' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Edit check number/ })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: /^More for check/ })[0]);
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Print stub']);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     fireEvent.click(screen.getAllByRole('button', { name: 'Preview' })[0]);
     expect(await screen.findByText('Shared PDF preview')).toBeTruthy();
     expect(apiMocks.checkPdf).toHaveBeenCalledWith(42, undefined);
@@ -433,18 +446,18 @@ describe('ChecksPanel pay stubs', () => {
     companyContext.activeCompany = { id: 7, payroll_environment: 'migration_rehearsal', workspace_can_write: true } as CompanyListItem;
     apiMocks.markDelivered.mockRejectedValueOnce(new Error('Workspace access expired. No changes were saved.'));
     const rendered = renderStatements();
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Record issued' }))[0]);
     const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Note (optional)' }), { target: { value: 'Keep the entered handoff draft' } });
     await within(dialog).findByRole('list', { name: 'Checks to record' });
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record issued' }));
     await screen.findByText('Workspace access expired. No changes were saved.');
     companyContext.activeCompany = { ...companyContext.activeCompany, workspace_can_write: false, test_workspace_expired: true };
     rendered.rerender(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} /></FeedbackProvider>);
     const retained = screen.getByRole('dialog', { name: 'Record check issued' });
     expect((within(retained).getByRole('textbox', { name: 'Note (optional)' }) as HTMLInputElement).value).toBe('Keep the entered handoff draft');
-    expect((within(retained).getByRole('button', { name: 'Record Issued' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(retained).getByRole('button', { name: 'Record issued' }) as HTMLButtonElement).disabled).toBe(true);
     expect((within(retained).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(within(retained).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog', { name: 'Record check issued' })).toBeNull();
@@ -452,7 +465,7 @@ describe('ChecksPanel pay stubs', () => {
   });
 
   it.each([
-    ['Record Issued', 'Record check issued'],
+    ['Record issued', 'Record check issued'],
     ['Record all as issued (1)', 'Record 1 check as issued'],
   ])('keeps a confirmation ticked the moment the review shows (%s)', async (open, title) => {
     // A review this slow to render makes React yield before running its effects, as on a busy machine.
@@ -482,7 +495,7 @@ describe('ChecksPanel pay stubs', () => {
     const statement = await screen.findByRole('listitem', { name: 'Pay stub for Casey Zero' });
     expect(within(statement).getByText(/Gross \$197.67 · Deductions \$197.67 · Net \$0.00/)).toBeTruthy();
     expect(within(statement).getByText(/No payment issued/)).toBeTruthy();
-    expect(within(statement).queryByRole('button', { name: /Record Issued|Reissue|Void/ })).toBeNull();
+    expect(within(statement).queryByRole('button', { name: /Record issued|Reissue|Void/ })).toBeNull();
     expect(screen.getAllByText('Casey Zero')).toHaveLength(1);
     expect(screen.getByText('3 pay stubs · 1 direct deposit · 1 with no payment')).toBeTruthy();
     expect(screen.getByText('Pay stub only · no payment (1)')).toBeTruthy();
@@ -723,7 +736,7 @@ describe('ChecksPanel paper status scope', () => {
     await screen.findByText(depositStatement.employee_name);
     expect(screen.queryByRole('group', { name: 'Paper check status' })).toBeNull();
     expect(screen.queryByText(countLabel(0, 'issued'))).toBeNull();
-    expect(screen.queryByText(countLabel(0, 'not saved yet'))).toBeNull();
+    expect(screen.queryByText(countLabel(0, 'not printed yet'))).toBeNull();
     expect(screen.getByText(countLabel(0, 'paper checks'))).toBeTruthy();
     expect(screen.getByText(countLabel(1, 'direct-deposit stubs'))).toBeTruthy();
     if (confirmed) {
@@ -753,7 +766,7 @@ describe('ChecksPanel paper status scope', () => {
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} />);
     await screen.findByText(countLabel(5, 'paper checks'));
     const group = screen.getByRole('group', { name: 'Paper check status' });
-    for (const label of ['not saved yet', 'saved for printing', 'printed', 'issued', 'voided']) {
+    for (const label of ['not printed yet', 'saved for printing', 'printed', 'issued', 'voided']) {
       expect(within(group).getByText(countLabel(1, label))).toBeTruthy();
     }
   });
@@ -904,7 +917,8 @@ describe('retired check obligations', () => {
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} />);
     expect((await screen.findAllByText(/Check voided — wages still owed, reissue or reverse/)).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('button', { name: 'Reissue' }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole('button', { name: 'Reverse paycheck' }).length).toBeGreaterThan(0);
+    await chooseFrom('More for check #8101 for Avery Example', 'Reverse paycheck');
+    expect(screen.getByRole('dialog')).toBeTruthy();
   });
 });
 
@@ -915,7 +929,7 @@ describe('explicit paycheck reversal', () => {
     apiMocks.list.mockReset().mockResolvedValue({ checks: [{ ...check, voided: true, payroll_included: true, check_status: 'voided' }], direct_deposit_items: [], meta });
     apiMocks.reversePaycheck.mockReset().mockRejectedValue(new Error('Review issued payment evidence first'));
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} />);
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Reverse paycheck' }))[0]);
+    await chooseFrom('More for check #8101 for Avery Example', 'Reverse paycheck');
     const dialog = screen.getByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Erroneous duplicate earned wages' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reverse paycheck' }));
@@ -937,7 +951,7 @@ describe('ChecksPanel next check number confirmation', () => {
   );
 
   async function askAboutNumber(view: ReturnType<typeof render>) {
-    const field = (await screen.findAllByRole('textbox', { name: 'Check number for Avery Example' }))[0];
+    const field = await numberField('Avery Example');
     fireEvent.change(field, { target: { value: '9000' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
     return view;
@@ -1002,7 +1016,7 @@ describe('ChecksPanel next check number confirmation', () => {
 
     apiMocks.list.mockResolvedValue({ checks: [{ ...check, id: 77, pay_period_id: 9, employee_name: 'Other Run Payee', check_number: '7001' }], direct_deposit_items: [], meta });
     view.rerender(panel({ payPeriod: { id: 9, company_id: 1, status: 'committed', pay_date: '2026-10-22' } as PayPeriod }));
-    expect((await screen.findAllByRole('textbox', { name: 'Check number for Other Run Payee' }))[0]).toBeTruthy();
+    expect((await screen.findAllByText('Other Run Payee'))[0]).toBeTruthy();
 
     await act(async () => { answer(undefined); });
     expect(screen.queryByText(/already used by another payroll check/)).toBeNull();
@@ -1041,7 +1055,7 @@ describe('ChecksPanel next check number confirmation', () => {
     const runA = { id: 8, company_id: 1, status: 'committed', pay_date: '2026-10-08' } as PayPeriod;
     const runB = { id: 9, company_id: 1, status: 'committed', pay_date: '2026-10-22' } as PayPeriod;
     const checkB = { ...check, id: 77, pay_period_id: 9, employee_name: 'Bea Other', check_number: '7001' };
-    const fieldFor = async (name: string) => (await screen.findAllByRole('textbox', { name: `Check number for ${name}` }))[0] as HTMLInputElement;
+    const fieldFor = (name: string) => numberField(name);
 
     it('keeps a number typed after coming back (A → B → A) when the first visit\'s save finishes late', async () => {
       let finishSave!: () => void;

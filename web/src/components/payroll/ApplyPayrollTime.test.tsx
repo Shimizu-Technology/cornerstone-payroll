@@ -176,6 +176,13 @@ describe('ApplyPayrollTime preview state and period changes', () => {
     expect((screen.getByRole('button', { name: 'Apply Payroll time' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('stays disabled and says what to finish while the old clock’s hours aren’t final', async () => {
+    const message = 'This payroll starts partway through a workweek. Commit the payroll that pays those days, then refresh this preview.';
+    renderPanel({ oldClockMessage: message });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Apply Payroll time' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('says plainly when nobody had approved time to apply', async () => {
     vi.mocked(nativeTimePayApi.apply).mockResolvedValue({
       replayed: false,

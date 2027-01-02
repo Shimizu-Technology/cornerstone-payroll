@@ -14,6 +14,7 @@ import { confirmEarlyCompanyList, dropEarlyCompanyList, startEarlyCompanyList } 
 import { isStaffEntitlements, type AuthEntitlements } from '@/services/platform-entitlements';
 import { safeExternalUrl } from '@/lib/safe-url';
 import { supportToken } from '@/support/grant';
+import { practicePass, PRACTICE_STOP_EVENT } from '@/support/practice';
 
 interface User {
   id: number;
@@ -126,7 +127,7 @@ type AuthResponse = Extract<Awaited<ReturnType<typeof authApi.me>>, { user: unkn
 
 function taxPortalWorkspaces(response: AuthResponse): NonNullable<User['tax_portal_workspaces']> {
   // The server sends none in a support view; the support token makes sure.
-  if (supportToken || !Array.isArray(response.tax_portal_workspaces)) return [];
+  if (supportToken || practicePass || !Array.isArray(response.tax_portal_workspaces)) return [];
   return response.tax_portal_workspaces.flatMap((workspace) => {
     const url = safeExternalUrl(workspace.portal_url);
     return url ? [{ organization_id: workspace.organization_id, organization_name: workspace.organization_name, portal_url: url }] : [];
@@ -145,10 +146,11 @@ function mapAuthUser(response: AuthResponse): User {
     organization_name: user.organization_name,
     company_id: user.company_id,
     company_name: user.company_name,
-    employee_app_url: user.employee_app_url,
-    time_entry_url: user.time_entry_url,
-    employee_app_urls: user.employee_app_urls,
-    tax_staff_entrance_url: user.tax_staff_entrance_url,
+    // A link to another site would open signed in as whoever uses this browser.
+    employee_app_url: practicePass ? null : user.employee_app_url,
+    time_entry_url: practicePass ? null : user.time_entry_url,
+    employee_app_urls: practicePass ? [] : user.employee_app_urls,
+    tax_staff_entrance_url: practicePass ? null : user.tax_staff_entrance_url,
     website_company_ids: user.website_company_ids,
     website_companies: user.website_companies,
     assigned_company_ids: user.assigned_company_ids || [],
@@ -211,6 +213,7 @@ function isAdminRole(role?: string) {
   return role === 'admin' || role === 'org_admin' || role === 'super_admin';
 }
 
+/** Sign-in without Clerk: local development, and a practice tab, which sends its practice pass. */
 function DevAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
@@ -226,7 +229,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
   );
   const refreshEntitlements = useEntitlementRefresh(applyEntitlements, setEntitlementsRefreshing);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
-  const [isLoading, setIsLoading] = useState(!authEnabled);
+  const [isLoading, setIsLoading] = useState(!authEnabled || Boolean(practicePass));
   const previousUserIdRef = useRef<number | null>(null);
 
   const updateUser = useCallback((nextUser: User | null) => {
@@ -246,24 +249,24 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     // Dev mode does not rely on Clerk token provider.
-    setAuthTokenProvider(null);
-    setAuthToken(null);
+    setAuthTokenProvider(practicePass ? async () => practicePass : null);
+    setAuthToken(practicePass);
   }, []);
 
   useEffect(() => {
     // If auth is enabled but Clerk is not configured, don't hammer /auth/me.
     // The UI should route to /login and show the missing configuration state.
-    if (authEnabled) {
+    if (authEnabled && !practicePass) {
       return;
     }
 
     // In dev mode, just fetch /auth/me without a token. The client list starts
     // beside it and is used only once /auth/me confirms the user.
-    startEarlyCompanyList(null);
+    startEarlyCompanyList(practicePass);
     authApi.me()
       .then((res) => {
         if (!res.user) throw new Error('Could not load your account');
-        confirmEarlyCompanyList(null, res.user.id);
+        confirmEarlyCompanyList(practicePass, res.user.id);
         updateUser(mapAuthUser(res));
         applyEntitlements(res.entitlements, res.user);
         setAuthProblem(null);
@@ -292,6 +295,10 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
         signOutStatus: 'idle',
         signOut: async (options) => {
+          if (practicePass) {
+            window.dispatchEvent(new Event(PRACTICE_STOP_EVENT));
+            return;
+          }
           clearStoredAuthReturnPath();
           clearAllDrafts();
           clearReviewFilters();
@@ -623,7 +630,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  if (isDevMode) {
+  if (isDevMode || practicePass) {
     return <DevAuthProvider>{children}</DevAuthProvider>;
   }
   return <ClerkAuthProvider>{children}</ClerkAuthProvider>;

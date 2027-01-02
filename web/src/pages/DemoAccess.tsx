@@ -9,6 +9,9 @@ import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { SHIMIZU_SUPPORT_EMAIL } from '@/lib/payroll-support';
 import { formatGuamDate } from '@/lib/utils';
 import { useSupportSession } from '@/lib/support-session';
+import { useAuth } from '@/contexts/AuthContext';
+import api from '@/services/api';
+import { PracticeAs } from '@/support/PracticeAs';
 import { SupportSessionNote } from '@/components/support/SupportSessionNote';
 import { demoAccessApi, type DemoAccessCompany, type DemoAccessEntry, type DemoAccessSummary } from '@/services/demo-access-api';
 
@@ -29,6 +32,7 @@ function addedLine(entry: DemoAccessEntry): string {
 
 export function DemoAccess() {
   const emailId = useId();
+  const { isSuperAdmin } = useAuth();
   const [companies, setCompanies] = useState<DemoAccessCompany[] | null>(null);
   const [companyId, setCompanyId] = useState<number | null>(null);
   // The demo on screen right now, for telling a late save response apart.
@@ -51,7 +55,9 @@ export function DemoAccess() {
       .then(({ data }) => {
         if (!active) return;
         setCompanies(data.companies);
-        setCompanyId((current) => current && data.companies.some((company) => company.id === current) ? current : data.companies[0]?.id ?? null);
+        setCompanyId((current) => current && data.companies.some((company) => company.id === current) ? current
+          // The client already open, when it's a demo.
+          : (data.companies.find((company) => company.id === api.getActiveCompanyId()) ?? data.companies[0])?.id ?? null);
       })
       .catch((error) => { if (active) setLoadError(errorText(error, 'Could not load demo companies.')); });
     return () => { active = false; };
@@ -162,6 +168,8 @@ export function DemoAccess() {
               className={`pointer-events-none fixed inset-x-4 bottom-4 z-20 mx-auto max-w-md rounded-lg px-4 py-3 text-sm shadow-lg [overflow-wrap:anywhere] empty:hidden ${status?.tone === 'error' ? 'bg-danger-50 text-danger-800' : 'bg-success-50 text-success-800'}`}>
               {status?.text}
             </p>
+
+            {isSuperAdmin && !supportSession && <PracticeAs key={summary.company.id} companyId={summary.company.id} companyName={summary.company.name} />}
 
             <section aria-labelledby="demo-auto-approve-heading" className="rounded-lg border border-neutral-200 bg-white p-4">
               <h3 id="demo-auto-approve-heading" className="font-semibold text-neutral-900">Staff invites are approved automatically</h3>

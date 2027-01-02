@@ -130,7 +130,10 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
   const signed = entry.signed;
   const shown = summary.status === 'signed' && signed ? signed : entry;
   const isImported = signed?.export_status === 'imported';
-  const reversingEntry = !isVoid ? data.entries.find((item) => item.kind !== 'payday') : undefined;
+  const reversingEntry = !isVoid
+    ? (data.entries.find((item, idx) => item.kind !== 'payday' && data.summaries[idx]?.status !== 'signed')
+      ?? data.entries.find((item) => item.kind !== 'payday'))
+    : undefined;
 
   const confirm = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

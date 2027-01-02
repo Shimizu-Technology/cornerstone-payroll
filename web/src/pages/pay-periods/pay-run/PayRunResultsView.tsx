@@ -14,6 +14,8 @@ import { priorPeriodHours } from '@/lib/captured-source-worksheet';
 import type { Employee, PayrollItem } from '@/types';
 import type { PayRunSectionProps } from './usePayRunController';
 import { placeResultMenu } from '@/lib/result-menu-placement';
+import { payRunPeopleText } from '@/lib/pay-run-people';
+import { RaiseNotApplied } from './RaiseNotApplied';
 import { retirementLimitCuts } from '@/lib/retirementLimitCut';
 
 type Props = Pick<PayRunSectionProps<'results'>, 'companyId' | 'currentPath' | 'employeeLookup' | 'isCalculated' | 'isCommitted' | 'payPeriod' | 'payrollItems' | 'sortPayrollItems' | 'registerTotals' | 'payrollItemDisplayedHours' | 'setReviewingItem' | 'setEditingItem' | 'setCorrectingItem' | 'setReplacingItem'> & { filters: ReactNode; fullDetail: ReactNode; primaryAction?: ReactNode };
@@ -42,7 +44,7 @@ export function PayrollResultHours({ item, displayed, includesBaseSalary, employ
     return value ? [`${value > 0 ? '+' : '−'}${Math.abs(value)} ${label}`] : [];
   });
   return <><span title={isSalary ? 'Recorded hours for this salaried paycheck' : undefined}>{displayed.toFixed(2)}</span>
-    {showSplit && <p className="whitespace-normal text-xs text-neutral-600">{regular.toFixed(2)} reg + {overtime.toFixed(2)} OT</p>}
+    {showSplit && <p className="whitespace-normal text-xs text-neutral-600">{regular.toFixed(2)} reg + {`${overtime.toFixed(2)}\u00a0OT`}</p>}
     {leave.length > 0 && <p className="whitespace-normal text-xs text-neutral-600">{leave.join(' · ')}</p>}
   </>;
 }
@@ -103,8 +105,10 @@ export function PayRunResultsView(props: Props) {
   const flags = (item: PayrollItem): ReactNode => {
     const documents = documentFlag(item);
     const others = otherFlags(item);
-    if (!documents) return others || '—';
-    return <>{documents}{others && ` · ${others}`}</>;
+    const raise = payPeriod.client_raises_waiting?.some(entry => entry.employee_id === item.employee_id)
+      ? <RaiseNotApplied payPeriod={payPeriod} companyId={companyId} employeeId={item.employee_id} name={item.employee_name} /> : null;
+    if (!documents && !raise) return others || '—';
+    return <>{raise}{raise && documents && ' · '}{documents}{others && ` · ${others}`}</>;
   };
   return <Card ref={root} className="min-w-0 overflow-visible">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-3 py-2 sm:px-4">
@@ -120,15 +124,15 @@ export function PayRunResultsView(props: Props) {
     <div hidden={!showTaxDetail}>{fullDetail}</div>
     <div hidden={showTaxDetail}>
       <div className="hidden sm:block">
-        <Table aria-label="Employee payroll results" containerClassName="h-[min(28rem,50vh)]" stickyHeader className="table-fixed tabular-nums text-neutral-950 [&_th]:px-2 [&_td]:px-2 [&_td]:py-3">
-          <TableHeader><TableRow><TableHead className="w-[22%]">Employee</TableHead><TableHead className="w-[12%] text-right">Hours</TableHead><TableHead className="w-[11%] text-right">Gross</TableHead><TableHead className="w-[11%] text-right">Deductions</TableHead><TableHead className="w-[11%] text-right">Net</TableHead><TableHead className={correctable ? 'w-[13%]' : 'w-[18%]'}>Flags</TableHead><TableHead className={correctable ? 'w-[20%] text-right' : 'w-[15%]'}>{correctable ? 'Actions' : 'Details'}</TableHead></TableRow></TableHeader>
+        <Table aria-label="Employee payroll results" stickyHeader className="table-fixed tabular-nums text-neutral-950 [&_th]:px-2 [&_td]:px-2 [&_td]:py-3">
+          <TableHeader><TableRow><TableHead className="w-[21%]">Employee</TableHead><TableHead className="w-[15%] text-right">Hours</TableHead><TableHead className="w-[10%] text-right">Gross</TableHead><TableHead className="w-[11%] text-right">Deductions</TableHead><TableHead className="w-[10%] text-right">Net</TableHead><TableHead className={correctable ? 'w-[13%]' : 'w-[18%]'}>Flags</TableHead><TableHead className={correctable ? 'w-[20%] text-right' : 'w-[15%]'}>{correctable ? 'Actions' : 'Details'}</TableHead></TableRow></TableHeader>
           <TableBody>{sortPayrollItems.map(item => <TableRow key={item.id} tabIndex={0} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-primary-700" onClick={event => { if (!(event.target as HTMLElement).closest('button,a,details')) setReviewingItem(item); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); setReviewingItem(item); } }}>
             <TableCell className="whitespace-normal break-words"><p className="whitespace-normal break-words font-semibold">{item.employee_name}</p><p className="whitespace-normal break-words text-xs text-neutral-600">{item.department_name || item.employment_type}</p><PayrollRateDetails rate={item.pay_rate_explanation} /></TableCell>
             <TableCell className="text-right"><PayrollResultHours item={item} displayed={payrollItemDisplayedHours(item)} includesBaseSalary={payPeriod.includes_base_salary} employeePayType={employeeLookup.get(item.employee_id)?.contractor_pay_type} /></TableCell>
             <TableCell className="text-right">{money(item.gross_pay)}</TableCell><TableCell className="text-right">{money(item.total_deductions)}</TableCell><TableCell className="text-right font-semibold">{money(item.net_pay)}</TableCell><TableCell className="text-xs text-neutral-700"><p className="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere]">{flags(item)}</p></TableCell>
             <TableCell><div className="flex min-w-0 items-center justify-end gap-1"><button type="button" aria-label="Details: open payroll item" className="min-h-11 shrink-0 text-sm font-semibold text-primary-700 underline" onClick={() => setReviewingItem(item)}>Details</button>{canCorrect(item) && <button type="button" aria-label={`Correct ${item.employee_name}’s pay`} className="min-h-11 shrink-0 px-2 text-sm font-semibold text-primary-700 underline" onClick={() => setCorrectingItem(item)}>Correct</button>}{rowMenu(item)}</div></TableCell>
           </TableRow>)}</TableBody>
-          <TableFooter><TableRow><TableCell>{sortPayrollItems.length === payrollItems.length ? 'Totals' : 'Filtered totals'} ({sortPayrollItems.length})</TableCell><TableCell className="text-right">{registerTotals.hours.toFixed(2)}</TableCell><TableCell className="text-right">{money(registerTotals.gross)}</TableCell><TableCell className="text-right">{money(registerTotals.deductions)}</TableCell><TableCell className="text-right">{money(registerTotals.net)}</TableCell><TableCell colSpan={2} /></TableRow></TableFooter>
+          <TableFooter><TableRow><TableCell>{sortPayrollItems.length === payrollItems.length ? 'Totals' : 'Filtered totals'} <span className="block text-xs font-normal">{payRunPeopleText(sortPayrollItems)}</span></TableCell><TableCell className="text-right">{registerTotals.hours.toFixed(2)}</TableCell><TableCell className="text-right">{money(registerTotals.gross)}</TableCell><TableCell className="text-right">{money(registerTotals.deductions)}</TableCell><TableCell className="text-right">{money(registerTotals.net)}</TableCell><TableCell colSpan={2} /></TableRow></TableFooter>
         </Table>
       </div>
       <div className="divide-y divide-neutral-200 sm:hidden" aria-label="Employee payroll results">
