@@ -140,7 +140,10 @@ interface BulkReviewDialogProps {
   onClose: (changed: boolean) => void;
 }
 
-/** One reason for every selected shift; shows what happened to each. */
+/** Saved when the reviewer approves without typing a note: what they did, under their name. */
+const BULK_APPROVE_DEFAULT_REASON = 'Approved together in review.';
+
+/** One reason for every selected shift (a note they can skip when approving); shows what happened to each. */
 export function BulkReviewDialog({
   open,
   status,
@@ -174,19 +177,21 @@ export function BulkReviewDialog({
   }, [open]);
 
   const labels = new Map(items.map((item) => [item.shift_id, item.label]));
+  // Sending a shift back has to say why; approving, like one-tap Approve, doesn't.
+  const reasonRequired = status !== 'approved';
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     // After a refusal nothing can be resubmitted as loaded (Enter included): the list must refresh first.
     if (refusedRows && refusedRows.length > 0) return;
-    if (!reason.trim() || items.length === 0 || items.length > BULK_REVIEW_LIMIT) return;
+    if ((reasonRequired && !reason.trim()) || items.length === 0 || items.length > BULK_REVIEW_LIMIT) return;
     setSaving(true);
     setError('');
     setRefusedRows(null);
     const payload: BulkDecidePayload = retainedPayloadRef.current ?? {
       action_key: actionKeyRef.current,
       review_status: status,
-      reason: reason.trim(),
+      reason: reason.trim() || (items.length === 1 ? 'Approved in review.' : BULK_APPROVE_DEFAULT_REASON),
       items: items.map((item) => ({
         shift_id: item.shift_id,
         expected_correction_revision: item.expected_correction_revision,
@@ -280,7 +285,7 @@ export function BulkReviewDialog({
             )}
             {skippedNote && !refusedRows && <p className="text-sm text-neutral-600">{skippedNote}</p>}
             <label className="block space-y-1 text-sm">
-              <span className="font-medium text-neutral-800">Reason (required)</span>
+              <span className="font-medium text-neutral-800">{reasonRequired ? 'Reason (required)' : 'Note (optional)'}</span>
               <Input aria-label="Bulk review reason" value={reason} maxLength={1000} disabled={retained || Boolean(refusedRows && refusedRows.length > 0)} onChange={(event) => setReason(event.target.value)} />
             </label>
             <DialogFooter>
@@ -288,7 +293,7 @@ export function BulkReviewDialog({
               {refusedRows && refusedRows.length > 0 && onRefreshList ? (
                 <Button type="button" disabled={saving} onClick={onRefreshList}>Refresh list</Button>
               ) : (
-                <Button type="submit" disabled={saving || !reason.trim() || tooMany}>{actionButtonLabel}</Button>
+                <Button type="submit" disabled={saving || (reasonRequired && !reason.trim()) || tooMany}>{actionButtonLabel}</Button>
               )}
             </DialogFooter>
           </form>

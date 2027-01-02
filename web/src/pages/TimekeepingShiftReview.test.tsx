@@ -317,7 +317,8 @@ describe('TimekeepingShiftReview', () => {
     expect((await screen.findByTestId('forgotten-clock-out')).textContent).toContain('Started yesterday at 1:00 PM. May have forgotten to clock out.');
     fireEvent.click(screen.getByRole('button', { name: 'Fix clock-out for Riley Tan' }));
     const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-05T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '17:00' } });
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clock out' }));
     await waitFor(() => expect(post).toHaveBeenCalledWith(clockOutPath, expect.objectContaining({
@@ -877,6 +878,22 @@ describe('TimekeepingShiftReview', () => {
     const dialog = await openDrawerFor('Ana Cruz');
     expect(within(dialog).queryByText(/Hours against the alerts|doesn't change pay, overtime/)).toBeNull();
     expect(within(dialog).queryByText('Work categories')).toBeNull();
+  });
+
+  it('opens the phone filters when the page starts with one on, and says so once they are closed', async () => {
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([buildShift()]));
+    render(<MemoryRouter initialEntries={['/?flag=overtime']}><TimekeepingShiftReview /></MemoryRouter>);
+    await screen.findByText('Ana Cruz');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide search and filters' }));
+    expect(screen.getByRole('button', { name: 'Search and filters (1 on)' }).getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show them all' }));
+    expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('all');
+    expect(screen.getByRole('button', { name: 'Search and filters' })).toBeTruthy();
+    expect(screen.queryByText('Some shifts are left out.')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Sort order'), { target: { value: 'oldest' } });
+    expect(screen.getByRole('button', { name: 'Search and filters' })).toBeTruthy();
   });
 
   it('shows scheduled attendance as text in the drawer detail', async () => {
@@ -3680,10 +3697,9 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
       const dialog = await screen.findByRole('dialog');
       const submitBtn = within(dialog).getByRole('button', { name: 'Approve 1' }) as HTMLButtonElement;
-      expect(submitBtn.disabled).toBe(true);
+      expect(submitBtn.disabled).toBe(false);
 
       fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Verified weekly roster' } });
-      expect(submitBtn.disabled).toBe(false);
       fireEvent.click(submitBtn);
 
       await waitFor(() => expect(timekeepingReviewsApi.bulkDecide).toHaveBeenCalledTimes(1));
@@ -5467,7 +5483,8 @@ describe('Review shifts for a supervisor: counts, this week, coming back, and cl
     const drawer = await openDrawerFor('Riley Tan');
     fireEvent.click(within(drawer).getByRole('button', { name: 'Clock out Riley Tan' }));
     const dialog = await screen.findByRole('dialog', { name: 'Clock out Riley Tan' });
-    fireEvent.change(within(dialog).getByLabelText('Stopped working (Guam time)'), { target: { value: '2026-12-05T17:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Day'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '17:00' } });
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Forgot' } });
     const loadsBefore = reviewsApi.getWorkspace.mock.calls.length;
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clock out' }));
